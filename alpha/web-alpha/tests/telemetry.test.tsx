@@ -11,7 +11,10 @@ import {
 } from "@/components/admin/telemetry-insights-section"
 import { persistEnrollmentTelemetry } from "@/components/desktop/device-enrollment-dialog"
 import { setLocale } from "@/components/i18n-provider"
-import { TelemetryDisclosure } from "@/components/workbench/telemetry-disclosure"
+import {
+  TelemetryInfoContent,
+  TelemetryLearnMoreLink,
+} from "@/components/workbench/telemetry-disclosure"
 import {
   ControlApiError,
   fetchAdminTelemetryInsights,
@@ -336,28 +339,23 @@ describe("Product Improvement Program — SSOT contract & redaction vectors", ()
 })
 
 describe("Product Improvement Program — UI disclosures, enrollment & settings", () => {
-  it("renders TelemetryDisclosure in both collapsible (<details>/<summary>, no heading inside summary) and full modes", () => {
+  it("renders a quiet learn-more trigger and plain-language info dialog content (collected, never collected, handling)", () => {
     setLocale("zh-CN")
-    const collapsibleHtml = renderToStaticMarkup(<TelemetryDisclosure mode="collapsible" />)
-    expect(collapsibleHtml).toContain("<details")
-    expect(collapsibleHtml).toContain("<summary")
-    expect(collapsibleHtml).toContain("查看收集与脱敏清单")
-    expect(collapsibleHtml).not.toMatch(/<summary[^>]*>[\s\S]*?<h[1-6]\b/i)
-    expect(collapsibleHtml).toContain("会收集（匿名计数与运行环境）")
-    expect(collapsibleHtml).toContain("不会收集（自动脱敏或本地拦截）")
-    expect(collapsibleHtml).toContain('href="/privacy"')
+    const triggerHtml = renderToStaticMarkup(<TelemetryLearnMoreLink />)
+    expect(triggerHtml).toContain("了解详情")
+    expect(triggerHtml).toContain('data-slot="telemetry-learn-more"')
 
-    const fullHtml = renderToStaticMarkup(<TelemetryDisclosure mode="full" />)
-    expect(fullHtml).not.toContain("<details")
-    expect(fullHtml).toContain("会收集（匿名计数与运行环境）")
-    expect(fullHtml).toContain("不会收集（自动脱敏或本地拦截）")
-    expect(fullHtml).toContain("了解完整隐私说明…")
+    const contentHtml = renderToStaticMarkup(<TelemetryInfoContent />)
+    expect(contentHtml).toContain("会收集什么")
+    expect(contentHtml).toContain("不会收集什么")
+    expect(contentHtml).toContain("数据如何处理")
+    // Desktop/Web copy must not leak Android WebView details
+    expect(contentHtml).not.toContain("Android")
     // Verify English bilingual copy parity alongside zh-CN
-    expect(messages.en["telemetry.collectedHeading"]).toBe(
-      "What's collected (anonymous counts & environment)"
-    )
-    expect(messages.en["telemetry.neverHeading"]).toBe("Never collected (redacted or kept local)")
-    expect(messages.en["telemetry.privacyLink"]).toBe("Read full privacy policy…")
+    expect(messages.en["telemetry.collectedHeading"]).toBe("What's Collected")
+    expect(messages.en["telemetry.neverHeading"]).toBe("What's Never Collected")
+    expect(messages.en["telemetry.handlingHeading"]).toBe("How Data Is Handled")
+    expect(messages.en["telemetry.learnMore"]).toBe("Learn more")
   })
 
   it("enforces zero engineering jargon in all user-facing telemetry.* and privacy.sections.improvement.* copy", () => {
@@ -380,9 +378,9 @@ describe("Product Improvement Program — UI disclosures, enrollment & settings"
       path.join(ROOT, "components/desktop/device-enrollment-dialog.tsx"),
       "utf8"
     )
-    expect(src).toContain('data-slot="enroll-telemetry-card"')
+    expect(src).toContain('data-slot="enroll-telemetry-row"')
     expect(src).toContain("status?.telemetry_enabled ?? true")
-    expect(src).toMatch(/<TelemetryDisclosure[\s\S]*?mode="collapsible"/)
+    expect(src).toContain("<TelemetryLearnMoreLink")
     // Switching choice to "encrypted" must never flip draftTelemetryEnabled off.
     const radioBlock = src.slice(src.indexOf("<RadioGroup"), src.indexOf("</RadioGroup>"))
     expect(radioBlock).not.toContain("setDraftTelemetryEnabled")
@@ -422,7 +420,7 @@ describe("Product Improvement Program — UI disclosures, enrollment & settings"
     expect(updateDeviceSettings).toHaveBeenCalledWith({ telemetry_enabled: false })
   })
 
-  it("DeviceSettingsDialog renders telemetry switch + full checklist for owners only and respects telemetry_env_disabled", () => {
+  it("DeviceSettingsDialog renders a single-row telemetry switch + modal info link for owners only and respects telemetry_env_disabled", () => {
     const dialogSrc = fs.readFileSync(
       path.join(ROOT, "components/workbench/device-settings-dialog.tsx"),
       "utf8"
@@ -434,7 +432,7 @@ describe("Product Improvement Program — UI disclosures, enrollment & settings"
       path.join(ROOT, "components/workbench/telemetry-settings-card.tsx"),
       "utf8"
     )
-    expect(cardSrc).toContain('TelemetryDisclosure mode="full"')
+    expect(cardSrc).toContain("<TelemetryLearnMoreLink")
     expect(cardSrc).toContain("telemetry_env_disabled")
     expect(cardSrc).toContain("telemetry.envDisabledHint")
     expect(cardSrc).toContain("bridge?.connector.setTelemetry")
@@ -445,10 +443,6 @@ describe("Product Improvement Program — UI disclosures, enrollment & settings"
       "utf8"
     )
     expect(appSettingsSrc).toContain("<AppTelemetryGroup")
-
-    const css = fs.readFileSync(path.join(ROOT, "app/globals.css"), "utf8")
-    expect(css).toContain("details.aa-telemetry-details::details-content")
-    expect(css).toContain("prefers-reduced-motion: no-preference")
   })
 })
 

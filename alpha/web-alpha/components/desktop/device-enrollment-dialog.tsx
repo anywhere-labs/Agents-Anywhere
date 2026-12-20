@@ -26,7 +26,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dialog"
-import { TelemetryDisclosure } from "@/components/workbench/telemetry-disclosure"
+import { TelemetryLearnMoreLink } from "@/components/workbench/telemetry-disclosure"
 import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { getDesktopBridge, type DesktopOwnershipMode } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
@@ -589,38 +589,33 @@ export function DeviceEnrollmentDialog({
           </fieldset>
 
           <div
-            data-slot="enroll-telemetry-card"
-            className="flex flex-col gap-2.5 rounded-2xl bg-background/60 p-3.5 ring-1 ring-border/70"
+            data-slot="enroll-telemetry-row"
+            className="flex items-center justify-between gap-3 border-t border-border/60 pt-3.5"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 space-y-0.5">
-                <label
-                  htmlFor={telemetrySwitchId}
-                  className="block text-sm font-medium text-foreground"
-                >
-                  {t("telemetry.title")}
-                </label>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {telemetryEnvDisabled
-                    ? t("telemetry.envDisabledHint")
-                    : t("telemetry.enrollSubtitle")}
-                </p>
-              </div>
-              <Switch
-                id={telemetrySwitchId}
-                checked={telemetryEnvDisabled ? false : draftTelemetryEnabled}
-                disabled={busy !== null || telemetryEnvDisabled}
-                aria-label={t("telemetry.title")}
-                onCheckedChange={(checked) => {
-                  setDraftTelemetryEnabled(Boolean(checked))
-                  setTelemetryDirty(true)
-                }}
-                className="mt-0.5 shrink-0"
-              />
+            <div className="min-w-0 space-y-0.5">
+              <label
+                htmlFor={telemetrySwitchId}
+                className="block text-sm font-medium text-foreground"
+              >
+                {t("telemetry.title")}
+              </label>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {telemetryEnvDisabled
+                  ? t("telemetry.envDisabledHint")
+                  : t("telemetry.enrollSubtitle")}{" "}
+                <TelemetryLearnMoreLink />
+              </p>
             </div>
-            <TelemetryDisclosure
-              mode="collapsible"
-              contentClassName="max-h-44 overflow-y-auto overscroll-contain pr-1"
+            <Switch
+              id={telemetrySwitchId}
+              checked={telemetryEnvDisabled ? false : draftTelemetryEnabled}
+              disabled={busy !== null || telemetryEnvDisabled}
+              aria-label={t("telemetry.title")}
+              onCheckedChange={(checked) => {
+                setDraftTelemetryEnabled(Boolean(checked))
+                setTelemetryDirty(true)
+              }}
+              className="shrink-0"
             />
           </div>
 

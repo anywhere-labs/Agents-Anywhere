@@ -1,14 +1,24 @@
 "use client"
 
-// Reusable transparent collect & redact disclosure for the Product Improvement Program:
-// - `mode="full"`: renders the balanced 2-column collect / never-collect list directly (Device & App Settings).
-// - `mode="collapsible"`: wraps the exact same list in a native `<details>` + `<summary>` disclosure
-//   with progressive `details::details-content` animation (Device Enrollment Dialog).
+// Plain-language Product Improvement Program info modal and quiet inline trigger link:
+// - Normal settings & enrollment UI renders a single toggle row with an inline `了解详情` / `Learn more` link.
+// - Clicking the link opens `TelemetryInfoDialog`, explaining in plain human terms:
+//   what the program is & helps with, what it collects, what it never collects, and how data is handled.
 
-import { CheckIcon, ChevronRightIcon, XIcon } from "lucide-react"
+import { useState } from "react"
+import { CheckIcon, MinusIcon } from "lucide-react"
 
 import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import type { MessageKey } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
@@ -28,113 +38,151 @@ const NEVER_COLLECTED_ITEMS: readonly DisclosureItem[] = [
   { titleKey: "telemetry.never1Title", descKey: "telemetry.never1Desc" },
   { titleKey: "telemetry.never2Title", descKey: "telemetry.never2Desc" },
   { titleKey: "telemetry.never3Title", descKey: "telemetry.never3Desc" },
-  { titleKey: "telemetry.never4Title", descKey: "telemetry.never4Desc" },
 ]
 
-function DisclosureBody({
-  onNavigatePrivacy,
-  surface = "nested",
+/** Plain-language body shared by `TelemetryInfoDialog` and server-side/unit rendering. */
+export function TelemetryInfoContent({
+  className,
 }: {
-  onNavigatePrivacy?: () => void
-  surface?: "nested" | "subtle"
+  className?: string
 }) {
   const { t, locale } = useI18n()
   const sep = locale === "zh-CN" ? "：" : ": "
-  const columnClass = cn(
-    "flex min-w-0 flex-col gap-2.5 rounded-xl p-3",
-    surface === "nested" ? "bg-background/70 ring-1 ring-border/50" : "bg-card/80 ring-1 ring-border/50"
-  )
 
   return (
-    <div className="space-y-2.5">
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <div className={columnClass} data-telemetry-column="collected">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden="true" />
-            <span>{t("telemetry.collectedHeading")}</span>
-          </div>
-          <ul className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-            {COLLECTED_ITEMS.map((item) => (
-              <li key={item.titleKey} className="flex items-start gap-1.5">
-                <CheckIcon className="mt-0.5 size-3 shrink-0 text-success/80" aria-hidden="true" />
-                <span className="min-w-0">
-                  <strong className="font-medium text-foreground">{t(item.titleKey)}</strong>
-                  {sep}
-                  {t(item.descKey)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
+    <div data-slot="telemetry-info-content" className={cn("space-y-3.5 text-sm", className)}>
+      <section className="space-y-1.5" data-telemetry-section="collected">
+        <h3 className="text-xs font-semibold tracking-wide text-foreground">
+          {t("telemetry.collectedHeading")}
+        </h3>
+        <ul className="space-y-1.5 text-[13px] leading-relaxed text-muted-foreground">
+          {COLLECTED_ITEMS.map((item) => (
+            <li key={item.titleKey} className="flex items-start gap-2">
+              <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+              <span className="min-w-0">
+                <strong className="font-medium text-foreground">{t(item.titleKey)}</strong>
+                {sep}
+                {t(item.descKey)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
 
-        <div className={columnClass} data-telemetry-column="never-collected">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <XIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span>{t("telemetry.neverHeading")}</span>
-          </div>
-          <ul className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-            {NEVER_COLLECTED_ITEMS.map((item) => (
-              <li key={item.titleKey} className="flex items-start gap-1.5">
-                <XIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
-                <span className="min-w-0">
-                  <strong className="font-medium text-foreground">{t(item.titleKey)}</strong>
-                  {sep}
-                  {t(item.descKey)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
+      <section
+        className="space-y-1.5 border-t border-border/60 pt-3"
+        data-telemetry-section="never-collected"
+      >
+        <h3 className="text-xs font-semibold tracking-wide text-foreground">
+          {t("telemetry.neverHeading")}
+        </h3>
+        <ul className="space-y-1.5 text-[13px] leading-relaxed text-muted-foreground">
+          {NEVER_COLLECTED_ITEMS.map((item) => (
+            <li key={item.titleKey} className="flex items-start gap-2">
+              <MinusIcon
+                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/75"
+                aria-hidden="true"
+              />
+              <span className="min-w-0">
+                <strong className="font-medium text-foreground">{t(item.titleKey)}</strong>
+                {sep}
+                {t(item.descKey)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
 
-      <div className="text-xs text-muted-foreground">
-        <HelpLearnMoreLink
-          href="/privacy"
-          label={t("telemetry.privacyLink")}
-          onNavigate={onNavigatePrivacy}
-          className="text-xs"
-        />
-      </div>
+      <section
+        className="space-y-1.5 border-t border-border/60 pt-3"
+        data-telemetry-section="handling"
+      >
+        <h3 className="text-xs font-semibold tracking-wide text-foreground">
+          {t("telemetry.handlingHeading")}
+        </h3>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
+          {t("telemetry.handlingDesc")}
+        </p>
+      </section>
     </div>
   )
 }
 
-export function TelemetryDisclosure({
-  mode,
+export function TelemetryInfoDialog({
+  open,
+  onOpenChange,
   onNavigatePrivacy,
-  className,
-  contentClassName,
 }: {
-  mode: "full" | "collapsible"
+  open: boolean
+  onOpenChange: (open: boolean) => void
   onNavigatePrivacy?: () => void
-  className?: string
-  contentClassName?: string
 }) {
   const { t } = useI18n()
 
-  if (mode === "collapsible") {
-    return (
-      <details
-        data-slot="telemetry-disclosure"
-        className={cn("aa-telemetry-details group", className)}
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex max-h-[min(88dvh,740px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[520px]"
+        data-slot="telemetry-info-dialog"
       >
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&::-webkit-details-marker]:hidden">
-          <ChevronRightIcon
-            className="size-3.5 shrink-0 transition-transform duration-200 group-open:rotate-90 motion-reduce:transition-none"
-            aria-hidden="true"
-          />
-          <span>{t("telemetry.disclosureToggle")}</span>
-        </summary>
-        <div className={cn("pt-2.5", contentClassName)}>
-          <DisclosureBody onNavigatePrivacy={onNavigatePrivacy} surface="subtle" />
+        <DialogHeader className="shrink-0 px-6 pt-5 pr-12 pb-2.5">
+          <DialogTitle>{t("telemetry.dialogTitle")}</DialogTitle>
+          <DialogDescription className="leading-relaxed">
+            {t("telemetry.dialogIntro")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-4">
+          <TelemetryInfoContent />
         </div>
-      </details>
-    )
-  }
+
+        <DialogFooter className="shrink-0 flex-row items-center justify-between gap-3 border-t border-border/60 px-6 py-3.5 sm:justify-between">
+          <HelpLearnMoreLink
+            href="/privacy"
+            label={t("telemetry.privacyLink")}
+            onNavigate={() => {
+              onOpenChange(false)
+              onNavigatePrivacy?.()
+            }}
+            className="text-xs"
+          />
+          <Button type="button" size="sm" onClick={() => onOpenChange(false)}>
+            {t("telemetry.gotIt")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function TelemetryLearnMoreLink({
+  onNavigatePrivacy,
+  className,
+}: {
+  onNavigatePrivacy?: () => void
+  className?: string
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
 
   return (
-    <div data-slot="telemetry-disclosure" className={cn("pt-1", className)}>
-      <DisclosureBody onNavigatePrivacy={onNavigatePrivacy} surface="nested" />
-    </div>
+    <>
+      <button
+        type="button"
+        data-slot="telemetry-learn-more"
+        onClick={() => setOpen(true)}
+        className={cn(
+          "inline-flex cursor-pointer items-center rounded-sm text-xs font-medium text-foreground/80 underline decoration-border underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          className
+        )}
+      >
+        {t("telemetry.learnMore")}
+      </button>
+      <TelemetryInfoDialog
+        open={open}
+        onOpenChange={setOpen}
+        onNavigatePrivacy={onNavigatePrivacy}
+      />
+    </>
   )
 }

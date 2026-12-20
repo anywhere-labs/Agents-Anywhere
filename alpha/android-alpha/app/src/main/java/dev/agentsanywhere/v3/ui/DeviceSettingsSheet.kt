@@ -261,13 +261,14 @@ fun DeviceSettingsSheet(
                         }
 
                         // Grouped native section list matching iOS `DeviceSettingsSheet`
+                        val navSections = visibleSections.filter { it != DeviceSettingsSection.TELEMETRY }
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                 .background(c.sheetCard),
                         ) {
-                            visibleSections.forEachIndexed { idx, sec ->
+                            navSections.forEachIndexed { idx, sec ->
                                 if (idx > 0) {
                                     UIKitHairline(indent = 56.dp)
                                 }
@@ -290,21 +291,19 @@ fun DeviceSettingsSheet(
                                     UIKitText(rowTitle, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
                                     if (sec == DeviceSettingsSection.HIDDEN && hiddenCount > 0) {
                                         UIKitText("$hiddenCount", font = UIKitFonts.subheadline, color = c.secondaryLabel)
-                                    } else if (sec == DeviceSettingsSection.TELEMETRY) {
-                                        val devTelemetry = state.deviceInfoById[pageDeviceId]?.settings
-                                        val telemetryStatus = when {
-                                            devTelemetry?.telemetryEnvDisabled == true -> TelemetryCopy.zh.statusEnvDisabled
-                                            devTelemetry?.telemetryEnabled == false -> TelemetryCopy.zh.statusDisabled
-                                            devTelemetry?.telemetryEnabled == true -> TelemetryCopy.zh.statusEnabled
-                                            else -> null
-                                        }
-                                        if (telemetryStatus != null) {
-                                            UIKitText(telemetryStatus, font = UIKitFonts.subheadline, color = c.secondaryLabel)
-                                        }
                                     }
                                     UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                 }
                             }
+                        }
+
+                        if (DeviceSettingsSection.TELEMETRY in visibleSections) {
+                            OwnerTelemetryInlineCard(
+                                state = state,
+                                deviceId = pageDeviceId,
+                                deviceOnline = deviceOnline,
+                                deviceAccessible = deviceAccessible,
+                            )
                         }
 
                         if (!isLan && isPaired) {

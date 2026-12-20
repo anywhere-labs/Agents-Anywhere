@@ -88,21 +88,31 @@ class TelemetryUiAndHostTest {
 
         for (copy in listOf(TelemetryCopy.zh, TelemetryCopy.en)) {
             assertEquals(4, copy.collectedItems.size)
-            assertEquals(4, copy.neverCollectedItems.size)
+            assertEquals(4, copy.deviceCollectedItems.size)
+            assertEquals(3, copy.neverCollectedItems.size)
+            // Computer device disclosure must not mention Android WebView/browser engine.
+            assertFalse(
+                "Computer device disclosure must not mention Android",
+                copy.deviceCollectedItems.any { it.detail.contains("Android", ignoreCase = true) },
+            )
             val allText = buildList {
                 add(copy.sectionTitle)
                 add(copy.appSwitchTitle)
                 add(copy.appSwitchSubtitle)
                 add(copy.deviceSwitchTitle)
                 add(copy.deviceSwitchSubtitle)
+                add(copy.learnMore)
+                add(copy.gotIt)
+                add(copy.dialogIntro)
                 add(copy.envLockCaption)
                 add(copy.deviceOfflineCaption)
                 add(copy.collectedHeading)
                 add(copy.neverCollectedHeading)
-                add(copy.appScopeFooter)
-                add(copy.deviceScopeFooter)
+                add(copy.handlingHeading)
+                add(copy.handlingBody)
                 add(copy.saveFailedFallback)
                 copy.collectedItems.forEach { add(it.title); add(it.detail) }
+                copy.deviceCollectedItems.forEach { add(it.title); add(it.detail) }
                 copy.neverCollectedItems.forEach { add(it.title); add(it.detail) }
             }.joinToString("\n")
 

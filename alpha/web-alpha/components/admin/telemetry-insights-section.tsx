@@ -83,6 +83,33 @@ const KNOWN_LIFECYCLE_OP_KEYS: Record<string, MessageKey> = {
   turn: "admin.telemetry.op.turn",
 }
 
+const KNOWN_AGENT_DISPLAY_NAMES: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  dsh: "DSH",
+  pi: "Pi",
+  workbuddy: "WorkBuddy",
+  gemini: "Gemini CLI",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+  kiro: "Kiro",
+  qwen: "Qwen Code",
+  auggie: "Auggie",
+  amp: "Amp",
+  goose: "Goose",
+  kimi: "Kimi CLI",
+  copilot: "GitHub Copilot",
+  codebuddy: "CodeBuddy",
+  doubao: "Doubao",
+  qoder: "Qoder",
+  custom: "Custom",
+}
+
+function formatAgentDisplayName(agentId: string): string {
+  return KNOWN_AGENT_DISPLAY_NAMES[agentId.toLowerCase()] ?? agentId
+}
+
 export function parseWebViewMajorNumber(rawKey: string): number | null {
   const match = /^[Mm]?(\d{1,4})$/.exec(rawKey.trim())
   if (!match) return null
@@ -412,7 +439,7 @@ export function TelemetryInsightsSection({
       </div>
 
       {/* Row A: Client Versions by Platform + Android WebView Distribution */}
-      <div className="grid min-w-0 gap-4 lg:grid-cols-12">
+      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-12">
         <div className="flex min-w-0 flex-col gap-4 rounded-card bg-card p-4 sm:p-5 lg:col-span-7">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
@@ -539,12 +566,14 @@ export function TelemetryInsightsSection({
                   return (
                     <div
                       key={bucket.id}
-                      className="rounded-xl bg-background/60 px-2.5 py-2 text-xs tabular-nums"
+                      className="min-w-0 rounded-xl bg-background/60 px-2.5 py-2 text-xs tabular-nums"
                     >
                       <div className={cn("font-mono text-sm font-semibold", bucket.tone)}>
                         {pct}%
                       </div>
-                      <div className="mt-0.5 truncate text-muted-foreground">{bucket.label}</div>
+                      <div className="mt-0.5 text-[11px] leading-tight whitespace-nowrap text-muted-foreground">
+                        {bucket.label}
+                      </div>
                     </div>
                   )
                 })}
@@ -643,13 +672,16 @@ export function TelemetryInsightsSection({
                 <tbody className="divide-y divide-border/40 tabular-nums">
                   {agentEcosystemRows.slice(0, 12).map((row, idx) => (
                     <tr key={row.agentId} className="hover:bg-background/40">
-                      <td className="py-2 pr-3 font-mono font-medium text-foreground">
+                      <td
+                        className="py-2 pr-3 font-medium text-foreground"
+                        data-agent-id={row.agentId}
+                      >
                         <span className="inline-flex items-center gap-2">
                           <span
                             className="size-2 shrink-0 rounded-full"
                             style={{ backgroundColor: seriesVarAt(idx) }}
                           />
-                          {row.agentId}
+                          {formatAgentDisplayName(row.agentId)}
                         </span>
                       </td>
                       <td className="px-2 py-2 text-right font-mono text-muted-foreground">
@@ -843,8 +875,11 @@ export function TelemetryInsightsSection({
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-background/60 px-3 py-2 text-xs tabular-nums"
                     >
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="font-mono font-medium text-foreground">
-                          {row.agent_id}
+                        <span
+                          className="font-medium text-foreground"
+                          data-agent-id={row.agent_id}
+                        >
+                          {formatAgentDisplayName(row.agent_id)}
                         </span>
                         <Badge variant="outline" className="font-normal">
                           {opKey ? t(opKey) : row.op}

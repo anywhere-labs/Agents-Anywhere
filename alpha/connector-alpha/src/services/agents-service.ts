@@ -39,7 +39,17 @@ import {
 import { resolveScratchDir } from "../common/paths.js";
 import { ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
 import type { CacheDb } from "../storage/cache-db.js";
-import type { AgyAppDataDir, AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../storage/state-db.js";
+import type {
+  AgyAppDataDir,
+  AgyTransport,
+  AppliedBindingSummary,
+  ProviderBindingRecord,
+  StateDb,
+} from "../storage/state-db.js";
+import {
+  installAgySidecarPlugin,
+  probeAgyNativeStatus,
+} from "../runtime/agents/agy-native-manager.js";
 import {
   classifyAgentInstallErrorCode,
   classifyRuntimeErrorCode,
@@ -129,6 +139,86 @@ import {
 const AgentProtocolSchema = z.enum(["acp", "aap"]);
 const AgentStatusSchema = z.enum(["disabled", "starting", "running", "error"]);
 const AgyAppDataDirSchema = z.enum(["antigravity-cli", "antigravity"]);
+const AgyTransportSchema = z.enum(["acp", "native"]);
+
+export const AgyNativeStatusSchema = z
+  .object({
+    transport: AgyTransportSchema,
+    plugin_state: z.enum(["installed", "outdated", "disabled", "not_installed", "agy_missing", "error"]),
+    plugin_version: z.string().nullable(),
+    expected_plugin_version: z.string(),
+    desktop_running: z.boolean(),
+    sidecar_connected: z.boolean(),
+    node_available: z.boolean(),
+    language_server_available: z.boolean(),
+    detail: z.string().nullable(),
+  })
+  .meta({ id: "AgyNativeStatus" });
+
+export const CodexBridgeServiceStateSchema = z.enum([
+  "not_installed",
+  "installed",
+  "outdated",
+  "stopped",
+  "error",
+]);
+
+export const CodexDesktopBridgeStatusSchema = z
+  .object({
+    enabled: z.boolean(),
+    bridge_available: z.boolean(),
+    bridge_running: z.boolean(),
+    config_patched: z.boolean(),
+    config_path: z.string(),
+    has_backup: z.boolean(),
+    stale_backup: z.boolean(),
+    last_error: z.string().nullable(),
+    /** Persistent background service state (optional for backward compatibility with older clients). */
+    service_state: CodexBridgeServiceStateSchema.optional(),
+    service_version: z.string().nullable().optional(),
+    expected_service_version: z.string().optional(),
+    host_connected: z.boolean().optional(),
+    adapter_attached: z.boolean().optional(),
+    service_dir: z.string().optional(),
+  })
+  .meta({ id: "CodexDesktopBridgeStatus" });
+
+export const AgentDesktopIntegrationStatusSchema = z
+  .object({
+    agent_id: z.string(),
+    antigravity: AgyNativeStatusSchema.nullable().optional(),
+    codex: CodexDesktopBridgeStatusSchema.nullable().optional(),
+  })
+  .meta({ id: "AgentDesktopIntegrationStatus" });
+
+export const InstallAgySidecarResultSchema = z
+  .object({
+    outcome: z.enum(["installed", "updated", "current", "disabled"]),
+    status: AgyNativeStatusSchema,
+  })
+  .meta({ id: "InstallAgySidecarResult" });
+
+export const InstallCodexBridgeResultSchema = z
+  .object({
+    outcome: z.enum(["installed", "updated", "started", "current"]),
+    status: CodexDesktopBridgeStatusSchema,
+  })
+  .meta({ id: "InstallCodexBridgeResult" });
+
+export const UninstallCodexBridgeResultSchema = z
+  .object({
+    uninstalled: z.boolean(),
+    config_restored: z.boolean(),
+    status: CodexDesktopBridgeStatusSchema,
+  })
+  .meta({ id: "UninstallCodexBridgeResult" });
+
+export const RestoreCodexDesktopConfigResultSchema = z
+  .object({
+    restored: z.boolean(),
+    status: CodexDesktopBridgeStatusSchema,
+  })
+  .meta({ id: "RestoreCodexDesktopConfigResult" });
 
 export const AgentSettingsSchema = z
   .object({
@@ -153,6 +243,10 @@ export const AgentSettingsSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    /** Antigravity only: transport mode (`"acp"` default vs `"native"` Connect RPC). Omitted on other agents. */
+    agy_transport: AgyTransportSchema.optional(),
+    /** Codex only: opt-in bundled Go `codex-bridge` desktop integration. Omitted on other agents. */
+    codex_desktop_bridge: z.boolean().optional(),
     /** Omitted if this agent has no configurable first-turn title generator. */
     auto_title: z.boolean().optional(),
     /** Per-agent outbound proxy configuration (`system` | `direct` | `custom`, isolated from service proxy). */
@@ -240,6 +334,10 @@ export const AgentInfoSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    /** Antigravity only: transport mode (`"acp"` default vs `"native"` Connect RPC). Omitted on other agents. */
+    agy_transport: AgyTransportSchema.optional(),
+    /** Codex only: opt-in bundled Go `codex-bridge` desktop integration. Omitted on other agents. */
+    codex_desktop_bridge: z.boolean().optional(),
     auto_title: z.boolean().optional(),
     /** Subscription usage can be queried on this device via `subscription_usage`. */
     usage_supported: z.boolean(),
@@ -1129,6 +1227,12 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      ...(this.hub.effectiveAgyTransport(agentId) !== undefined
+        ? { agy_transport: this.hub.effectiveAgyTransport(agentId) }
+        : {}),
+      ...(this.hub.effectiveCodexDesktopBridge(agentId) !== undefined
+        ? { codex_desktop_bridge: this.hub.effectiveCodexDesktopBridge(agentId) }
+        : {}),
       auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: this.providerCapabilitiesFor(agentId) !== null,
@@ -1173,6 +1277,12 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      ...(this.hub.effectiveAgyTransport(agentId) !== undefined
+        ? { agy_transport: this.hub.effectiveAgyTransport(agentId) }
+        : {}),
+      ...(this.hub.effectiveCodexDesktopBridge(agentId) !== undefined
+        ? { codex_desktop_bridge: this.hub.effectiveCodexDesktopBridge(agentId) }
+        : {}),
       auto_title: this.hub.effectiveAutoTitle(agentId),
       proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
       updated_at: config?.updatedAt ?? null,
@@ -1315,6 +1425,8 @@ export class AgentsService {
       auto_title: z.boolean().nullable().optional(),
       proxy: ProxySettingsInputSchema.nullable().optional(),
       validate_command: z.boolean().optional(),
+      agy_transport: AgyTransportSchema.nullable().optional(),
+      codex_desktop_bridge: z.boolean().nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -1331,6 +1443,8 @@ export class AgentsService {
     auto_title: boolean | null | undefined,
     proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     validate_command: boolean | undefined,
+    agy_transport: AgyTransport | null | undefined,
+    codex_desktop_bridge: boolean | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -1355,6 +1469,12 @@ export class AgentsService {
     }
     if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
+    }
+    if (agy_transport !== undefined && agy_transport !== null && agent_id !== "antigravity") {
+      throw invalid(`${agent_id} does not support agy_transport`, "agy_transport_unsupported");
+    }
+    if (codex_desktop_bridge !== undefined && codex_desktop_bridge !== null && agent_id !== "codex") {
+      throw invalid(`${agent_id} does not support codex_desktop_bridge`, "codex_desktop_bridge_unsupported");
     }
     if (auto_title !== undefined && this.hub.effectiveAutoTitle(agent_id) === undefined) {
       throw invalid(`${agent_id} does not support auto_title`, "auto_title_unsupported");
@@ -1424,6 +1544,8 @@ export class AgentsService {
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
+          ...(agy_transport !== undefined ? { agyTransport: agy_transport } : {}),
+          ...(codex_desktop_bridge !== undefined ? { codexDesktopBridge: codex_desktop_bridge } : {}),
           ...(auto_title !== undefined ? { autoTitle: auto_title } : {}),
           ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
         });
@@ -1442,12 +1564,24 @@ export class AgentsService {
       if (agy_app_data_dir !== undefined) {
         this.hub.applyAgyAppDataDir(agent_id);
       }
-      const launchChanged = command !== undefined || args !== undefined || touchesEnv || normalizedProxy !== undefined;
+      const launchChanged =
+        command !== undefined ||
+        args !== undefined ||
+        touchesEnv ||
+        normalizedProxy !== undefined ||
+        agy_transport !== undefined ||
+        codex_desktop_bridge !== undefined;
       if (touchesEnv || normalizedProxy !== undefined) this.invalidateUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined || auto_title !== undefined) {
+      if (
+        launchChanged ||
+        name !== undefined ||
+        normalizedScratchDirs !== undefined ||
+        agy_app_data_dir !== undefined ||
+        auto_title !== undefined
+      ) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
@@ -3305,5 +3439,127 @@ export class AgentsService {
     }
     const usage = await awaitWithSignal(this.fetchUsageDetached(agent_id, agent), ctx.signal);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
+  }
+
+  // ── Desktop integration (Antigravity native Sidecar & Codex local Go bridge) ─────────────────────────────────
+
+  private async agyCommandForProbe(): Promise<string> {
+    const cfg = this.stateDb.getAgentConfig("antigravity");
+    if (cfg?.command?.trim()) return cfg.command.trim();
+    const scan = await this.hub.scan(false).catch(() => []);
+    const found = scan.find((e) => e.agent_id === "antigravity")?.program;
+    return found?.trim() || "agy";
+  }
+
+  @query({
+    description:
+      "Inspect experimental desktop integration status for Antigravity (native Connect RPC + Sidecar plugin) or Codex (bundled Go codex-bridge + config.toml status).",
+    input: { agent_id: z.string().min(1) },
+    output: AgentDesktopIntegrationStatusSchema,
+  })
+  async get_desktop_integration_status(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    if (agent_id === "antigravity") {
+      const transport = this.hub.effectiveAgyTransport("antigravity") ?? "acp";
+      const agyCommand = await this.agyCommandForProbe();
+      const antigravity = await probeAgyNativeStatus({
+        transport,
+        agyCommand,
+        env: this.hub.effectiveAgentEnv("antigravity"),
+      });
+      return { agent_id, antigravity, codex: null };
+    }
+    if (agent_id === "codex") {
+      const enabled = this.hub.effectiveCodexDesktopBridge("codex") === true;
+      const codex = await this.hub.getCodexBridgeManager().getStatus({
+        enabled,
+        env: this.hub.effectiveAgentEnv("codex"),
+      });
+      return { agent_id, antigravity: null, codex };
+    }
+    return { agent_id, antigravity: null, codex: null };
+  }
+
+  @mutates({
+    description:
+      "Install or update the Antigravity Desktop Sidecar plugin (`agents-anywhere`) so Antigravity native mode can attach to a running Antigravity Desktop session.",
+    idempotent: true,
+    input: {},
+    output: InstallAgySidecarResultSchema,
+  })
+  async install_agy_sidecar(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown("antigravity");
+    const transport = this.hub.effectiveAgyTransport("antigravity") ?? "acp";
+    const agyCommand = await this.agyCommandForProbe();
+    try {
+      return await installAgySidecarPlugin({
+        transport,
+        agyCommand,
+        env: this.hub.effectiveAgentEnv("antigravity"),
+      });
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Install, update, or start the independent persistent background Codex Desktop Bridge service and configure ~/.codex/config.toml once with a reversible backup.",
+    idempotent: true,
+    input: {},
+    output: InstallCodexBridgeResultSchema,
+  })
+  async install_codex_bridge(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown("codex");
+    const enabled = this.hub.effectiveCodexDesktopBridge("codex") === true;
+    try {
+      return await this.hub.getCodexBridgeManager().installService({
+        enabled,
+        env: this.hub.effectiveAgentEnv("codex"),
+      });
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Restore ~/.codex/config.toml from the saved backup, stop and uninstall the persistent background Codex Desktop Bridge service, and clean up its service files.",
+    idempotent: true,
+    input: {},
+    output: UninstallCodexBridgeResultSchema,
+  })
+  async uninstall_codex_bridge(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown("codex");
+    const enabled = this.hub.effectiveCodexDesktopBridge("codex") === true;
+    try {
+      return await this.hub.getCodexBridgeManager().uninstallService({
+        enabled,
+        env: this.hub.effectiveAgentEnv("codex"),
+      });
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Restore ~/.codex/config.toml from the saved backup and uninstall the Codex desktop bridge service (retained for backward compatibility).",
+    idempotent: true,
+    input: {},
+    output: RestoreCodexDesktopConfigResultSchema,
+  })
+  async restore_codex_desktop_config(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown("codex");
+    const enabled = this.hub.effectiveCodexDesktopBridge("codex") === true;
+    return this.hub.getCodexBridgeManager().restoreConfigAndUninstall({
+      enabled,
+      env: this.hub.effectiveAgentEnv("codex"),
+    });
   }
 }

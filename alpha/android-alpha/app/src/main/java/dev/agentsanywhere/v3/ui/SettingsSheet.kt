@@ -731,12 +731,7 @@ private fun SettingsRootPage(
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
             GroupedDivider()
-            GroupedNavigationRow(
-                TelemetryCopy.zh.sectionTitle,
-                "ShieldCheck",
-                value = if (state.telemetry.enabled) TelemetryCopy.zh.statusEnabled else TelemetryCopy.zh.statusDisabled,
-                onClick = { onNavigate(SettingsPage.Telemetry) },
-            )
+            SettingsTelemetryInlineRow(state = state)
             GroupedDivider()
             GroupedNavigationRow(
                 "帮助中心",

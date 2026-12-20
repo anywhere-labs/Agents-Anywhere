@@ -386,15 +386,7 @@ struct AccountSettingsSheet: View {
                         )
                     }
 
-                    NavigationLink(value: SettingsSubpageRoute.telemetry) {
-                        let enabled = model.telemetryEnabled && !TelemetryReporter.isTelemetryDisabledByEnv()
-                        SettingsRow(
-                            title: TelemetryCopy.title,
-                            symbol: "sparkles",
-                            value: enabled ? TelemetryCopy.statusOn : TelemetryCopy.statusOff
-                        )
-                    }
-                    .accessibilityIdentifier("settings.telemetry")
+                    AppTelemetryInlineRow(model: model)
 
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()

@@ -1,8 +1,7 @@
-// Shared Product Improvement Program (anonymous telemetry & diagnostics) disclosure and settings views:
-// - `TelemetryCopy`: calm, jargon-free bilingual (`zh-CN` / `en`) copy aligned with `apple-ux-writing`.
-// - `TelemetryDisclosureSection`: reusable transparent two-part disclosure (Collected vs Never Collected).
-// - `DeviceTelemetrySettingsSection`: Entry Point 1 inside `DeviceSettingsSheet` for owner devices.
-// - `AppTelemetrySettingsPage`: Entry Point 2 inside `AccountSettingsSheet` (`此应用 › 用户体验改进计划`).
+// Shared Product Improvement Program (anonymous telemetry & diagnostics) UI:
+// - Normal state everywhere: a single clean switch row with a quiet inline `了解详情` / `Learn more` link.
+// - Tapping the link opens `TelemetryInfoSheet`, explaining in plain human language what the program does,
+//   what it collects, what it never collects, and how data is handled.
 
 import AAClientCore
 import SwiftUI
@@ -36,55 +35,73 @@ enum TelemetryCopy {
     }
 
     static var toggleTitle: String {
-        isEnglish ? "Share Anonymous Diagnostics" : "参与用户体验改进计划"
+        isEnglish ? "Product Improvement" : "用户体验改进计划"
+    }
+
+    static var learnMore: String {
+        isEnglish ? "Learn more" : "了解详情"
+    }
+
+    static var gotIt: String {
+        isEnglish ? "Got It" : "知道了"
     }
 
     static var appToggleSubtitle: String {
         isEnglish
-            ? "Send anonymous usage counts and crash categories to improve this app. Turn off anytime."
-            : "发送匿名使用计数与错误分类，帮助改进此应用的体验，可随时关闭。"
+            ? "Helps improve app stability and core features. Turn off anytime."
+            : "帮助改进此应用的稳定性与常用功能，可随时关闭。"
     }
 
     static var deviceToggleSubtitle: String {
         isEnglish
-            ? "Controls anonymous usage and diagnostics for this computer. Turn off anytime."
-            : "仅控制这台电脑的匿名统计与诊断上报，可随时关闭。"
+            ? "Helps improve connection stability and Agent compatibility on this computer. Turn off anytime."
+            : "帮助改进这台电脑的连接稳定性与 Agent 兼容性，可随时关闭。"
     }
 
     static var appEnvDisabledCaption: String {
         isEnglish
-            ? "Turned off by an environment variable (AA_TELEMETRY or DO_NOT_TRACK)."
-            : "已通过环境变量（AA_TELEMETRY 或 DO_NOT_TRACK）关闭，无法在界面开启。"
+            ? "Turned off by an environment variable on this device."
+            : "已通过环境变量关闭，无法在此修改。"
     }
 
     static var deviceEnvDisabledCaption: String {
         isEnglish
-            ? "Disabled on this computer by an environment variable (AA_TELEMETRY or DO_NOT_TRACK)."
-            : "这台电脑已通过环境变量（AA_TELEMETRY 或 DO_NOT_TRACK）关闭，界面开关已锁定。"
+            ? "Turned off via environment variable on this computer."
+            : "这台电脑已通过环境变量关闭，无法在此修改。"
     }
 
     static var deviceOfflineCaption: String {
         isEnglish
-            ? "Connect to this computer to change its improvement program setting."
-            : "设备当前离线或未完成配对，连接后可修改这台电脑的改进计划设置。"
-    }
-
-    static var appFooterNote: String {
-        isEnglish
-            ? "Applies to this iPhone or iPad only and doesn't change your computers' settings. Sent anonymously only while connected to a server, with no account details."
-            : "仅控制此应用的匿名统计，不影响各台电脑的独立设置。仅在已连接服务器时匿名上报，不携带登录凭据。"
+            ? "Connect to this computer to change this setting."
+            : "设备当前离线，连接后可修改此设置。"
     }
 
     static var saveFailedToast: String {
         isEnglish ? "Couldn't save setting. Please try again." : "未能保存设置，请稍后重试。"
     }
 
+    static var dialogIntro: String {
+        isEnglish
+            ? "When turned on, anonymous counts and stability signals help us see which features matter most, fix bugs faster, and improve Agent compatibility. You can turn it off anytime."
+            : "开启后，应用会匿名告诉我们哪些功能常用、哪些地方容易卡顿或出错，帮助我们优先修问题、适配更多 Agent，并把常用体验做得更顺手。你可以随时关闭。"
+    }
+
     static var collectedHeading: String {
-        isEnglish ? "Collected (Anonymous Counts & Environment)" : "会收集（匿名计数与运行环境）"
+        isEnglish ? "What's Collected" : "会收集什么"
     }
 
     static var notCollectedHeading: String {
-        isEnglish ? "Never Collected (Redacted or Blocked Locally)" : "不会收集（自动脱敏或本地拦截）"
+        isEnglish ? "What's Never Collected" : "不会收集什么"
+    }
+
+    static var handlingHeading: String {
+        isEnglish ? "How Data Is Handled" : "数据如何处理"
+    }
+
+    static var handlingBody: String {
+        isEnglish
+            ? "Sensitive details are stripped locally before anything leaves your device. Reports use a random anonymous ID that rotates every month, carry no sign-in credentials, and can't be linked to your account or tracked across months. We only look at overall trends; turning the switch off stops reporting immediately and clears unsent local data."
+            : "所有信息都会先在本地去掉敏感内容，再通过每月自动更换的随机匿名编号发送，不带你的登录账号，无法关联到你本人，也无法跨月追踪设备。我们只汇总统计整体趋势；关闭开关后会立刻停止发送并清空本地未发出的缓存。"
     }
 
     static var collectedItems: [DisclosureItem] {
@@ -92,46 +109,46 @@ enum TelemetryCopy {
             return [
                 DisclosureItem(
                     id: "env",
-                    title: "App Version & System Environment",
-                    detail: "App version, major OS version, release channel, and device type."
+                    title: "App & System Environment",
+                    detail: "App version, operating system, device type, and release channel."
                 ),
                 DisclosureItem(
                     id: "agents",
                     title: "Built-in Agent Usage",
-                    detail: "Install, launch, and session counts for built-in agents to guide compatibility."
+                    detail: "Which built-in Agents are installed or used, launch and session counts, and connection type."
                 ),
                 DisclosureItem(
                     id: "features",
                     title: "Core Feature Counts",
-                    detail: "Usage counts for Terminal, Files, Port Previews, Live Activities, and Notifications."
+                    detail: "How often features like Terminal, Files, Port Previews, Live Activities, and Notifications are opened."
                 ),
                 DisclosureItem(
                     id: "stability",
-                    title: "Stability & Error Categories",
-                    detail: "Connection type, coarse latency ranges, and predefined error categories."
+                    title: "Stability & Error Types",
+                    detail: "Coarse connection latency ranges and general categories when an action or screen fails."
                 ),
             ]
         }
         return [
             DisclosureItem(
                 id: "env",
-                title: "版本与系统环境",
-                detail: "应用版本、系统主版本、发布通道与设备形态。"
+                title: "版本与运行环境",
+                detail: "应用版本、操作系统类型和版本、设备类型以及所处发布通道。"
             ),
             DisclosureItem(
                 id: "agents",
-                title: "内置 Agent 生态",
-                detail: "内置 Agent 的安装、启动与会话计数，用于评估兼容优先级。"
+                title: "内置 Agent 使用情况",
+                detail: "安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。"
             ),
             DisclosureItem(
                 id: "features",
-                title: "核心功能频次",
-                detail: "终端、文件、端口预览、灵动岛与通知等核心功能的使用次数。"
+                title: "常用功能频次",
+                detail: "终端、文件浏览、端口预览、灵动岛与推送通知等常用功能的打开次数。"
             ),
             DisclosureItem(
                 id: "stability",
-                title: "稳定性与错误分类",
-                detail: "连接方式、粗粒度耗时区间，以及经归类后的有限错误类型。"
+                title: "稳定性与出错类型",
+                detail: "连接大致耗时区间，以及连接或界面出错时的粗略分类。"
             ),
         ]
     }
@@ -142,22 +159,17 @@ enum TelemetryCopy {
                 DisclosureItem(
                     id: "content",
                     title: "Conversations & Code",
-                    detail: "Never collects prompts, messages, conversation titles, source code, or attachments."
+                    detail: "Never reads or sends your prompts, replies, conversation titles, source code, files, or terminal output."
                 ),
                 DisclosureItem(
                     id: "identity",
                     title: "Paths & Personal Identity",
-                    detail: "Never collects folder paths, repository names, email, account, device name, or IP address."
+                    detail: "Never collects folder paths, repository names, computer names, emails, sign-in credentials, or IP addresses."
                 ),
                 DisclosureItem(
                     id: "secrets",
-                    title: "Credentials & Custom Names",
-                    detail: "Never collects model keys, tokens, or command arguments; custom agents are recorded only as \"custom\"."
-                ),
-                DisclosureItem(
-                    id: "anon",
-                    title: "Monthly Rotating Anonymous ID",
-                    detail: "A random anonymous ID resets every month, stays separate from your account and devices, and requests carry no sign-in credentials."
+                    title: "Keys & Custom Details",
+                    detail: "Never collects model keys, tokens, or command arguments; custom Agents are recorded only as \"Custom\"."
                 ),
             ]
         }
@@ -165,90 +177,173 @@ enum TelemetryCopy {
             DisclosureItem(
                 id: "content",
                 title: "对话与代码内容",
-                detail: "绝不收集提示词、对话正文、会话标题、源代码或附件。"
+                detail: "绝不读取或发送你的提问、回复、对话标题、源代码、文件内容或终端输出。"
             ),
             DisclosureItem(
                 id: "identity",
                 title: "路径与个人身份",
-                detail: "绝不收集项目路径、仓库名、邮箱、账号、设备名或 IP 地址。"
+                detail: "不收集文件夹路径、仓库名、电脑名称、账号邮箱、登录状态或网络地址。"
             ),
             DisclosureItem(
                 id: "secrets",
-                title: "凭据与自定义名称",
-                detail: "绝不收集模型密钥、令牌或命令行参数；所有自定义 Agent 统一记为「自定义」。"
-            ),
-            DisclosureItem(
-                id: "anon",
-                title: "定期轮转匿名标识",
-                detail: "随机匿名标识每月自动重置，与你的账号和设备彻底隔离，上报不携带登录凭据。"
+                title: "密钥与自定义信息",
+                detail: "不收集模型密钥、令牌或命令行参数；自定义 Agent 统一只记为「自定义」。"
             ),
         ]
     }
 }
 
-// MARK: - Shared Two-Part Transparent Disclosure View
+// MARK: - Plain-Language Info Modal Sheet
 
-/// Reusable two-part disclosure detailing what the Product Improvement Program collects and never collects.
-/// Designed to sit directly inside a `Section` of any `WebAlignedList` (Device Settings & App Settings).
-struct TelemetryDisclosureSection: View {
+struct TelemetryInfoSheet: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            disclosureGroup(
-                symbol: "checkmark.circle",
-                tint: AppTheme.statusPositive,
-                heading: TelemetryCopy.collectedHeading,
-                items: TelemetryCopy.collectedItems
-            )
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text(TelemetryCopy.dialogIntro)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-            Divider()
-                .overlay(AppTheme.border(colorScheme))
+                    infoGroup(
+                        symbol: "checkmark",
+                        tint: AppTheme.statusPositive,
+                        heading: TelemetryCopy.collectedHeading,
+                        items: TelemetryCopy.collectedItems
+                    )
 
-            disclosureGroup(
-                symbol: "xmark.circle",
-                tint: AppTheme.mutedForeground(colorScheme),
-                heading: TelemetryCopy.notCollectedHeading,
-                items: TelemetryCopy.notCollectedItems
-            )
+                    Divider()
+                        .overlay(AppTheme.border(colorScheme))
+
+                    infoGroup(
+                        symbol: "minus",
+                        tint: AppTheme.mutedForeground(colorScheme),
+                        heading: TelemetryCopy.notCollectedHeading,
+                        items: TelemetryCopy.notCollectedItems
+                    )
+
+                    Divider()
+                        .overlay(AppTheme.border(colorScheme))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(TelemetryCopy.handlingHeading)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(TelemetryCopy.handlingBody)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+            }
+            .navigationTitle(TelemetryCopy.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(TelemetryCopy.gotIt) {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
         }
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("telemetry.disclosure")
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("telemetry.infoSheet")
     }
 
     @ViewBuilder
-    private func disclosureGroup(
+    private func infoGroup(
         symbol: String,
         tint: Color,
         heading: String,
         items: [TelemetryCopy.DisclosureItem]
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                AppSymbol(symbol, size: 15)
-                    .foregroundStyle(tint)
-                Text(heading)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(heading)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(items) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(item.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .top, spacing: 10) {
+                        AppSymbol(symbol, size: 12)
+                            .foregroundStyle(tint)
+                            .frame(width: 16, alignment: .center)
+                            .padding(.top, 3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(item.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .padding(.leading, 22)
                 }
             }
+        }
+    }
+}
+
+// MARK: - Single Compact Switch Row + Learn More Link
+
+private struct TelemetryCompactToggleRow: View {
+    let subtitle: String
+    let isOn: Bool
+    let isDisabled: Bool
+    let isBusy: Bool
+    let accessibilityId: String
+    let onToggle: (Bool) -> Void
+
+    @State private var showInfo = false
+
+    var body: some View {
+        Toggle(
+            isOn: Binding(
+                get: { isOn },
+                set: { nextValue in onToggle(nextValue) }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(TelemetryCopy.toggleTitle)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    if isBusy {
+                        WebSpinner(size: 13)
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    showInfo = true
+                } label: {
+                    Text(TelemetryCopy.learnMore)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .underline()
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 1)
+                .accessibilityIdentifier("\(accessibilityId).learnMore")
+            }
+            .padding(.vertical, 2)
+        }
+        .appToggleTint()
+        .disabled(isDisabled)
+        .accessibilityIdentifier(accessibilityId)
+        .sheet(isPresented: $showInfo) {
+            TelemetryInfoSheet()
         }
     }
 }
@@ -259,7 +354,6 @@ struct DeviceTelemetrySettingsSection: View {
     @Bindable var model: AppModel
     let deviceID: String
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var optimisticEnabled: Bool?
     @State private var isSaving = false
     @State private var isRefreshingInfo = false
@@ -294,51 +388,23 @@ struct DeviceTelemetrySettingsSection: View {
         isAccessible && !isEnvDisabled && !isSaving
     }
 
+    private var subtitle: String {
+        if isEnvDisabled { return TelemetryCopy.deviceEnvDisabledCaption }
+        if !isAccessible { return TelemetryCopy.deviceOfflineCaption }
+        return TelemetryCopy.deviceToggleSubtitle
+    }
+
     var body: some View {
         Section {
-            Toggle(
-                isOn: Binding(
-                    get: { effectiveEnabled },
-                    set: { nextValue in
-                        updateDeviceTelemetry(nextValue)
-                    }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(TelemetryCopy.toggleTitle)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                        if isSaving || (isRefreshingInfo && deviceInfo == nil) {
-                            WebSpinner(size: 13)
-                        }
-                    }
-                    Text(TelemetryCopy.deviceToggleSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
+            TelemetryCompactToggleRow(
+                subtitle: subtitle,
+                isOn: effectiveEnabled,
+                isDisabled: !canToggle,
+                isBusy: isSaving || (isRefreshingInfo && deviceInfo == nil),
+                accessibilityId: "deviceSettings.telemetryToggle"
+            ) { nextValue in
+                updateDeviceTelemetry(nextValue)
             }
-            .appToggleTint()
-            .disabled(!canToggle)
-            .accessibilityIdentifier("deviceSettings.telemetryToggle")
-
-            if isEnvDisabled {
-                statusNoticeRow(
-                    symbol: "info.circle",
-                    text: TelemetryCopy.deviceEnvDisabledCaption
-                )
-            } else if !isAccessible {
-                statusNoticeRow(
-                    symbol: "wifi.slash",
-                    text: TelemetryCopy.deviceOfflineCaption
-                )
-            }
-
-            TelemetryDisclosureSection()
-        } header: {
-            Text(TelemetryCopy.title)
         }
         .task(id: deviceID) {
             optimisticEnabled = nil
@@ -367,27 +433,12 @@ struct DeviceTelemetrySettingsSection: View {
             }
         }
     }
-
-    @ViewBuilder
-    private func statusNoticeRow(symbol: String, text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            AppSymbol(symbol, size: 14)
-                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
-                .padding(.top, 1.5)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 2)
-    }
 }
 
-// MARK: - Entry Point 2: App Settings Page (`设置 › 此应用 › 用户体验改进计划`)
+// MARK: - Entry Point 2: App Settings Inline Row & Deep-Link Page
 
-struct AppTelemetrySettingsPage: View {
+struct AppTelemetryInlineRow: View {
     @Bindable var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
 
     private var isEnvDisabled: Bool {
         TelemetryReporter.isTelemetryDisabledByEnv()
@@ -398,51 +449,27 @@ struct AppTelemetrySettingsPage: View {
     }
 
     var body: some View {
+        TelemetryCompactToggleRow(
+            subtitle: isEnvDisabled ? TelemetryCopy.appEnvDisabledCaption : TelemetryCopy.appToggleSubtitle,
+            isOn: effectiveEnabled,
+            isDisabled: isEnvDisabled,
+            isBusy: false,
+            accessibilityId: "settings.telemetry"
+        ) { nextValue in
+            guard !isEnvDisabled else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            model.setAppTelemetryEnabled(nextValue)
+        }
+    }
+}
+
+struct AppTelemetrySettingsPage: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         WebAlignedList {
             Section {
-                Toggle(
-                    isOn: Binding(
-                        get: { effectiveEnabled },
-                        set: { nextValue in
-                            guard !isEnvDisabled else { return }
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            model.setAppTelemetryEnabled(nextValue)
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(TelemetryCopy.toggleTitle)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                        Text(TelemetryCopy.appToggleSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 2)
-                }
-                .appToggleTint()
-                .disabled(isEnvDisabled)
-                .accessibilityIdentifier("settings.telemetry.toggle")
-
-                if isEnvDisabled {
-                    HStack(alignment: .top, spacing: 8) {
-                        AppSymbol("info.circle", size: 14)
-                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
-                            .padding(.top, 1.5)
-                        Text(TelemetryCopy.appEnvDisabledCaption)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                TelemetryDisclosureSection()
-            } header: {
-                Text(TelemetryCopy.title)
-            } footer: {
-                Text(TelemetryCopy.appFooterNote)
+                AppTelemetryInlineRow(model: model)
             }
         }
         .settingsPage(TelemetryCopy.title)

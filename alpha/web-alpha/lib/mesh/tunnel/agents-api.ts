@@ -4,17 +4,22 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
   type AgentConfigInspection,
+  type AgentDesktopIntegrationStatus,
   type AgentsEvent,
   type AgentSettings as GeneratedAgentSettings,
   type ApplyAgentConfigResponse,
   type DeleteLocalProfileResponse,
   type DiffAgentConfigResponse,
   type InstallAgentResponse,
+  type InstallAgySidecarResult,
+  type InstallCodexBridgeResult,
   type ListAgentConfigsResponse,
   type ListLocalProfilesResponse,
   type LocalProfileSummary,
   type RestoreAgentConfigResponse,
+  type RestoreCodexDesktopConfigResult,
   type SignInResult,
+  type UninstallCodexBridgeResult,
 } from "@/lib/generated/agents"
 import { TerminalsClient } from "@/lib/generated/terminals"
 import {
@@ -582,6 +587,70 @@ export async function restoreAgentConfig(
 ): Promise<RestoreAgentConfigResponse> {
   return host.withRefresh(device, (mesh) =>
     new AgentsClient(mesh, device.id).restore_agent_config(agentId, restartIfRunning, {
+      timeoutMs: 30_000,
+    })
+  )
+}
+
+export async function getDesktopIntegrationStatus(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  agentId: string
+): Promise<AgentDesktopIntegrationStatus | null> {
+  try {
+    return await host.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).get_desktop_integration_status(agentId, {
+        timeoutMs: 15_000,
+      })
+    )
+  } catch (err) {
+    const info = inspectRpcError(err)
+    if (info.code === "UNIMPLEMENTED" || info.code === "NOT_FOUND") {
+      return null
+    }
+    throw err
+  }
+}
+
+export async function installAgySidecar(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef
+): Promise<InstallAgySidecarResult> {
+  return host.withRefresh(device, (mesh) =>
+    new AgentsClient(mesh, device.id).install_agy_sidecar({
+      timeoutMs: 45_000,
+    })
+  )
+}
+
+export async function installCodexBridge(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef
+): Promise<InstallCodexBridgeResult> {
+  return host.withRefresh(device, (mesh) =>
+    new AgentsClient(mesh, device.id).install_codex_bridge({
+      timeoutMs: 45_000,
+    })
+  )
+}
+
+export async function uninstallCodexBridge(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef
+): Promise<UninstallCodexBridgeResult> {
+  return host.withRefresh(device, (mesh) =>
+    new AgentsClient(mesh, device.id).uninstall_codex_bridge({
+      timeoutMs: 30_000,
+    })
+  )
+}
+
+export async function restoreCodexDesktopConfig(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef
+): Promise<RestoreCodexDesktopConfigResult> {
+  return host.withRefresh(device, (mesh) =>
+    new AgentsClient(mesh, device.id).restore_codex_desktop_config({
       timeoutMs: 30_000,
     })
   )

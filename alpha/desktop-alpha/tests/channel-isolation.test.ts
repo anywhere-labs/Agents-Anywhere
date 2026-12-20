@@ -22,7 +22,11 @@ import {
 import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
 import { fallbackPageHtml } from "../src/main/fallback-page.js";
 import { desktopV3InstallPath, machineStatePath } from "../src/main/machine-state.js";
-import { resolveConnectorDataDir, sanitizeCrossChannelEnv } from "../src/main/paths.js";
+import {
+  resolveBundledCodexBridgeBinPath,
+  resolveConnectorDataDir,
+  sanitizeCrossChannelEnv,
+} from "../src/main/paths.js";
 import { buildQuitDialogContent } from "../src/main/quit-flow.js";
 import { buildSplashOverlayHtml } from "../src/main/splash-html.js";
 import {
@@ -124,6 +128,7 @@ test("data dir, machine state, deep links, and UI branding isolate cleanly for a
       AA_LOCAL_MCP_PORT: "18940",
       AA_FRPC_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/frpc",
       AA_ORCHES_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches",
+      AA_CODEX_BRIDGE_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/codex-bridge",
       PATH: "/usr/bin",
     },
     "alpha",
@@ -132,7 +137,17 @@ test("data dir, machine state, deep links, and UI branding isolate cleanly for a
   assert.equal(sanitizedAlpha.AA_LOCAL_MCP_PORT, undefined);
   assert.equal(sanitizedAlpha.AA_FRPC_BIN, undefined);
   assert.equal(sanitizedAlpha.AA_ORCHES_BIN, undefined);
+  assert.equal(sanitizedAlpha.AA_CODEX_BRIDGE_BIN, undefined);
   assert.equal(sanitizedAlpha.PATH, "/usr/bin");
+  assert.equal(
+    resolveBundledCodexBridgeBinPath({
+      isPackaged: true,
+      resourcesPath: path.join(os.tmpdir(), "nonexistent-aa-res"),
+      appRoot: path.join(os.tmpdir(), "nonexistent-aa-root"),
+      env: {},
+    }),
+    null,
+  );
 
   assert.equal(
     machineStatePath(fakeHome, alpha.dotDirName),

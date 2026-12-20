@@ -120,9 +120,14 @@ export function normalizeDeviceColor(raw: unknown): string | null {
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity";
+export type AgyTransport = "acp" | "native";
 
 function parseAgyAppDataDir(raw: unknown): AgyAppDataDir | null {
   return raw === "antigravity-cli" || raw === "antigravity" ? raw : null;
+}
+
+function parseAgyTransport(raw: unknown): AgyTransport | null {
+  return raw === "acp" || raw === "native" ? raw : null;
 }
 
 export interface AgentConfigRecord {
@@ -137,6 +142,10 @@ export interface AgentConfigRecord {
   scratchDirs: string[] | null;
   /** Antigravity only: where newly created conversations are stored (`null` defaults to `"antigravity-cli"`). */
   agyAppDataDir: AgyAppDataDir | null;
+  /** Antigravity only: transport mode (`null` defaults to `"acp"`; `"native"` opts into Connect RPC + Desktop Sidecar). */
+  agyTransport?: AgyTransport | null;
+  /** Codex only: opt-in local Go `codex-bridge` + temporary `chatgpt_base_url` patching for Codex Desktop live sessions. */
+  codexDesktopBridge?: boolean | null;
   /** Per-agent outbound proxy configuration (`null` defaults to `{ mode: "system", url: null, noProxy: null }`). */
   proxy?: ProxyConfig | null;
   /** Inherit the agent's default when unset. */
@@ -474,6 +483,12 @@ export class StateDb {
     }
     if (!agentConfigCols.some((c) => String(c.name) === "auto_title")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN auto_title INTEGER;");
+    }
+    if (!agentConfigCols.some((c) => String(c.name) === "agy_transport")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN agy_transport TEXT;");
+    }
+    if (!agentConfigCols.some((c) => String(c.name) === "codex_desktop_bridge")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN codex_desktop_bridge INTEGER;");
     }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
@@ -905,6 +920,8 @@ export class StateDb {
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
       agyAppDataDir: parseAgyAppDataDir(row.agy_app_data_dir),
+      agyTransport: parseAgyTransport(row.agy_transport),
+      codexDesktopBridge: row.codex_desktop_bridge == null ? null : Number(row.codex_desktop_bridge) === 1,
       proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
       autoTitle: row.auto_title == null ? null : Number(row.auto_title) === 1,
       updatedAt: String(row.updated_at),
@@ -941,14 +958,17 @@ export class StateDb {
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
       scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
       agyAppDataDir: patch.agyAppDataDir === undefined ? (existing?.agyAppDataDir ?? null) : patch.agyAppDataDir,
+      agyTransport: patch.agyTransport === undefined ? (existing?.agyTransport ?? null) : patch.agyTransport,
+      codexDesktopBridge:
+        patch.codexDesktopBridge === undefined ? (existing?.codexDesktopBridge ?? null) : patch.codexDesktopBridge,
       proxy: patch.proxy === undefined ? (existing?.proxy ?? null) : patch.proxy,
       autoTitle: patch.autoTitle === undefined ? (existing?.autoTitle ?? null) : patch.autoTitle,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, proxy_json, auto_title, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, agy_transport, codex_desktop_bridge, proxy_json, auto_title, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -958,6 +978,8 @@ export class StateDb {
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
            agy_app_data_dir = excluded.agy_app_data_dir,
+           agy_transport = excluded.agy_transport,
+           codex_desktop_bridge = excluded.codex_desktop_bridge,
            proxy_json = excluded.proxy_json,
            auto_title = excluded.auto_title,
            updated_at = excluded.updated_at`,
@@ -972,6 +994,8 @@ export class StateDb {
         merged.providerId,
         merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
         merged.agyAppDataDir,
+        merged.agyTransport ?? null,
+        merged.codexDesktopBridge == null ? null : Number(merged.codexDesktopBridge),
         merged.proxy == null ? null : JSON.stringify(merged.proxy),
         merged.autoTitle == null ? null : Number(merged.autoTitle),
         merged.updatedAt,
