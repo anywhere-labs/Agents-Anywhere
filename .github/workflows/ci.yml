@@ -109,7 +109,7 @@ jobs:
                 web-v3/*|changelog/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
                 server-v3/generated/*) server_v3=true; ios_v3=true ;;
-                server-v3/*) server_v3=true ;;
+                server-v3/*|scripts/sync-release-to-modelscope.py|scripts/test_sync_release_to_modelscope.py) server_v3=true ;;
                 ios-v3/*) ios_v3=true ;;
                 orches-cli/*) orches_cli=true ;;
                 skills/*) connector_v3=true; web_v3=true; orches_cli=true ;;
@@ -250,6 +250,7 @@ jobs:
         run: |
           uv run ruff check aa_control tests
           uv run pytest -q
+          uv run --with pytest --with httpx --with loguru pytest -q ../scripts/test_sync_release_to_modelscope.py
 
   orches-cli:
     name: Orches CLI (Go) checks

@@ -10,6 +10,7 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 | **iOS / iPadOS v3（本地）** | 原生 Swift 6 客户端 + 通知服务扩展 + 灵动岛扩展（内嵌 `web-v3/out-mobile` 静态包与 `PrivacyInfo.xcprivacy`） | TestFlight / App Store Connect（本地 Xcode Archive 上传） |
 | **Server v3 Docker** | `aa-control`（`server-v3`）、`aa-web`（`web-v3`）、`aa-router`（`meshcall-router`），原生双架构 `linux/amd64` + `linux/arm64` 合并 Manifest | `ghcr.io/anywhere-labs/aa-{control,web,router}` |
 | **Connector & Orches CLI** | `anywhere-cli`（提供 `anywhere-cli` 与 `orches` 命令，自动打包 vendored AAP 并执行独立 `npm install` + 真实 `serve --rpc` 冒烟测试） | npm Registry（`--provenance --access public`）+ GitHub Release `.tgz` 附件 |
+| **ModelScope CDN 镜像（CI / 本地）** | 从 GitHub Release 幂等同步最新 3 个稳定版 + 3 个非 Alpha 预览版安装包、`.blockmap`、`*.yml`、`SHA256SUMS.txt`、`manifest.json` 与 `releases.atom` | `t4wefan/deepseek-harness-desktop` 下 `v3/`（供官网 `/api/download/v3/*` 走 ModelScope CDN 加速） |
 
 ---
 
@@ -52,9 +53,9 @@ git push origin v3.0.0-beta.2
 
 在 GitHub → **Actions** → **Release v3** → **Run workflow** 中可随时单跑任意分支：
 
-- `components`：`all` / `desktop` / `android` / `docker` / `npm`
+- `components`：`all` / `desktop` / `android` / `docker` / `npm` / `mirror`
 - `include_mac`：默认 `false`（macOS 默认本地构建签名公证，避免在 GitHub 免费 `macos-latest` Runner 长时间排队）；如需在 CI 中构建 macOS 可勾选开启。
-- `publish_docker` / `publish_npm` / `create_release`：默认均为 `false`（仅编译验证并上传 Actions Artifact，不对外发布），勾选后才推送。
+- `publish_docker` / `publish_npm` / `create_release` / `sync_modelscope`：默认均为 `false`（仅编译验证并上传 Actions Artifact，不对外发布），勾选后才推送；当 `components` 选择 `mirror` 时仅执行 ModelScope 增量镜像同步，跳过所有编译任务。
 
 ---
 
@@ -103,6 +104,28 @@ cd desktop-v3 && corepack yarn dist:mac --arm64
 | --- | --- |
 | `AA_DESKTOP_UPDATE_FEED_URL` | 覆盖默认正式版 Generic 更新 Feed 地址 |
 | `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL` | 覆盖预发布更新 Feed 地址 |
+
+### ModelScope CDN 镜像同步（可选，推荐配置）
+
+推送 `v3.*` Tag 时，GitHub Release 发布完成后会自动执行 `mirror-modelscope` 任务，调用 [`scripts/sync-release-to-modelscope.py`](../../scripts/sync-release-to-modelscope.py) 将非 Alpha v3 资产按 `v3/<tag>/<filename>` 幂等同步到 ModelScope 仓库，并最后提交 `v3/manifest.json` 与 `v3/releases.atom`（不触碰仓库根目录的 DSH / AA v2 安装包）。
+
+| 类型 | 名称 | 说明 |
+| --- | --- | --- |
+| Secret | `MODELSCOPE_TOKEN` | 具备目标 ModelScope 模型仓库写入权限的访问令牌（Access Token）；未配置时 Tag 发布会自动提示并跳过，不阻断其余产物 |
+| Variable（可选） | `AA_MODELSCOPE_REPO_ID` | 覆盖目标 ModelScope 仓库（默认 `t4wefan/deepseek-harness-desktop`） |
+| Variable（可选） | `AA_MODELSCOPE_PREFIX` | 覆盖目标子目录前缀（默认 `v3`） |
+
+本地 macOS 完成签名公证并上传至 GitHub Release 后，可通过以下任一方式增量补同步 macOS 资产（已同步的 Windows / Linux / Android 大文件会按 `SHA256SUMS.txt` 直接跳过下载与上传）：
+
+```bash
+# 方式 1：本地直接执行（自动复用本机 modelscope 登录态或 MODELSCOPE_TOKEN）
+uv run scripts/sync-release-to-modelscope.py --tag v3.0.0-beta.12
+# 或在本地 macOS 上传命令末尾直接追加 --sync-modelscope：
+node desktop-v3/scripts/release-mac-local.mjs --tag v3.0.0-beta.12 --upload --sync-modelscope
+
+# 方式 2：触发 CI 独立增量同步（不重跑编译）
+gh workflow run release-v3.yml -f components=mirror -f release_tag=v3.0.0-beta.12
+```
 
 ### npm 发布（参考 `meshcall`，支持首次 Token + 后续 OIDC Trusted Publishing）
 
