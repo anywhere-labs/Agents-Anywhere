@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
+import dev.agentsanywhere.v3.platform.LiveUpdatePromotionHelper
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedNavigationRow
@@ -89,6 +90,7 @@ internal fun NotificationsSettingsPage(state: AppState) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var notifPermissionGranted by remember { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
     var ignoringBatteryOpt by remember { mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)) }
+    var liveUpdatesPromoted by remember { mutableStateOf(LiveUpdatePromotionHelper.canPromote(ctx)) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifPermissionGranted = granted
         if (granted) state.updatePushEnabled(true)
@@ -105,6 +107,7 @@ internal fun NotificationsSettingsPage(state: AppState) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 notifPermissionGranted = state.liveUpdates.hasNotificationPermission()
                 ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
+                liveUpdatesPromoted = LiveUpdatePromotionHelper.canPromote(ctx)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -166,6 +169,20 @@ internal fun NotificationsSettingsPage(state: AppState) {
                 enabled = true,
                 onCheckedChange = { state.updateLiveUpdatesEnabled(it) },
             )
+            if (state.liveUpdatesEnabled && LiveUpdatePromotionHelper.isSupported) {
+                GroupedDivider(indent = 18.dp)
+                GroupedNavigationRow(
+                    title = "状态栏实时更新",
+                    subtitle = if (liveUpdatesPromoted) {
+                        "运行或等待确认时在状态栏胶囊（ColorOS 流体云）中显示"
+                    } else {
+                        "在系统设置中打开「实时更新」后，可在状态栏胶囊（ColorOS 流体云）中显示"
+                    },
+                    value = if (liveUpdatesPromoted) "已打开" else "去设置",
+                    valueColor = if (liveUpdatesPromoted) c.green else c.secondaryLabel,
+                    onClick = { LiveUpdatePromotionHelper.openSettings(ctx) },
+                )
+            }
             if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 GroupedDivider(indent = 18.dp)
                 Box(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
