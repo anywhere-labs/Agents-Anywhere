@@ -1,30 +1,43 @@
 package dev.anywherelabs.uikit
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 
 /**
  * Pure Compose state holder mirroring iOS `UINavigationController` / SwiftUI `NavigationStack`.
@@ -86,6 +99,90 @@ class NavigationStackState<T>(initialPages: List<T>) {
     }
 }
 
+internal enum class NavSlideDirection {
+    PUSH,
+    POP;
+
+    fun opposite(): NavSlideDirection = if (this == PUSH) POP else PUSH
+}
+
+@Immutable
+internal data class NavSlideGeometry(
+    val topTranslationXPx: Float,
+    val underTranslationXPx: Float,
+    val underScrimAlpha: Float,
+    val edgeShadowAlpha: Float,
+)
+
+/**
+ * Pure GPU slide geometry for [SheetNavigationStack] matching iOS `UINavigationController`:
+ * - **Push** (`progress: 0 -> 1`): top incoming page glides `+width -> 0` while under-page shifts
+ *   `0 -> -0.30 * width` beneath a lightweight dark scrim (zero full-screen offscreen alpha layers).
+ * - **Pop** (`progress: 0 -> 1`): top outgoing page glides `0 -> +width` while returning under-page
+ *   shifts `-0.30 * width -> 0` as the scrim fades back to `0`.
+ */
+internal object NavStackTransitionMath {
+    const val PARALLAX_FRACTION: Float = 0.30f
+    const val MAX_SCRIM_ALPHA_LIGHT: Float = 0.12f
+    const val MAX_SCRIM_ALPHA_DARK: Float = 0.24f
+
+    fun compute(
+        progress: Float,
+        direction: NavSlideDirection,
+        widthPx: Float,
+        dark: Boolean,
+    ): NavSlideGeometry {
+        val p = progress.coerceIn(0f, 1f)
+        val w = widthPx.coerceAtLeast(0f)
+        val maxScrim = if (dark) MAX_SCRIM_ALPHA_DARK else MAX_SCRIM_ALPHA_LIGHT
+        val edgeVisible = p > 0.001f && p < 0.999f
+        return when (direction) {
+            NavSlideDirection.PUSH -> {
+                val edgeAlpha = if (edgeVisible) ((1f - p) / 0.15f).coerceIn(0f, 1f) else 0f
+                NavSlideGeometry(
+                    topTranslationXPx = w * (1f - p),
+                    underTranslationXPx = -w * PARALLAX_FRACTION * p,
+                    underScrimAlpha = maxScrim * p,
+                    edgeShadowAlpha = edgeAlpha,
+                )
+            }
+            NavSlideDirection.POP -> {
+                val edgeAlpha = if (edgeVisible) ((1f - p) / 0.15f).coerceIn(0f, 1f) else 0f
+                NavSlideGeometry(
+                    topTranslationXPx = w * p,
+                    underTranslationXPx = -w * PARALLAX_FRACTION * (1f - p),
+                    underScrimAlpha = maxScrim * (1f - p),
+                    edgeShadowAlpha = edgeAlpha,
+                )
+            }
+        }
+    }
+
+    fun directionFor(fromDepth: Int, toDepth: Int): NavSlideDirection =
+        if (toDepth >= fromDepth) NavSlideDirection.PUSH else NavSlideDirection.POP
+}
+
+private data class ActiveNavTransition<T>(
+    val from: Pair<Int, T>,
+    val to: Pair<Int, T>,
+    val direction: NavSlideDirection,
+) {
+    val under: Pair<Int, T> get() = if (direction == NavSlideDirection.PUSH) from else to
+    val top: Pair<Int, T> get() = if (direction == NavSlideDirection.PUSH) to else from
+}
+
+private enum class NavSlotRole {
+    SETTLED,
+    UNDER,
+    TOP,
+}
+
+private data class NavRenderSlot<T>(
+    val entry: Pair<Int, T>,
+    val role: NavSlotRole,
+    val isOutgoing: Boolean,
+)
+
 @Composable
 fun <T> rememberNavigationStack(root: T, vararg initialPushed: T): NavigationStackState<T> =
     remember {
@@ -98,8 +195,8 @@ fun <T> rememberNavigationStack(root: T, vararg initialPushed: T): NavigationSta
 /**
  * Stateful iOS `NavigationStack` inside a [ModalSheet]:
  * automatically wires Android system [BackHandler] when [NavigationStackState.canPop] is true,
- * drives spring parallax push/pop transitions, and keeps the top-right Liquid Glass `[×]` (or custom
- * [trailingContent]) live-refracting over sliding pages via `navContentBackdrop`.
+ * drives zero-recomposition GPU spring parallax push/pop transitions, and pins the top-right
+ * Liquid Glass `[×]` (or custom [trailingContent]) cleanly above sliding pages.
  */
 @Composable
 fun <T> SheetNavigationStack(
@@ -127,10 +224,13 @@ fun <T> SheetNavigationStack(
 
 /**
  * Stateless iOS `UINavigationController` / `NavigationStack` inside a [ModalSheet]:
- * - **Push** (`depth` grows): new page slides full-width from the right edge (`+fullWidth → 0`) ON TOP
- *   of the previous page (which shifts left `-0.30 * fullWidth` with subtle dim).
- * - **Pop** (`depth` shrinks): top page slides full-width off to the right (`0 → +fullWidth`) ON TOP
- *   of the returning page sliding back in from `-0.30 * fullWidth → 0`.
+ * - **Zero per-frame layout / recomposition**: drives both pages strictly through GPU
+ *   `graphicsLayer { translationX }` and a lightweight solid scrim overlay (zero `saveLayer` alpha
+ *   blending on full-screen subtrees and zero `AnimatedContent` `SizeTransform` passes).
+ * - **Zero Frame-1 jump**: pre-commits a newly pushed/popped page offscreen for 2 frames so first
+ *   composition, measurement, and HWUI RenderNode upload complete BEFORE `t = 0` of the spring clock.
+ * - **Stable slot identity**: renders pages in a single keyed loop so promoting the incoming page
+ *   to settled never recreates its Compose subtree, scroll state, or hosted views.
  */
 @Composable
 fun <T> SheetNavigationStack(
@@ -143,60 +243,255 @@ fun <T> SheetNavigationStack(
     pageContent: @Composable (T) -> Unit,
 ) {
     val c = UIKit.colors
+    val dark = LocalDark.current
     val reducedMotion = LocalReducedMotion.current
-    val pushSpring = iosSpring<IntOffset>(
-        response = UIKitMotion.navPushSpring.response,
-        dampingRatio = UIKitMotion.navPushSpring.dampingRatio,
-        visibilityThreshold = IntOffset(1, 1),
-    )
-    val popSpring = iosSpring<IntOffset>(
-        response = UIKitMotion.navPopSpring.response,
-        dampingRatio = UIKitMotion.navPopSpring.dampingRatio,
-        visibilityThreshold = IntOffset(1, 1),
-    )
-    val fadeSpec = UIKitMotion.iosTween<Float>(200)
-    val reducedFadeSpec = UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs)
+    val latestReducedMotion by rememberUpdatedState(reducedMotion)
+    val pushSpring = remember {
+        iosSpring<Float>(
+            response = UIKitMotion.navPushSpring.response,
+            dampingRatio = UIKitMotion.navPushSpring.dampingRatio,
+            visibilityThreshold = 0.0005f,
+        )
+    }
+    val popSpring = remember {
+        iosSpring<Float>(
+            response = UIKitMotion.navPopSpring.response,
+            dampingRatio = UIKitMotion.navPopSpring.dampingRatio,
+            visibilityThreshold = 0.0005f,
+        )
+    }
+    val reducedFadeSpec = remember { UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs) }
 
-    val sheetFreeze = LocalBackdropFreeze.current
+    val parentFreeze = LocalBackdropFreeze.current
+    val parentMotion = LocalTransitionMotion.current
+    val navFreeze = remember { BackdropFreezeState() }
+    val navMotion = remember(parentMotion) { TransitionMotionState(parent = parentMotion) }
 
-    Box(modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = Pair(depth, currentPage),
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                if (reducedMotion) {
-                    ContentTransform(
-                        targetContentEnter = fadeIn(animationSpec = reducedFadeSpec),
-                        initialContentExit = fadeOut(animationSpec = reducedFadeSpec),
-                        targetContentZIndex = targetState.first.toFloat(),
-                    )
-                } else {
-                    val pushing = targetState.first >= initialState.first
-                    if (pushing) {
-                        val enter = slideInHorizontally(animationSpec = pushSpring) { fullWidth -> fullWidth }
-                        val exit = slideOutHorizontally(animationSpec = pushSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
-                            fadeOut(animationSpec = fadeSpec, targetAlpha = 0.72f)
-                        ContentTransform(
-                            targetContentEnter = enter,
-                            initialContentExit = exit,
-                            targetContentZIndex = targetState.first.toFloat(),
-                        )
-                    } else {
-                        val enter = slideInHorizontally(animationSpec = popSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
-                            fadeIn(animationSpec = fadeSpec, initialAlpha = 0.72f)
-                        val exit = slideOutHorizontally(animationSpec = popSpring) { fullWidth -> fullWidth }
-                        ContentTransform(
-                            targetContentEnter = enter,
-                            initialContentExit = exit,
-                            targetContentZIndex = targetState.first.toFloat(),
-                        )
+    val targetKey = remember(depth, currentPage) { depth to currentPage }
+    var settledKey by remember { mutableStateOf(targetKey) }
+    var activeTransition by remember { mutableStateOf<ActiveNavTransition<T>?>(null) }
+    // Read ONLY inside GPU `graphicsLayer` lambdas (0 recompositions/frame during push/pop).
+    val slideProgress = remember { Animatable(0f) }
+
+    // Synchronously flag transition-in-progress BEFORE child `LaunchedEffect`s execute on Frame 0 so
+    // heavy leaf hosts (e.g. WebViews) reliably defer cold init until the slide-in spring settles.
+    val navAnimatingNow = activeTransition != null || targetKey != settledKey
+    SideEffect {
+        if (navMotion.ownAnimating != navAnimatingNow) {
+            navMotion.ownAnimating = navAnimatingNow
+        }
+    }
+
+    LaunchedEffect(parentFreeze, navMotion) {
+        snapshotFlow { (parentFreeze?.frozen == true) || navMotion.ownAnimating }.collect { frozen ->
+            navFreeze.frozen = frozen
+        }
+    }
+
+    LaunchedEffect(targetKey) {
+        val currentTransition = activeTransition
+        val logicalCurrent = currentTransition?.to ?: settledKey
+        if (targetKey == logicalCurrent) {
+            if (currentTransition != null) {
+                settledKey = targetKey
+                activeTransition = null
+            }
+            if (navMotion.ownAnimating) {
+                navMotion.ownAnimating = false
+            }
+            return@LaunchedEffect
+        }
+
+        val isReversal = currentTransition != null && currentTransition.from == targetKey
+        val nextTransition = if (isReversal) {
+            ActiveNavTransition(
+                from = currentTransition.to,
+                to = targetKey,
+                direction = currentTransition.direction.opposite(),
+            )
+        } else {
+            val base = if (currentTransition != null) {
+                settledKey = currentTransition.to
+                currentTransition.to
+            } else {
+                settledKey
+            }
+            ActiveNavTransition(
+                from = base,
+                to = targetKey,
+                direction = NavStackTransitionMath.directionFor(base.first, targetKey.first),
+            )
+        }
+
+        val startProgress = if (isReversal) {
+            (1f - slideProgress.value).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        navMotion.ownAnimating = true
+        activeTransition = nextTransition
+        slideProgress.snapTo(startProgress)
+
+        val useReduced = latestReducedMotion
+        if (!isReversal && !useReduced) {
+            // Commit the incoming page offscreen for 2 frames before starting the spring clock
+            // (1:1 `Sidebar` Pane-2 drill-down) so composition, layout, and RenderNode upload finish
+            // before Frame 0 of the fast 234ms navigation spring.
+            withFrameNanos { }
+            withFrameNanos { }
+        }
+
+        if (useReduced) {
+            slideProgress.animateTo(1f, reducedFadeSpec)
+        } else {
+            val spec = if (nextTransition.direction == NavSlideDirection.PUSH) pushSpring else popSpring
+            slideProgress.animateTo(1f, spec)
+        }
+
+        settledKey = targetKey
+        activeTransition = null
+        navMotion.ownAnimating = false
+    }
+
+    val renderedSlots = remember(settledKey, activeTransition) {
+        val tr = activeTransition
+        if (tr == null) {
+            listOf(NavRenderSlot(entry = settledKey, role = NavSlotRole.SETTLED, isOutgoing = false))
+        } else if (tr.under == tr.top) {
+            listOf(NavRenderSlot(entry = tr.to, role = NavSlotRole.SETTLED, isOutgoing = false))
+        } else {
+            listOf(
+                NavRenderSlot(
+                    entry = tr.under,
+                    role = NavSlotRole.UNDER,
+                    isOutgoing = tr.direction == NavSlideDirection.PUSH,
+                ),
+                NavRenderSlot(
+                    entry = tr.top,
+                    role = NavSlotRole.TOP,
+                    isOutgoing = tr.direction == NavSlideDirection.POP,
+                ),
+            )
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val edgeShadowWidth = 18.dp
+        val edgeShadowWidthPx = with(density) { edgeShadowWidth.toPx() }
+        val edgeShadowBrush = remember(dark) {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.Black.copy(alpha = if (dark) 0.28f else 0.10f),
+                ),
+            )
+        }
+
+        CompositionLocalProvider(
+            LocalBackdropFreeze provides navFreeze,
+            LocalTransitionMotion provides navMotion,
+        ) {
+            SpinnersActiveScope(activeProvider = { !navMotion.animating }) {
+                for (slot in renderedSlots) {
+                    key(slot.entry) {
+                        val tr = activeTransition
+                        val z = when (slot.role) {
+                            NavSlotRole.SETTLED -> 0f
+                            NavSlotRole.UNDER -> 0f
+                            NavSlotRole.TOP -> 2f
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(z)
+                                .graphicsLayer {
+                                    if (tr == null || slot.role == NavSlotRole.SETTLED) {
+                                        translationX = 0f
+                                        alpha = 1f
+                                    } else if (reducedMotion) {
+                                        val p = slideProgress.value.coerceIn(0f, 1f)
+                                        translationX = 0f
+                                        alpha = if (slot.isOutgoing) 1f - p else p
+                                    } else {
+                                        val geom = NavStackTransitionMath.compute(
+                                            progress = slideProgress.value,
+                                            direction = tr.direction,
+                                            widthPx = widthPx,
+                                            dark = dark,
+                                        )
+                                        translationX = if (slot.role == NavSlotRole.TOP) {
+                                            geom.topTranslationXPx
+                                        } else {
+                                            geom.underTranslationXPx
+                                        }
+                                        alpha = 1f
+                                    }
+                                }
+                                .background(c.sheetBackgroundOpaque),
+                        ) {
+                            Column(Modifier.fillMaxSize()) {
+                                pageContent(slot.entry.second)
+                            }
+                            // Lightweight GPU scrim over the under-page (replaces full-screen offscreen alpha saveLayer).
+                            if (tr != null && !reducedMotion && slot.role == NavSlotRole.UNDER) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val geom = NavStackTransitionMath.compute(
+                                                progress = slideProgress.value,
+                                                direction = tr.direction,
+                                                widthPx = widthPx,
+                                                dark = dark,
+                                            )
+                                            alpha = geom.underScrimAlpha
+                                        }
+                                        .background(Color.Black),
+                                )
+                            }
+                            // Prevent accidental double-taps on a departing page mid-slide.
+                            if (tr != null && slot.isOutgoing) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        },
+                                )
+                            }
+                        }
                     }
                 }
-            },
-            label = "sheetNavStack",
-        ) { (_, page) ->
-            Column(Modifier.fillMaxSize().background(c.sheetBackgroundOpaque)) {
-                pageContent(page)
+
+                // Crisp left-edge depth shadow following the sliding top page (0 FBOs, <0.03ms GPU).
+                val trForShadow = activeTransition
+                if (trForShadow != null && !reducedMotion) {
+                    Box(
+                        Modifier
+                            .width(edgeShadowWidth)
+                            .fillMaxHeight()
+                            .zIndex(1f)
+                            .graphicsLayer {
+                                val geom = NavStackTransitionMath.compute(
+                                    progress = slideProgress.value,
+                                    direction = trForShadow.direction,
+                                    widthPx = widthPx,
+                                    dark = dark,
+                                )
+                                translationX = geom.topTranslationXPx - edgeShadowWidthPx
+                                alpha = geom.edgeShadowAlpha
+                            }
+                            .background(edgeShadowBrush),
+                    )
+                }
             }
         }
 
@@ -208,7 +503,7 @@ fun <T> SheetNavigationStack(
             // glass controls use zero-FBO analytical `staticLiquidGlass` without recording a full-screen
             // offscreen copy of the entire navigation stack on every open & animation frame.
             CompositionLocalProvider(
-                LocalBackdropFreeze provides sheetFreeze,
+                LocalBackdropFreeze provides navFreeze,
             ) {
                 if (trailingContent != null) {
                     Box(

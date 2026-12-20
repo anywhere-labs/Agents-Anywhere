@@ -1,6 +1,7 @@
 package dev.anywherelabs.uikit
 
 import androidx.compose.ui.unit.dp
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -156,6 +157,147 @@ class SidebarDrawerPhysicsTest {
                 totalDy = 0f,
                 touchSlop = slop,
                 horizontalScrollLocked = false,
+            ),
+        )
+    }
+
+    @Test
+    fun backPressOpensClosedSidebarThenClosesWithExitArmThenPassesThrough() {
+        val t0 = 10_000L
+
+        // 1. Sidebar closed, not armed -> intercept & open sidebar.
+        assertTrue(
+            shouldInterceptSidebarBack(
+                sidebarOpen = false,
+                openSidebarOnBack = true,
+                backAllowed = true,
+                nowMs = t0,
+                exitArmedUntilMs = 0L,
+            ),
+        )
+        val first = resolveSidebarBackPress(
+            sidebarOpen = false,
+            openSidebarOnBack = true,
+            nowMs = t0,
+            exitArmedUntilMs = 0L,
+        )
+        assertEquals(SidebarBackAction.OPEN_SIDEBAR, first.action)
+        assertEquals(0L, first.nextExitArmedUntilMs)
+        assertFalse(first.showExitHint)
+
+        // 2. Sidebar open -> intercept, close sidebar, arm 2s exit window, show hint toast.
+        val t1 = t0 + 350L
+        assertTrue(
+            shouldInterceptSidebarBack(
+                sidebarOpen = true,
+                openSidebarOnBack = true,
+                backAllowed = true,
+                nowMs = t1,
+                exitArmedUntilMs = 0L,
+            ),
+        )
+        val second = resolveSidebarBackPress(
+            sidebarOpen = true,
+            openSidebarOnBack = true,
+            nowMs = t1,
+            exitArmedUntilMs = 0L,
+        )
+        assertEquals(SidebarBackAction.CLOSE_SIDEBAR_AND_ARM_EXIT, second.action)
+        assertEquals(t1 + DEFAULT_SIDEBAR_EXIT_ARM_MS, second.nextExitArmedUntilMs)
+        assertTrue(second.showExitHint)
+
+        // 3. Sidebar closed & within 2s exit window -> do NOT intercept (pass through to system exit).
+        val t2 = t1 + 800L
+        assertTrue(isSidebarExitArmed(nowMs = t2, exitArmedUntilMs = second.nextExitArmedUntilMs))
+        assertFalse(
+            shouldInterceptSidebarBack(
+                sidebarOpen = false,
+                openSidebarOnBack = true,
+                backAllowed = true,
+                nowMs = t2,
+                exitArmedUntilMs = second.nextExitArmedUntilMs,
+            ),
+        )
+        val third = resolveSidebarBackPress(
+            sidebarOpen = false,
+            openSidebarOnBack = true,
+            nowMs = t2,
+            exitArmedUntilMs = second.nextExitArmedUntilMs,
+        )
+        assertEquals(SidebarBackAction.PASS_THROUGH, third.action)
+        assertFalse(third.showExitHint)
+
+        // 4. After 2s window expires -> intercept again and reopen sidebar on Back.
+        val tExpired = second.nextExitArmedUntilMs
+        assertFalse(isSidebarExitArmed(nowMs = tExpired, exitArmedUntilMs = second.nextExitArmedUntilMs))
+        assertTrue(
+            shouldInterceptSidebarBack(
+                sidebarOpen = false,
+                openSidebarOnBack = true,
+                backAllowed = true,
+                nowMs = tExpired,
+                exitArmedUntilMs = second.nextExitArmedUntilMs,
+            ),
+        )
+        val afterExpiry = resolveSidebarBackPress(
+            sidebarOpen = false,
+            openSidebarOnBack = true,
+            nowMs = tExpired,
+            exitArmedUntilMs = second.nextExitArmedUntilMs,
+        )
+        assertEquals(SidebarBackAction.OPEN_SIDEBAR, afterExpiry.action)
+    }
+
+    @Test
+    fun backPressRespectsDisabledFeatureAndBlockedStates() {
+        // When openSidebarOnBack is false (default for non-workspace hosts), closed sidebar never intercepts;
+        // open sidebar closes without arming an exit hint.
+        assertFalse(
+            shouldInterceptSidebarBack(
+                sidebarOpen = false,
+                openSidebarOnBack = false,
+                backAllowed = true,
+                nowMs = 5_000L,
+                exitArmedUntilMs = 0L,
+            ),
+        )
+        assertTrue(
+            shouldInterceptSidebarBack(
+                sidebarOpen = true,
+                openSidebarOnBack = false,
+                backAllowed = true,
+                nowMs = 5_000L,
+                exitArmedUntilMs = 0L,
+            ),
+        )
+        val legacyClose = resolveSidebarBackPress(
+            sidebarOpen = true,
+            openSidebarOnBack = false,
+            nowMs = 5_000L,
+            exitArmedUntilMs = 0L,
+        )
+        assertEquals(SidebarBackAction.CLOSE_SIDEBAR_AND_ARM_EXIT, legacyClose.action)
+        assertEquals(0L, legacyClose.nextExitArmedUntilMs)
+        assertFalse(legacyClose.showExitHint)
+
+        // When backAllowed is false (e.g. WebView modal open), closed sidebar does NOT intercept Back.
+        assertFalse(
+            shouldInterceptSidebarBack(
+                sidebarOpen = false,
+                openSidebarOnBack = true,
+                backAllowed = false,
+                nowMs = 5_000L,
+                exitArmedUntilMs = 0L,
+            ),
+        )
+        // But if the sidebar itself is open, Back still closes it cleanly.
+        assertTrue(
+            shouldInterceptSidebarBack(
+                sidebarOpen = true,
+                openSidebarOnBack = true,
+                backAllowed = false,
+                nowMs = 5_000L,
+                exitArmedUntilMs = 0L,
             ),
         )
     }

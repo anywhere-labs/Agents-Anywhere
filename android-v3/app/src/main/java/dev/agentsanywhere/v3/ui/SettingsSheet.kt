@@ -245,13 +245,6 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         var driveQuotaSummary by remember(visible) { mutableStateOf<String?>(null) }
         var providersBridge by remember { mutableStateOf<NativeWebViewBridge?>(null) }
 
-        val currentProvidersTarget = currentPage.providersTabAndPath()
-        LaunchedEffect(visible, currentProvidersTarget != null) {
-            if (visible && currentProvidersTarget != null && providersBridge == null) {
-                providersBridge = state.acquireSheetBridge()
-            }
-        }
-
         DisposableEffect(visible) {
             if (visible) {
                 state.onSettingsWebNav = { tab, routePath, slotId ->
@@ -427,18 +420,21 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 SettingsPage.Providers -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "providers",
                 )
 
                 SettingsPage.ProviderNewCustom -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "new-custom",
                 )
 
                 is SettingsPage.ProviderEdit -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "edit",
                     path = page.profileId,
                 )
@@ -446,6 +442,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 SettingsPage.SyncPin -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "syncPin",
                 )
 
@@ -910,20 +907,26 @@ private fun SettingsAccountPage(
 private fun SettingsProvidersWebPage(
     state: AppState,
     sheetBridge: NativeWebViewBridge?,
+    onBridgeAcquired: (NativeWebViewBridge) -> Unit,
     tab: String,
     path: String? = null,
 ) {
-    if (sheetBridge == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            UIKitSpinner(20.dp)
+    val deferredBridge = if (sheetBridge == null) rememberDeferredSheetBridge(state, "settings_providers") else null
+    LaunchedEffect(deferredBridge) {
+        if (deferredBridge != null && sheetBridge == null) {
+            onBridgeAcquired(deferredBridge)
         }
+    }
+    val activeBridge = sheetBridge ?: deferredBridge
+    if (activeBridge == null) {
+        Box(Modifier.fillMaxSize().background(UIKit.colors.sheetBackgroundOpaque))
         return
     }
     val dark = LocalDark.current
     val config = LocalConfiguration.current
 
-    LaunchedEffect(sheetBridge, dark, config.fontScale, sheetBridge.isReady) {
-        sheetBridge.setTheme(
+    LaunchedEffect(activeBridge, dark, config.fontScale, activeBridge.isReady) {
+        activeBridge.setTheme(
             dark = dark,
             topDp = 0f,
             bottomDp = 0f,
@@ -931,11 +934,11 @@ private fun SettingsProvidersWebPage(
             reduceMotion = false,
             highContrast = false,
         )
-        if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
+        if (activeBridge.isReady) activeBridge.setSafeTop(0f)
     }
 
-    LaunchedEffect(sheetBridge, tab, path) {
-        sheetBridge.navigate(
+    LaunchedEffect(activeBridge, tab, path) {
+        activeBridge.navigate(
             BridgeRoute(
                 kind = "providers",
                 tab = tab,
@@ -948,7 +951,7 @@ private fun SettingsProvidersWebPage(
 
     CompositionLocalProvider(LocalWebBackdrop provides null) {
         WebViewHost(
-            bridge = sheetBridge,
+            bridge = activeBridge,
             owner = "settings_providers:$tab:${path.orEmpty()}",
             modifier = Modifier.fillMaxSize(),
             backdrop = null,

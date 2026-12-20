@@ -23,7 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -150,6 +153,35 @@ class BackdropFreezeState {
 
 val LocalBackdropFreeze = staticCompositionLocalOf<BackdropFreezeState?> { null }
 
+/**
+ * Mutable transition state holder provided via [LocalTransitionMotion] (`staticCompositionLocalOf`)
+ * so heavy leaf views (such as on-demand WebViews inside sheets or pushed subpages) can defer cold
+ * initialization until the enclosing slide-in spring settles — without recomposing the sheet or
+ * navigation container itself when [animating] toggles.
+ */
+@Stable
+class TransitionMotionState(
+    initialAnimating: Boolean = false,
+    private val parent: TransitionMotionState? = null,
+) {
+    var ownAnimating by mutableStateOf(initialAnimating)
+    val animating: Boolean get() = ownAnimating || (parent?.animating == true)
+}
+
+val LocalTransitionMotion = staticCompositionLocalOf<TransitionMotionState?> { null }
+
+/** Isolates `LocalSpinnersActive` updates inside a tiny restartable scope so sliding containers never recompose. */
+@Composable
+internal fun SpinnersActiveScope(
+    activeProvider: () -> Boolean,
+    content: @Composable () -> Unit,
+) {
+    val latestProvider by rememberUpdatedState(activeProvider)
+    val parentActive = LocalSpinnersActive.current
+    val active by remember(parentActive) { derivedStateOf { parentActive && latestProvider() } }
+    CompositionLocalProvider(LocalSpinnersActive provides active, content = content)
+}
+
 /** True inside the phone `Sidebar` pane so its frozen backdrop refreshes once on each new drawer reveal (`openEpoch`). */
 val LocalIsSidebarBackdropScope = staticCompositionLocalOf { false }
 
@@ -160,10 +192,14 @@ fun RegisterOverlay() {
     androidx.compose.runtime.DisposableEffect(count) { count.value++; onDispose { count.value-- } }
 }
 
-/** Call from a translucent Liquid Glass modal/menu/toast overlay so `Root` records `rootOverlayBackdrop` on demand. */
+/**
+ * Call from a translucent Liquid Glass overlay so `Root` records `rootOverlayBackdrop` on demand.
+ * Pass `modal = false` for non-blocking floating banners (e.g. [GlassToastHost]) so they enable
+ * live glass refraction without incrementing modal [OverlayCount] or pausing workspace spinners.
+ */
 @Composable
-fun RegisterGlassOverlay() {
-    RegisterOverlay()
+fun RegisterGlassOverlay(modal: Boolean = true) {
+    if (modal) RegisterOverlay()
     val glassCount = LocalGlassOverlayCount.current ?: return
     androidx.compose.runtime.DisposableEffect(glassCount) { glassCount.value++; onDispose { glassCount.value-- } }
 }

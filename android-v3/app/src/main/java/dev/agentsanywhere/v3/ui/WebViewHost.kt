@@ -13,6 +13,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -25,7 +31,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
+import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
+import dev.anywherelabs.uikit.LocalTransitionMotion
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitSpinner
@@ -36,9 +44,37 @@ import dev.anywherelabs.uikit.LocalNestedGlass
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.glass
+import kotlinx.coroutines.flow.first
 
 private class WebViewContainerFrameLayout(context: Context) : FrameLayout(context) {
     var installedImeCallback: WindowInsetsAnimationCompat.Callback? = null
+}
+
+/**
+ * Acquires the on-demand auxiliary Sheet WebView strictly AFTER any enclosing `ModalSheet` or
+ * `SheetNavigationStack` slide-in spring settles, preventing cold Chromium `WebView` creation from
+ * stalling Frame 0 of the slide animation. Returns immediately on Frame 0 if already allocated.
+ */
+@Composable
+fun rememberDeferredSheetBridge(
+    state: AppState,
+    vararg keys: Any?,
+): NativeWebViewBridge? {
+    val transitionMotion = LocalTransitionMotion.current
+    var bridge by remember(*keys) { mutableStateOf(state.webPool.sheetIfCreated) }
+    LaunchedEffect(state, transitionMotion, *keys) {
+        if (bridge != null) return@LaunchedEffect
+        val existing = state.webPool.sheetIfCreated
+        if (existing != null) {
+            bridge = existing
+            return@LaunchedEffect
+        }
+        if (transitionMotion != null) {
+            snapshotFlow { !transitionMotion.animating }.first { it }
+        }
+        bridge = state.acquireSheetBridge()
+    }
+    return bridge
 }
 
 /**

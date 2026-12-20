@@ -1148,13 +1148,13 @@ fun ConversationPanelSheet(
     ) {
         val current = panel ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
-        val sheetBridge = remember(current.deviceId, current.sessionId) { state.acquireSheetBridge() }
+        val sheetBridge = rememberDeferredSheetBridge(state, current.deviceId, current.sessionId)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         val haptics = LocalHapticFeedback.current
 
-        val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
+        val activeTab = sheetBridge?.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
         val isTabletFloatingCard = config.screenWidthDp >= 600
         val restingBottomSafe = rememberRestingBottomSafeInset()
@@ -1172,7 +1172,12 @@ fun ConversationPanelSheet(
         var controlsClearanceDp by remember(panelEndDp) { mutableFloatStateOf((104f + panelEndDp.value).coerceAtLeast(116f)) }
         val panelTabHeightDp = UIKitMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
+        LaunchedEffect(sheetBridge, current) {
+            sheetBridge?.navigate(state.panelBridgeRoute(current))
+        }
+
         LaunchedEffect(
+            sheetBridge,
             dark,
             config.fontScale,
             restingBottomSafe,
@@ -1182,8 +1187,9 @@ fun ConversationPanelSheet(
             state.chatDetail,
             state.subagentDetail,
             state.sendWhileRunning,
-            sheetBridge.isReady,
+            sheetBridge?.isReady,
         ) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
             snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
                 val baseSafeDp = if (isTabletFloatingCard) 0f else restingBottomSafe.value
                 val bottomDp = if (showTerminalExtraKeys) {
@@ -1191,7 +1197,7 @@ fun ConversationPanelSheet(
                 } else {
                     baseSafeDp
                 }
-                sheetBridge.setTheme(
+                bridge.setTheme(
                     dark = dark,
                     topDp = panelTopDp,
                     bottomDp = bottomDp,
@@ -1199,9 +1205,9 @@ fun ConversationPanelSheet(
                     reduceMotion = false,
                     highContrast = false,
                 )
-                if (sheetBridge.isReady) {
-                    sheetBridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
-                    sheetBridge.setPanelHeaderMetrics(
+                if (bridge.isReady) {
+                    bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
+                    bridge.setPanelHeaderMetrics(
                         topDp = panelTopDp,
                         heightDp = panelTabHeightDp,
                         clearanceDp = controlsClearanceDp,
@@ -1209,9 +1215,10 @@ fun ConversationPanelSheet(
                 }
             }
         }
-        LaunchedEffect(panelTopDp, controlsClearanceDp, sheetBridge.isReady) {
-            if (sheetBridge.isReady) {
-                sheetBridge.setPanelHeaderMetrics(
+        LaunchedEffect(sheetBridge, panelTopDp, controlsClearanceDp, sheetBridge?.isReady) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
+            if (bridge.isReady) {
+                bridge.setPanelHeaderMetrics(
                     topDp = panelTopDp,
                     heightDp = panelTabHeightDp,
                     clearanceDp = controlsClearanceDp,
@@ -1223,13 +1230,15 @@ fun ConversationPanelSheet(
         // analytical `staticLiquidGlass` without recording `SheetWV` or a full-screen static FBO.
         CompositionLocalProvider(LocalWebBackdrop provides null) {
             Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
-                WebViewHost(
-                    bridge = sheetBridge,
-                    owner = "panel:${current.deviceId}:${current.sessionId}",
-                    modifier = Modifier.fillMaxSize(),
-                    backdrop = null,
-                    suppressWebViewImeInsets = showTerminalExtraKeys,
-                )
+                if (sheetBridge != null) {
+                    WebViewHost(
+                        bridge = sheetBridge,
+                        owner = "panel:${current.deviceId}:${current.sessionId}",
+                        modifier = Modifier.fillMaxSize(),
+                        backdrop = null,
+                        suppressWebViewImeInsets = showTerminalExtraKeys,
+                    )
+                }
 
                 // Top-right floating Liquid Glass [+ ×] pill concentric with the top-right sheet corner
                 // and aligned pixel-for-pixel with Web's panel tab strip.
@@ -1246,7 +1255,7 @@ fun ConversationPanelSheet(
                     GlassToolbarGroup { interaction ->
                         GlassToolbarAction("Plus", "新建标签页", interaction) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            sheetBridge.triggerAction("panel.new_tab")
+                            sheetBridge?.triggerAction("panel.new_tab")
                         }
                         GlassToolbarAction("xmark", "关闭面板", interaction) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1277,7 +1286,7 @@ fun ConversationPanelSheet(
                     ) {
                         TerminalExtraKeysBar(
                             onSendKey = { key, ctrl, alt, shift ->
-                                sheetBridge.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
+                                sheetBridge?.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
                             },
                         )
                     }
