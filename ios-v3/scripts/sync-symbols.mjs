@@ -70,6 +70,16 @@ const EXISTING_AGENT_ASSET_NAMES = {
   pi: 'aa-AgentPi',
 };
 
+// First-party monochrome template symbols owned by `web-v3` (not part of `lucide-react`).
+// Rendered as native template SVG assets in `Assets.xcassets` so they inherit iPadOS/iOS 26+
+// Liquid Glass sidebar vibrancy identically to Lucide icons (avoiding SwiftUI `Canvas` `.foreground` bugs).
+const CUSTOM_TEMPLATE_SYMBOLS = {
+  orches: {
+    stem: 'Orches',
+    svg: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5"></path><path d="M12 8a4 4 0 1 0 4 4"></path><circle cx="19" cy="5" r="2" fill="#000000" stroke="none"></circle></svg>',
+  },
+};
+
 function output(filename, content) {
   if (check) {
     if (!fs.existsSync(filename) || fs.readFileSync(filename, 'utf8') !== content) {
@@ -152,6 +162,11 @@ for (const name of uniqueLucideNames) {
   generatedLucideCount += 1;
 }
 
+// 1b. First-party custom monochrome template symbols (e.g. `orches`)
+for (const def of Object.values(CUSTOM_TEMPLATE_SYMBOLS)) {
+  writeTemplateSvgAsset(assetName(def.stem), def.stem, def.svg);
+}
+
 // 2. Agent brand marks (`web-v3/components/workbench/agent-marks.ts`), keeping V2's existing marks verbatim
 const agentMarksSource = fs.readFileSync(
   path.join(webV3Dir, 'components', 'workbench', 'agent-marks.ts'),
@@ -203,9 +218,13 @@ for (const key of Object.keys(agentMarks).sort()) {
 }
 
 // 3. Generated Swift lookup table
-const symbolEntries = Object.keys(mapping)
+const allSymbolMappings = {
+  ...mapping,
+  ...Object.fromEntries(Object.entries(CUSTOM_TEMPLATE_SYMBOLS).map(([k, v]) => [k, v.stem])),
+};
+const symbolEntries = Object.keys(allSymbolMappings)
   .sort()
-  .map((symbol) => `        ${JSON.stringify(symbol)}: ${JSON.stringify(assetName(mapping[symbol]))},`)
+  .map((symbol) => `        ${JSON.stringify(symbol)}: ${JSON.stringify(assetName(allSymbolMappings[symbol]))},`)
   .join('\n');
 const markEntries = agentAssetEntries
   .map(([key, asset]) => `        ${JSON.stringify(key)}: ${JSON.stringify(asset)},`)
