@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### Codex 与 Claude
+
+- 修复打开超长或大体积分页 Codex 对话（`historyMode: "paginated"`）时持续转圈卡死并超时的问题：首屏改用按需分页加载最新轮次并在向上翻页时惰性拉取更早历史，控制单帧体积并移除全量历史隐式加载，同时为底层 Codex RPC 补齐请求超时、取消透传与损坏响应快速失败恢复（保持对旧版 Codex 的自动回退兼容）。（[#1280](https://github.com/anywhere-labs/Agents-Anywhere/issues/1280)）
+
 ### iOS
 
 - 移动端设备页项目操作现与侧边栏及桌面端统一为仅保留「隐藏项目」（带撤销提示，可在「设备设置 › 已隐藏」找回），移除残留的「归档项目」「移除项目」及「已归档项目」分组，并过滤已隐藏项目下的未置顶对话同时保留置顶对话可见。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）

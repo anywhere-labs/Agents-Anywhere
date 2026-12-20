@@ -11,12 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `608ca481260c4d19712b14f9c4f626b38c67b858` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `608ca481260c4d19712b14f9c4f626b38c67b858` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `608ca481260c4d19712b14f9c4f626b38c67b858` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `608ca481260c4d19712b14f9c4f626b38c67b858` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `608ca481260c4d19712b14f9c4f626b38c67b858` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `608ca481260c4d19712b14f9c4f626b38c67b858` | `adapters/pi` |
+
+`608ca48` ([#33](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/33)) fixes `aap-adapter-codex` hanging on large paginated Codex threads (`historyMode: "paginated"`, `Agents-Anywhere#1280`): replaces eager `thread/read(includeTurns: true)` / `thread/resume` full-history hydration with `thread/read(includeTurns: false)` + bounded `thread/turns/list` (default 20, max 50) and lazy backward pagination via `getTimeline` (monotonic `seq` starting at `1_000_000` without rotating `epoch`), defaults `ensureResumed` to `excludeTurns: true` with `initialTurnsPage` support and legacy `-32601`/`-32602` fallbacks, uses lightweight `itemsView: "notLoaded"` turn headers for `rewindSession` and `ForkHistory`, caps outgoing `Snapshot`/`TimelineSlice` payloads to 12 MiB (`boundTurnsByBytes`), raises Desktop bridge `maxPayload` to 64 MiB, and adds wall-clock-rearmed per-request RPC timeouts (`45s`), `AbortSignal` cancellation, and fail-fast malformed JSON-RPC error rejection in `CodexRpc`.
 
 `5f133f9` ([#30](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/30)) speeds up `aap-adapter-agy` native hydration via `CLIENT_TRAJECTORY_VERBOSITY_PROD_UI`, recovers huge or payload-truncated trajectories (>4k steps or `steps.length < numTotalSteps`) via `GetCascadeTrajectorySteps` (Sidecar plugin `0.1.6`) / paged `StreamAgentStateUpdates` with fail-safe fallback to `transcript.jsonl`, parallelizes independent metadata RPCs and recent `GetTurnDiff` / `GetRevertPreview` checks with foreground-priority background backfill, formats `CORTEX_STEP_TYPE_GENERIC` `stepRenderInfo`, canonicalizes native permission modes to `DEFAULT_AGY_MODES`, filters empty 0-step `native/summaries` placeholders, fixes Electron `app.asar` version reads, `CLEARED` terminal states, and `gitFolder` URIs; enforces weak-to-strong reasoning effort ordering across ACP, AGY, Codex, Claude, and Pi adapters; and upgrades `adapters/codex/bridge` (`v0.2.0`) with HTTP/1.1 TLS ALPN for WebSocket upgrades, unconstrained `workspace_backend_origin` backfill for Codex Desktop 0.179+, `--service-dir` persistent daemon mode, and Bearer-authenticated `GET /aa/health`.
 
@@ -57,12 +59,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-53e12d5a19f3c118b3f82274f2338bd1ae5a6912d91598fab6662ca9aa0c651c  anywhere-labs-aap-0.1.0.tgz
-9d5fde3f66a01678b3a6e0d7b161a3d5063198663a8655824a931e23e36d4db7  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-322e42760d246bc641bd3c9e2348fbeb4aca51826b46920b8bca7eb22826ec73  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-5b08ca5a4477db32c2db6da96aea201814ad5596c62a84065f2dd31e1d5aaede  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-a123be174b9d57e8ff03fed7a44dd1ec24beaad4821793c3c488e69fd0178fd4  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-501ebe4d2f0d13a623abf232c7005e370ec222f16689c6f615c05b79f023cbb7  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+a4b85183ce1fbe8ffa21593c2c174e81f2dda48f161426a56da0a64ca22d7e4c  anywhere-labs-aap-0.1.0.tgz
+14b700e8ea856dd4033d20c6ff2c971c7cfe71b9396bb88bc910a8707c77619f  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+b29997e368ce7f592cffbb136367c2cbb650b808f6e8266e16217b4a267bb075  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+21cb97cb735482952950b34f7fdaa4f61f8e348261b69301fe9ba7ac24cbf071  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+037ecb89b097cb9e77975a7aa4c2ed0d541f59096b092d9778f72647a184c883  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+5eb87ee91efb4e3e50f0b6f35180959c7ace974d82a29b8396cdbe02730d658d  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
