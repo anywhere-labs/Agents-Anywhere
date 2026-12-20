@@ -310,7 +310,8 @@ fun Sidebar(state: AppState) {
         if (dev == null || !state.isIsolatedSidebarDevice(dev)) drillDeviceId = null
     }
 
-    BackHandler(enabled = drillDeviceId != null) {
+    val sidebarCurrentlyOpen = if (surface.isElevatedGrey) state.splitSidebarOpen else state.drawerOpen
+    BackHandler(enabled = drillDeviceId != null && sidebarCurrentlyOpen) {
         drillDeviceId = null
     }
 

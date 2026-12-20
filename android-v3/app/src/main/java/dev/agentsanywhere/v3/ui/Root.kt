@@ -215,6 +215,10 @@ fun Root(
                             app.webPool.main.isHorizontalGestureLockedAt(downX, downY)
                         },
                         isUnfoldedPosture = isUnfoldedPosture,
+                        openSidebarOnBack = true,
+                        backAllowed = !app.webPool.main.chromeModalOpen,
+                        backResetKey = state.destination,
+                        onExitBackHint = { state.showToast("再按一次返回退出应用", "info") },
                         onOpenChange = { state.drawerOpen = it },
                         onSplitSidebarOpenChange = { state.splitSidebarOpen = it },
                         sidebar = stableSidebar,

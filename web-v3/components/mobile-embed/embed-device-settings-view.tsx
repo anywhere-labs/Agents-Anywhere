@@ -14,7 +14,7 @@ import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceRecord } from "@/lib/types/v3"
+import { isLanDevice, isSharedDevice, type DeviceRecord } from "@/lib/types/v3"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
 
@@ -144,6 +144,8 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
   }, [deviceRecord, encrypted, status, t])
 
   const nativeNavSection = parseDeviceSection(route.tab)
+  const isShared = Boolean(route.is_shared || isSharedDevice(deviceRecord))
+  const isLan = Boolean(isLanDevice(deviceRecord))
 
   return (
     <main
@@ -183,6 +185,13 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
         onUnpin={async () => {
           toast.message(t("e2ee.removePinHint"))
         }}
+        onDelete={
+          !isShared && !isLan && deviceId
+            ? () => {
+                bridge.navOpenPanel({ tab: "sign_out_device" })
+              }
+            : undefined
+        }
         onLeftShare={() => {
           bridge.navOpenPanel({ tab: "close" })
         }}

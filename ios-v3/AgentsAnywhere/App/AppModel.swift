@@ -1782,8 +1782,13 @@ final class AppModel {
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
         await cache?.deleteSessionSlice(deviceID: deviceID)
-        if case .device(let currentID) = destination, currentID == deviceID {
+        switch destination {
+        case .device(let currentID) where currentID == deviceID,
+             .conversation(let currentID, _) where currentID == deviceID,
+             .newSession(let currentID?, _, _) where currentID == deviceID:
             destination = .newSession()
+        default:
+            break
         }
         await cache?.saveDevices(cloudDevices)
         syncLiveActivity()

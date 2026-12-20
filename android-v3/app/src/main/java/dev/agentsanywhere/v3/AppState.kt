@@ -553,6 +553,8 @@ class AppState(
     var pendingSettingsSection by mutableStateOf<String?>(null)
     /** Active `SettingsSheet` navigation handler for embedded Model Gateway / Sync PIN routes. */
     var onSettingsWebNav: ((tab: String, path: String?, slotId: String?) -> Boolean)? = null
+    /** Active `DeviceSettingsSheet` navigation handler for embedded General actions (e.g. remote device sign-out). */
+    var onDeviceSettingsWebNav: ((tab: String) -> Boolean)? = null
     var updateSheetOpen by mutableStateOf(false)
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
@@ -1162,7 +1164,7 @@ class AppState(
             webPool.releaseSheet(hasActiveTerminal = false)
             evaluateBackgroundKeepAlive()
         }
-        if (targetDeviceId != null) {
+        if (targetDeviceId != null && devices.any { it.id == targetDeviceId }) {
             scope.launch { refreshDeviceProjects(targetDeviceId) }
         }
     }
@@ -2489,13 +2491,15 @@ class AppState(
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
         removeSessionSliceAsync(deviceId)
         if (deviceSettingsRequest?.deviceId == deviceId) {
-            deviceSettingsRequest = null
+            closeDeviceSettingsSheet()
         }
         val conv = destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
             stopConversationWatch(clearState = true)
             destination = PrimaryDestination.NewSession()
-        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
+        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId ||
+            (destination as? PrimaryDestination.NewSession)?.deviceId == deviceId
+        ) {
             destination = PrimaryDestination.NewSession()
         }
     }
@@ -3978,20 +3982,21 @@ class AppState(
             slotId = slotId,
             terminalId = terminalId,
         )
-        val sheetBridge = acquireSheetBridge()
-        sheetBridge.navigate(
-            BridgeRoute(
-                kind = "panel",
-                deviceId = conv.deviceId,
-                sessionId = conv.sessionId,
-                tab = tab,
-                path = path,
-                slotId = slotId,
-                terminalId = terminalId,
-                encrypted = tunnelPool.requiresE2ee(conv.deviceId),
-                paired = if (tunnelPool.requiresE2ee(conv.deviceId)) isDevicePaired(conv.deviceId) else null,
-                userId = auth.currentUser?.id,
-            ),
+    }
+
+    fun panelBridgeRoute(panel: PanelSheetState): BridgeRoute {
+        val encrypted = tunnelPool.requiresE2ee(panel.deviceId)
+        return BridgeRoute(
+            kind = "panel",
+            deviceId = panel.deviceId,
+            sessionId = panel.sessionId,
+            tab = panel.tab,
+            path = panel.path,
+            slotId = panel.slotId,
+            terminalId = panel.terminalId,
+            encrypted = encrypted,
+            paired = if (encrypted) isDevicePaired(panel.deviceId) else null,
+            userId = auth.currentUser?.id,
         )
     }
 
@@ -5526,6 +5531,21 @@ class AppState(
         showToast("已退出「$name」的共享。", "success")
     }
 
+    suspend fun deleteDevice(deviceId: String) {
+        if (isLanDirectDevice(deviceId)) {
+            removeLanPeer(deviceId)
+            return
+        }
+        val name = resolveDeviceName(deviceId)
+        val ok = control.deleteDevice(deviceId)
+        if (!ok) {
+            throw IllegalStateException("登出设备失败，请稍后重试")
+        }
+        applyDeviceRemoved(deviceId)
+        closeDeviceSettingsSheet()
+        showToast("已在「$name」上登出。", "success")
+    }
+
     /** Scenario 2: Re-opens the explicit downgrade confirmation dialog even if previously dismissed this session. */
     fun requestNormalFallbackConfirm(deviceId: String) {
         if (normalModeDowngradeDevices.any { it.id == deviceId }) {
@@ -5710,8 +5730,14 @@ class AppState(
             is WebToNativeMessage.NavOpenPanel -> {
                 if (settingsOpen && onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
                     // Handled inside SettingsSheet's native nav stack (Model Gateway editor / Sync PIN).
+                } else if (deviceSettingsRequest != null && onDeviceSettingsWebNav?.invoke(msg.tab) == true) {
+                    // Handled inside DeviceSettingsSheet (remote device sign-out confirmation).
                 } else if (msg.tab == "close") {
-                    closePanelSheet()
+                    if (deviceSettingsRequest != null) {
+                        closeDeviceSettingsSheet()
+                    } else {
+                        closePanelSheet()
+                    }
                 } else {
                     openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
                 }
@@ -5798,7 +5824,6 @@ class AppState(
                     title = msg.title ?: msg.kind,
                     route = route,
                 )
-                acquireSheetBridge().navigate(route)
             }
             is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(app, msg.url)
             is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(app, msg.url)
