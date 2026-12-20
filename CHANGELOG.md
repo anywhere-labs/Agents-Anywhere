@@ -4,6 +4,8 @@
 
 ## 未发布
 
+## 3.0.0（2026-12-20）
+
 ### 升级须知
 
 - 用户体验改进计划（匿名统计）与管理后台「产品体验洞察」需要 Server v3 执行 `v3_14` 数据库迁移（仅新增 `telemetry_daily_buckets` 汇总表，不改写已有数据，兼容旧版客户端与设备端）。（[#1276](https://github.com/anywhere-labs/Agents-Anywhere/pull/1276)）
