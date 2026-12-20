@@ -401,12 +401,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 1,
-        "sha256": "d1a6ee0b56787521"
+        "sha256": "e93d2b0d46d2e3f4"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 1,
-        "sha256": "7011d3b7ea0cbe91"
+        "sha256": "19639a3c0b4f63cd"
       }
     },
     "docs-index.role-map": {
@@ -640,132 +640,132 @@
     "readme.agents": {
       "zh-CN": {
         "file": "README.md",
-        "line": 31,
+        "line": 28,
         "sha256": "f3234dd870a2484e"
       },
       "en": {
         "file": "README.en.md",
-        "line": 31,
+        "line": 28,
         "sha256": "e81840cfafb4d0f9"
       }
     },
     "readme.capabilities": {
       "zh-CN": {
         "file": "README.md",
-        "line": 92,
+        "line": 89,
         "sha256": "9f81388ccbd7fb64"
       },
       "en": {
         "file": "README.en.md",
-        "line": 92,
+        "line": 89,
         "sha256": "9fee94f05fe23e3f"
       }
     },
     "readme.community": {
       "zh-CN": {
         "file": "README.md",
-        "line": 206,
+        "line": 203,
         "sha256": "10f521d503c7b8ea"
       },
       "en": {
         "file": "README.en.md",
-        "line": 206,
+        "line": 203,
         "sha256": "fb68254e384c4901"
       }
     },
     "readme.developers": {
       "zh-CN": {
         "file": "README.md",
-        "line": 187,
+        "line": 184,
         "sha256": "b9bbb5c00ab84dcc"
       },
       "en": {
         "file": "README.en.md",
-        "line": 187,
+        "line": 184,
         "sha256": "b69dec8dc7041aed"
       }
     },
     "readme.downloads": {
       "zh-CN": {
         "file": "README.md",
-        "line": 110,
-        "sha256": "bf84fcba976ce61c"
+        "line": 107,
+        "sha256": "5b7dc8c37e026b9b"
       },
       "en": {
         "file": "README.en.md",
-        "line": 110,
-        "sha256": "2ac28520c2dd2ad4"
+        "line": 107,
+        "sha256": "b80b480c387d300f"
       }
     },
     "readme.hero": {
       "zh-CN": {
         "file": "README.md",
         "line": 1,
-        "sha256": "8a5a3a2b91102373"
+        "sha256": "2c964659a3a6177e"
       },
       "en": {
         "file": "README.en.md",
         "line": 1,
-        "sha256": "9c9e59244d70c498"
+        "sha256": "26521452de530e5f"
       }
     },
     "readme.license": {
       "zh-CN": {
         "file": "README.md",
-        "line": 218,
+        "line": 215,
         "sha256": "c99d69d5423b47f8"
       },
       "en": {
         "file": "README.en.md",
-        "line": 218,
+        "line": 215,
         "sha256": "5105be9903aa7508"
       }
     },
     "readme.mobile": {
       "zh-CN": {
         "file": "README.md",
-        "line": 70,
+        "line": 67,
         "sha256": "ffdc399cd94153bb"
       },
       "en": {
         "file": "README.en.md",
-        "line": 70,
+        "line": 67,
         "sha256": "acd9aa49f1e99ccb"
       }
     },
     "readme.orches": {
       "zh-CN": {
         "file": "README.md",
-        "line": 82,
+        "line": 79,
         "sha256": "6db5156b47db4a07"
       },
       "en": {
         "file": "README.en.md",
-        "line": 82,
+        "line": 79,
         "sha256": "41c7d0afae2029e2"
       }
     },
     "readme.security": {
       "zh-CN": {
         "file": "README.md",
-        "line": 165,
+        "line": 162,
         "sha256": "df3a3ca7b04bb607"
       },
       "en": {
         "file": "README.en.md",
-        "line": 165,
+        "line": 162,
         "sha256": "ad072d87fc1558d7"
       }
     },
     "readme.sponsors": {
       "zh-CN": {
         "file": "README.md",
-        "line": 150,
+        "line": 147,
         "sha256": "c78ab21fddf94947"
       },
       "en": {
         "file": "README.en.md",
-        "line": 150,
+        "line": 147,
         "sha256": "479758b07ace5e57"
       }
     }
