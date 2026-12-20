@@ -60,6 +60,7 @@ function run(command, args, opts = {}) {
 function parseArgs(argv) {
   let tag = null;
   let upload = false;
+  let syncModelscope = false;
   let keepTemp = false;
   let outDir = null;
   for (let i = 0; i < argv.length; i += 1) {
@@ -70,12 +71,14 @@ function parseArgs(argv) {
       outDir = argv[++i] ?? null;
     } else if (arg === "--upload") {
       upload = true;
+    } else if (arg === "--sync-modelscope") {
+      syncModelscope = true;
     } else if (arg === "--keep-temp") {
       keepTemp = true;
     } else if (arg === "-h" || arg === "--help") {
       console.log(
         [
-          "Usage: node desktop-v3/scripts/release-mac-local.mjs [--tag <git-ref>] [--out-dir <dir>] [--upload] [--keep-temp]",
+          "Usage: node desktop-v3/scripts/release-mac-local.mjs [--tag <git-ref>] [--out-dir <dir>] [--upload] [--sync-modelscope] [--keep-temp]",
           "",
           "Defaults to v<desktop-v3/package.json version>. Sources .env.release.local automatically if signing env vars are unset.",
         ].join("\n"),
@@ -85,7 +88,7 @@ function parseArgs(argv) {
       fail(`Unknown argument: ${arg}`);
     }
   }
-  return { tag, upload, keepTemp, outDir };
+  return { tag, upload, syncModelscope, keepTemp, outDir };
 }
 
 function sha256File(filePath) {
@@ -137,7 +140,7 @@ async function main() {
   if (process.platform !== "darwin") {
     fail("release-mac-local.mjs must run on macOS.");
   }
-  const { tag: rawTag, upload, keepTemp, outDir } = parseArgs(process.argv.slice(2));
+  const { tag: rawTag, upload, syncModelscope, keepTemp, outDir } = parseArgs(process.argv.slice(2));
   const pkgVersion = JSON.parse(readFileSync(join(REPO_ROOT, "desktop-v3", "package.json"), "utf8")).version;
   const ref = rawTag || `v${pkgVersion}`;
   const safeSlug = ref.replace(/[^A-Za-z0-9._-]/g, "-");
@@ -225,6 +228,16 @@ async function main() {
       const toUpload = [...stagedFiles.map((n) => join(stageDir, n)), sumsPath];
       run("gh", ["release", "upload", ref, ...toUpload, "--clobber"], { env });
       log(`Uploaded ${toUpload.length} file(s) to GitHub Release ${ref} successfully.`);
+      if (syncModelscope) {
+        log(`Incrementally syncing ${ref} to ModelScope CDN mirror...`);
+        run("uv", ["run", "scripts/sync-release-to-modelscope.py", "--tag", ref], { env });
+      } else {
+        log(
+          `Next: sync macOS assets to ModelScope CDN mirror via:\n` +
+            `  uv run scripts/sync-release-to-modelscope.py --tag ${ref}\n` +
+            `  (or: gh workflow run release-v3.yml -f components=mirror -f release_tag=${ref})`,
+        );
+      }
     }
   } finally {
     if (!keepTemp) {
