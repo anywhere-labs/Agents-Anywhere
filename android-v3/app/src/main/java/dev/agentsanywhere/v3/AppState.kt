@@ -513,6 +513,7 @@ class AppState(
     var notifySharedActivity by mutableStateOf(false); private set
     var notificationPrefsSaving by mutableStateOf(false); private set
     var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
+    var onboardingCompleted by mutableStateOf(prefs.getBoolean("onboarding_v3_seen", false)); private set
     var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
     var connectivityEpoch by mutableIntStateOf(0); private set
@@ -727,6 +728,12 @@ class AppState(
         if ((authState as? AuthState.SignedIn)?.serverUrl == serverUrl) {
             serverWebOrigin = probed.webOrigin?.trim()?.takeIf { it.isNotEmpty() }
         }
+    }
+
+    fun completeOnboarding() {
+        if (onboardingCompleted) return
+        onboardingCompleted = true
+        prefs.edit().putBoolean("onboarding_v3_seen", true).apply()
     }
 
     fun resolveHelpCenterUrl(slug: String? = null): String {
@@ -1442,6 +1449,7 @@ class AppState(
     }
 
     suspend fun enterSignedInWorkspace() {
+        completeOnboarding()
         auth.activateStoredSession()
     }
 
@@ -1538,6 +1546,7 @@ class AppState(
         debugDemoActive = false
         drawerOpen = false
         PushRuntimeBridge.pendingDestinations.clear()
+        completeOnboarding()
         scope.launch {
             auth.clientId?.let { runCatching { pushCoordinator.unregister(it) } }
             auth.signOut()
@@ -1626,6 +1635,7 @@ class AppState(
         val previousHostIds = lanDirectPeers.map { it.peerDeviceId }
         val previousRelayedIds = lanRelayedPeers.map { it.peerDeviceId }
         lanOnlyMode = false
+        completeOnboarding()
         prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, false).apply()
         settingsOpen = false
         deviceSettingsRequest = null
@@ -6555,7 +6565,7 @@ class AppState(
 
     fun applyDebugDemoScreen(screen: String?) {
         if (!BuildConfig.DEBUG || screen.isNullOrBlank()) return
-        if (screen in setOf("signin", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
+        if (screen in setOf("signin", "onboarding", "onboarding_glass", "onboarding_complete", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
             debugDemoActive = true
             lanOnlyMode = false
             controlWatchJob?.cancel()
@@ -6874,6 +6884,14 @@ class AppState(
             "settings" -> settingsOpen = true
             "settings_general" -> {
                 debugSettingsInitialPage = "general"
+                settingsOpen = true
+            }
+            "settings_liquid_glass" -> {
+                debugSettingsInitialPage = "liquid_glass"
+                settingsOpen = true
+            }
+            "settings_liquid_glass_more" -> {
+                debugSettingsInitialPage = "liquid_glass_more"
                 settingsOpen = true
             }
             "settings_subagent_detail" -> {

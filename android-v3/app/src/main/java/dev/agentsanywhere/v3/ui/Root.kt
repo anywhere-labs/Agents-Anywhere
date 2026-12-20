@@ -182,7 +182,7 @@ fun Root(
                         .background(UIKit.colors.background),
                 ) {
                 if (!state.canEnterWorkspace) {
-                    SignInScreen(state = state, debugInitialSheet = debugDemoScreen)
+                    SignInScreen(state = state, glass = app.glass, debugInitialSheet = debugDemoScreen)
                 } else {
                     val drawerEdgeEnabled = !app.webPool.main.chromeModalOpen && !app.webPool.main.canGoBack
 

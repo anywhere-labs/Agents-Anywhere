@@ -116,4 +116,33 @@ class NavigationStackStateTest {
         stackMotion.ownAnimating = false
         assertFalse(stackMotion.animating)
     }
+
+    @Test
+    fun pushAsRootAdvancesForwardLayerAndClearsBackStack() {
+        val stack = NavigationStackState(listOf("welcome"))
+        stack.push("glass")
+        stack.push("complete")
+        val layerBeforeFinish = stack.visualLayer
+        assertTrue(stack.canPop)
+
+        stack.pushAsRoot("sign_in")
+        assertEquals("sign_in", stack.current)
+        assertEquals(listOf("sign_in"), stack.backStack)
+        assertEquals(0, stack.depth)
+        assertFalse(stack.canPop)
+        assertTrue(stack.lastTransitionForward)
+        assertTrue(stack.visualLayer > layerBeforeFinish)
+
+        // Replaying onboarding from SignIn pushes on top and pops back cleanly underneath.
+        val signInLayer = stack.visualLayer
+        stack.push("welcome")
+        assertTrue(stack.canPop)
+        assertTrue(stack.lastTransitionForward)
+        assertEquals(signInLayer + 1, stack.visualLayer)
+
+        assertTrue(stack.pop())
+        assertEquals("sign_in", stack.current)
+        assertFalse(stack.lastTransitionForward)
+        assertEquals(signInLayer, stack.visualLayer)
+    }
 }

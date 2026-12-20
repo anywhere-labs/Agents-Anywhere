@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,6 +21,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,13 @@ class NavigationStackState<T>(initialPages: List<T>) {
 
     private val entries = mutableStateListOf<T>().apply { addAll(initialPages) }
 
+    /** Monotonic visual layer for z-order so both [push] and [pushAsRoot] slide on top while [pop] reveals underneath. */
+    internal var visualLayer: Int by mutableIntStateOf((initialPages.size - 1).coerceAtLeast(0))
+        private set
+
+    internal var lastTransitionForward: Boolean by mutableStateOf(true)
+        private set
+
     val backStack: List<T> get() = entries
     val current: T get() = entries.last()
     val depth: Int get() = (entries.size - 1).coerceAtLeast(0)
@@ -59,23 +68,47 @@ class NavigationStackState<T>(initialPages: List<T>) {
     fun push(page: T) {
         if (entries.lastOrNull() != page) {
             entries.add(page)
+            visualLayer += 1
+            lastTransitionForward = true
         }
     }
 
     fun pop(): Boolean {
         if (entries.size <= 1) return false
         entries.removeAt(entries.lastIndex)
+        visualLayer = (visualLayer - 1).coerceAtLeast(0)
+        lastTransitionForward = false
         return true
     }
 
     fun popToRoot() {
+        if (entries.size <= 1) return
+        val poppedCount = entries.size - 1
         while (entries.size > 1) {
             entries.removeAt(entries.lastIndex)
         }
+        visualLayer = (visualLayer - poppedCount).coerceAtLeast(0)
+        lastTransitionForward = false
     }
 
     fun replaceTop(page: T) {
-        entries[entries.lastIndex] = page
+        if (entries.lastOrNull() != page) {
+            entries[entries.lastIndex] = page
+            lastTransitionForward = true
+        }
+    }
+
+    /**
+     * Transitions forward with the standard iOS push animation into [page] and clears prior entries
+     * so [page] becomes the sole root (`canPop == false`). Ideal for finishing onboarding into the
+     * main sign-in or home screen without allowing Back to return to completed setup steps.
+     */
+    fun pushAsRoot(page: T) {
+        if (entries.size == 1 && entries.last() == page) return
+        entries.clear()
+        entries.add(page)
+        visualLayer += 1
+        lastTransitionForward = true
     }
 
     fun reset(pages: List<T>) {
@@ -83,6 +116,8 @@ class NavigationStackState<T>(initialPages: List<T>) {
         if (entries.size == pages.size && entries.indices.all { entries[it] == pages[it] }) return
         entries.clear()
         entries.addAll(pages)
+        visualLayer = (pages.size - 1).coerceAtLeast(0)
+        lastTransitionForward = true
     }
 
     fun reset(root: T, vararg pushed: T) {
@@ -96,6 +131,8 @@ class NavigationStackState<T>(initialPages: List<T>) {
         entries.clear()
         entries.add(root)
         entries.addAll(pushed)
+        visualLayer = pushed.size
+        lastTransitionForward = true
     }
 }
 
@@ -115,7 +152,7 @@ internal data class NavSlideGeometry(
 )
 
 /**
- * Pure GPU slide geometry for [SheetNavigationStack] matching iOS `UINavigationController`:
+ * Pure GPU slide geometry for [NavigationStack] & [SheetNavigationStack] matching iOS `UINavigationController`:
  * - **Push** (`progress: 0 -> 1`): top incoming page glides `+width -> 0` while under-page shifts
  *   `0 -> -0.30 * width` beneath a lightweight dark scrim (zero full-screen offscreen alpha layers).
  * - **Pop** (`progress: 0 -> 1`): top outgoing page glides `0 -> +width` while returning under-page
@@ -193,6 +230,34 @@ fun <T> rememberNavigationStack(root: T, vararg initialPushed: T): NavigationSta
     }
 
 /**
+ * Full-screen iOS `UINavigationController` / SwiftUI `NavigationStack`:
+ * automatically wires Android system [BackHandler] when [NavigationStackState.canPop] is true
+ * and drives zero-recomposition GPU spring parallax push/pop transitions across pages (including
+ * forward [NavigationStackState.pushAsRoot] transitions).
+ */
+@Composable
+fun <T> NavigationStack(
+    stack: NavigationStackState<T>,
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = UIKit.colors.background,
+    handleSystemBack: Boolean = true,
+    pageContent: @Composable (T) -> Unit,
+) {
+    if (handleSystemBack) {
+        BackHandler(enabled = stack.canPop) { stack.pop() }
+    }
+    NavStackSurface(
+        layer = stack.visualLayer,
+        currentPage = stack.current,
+        forward = stack.lastTransitionForward,
+        pageBackground = backgroundColor,
+        wrapInColumn = false,
+        modifier = modifier.background(backgroundColor),
+        pageContent = pageContent,
+    )
+}
+
+/**
  * Stateful iOS `NavigationStack` inside a [ModalSheet]:
  * automatically wires Android system [BackHandler] when [NavigationStackState.canPop] is true,
  * drives zero-recomposition GPU spring parallax push/pop transitions, and pins the top-right
@@ -211,9 +276,10 @@ fun <T> SheetNavigationStack(
     if (handleSystemBack) {
         BackHandler(enabled = stack.canPop) { stack.pop() }
     }
-    SheetNavigationStack(
+    SheetNavigationStackInternal(
+        layer = stack.visualLayer,
         currentPage = stack.current,
-        depth = stack.depth,
+        forward = stack.lastTransitionForward,
         onClose = onClose,
         modifier = modifier,
         showCloseButton = showCloseButton,
@@ -242,10 +308,109 @@ fun <T> SheetNavigationStack(
     trailingContent: (@Composable () -> Unit)? = null,
     pageContent: @Composable (T) -> Unit,
 ) {
-    val c = UIKit.colors
+    var previousDepth by remember { mutableIntStateOf(depth) }
+    var lastForward by remember { mutableStateOf(true) }
+    if (previousDepth != depth) {
+        lastForward = depth >= previousDepth
+        previousDepth = depth
+    }
+    SheetNavigationStackInternal(
+        layer = depth,
+        currentPage = currentPage,
+        forward = lastForward,
+        onClose = onClose,
+        modifier = modifier,
+        showCloseButton = showCloseButton,
+        trailingContent = trailingContent,
+        pageContent = pageContent,
+    )
+}
+
+@Composable
+private fun <T> SheetNavigationStackInternal(
+    layer: Int,
+    currentPage: T,
+    forward: Boolean,
+    onClose: () -> Unit,
+    modifier: Modifier,
+    showCloseButton: Boolean,
+    trailingContent: (@Composable () -> Unit)?,
+    pageContent: @Composable (T) -> Unit,
+) {
+    NavStackSurface(
+        layer = layer,
+        currentPage = currentPage,
+        forward = forward,
+        pageBackground = UIKit.colors.sheetBackgroundOpaque,
+        wrapInColumn = true,
+        modifier = modifier,
+        overlay = { navFreeze ->
+            if (trailingContent != null || showCloseButton) {
+                val corners = LocalSheetCornerMetrics.current
+                val notifyDismissing = LocalSheetNotifyDismissing.current
+                val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
+                // Keep `LocalWebBackdrop` inherited (`null` inside `ModalSheet`) so pinned `[×]` and trailing
+                // glass controls use zero-FBO analytical `staticLiquidGlass` without recording a full-screen
+                // offscreen copy of the entire navigation stack on every open & animation frame.
+                CompositionLocalProvider(
+                    LocalBackdropFreeze provides navFreeze,
+                ) {
+                    if (trailingContent != null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .zIndex(100f)
+                                .padding(top = corners.buttonRowTopInset, end = corners.endInset)
+                                .height(48.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            trailingContent()
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .zIndex(100f)
+                                .padding(
+                                    top = corners.buttonRowTopInset,
+                                    end = (corners.endInset - hitBoxEdgeOffset).coerceAtLeast(0.dp),
+                                )
+                                .size(48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlassCircleButton(
+                                symbol = "X",
+                                label = LocalUIKitStrings.current.close,
+                                iconSize = UIKitMetrics.sheetCloseIcon,
+                                onClick = {
+                                    notifyDismissing?.invoke()
+                                    onClose()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        pageContent = pageContent,
+    )
+}
+
+@Composable
+private fun <T> NavStackSurface(
+    layer: Int,
+    currentPage: T,
+    forward: Boolean,
+    pageBackground: Color,
+    wrapInColumn: Boolean,
+    modifier: Modifier,
+    overlay: (@Composable BoxScope.(BackdropFreezeState) -> Unit)? = null,
+    pageContent: @Composable (T) -> Unit,
+) {
     val dark = LocalDark.current
     val reducedMotion = LocalReducedMotion.current
     val latestReducedMotion by rememberUpdatedState(reducedMotion)
+    val latestForward by rememberUpdatedState(forward)
     val pushSpring = remember {
         iosSpring<Float>(
             response = UIKitMotion.navPushSpring.response,
@@ -267,7 +432,7 @@ fun <T> SheetNavigationStack(
     val navFreeze = remember { BackdropFreezeState() }
     val navMotion = remember(parentMotion) { TransitionMotionState(parent = parentMotion) }
 
-    val targetKey = remember(depth, currentPage) { depth to currentPage }
+    val targetKey = remember(layer, currentPage) { layer to currentPage }
     var settledKey by remember { mutableStateOf(targetKey) }
     var activeTransition by remember { mutableStateOf<ActiveNavTransition<T>?>(null) }
     // Read ONLY inside GPU `graphicsLayer` lambdas (0 recompositions/frame during push/pop).
@@ -316,10 +481,17 @@ fun <T> SheetNavigationStack(
             } else {
                 settledKey
             }
+            val dir = if (targetKey.first != base.first) {
+                NavStackTransitionMath.directionFor(base.first, targetKey.first)
+            } else if (latestForward) {
+                NavSlideDirection.PUSH
+            } else {
+                NavSlideDirection.POP
+            }
             ActiveNavTransition(
                 from = base,
                 to = targetKey,
-                direction = NavStackTransitionMath.directionFor(base.first, targetKey.first),
+                direction = dir,
             )
         }
 
@@ -430,9 +602,13 @@ fun <T> SheetNavigationStack(
                                         alpha = 1f
                                     }
                                 }
-                                .background(c.sheetBackgroundOpaque),
+                                .background(pageBackground),
                         ) {
-                            Column(Modifier.fillMaxSize()) {
+                            if (wrapInColumn) {
+                                Column(Modifier.fillMaxSize()) {
+                                    pageContent(slot.entry.second)
+                                }
+                            } else {
                                 pageContent(slot.entry.second)
                             }
                             // Lightweight GPU scrim over the under-page (replaces full-screen offscreen alpha saveLayer).
@@ -495,51 +671,6 @@ fun <T> SheetNavigationStack(
             }
         }
 
-        if (trailingContent != null || showCloseButton) {
-            val corners = LocalSheetCornerMetrics.current
-            val notifyDismissing = LocalSheetNotifyDismissing.current
-            val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
-            // Keep `LocalWebBackdrop` inherited (`null` inside `ModalSheet`) so pinned `[×]` and trailing
-            // glass controls use zero-FBO analytical `staticLiquidGlass` without recording a full-screen
-            // offscreen copy of the entire navigation stack on every open & animation frame.
-            CompositionLocalProvider(
-                LocalBackdropFreeze provides navFreeze,
-            ) {
-                if (trailingContent != null) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .zIndex(100f)
-                            .padding(top = corners.buttonRowTopInset, end = corners.endInset)
-                            .height(48.dp),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        trailingContent()
-                    }
-                } else {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopEnd)
-                            .zIndex(100f)
-                            .padding(
-                                top = corners.buttonRowTopInset,
-                                end = (corners.endInset - hitBoxEdgeOffset).coerceAtLeast(0.dp),
-                            )
-                            .size(48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        GlassCircleButton(
-                            symbol = "X",
-                            label = LocalUIKitStrings.current.close,
-                            iconSize = UIKitMetrics.sheetCloseIcon,
-                            onClick = {
-                                notifyDismissing?.invoke()
-                                onClose()
-                            },
-                        )
-                    }
-                }
-            }
-        }
+        overlay?.invoke(this, navFreeze)
     }
 }
