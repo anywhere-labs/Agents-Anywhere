@@ -15,6 +15,7 @@ from aa_control.services.mcp_service import McpService
 from aa_control.services.preview_service import PreviewService
 from aa_control.services.push_service import PushService
 from aa_control.services.share_service import ShareService
+from aa_control.services.telemetry_service import TelemetryService
 
 
 def get_auth_service(request: Request) -> AuthService:
@@ -51,6 +52,10 @@ def get_push_service(request: Request) -> PushService:
 
 def get_share_service(request: Request) -> ShareService:
     return request.app.state.share_service
+
+
+def get_telemetry_service(request: Request) -> TelemetryService:
+    return request.app.state.telemetry_service
 
 
 def bearer_token(authorization: str | None) -> str:

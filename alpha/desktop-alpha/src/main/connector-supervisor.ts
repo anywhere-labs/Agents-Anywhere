@@ -66,7 +66,7 @@ import type {
   DeviceMode,
 } from "../shared/bridge.js";
 
-export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.11";
+export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.12";
 
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -120,7 +120,7 @@ export interface ConnectorSupervisorOptions {
   dataDir: string;
   /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
   env: () => NodeJS.ProcessEnv;
-  /** Expected Connector version for attach compatibility (default `3.0.0-beta.11`). */
+  /** Expected Connector version for attach compatibility (default `3.0.0-beta.12`). */
   expectedVersion?: string;
   /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
   extraServeArgs?: string[];

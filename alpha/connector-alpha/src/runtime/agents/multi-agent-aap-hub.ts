@@ -117,7 +117,8 @@ import {
   type ProbeBinary,
   type ProbeTool,
 } from "./agent-catalog.js";
-import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { AgentProcess, createDefaultAgentHandlerFactory, resolveAgyTransport, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { CodexBridgeManager } from "./codex-bridge-manager.js";
 import { DSH_RECONNECT_BACKOFF_MS, probeDshBridgeInstallation } from "./dsh-bridge.js";
 import type { AgentConfigEngine } from "../agent-config/index.js";
 import type { CcSwitchStore } from "./cc-switch.js";
@@ -326,6 +327,8 @@ export interface MultiAgentAapHubOptions {
   progressPushThrottleMs?: number;
   /** Bounded backoff schedule (ms) for transient DSH plugin-reload reconnect (default `[250, 500, 1000, 2000, 4000]`). */
   dshReconnectBackoffMs?: readonly number[];
+  /** Optional injected Codex desktop bridge manager (tests inject mocks). */
+  codexBridgeManager?: CodexBridgeManager;
 }
 
 interface AgentRuntime {
@@ -405,6 +408,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly agentConfig: AgentConfigEngine | undefined;
   private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly factory: AgentHandlerFactory;
+  private readonly codexBridgeManager: CodexBridgeManager;
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
@@ -467,12 +471,19 @@ export class MultiAgentAapHub implements AapHandler {
     this.catalog = options.catalog ?? AGENT_CATALOG;
     this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
+    this.codexBridgeManager =
+      options.codexBridgeManager ??
+      new CodexBridgeManager({
+        stateDb: options.stateDb,
+        log: (level, message, fields) => this.log(level, message, fields),
+      });
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
       forkParent: (agentId, childId) => this.stateDb.getNativeForkParent(agentId, childId),
       hasInteractionReceipt: (agentId, childId, id) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
       shouldAutoTitle: (agentId, childId) =>
         this.effectiveAutoTitle(agentId) === true && this.stateDb.canAutoTitleSession(this.composite(agentId, childId)),
+      codexBridgeManager: this.codexBridgeManager,
     });
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
@@ -524,6 +535,7 @@ export class MultiAgentAapHub implements AapHandler {
     if (this.started || this.disposed) return;
     this.started = true;
     this.lastActivityAt = this.now();
+    this.codexBridgeManager.recoverStaleBackup();
     this.pruneAutoScratchProjects();
     void this.startEnabledOnBoot().catch(noop);
     if (this.tickIntervalMs > 0) {
@@ -582,6 +594,9 @@ export class MultiAgentAapHub implements AapHandler {
         await rt.process.stop().catch(noop);
       }),
     );
+    // Note: Codex Desktop Bridge runs as an independent persistent background service
+    // (installed/uninstalled explicitly by the user), so Connector shutdown never stops it
+    // or modifies ~/.codex/config.toml.
   }
 
   private log(level: "debug" | "info" | "warn" | "error", message: string, fields?: Record<string, unknown>): void {
@@ -698,6 +713,30 @@ export class MultiAgentAapHub implements AapHandler {
   effectiveAgyAppDataDir(agentId: string): AgyAppDataDir | null {
     if (agentId !== "antigravity") return null;
     return this.stateDb.getAgentConfig(agentId)?.agyAppDataDir ?? "antigravity-cli";
+  }
+
+  /** Antigravity only: effective transport (`"acp"` default, or `"native"` Connect RPC). */
+  effectiveAgyTransport(agentId: string): "acp" | "native" | undefined {
+    if (agentId !== "antigravity") return undefined;
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    const mergedEnv = { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
+    return resolveAgyTransport(mergedEnv, cfg?.agyTransport);
+  }
+
+  /** Codex only: whether experimental local Go desktop bridge integration is enabled. */
+  effectiveCodexDesktopBridge(agentId: string): boolean | undefined {
+    if (agentId !== "codex") return undefined;
+    return this.stateDb.getAgentConfig(agentId)?.codexDesktopBridge === true;
+  }
+
+  getCodexBridgeManager(): CodexBridgeManager {
+    return this.codexBridgeManager;
+  }
+
+  /** Effective merged env for an agent (used for desktop bridge / sidecar status probes). */
+  effectiveAgentEnv(agentId: string): NodeJS.ProcessEnv {
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    return { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
   }
 
   /** Apply a newly persisted `agyAppDataDir` to a running Antigravity adapter live without restarting it. */

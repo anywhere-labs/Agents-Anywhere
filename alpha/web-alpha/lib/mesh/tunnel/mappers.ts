@@ -168,6 +168,12 @@ export function mapGeneratedAgentToEntry(
     scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
     default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
     agy_app_data_dir: settings?.agy_app_data_dir ?? info.agy_app_data_dir,
+    ...(settings?.agy_transport !== undefined || info.agy_transport !== undefined
+      ? { agy_transport: settings?.agy_transport ?? info.agy_transport }
+      : {}),
+    ...(settings?.codex_desktop_bridge !== undefined || info.codex_desktop_bridge !== undefined
+      ? { codex_desktop_bridge: settings?.codex_desktop_bridge ?? info.codex_desktop_bridge }
+      : {}),
     auto_title: settings?.auto_title ?? info.auto_title,
   }
 }

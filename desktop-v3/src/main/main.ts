@@ -123,6 +123,7 @@ import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
   resolveBuildInfoPath,
+  resolveBundledCodexBridgeBinPath,
   resolveBundledFrpcPath,
   resolveBundledOrchesBinPath,
   resolveConfigPath,
@@ -1254,6 +1255,7 @@ function installIpc(): void {
     supervisor.resolveConflict(action as ConflictAction),
   );
   handleIpc(IPC.connectorRefreshLocalConnection, () => supervisor.refreshLocalConnection());
+  handleIpc(IPC.connectorSetTelemetry, (enabled) => supervisor.setTelemetry(Boolean(enabled)));
 
   // SSO account custody & enrollment
   handleIpc(IPC.authStatus, () => supervisor.authStatus());
@@ -1996,6 +1998,12 @@ if (!app.requestSingleInstanceLock()) {
           appRoot: app.getAppPath(),
           env: safeShellEnv,
         });
+        const bundledCodexBridge = resolveBundledCodexBridgeBinPath({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appRoot: app.getAppPath(),
+          env: safeShellEnv,
+        });
         return {
           ...safeShellEnv,
           AA_CHANNEL: DESKTOP_CHANNEL,
@@ -2004,6 +2012,9 @@ if (!app.requestSingleInstanceLock()) {
             : {}),
           ...(bundledFrpc && !safeShellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
           ...(bundledOrches && !safeShellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
+          ...(bundledCodexBridge && !safeShellEnv.AA_CODEX_BRIDGE_BIN?.trim()
+            ? { AA_CODEX_BRIDGE_BIN: bundledCodexBridge }
+            : {}),
           ...(!safeShellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
           ...(!safeShellEnv.AA_CONNECTOR_EXEC_PATH?.trim() ? { AA_CONNECTOR_EXEC_PATH: process.execPath } : {}),
           AA_CONNECTOR_USE_ELECTRON_NODE: "1",

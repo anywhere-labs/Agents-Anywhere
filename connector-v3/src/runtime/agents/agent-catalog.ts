@@ -16,7 +16,7 @@ import path from "node:path";
 
 import { inspectWindowsPeExecutable, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
-import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../storage/state-db.js";
+import type { AgentConfigRecord, AgyAppDataDir, AgyTransport, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import {
@@ -1130,6 +1130,10 @@ export interface AgentLaunchSpec {
   proxy?: ProxyConfig;
   /** Antigravity only: directory for newly created sessions (live-updatable, excluded from restart fingerprint). */
   agyAppDataDir?: AgyAppDataDir | null;
+  /** Antigravity only: transport mode (`"acp"` default vs experimental `"native"` Connect RPC). */
+  agyTransport?: AgyTransport | null;
+  /** Codex only: opt-in local Go `codex-bridge` desktop integration. */
+  codexDesktopBridge?: boolean;
   /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
   fingerprint: string;
 }
@@ -1237,6 +1241,8 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   if (!command || command.trim() === "") return { ok: false, error: `${name} has no command to start` };
 
   const agyAppDataDir = native === "agy" ? (config?.agyAppDataDir ?? null) : null;
+  const agyTransport = native === "agy" ? (config?.agyTransport ?? null) : null;
+  const codexDesktopBridge = native === "codex" ? config?.codexDesktopBridge === true : false;
   const proxy: ProxyConfig = custom
     ? (config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG })
     : (config?.proxy ?? { ...DEFAULT_PROXY_CONFIG });
@@ -1249,6 +1255,8 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         proxy,
         protocol,
         ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
+        ...(agyTransport ? { agyTransport } : {}),
+        ...(codexDesktopBridge ? { codexDesktopBridge: true } : {}),
       }),
     )
     .digest("hex");
@@ -1265,6 +1273,8 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       env,
       proxy,
       ...(agyAppDataDir ? { agyAppDataDir } : {}),
+      ...(agyTransport ? { agyTransport } : {}),
+      ...(codexDesktopBridge ? { codexDesktopBridge: true } : {}),
       fingerprint,
     },
   };

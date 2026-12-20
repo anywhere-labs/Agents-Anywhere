@@ -12,14 +12,18 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
     public var deviceName: String?
     public var deviceColor: String?
     public var terminalProxy: TerminalProxySettings?
+    public var telemetryEnabled: Bool?
+    public var telemetryEnvDisabled: Bool?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettings? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettings? = nil, telemetryEnabled: Bool? = nil, telemetryEnvDisabled: Bool? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
         self.deviceName = deviceName
         self.deviceColor = deviceColor
         self.terminalProxy = terminalProxy
+        self.telemetryEnabled = telemetryEnabled
+        self.telemetryEnvDisabled = telemetryEnvDisabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -29,6 +33,8 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
         case deviceName = "device_name"
         case deviceColor = "device_color"
         case terminalProxy = "terminal_proxy"
+        case telemetryEnabled = "telemetry_enabled"
+        case telemetryEnvDisabled = "telemetry_env_disabled"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -39,6 +45,8 @@ public struct DeviceInfoDeviceSettings: Codable, Sendable, Hashable {
         try container.encode(deviceName, forKey: .deviceName)
         try container.encode(deviceColor, forKey: .deviceColor)
         try container.encodeIfPresent(terminalProxy, forKey: .terminalProxy)
+        try container.encodeIfPresent(telemetryEnabled, forKey: .telemetryEnabled)
+        try container.encodeIfPresent(telemetryEnvDisabled, forKey: .telemetryEnvDisabled)
     }
 }
 
@@ -205,14 +213,16 @@ public struct DeviceServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var deviceName: String?
     public var deviceColor: String?
     public var terminalProxy: TerminalProxySettingsInput?
+    public var telemetryEnabled: Bool?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettingsInput? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettingsInput? = nil, telemetryEnabled: Bool? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
         self.deviceName = deviceName
         self.deviceColor = deviceColor
         self.terminalProxy = terminalProxy
+        self.telemetryEnabled = telemetryEnabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -222,6 +232,7 @@ public struct DeviceServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         case deviceName = "device_name"
         case deviceColor = "device_color"
         case terminalProxy = "terminal_proxy"
+        case telemetryEnabled = "telemetry_enabled"
     }
 }
 
@@ -232,14 +243,18 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
     public var deviceName: String?
     public var deviceColor: String?
     public var terminalProxy: TerminalProxySettings?
+    public var telemetryEnabled: Bool?
+    public var telemetryEnvDisabled: Bool?
 
-    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettings? = nil) {
+    public init(idleSleepSeconds: Int? = nil, sortMode: String, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettings? = nil, telemetryEnabled: Bool? = nil, telemetryEnvDisabled: Bool? = nil) {
         self.idleSleepSeconds = idleSleepSeconds
         self.sortMode = sortMode
         self.defaultCwd = defaultCwd
         self.deviceName = deviceName
         self.deviceColor = deviceColor
         self.terminalProxy = terminalProxy
+        self.telemetryEnabled = telemetryEnabled
+        self.telemetryEnvDisabled = telemetryEnvDisabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -249,6 +264,8 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
         case deviceName = "device_name"
         case deviceColor = "device_color"
         case terminalProxy = "terminal_proxy"
+        case telemetryEnabled = "telemetry_enabled"
+        case telemetryEnvDisabled = "telemetry_env_disabled"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -259,6 +276,8 @@ public struct DeviceSettings: Codable, Sendable, Hashable {
         try container.encode(deviceName, forKey: .deviceName)
         try container.encode(deviceColor, forKey: .deviceColor)
         try container.encodeIfPresent(terminalProxy, forKey: .terminalProxy)
+        try container.encodeIfPresent(telemetryEnabled, forKey: .telemetryEnabled)
+        try container.encodeIfPresent(telemetryEnvDisabled, forKey: .telemetryEnvDisabled)
     }
 }
 
@@ -2267,11 +2286,11 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "info", DeviceServiceInfoRequest(), as: DeviceInfo.self, options: options)
     }
 
-    /// Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.
-    public func updateSettings(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> DeviceSettings {
+    /// Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference.
+    public func updateSettings(idleSleepSeconds: Int? = nil, sortMode: String? = nil, defaultCwd: String? = nil, deviceName: String? = nil, deviceColor: String? = nil, terminalProxy: TerminalProxySettingsInput? = nil, telemetryEnabled: Bool? = nil, options: CallOptions = CallOptions()) async throws -> DeviceSettings {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds: idleSleepSeconds, sortMode: sortMode, defaultCwd: defaultCwd, deviceName: deviceName, deviceColor: deviceColor, terminalProxy: terminalProxy), as: DeviceSettings.self, options: options)
+        return try await rpc.unary(Self.serviceName, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds: idleSleepSeconds, sortMode: sortMode, defaultCwd: defaultCwd, deviceName: deviceName, deviceColor: deviceColor, terminalProxy: terminalProxy, telemetryEnabled: telemetryEnabled), as: DeviceSettings.self, options: options)
     }
 
     /// List device projects ordered by pinned status and either recent activity or manual fractional sort keys.

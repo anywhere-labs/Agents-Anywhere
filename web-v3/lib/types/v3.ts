@@ -691,11 +691,16 @@ export interface AgentEntry {
   default_scratch_dirs?: string[]
   /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Antigravity only: transport mode (`"acp"` default vs experimental `"native"`). */
+  agy_transport?: AgyTransport
+  /** Codex only: experimental local Go desktop bridge integration. */
+  codex_desktop_bridge?: boolean
   /** Absent when the agent has no configurable title generator. */
   auto_title?: boolean
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
+export type AgyTransport = "acp" | "native"
 
 export type ProviderApiFormat =
   | "anthropic-messages"
@@ -1013,6 +1018,10 @@ export interface AgentUpdate {
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Antigravity only: transport mode (`null`: reset to default `"acp"`). */
+  agy_transport?: AgyTransport | null
+  /** Codex only: experimental local Go desktop bridge integration (`null`: reset to `false`). */
+  codex_desktop_bridge?: boolean | null
   auto_title?: boolean | null
   /** Per-agent outbound proxy configuration (`null`: reset to `system`). */
   proxy?: AgentProxyConfig | null
@@ -1309,6 +1318,8 @@ export interface DeviceSettings {
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
   terminal_proxy?: ProxySettings | null
+  telemetry_enabled?: boolean
+  telemetry_env_disabled?: boolean
 }
 
 export interface DirEntry {

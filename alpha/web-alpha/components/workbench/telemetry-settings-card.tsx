@@ -14,7 +14,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
-import { TelemetryDisclosure } from "@/components/workbench/telemetry-disclosure"
+import { TelemetryLearnMoreLink } from "@/components/workbench/telemetry-disclosure"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -118,7 +118,12 @@ export function DeviceTelemetryGroup({
         <div data-telemetry-settings="device">
           <Row
             label={t("telemetry.title")}
-            hint={envDisabled ? t("telemetry.envDisabledHint") : t("telemetry.deviceHint")}
+            hint={
+              <span className="inline">
+                {envDisabled ? t("telemetry.envDisabledHint") : t("telemetry.deviceHint")}{" "}
+                <TelemetryLearnMoreLink onNavigatePrivacy={onNavigatePrivacy} />
+              </span>
+            }
           >
             <Switch
               checked={checked}
@@ -127,9 +132,6 @@ export function DeviceTelemetryGroup({
               onCheckedChange={(value) => void handleToggle(Boolean(value))}
             />
           </Row>
-        </div>
-        <div className="py-3">
-          <TelemetryDisclosure mode="full" onNavigatePrivacy={onNavigatePrivacy} />
         </div>
       </Card>
     </Group>
@@ -204,9 +206,12 @@ export function AppTelemetryGroup({
           <Row
             label={t("telemetry.title")}
             hint={
-              envDisabled
-                ? t("telemetry.envDisabledHint")
-                : t(desktop ? "telemetry.desktopHint" : "telemetry.webHint")
+              <span className="inline">
+                {envDisabled
+                  ? t("telemetry.envDisabledHint")
+                  : t(desktop ? "telemetry.desktopHint" : "telemetry.webHint")}{" "}
+                <TelemetryLearnMoreLink onNavigatePrivacy={onNavigatePrivacy} />
+              </span>
             }
           >
             <Switch
@@ -216,9 +221,6 @@ export function AppTelemetryGroup({
               onCheckedChange={(value) => void handleToggle(Boolean(value))}
             />
           </Row>
-        </div>
-        <div className="py-3">
-          <TelemetryDisclosure mode="full" onNavigatePrivacy={onNavigatePrivacy} />
         </div>
       </Card>
     </Group>

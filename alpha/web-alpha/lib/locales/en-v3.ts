@@ -1737,46 +1737,47 @@ export const enV3 = {
 
   // Product Improvement Program (anonymous telemetry & diagnostics)
   "telemetry.sectionTitle": "Privacy & Improvement",
-  "telemetry.title": "Product Improvement Program",
-  "telemetry.enrollSubtitle":
-    "Share anonymous usage counts and stability diagnostics to help improve the product. Change anytime in Device Settings.",
+  "telemetry.title": "Product Improvement",
+  "telemetry.enrollSubtitle": "Share anonymous usage and stability signals to help improve the app.",
   "telemetry.deviceHint":
-    "Allow this computer to share anonymous usage counts and stability diagnostics—never conversations, code, or paths.",
-  "telemetry.webHint":
-    "Allow this browser to share anonymous usage counts and stability diagnostics—never conversations, code, or paths.",
+    "Helps improve connection stability and Agent compatibility on this computer. Turn off anytime.",
+  "telemetry.webHint": "Helps improve web stability and core features. Turn off anytime.",
   "telemetry.desktopHint":
-    "Allow this computer and app to share anonymous usage counts and stability diagnostics. Turn off anytime.",
-  "telemetry.envDisabledHint": "Disabled on this device via environment variable.",
-  "telemetry.disclosureToggle": "View collected & redacted data",
-  "telemetry.collectedHeading": "What's collected (anonymous counts & environment)",
-  "telemetry.collected1Title": "Versions & environment",
-  "telemetry.collected1Desc":
-    "OS and architecture, app and connector versions, update channel, and Android system browser engine version.",
-  "telemetry.collected2Title": "Built-in Agent ecosystem",
+    "Helps improve stability on this computer and desktop app. Turn off anytime.",
+  "telemetry.envDisabledHint": "Turned off via environment variable on this device.",
+  "telemetry.learnMore": "Learn more",
+  "telemetry.dialogTitle": "Product Improvement",
+  "telemetry.dialogIntro":
+    "When turned on, anonymous counts and stability signals help us see which features matter most, fix bugs faster, and improve Agent compatibility. You can turn it off anytime.",
+  "telemetry.collectedHeading": "What's Collected",
+  "telemetry.collected1Title": "App & System Environment",
+  "telemetry.collected1Desc": "App version, operating system, device type, and release channel.",
+  "telemetry.collected2Title": "Built-in Agent Usage",
   "telemetry.collected2Desc":
-    "Installed and active built-in Agent types (such as Claude Code, Codex, Antigravity), session and turn counts, and connection mode (Cloud / Local Direct / Local).",
-  "telemetry.collected3Title": "Feature usage counts",
+    "Which built-in Agents are installed or used, launch and session counts, and connection type.",
+  "telemetry.collected3Title": "Core Feature Counts",
   "telemetry.collected3Desc":
-    "Usage counts for terminal, files, built-in browser, port previews, context export, rewind, Orches, notifications, and Live Activities.",
-  "telemetry.collected4Title": "Stability & error categories",
+    "How often features like Terminal, Files, Port Previews, Rewind, and Notifications are opened.",
+  "telemetry.collected4Title": "Stability & Error Types",
   "telemetry.collected4Desc":
-    "Connection latency buckets, install/update/launch success rates with generic error categories, and unexpected crash counts.",
-  "telemetry.neverHeading": "Never collected (redacted or kept local)",
-  "telemetry.never1Title": "Conversations & workspace content",
+    "Coarse connection latency ranges and general categories when an install, update, launch, or screen fails.",
+  "telemetry.neverHeading": "What's Never Collected",
+  "telemetry.never1Title": "Conversations & Code",
   "telemetry.never1Desc":
-    "No prompts, replies, conversation titles, source code, file contents, or terminal input and output.",
-  "telemetry.never2Title": "Paths & personal identity",
+    "Never reads or sends your prompts, replies, conversation titles, source code, files, or terminal output.",
+  "telemetry.never2Title": "Paths & Personal Identity",
   "telemetry.never2Desc":
-    "No local paths, project or repository names, computer names, account emails, real device IDs, local IPs, or proxy addresses.",
-  "telemetry.never3Title": "Credentials & custom names",
+    "Never collects folder paths, repository names, computer names, emails, sign-in credentials, or IP addresses.",
+  "telemetry.never3Title": "Keys & Custom Details",
   "telemetry.never3Desc":
-    "No API keys, environment variables, or raw commands; custom Agents and custom model endpoints are automatically grouped as \"Custom\".",
-  "telemetry.never4Title": "Monthly rotating anonymous ID",
-  "telemetry.never4Desc":
-    "Uses a random identifier that rotates monthly and can't be linked to your account or computer; self-hosted devices report only to your connected server.",
+    "Never collects model keys, tokens, or command arguments; custom Agents and endpoints are recorded only as \"Custom\".",
+  "telemetry.handlingHeading": "How Data Is Handled",
+  "telemetry.handlingDesc":
+    "Sensitive details are stripped locally before anything leaves your device. Reports use a random anonymous ID that rotates every month, carry no sign-in credentials, and can't be linked to your account or tracked across months. We only look at overall trends; self-hosted devices report only to your connected server. Turning the switch off stops reporting immediately and clears unsent local data.",
+  "telemetry.gotIt": "Got It",
   "telemetry.privacyLink": "Read full privacy policy…",
-  "telemetry.savedOn": "Product Improvement Program turned on",
-  "telemetry.savedOff": "Product Improvement Program turned off",
+  "telemetry.savedOn": "Product Improvement turned on",
+  "telemetry.savedOff": "Product Improvement turned off",
 
   // Admin Dashboard — Product Experience Insights (anonymous telemetry)
   "admin.telemetry.title": "Product Experience Insights (Anonymous)",
@@ -1799,8 +1800,8 @@ export const enV3 = {
   "admin.telemetry.webviewTitle": "Android WebView Major Distribution",
   "admin.telemetry.webviewDesc": "Tracks Android System WebView milestones (highlighting M133 / M139 / M144+)",
   "admin.telemetry.webviewMilestoneLegacy": "Legacy ≤ M138",
-  "admin.telemetry.webviewMilestoneIme": "IME resize M139–143",
-  "admin.telemetry.webviewMilestoneOverscroll": "Overscroll M144+",
+  "admin.telemetry.webviewMilestoneIme": "IME M139–143",
+  "admin.telemetry.webviewMilestoneOverscroll": "Scroll M144+",
   "admin.telemetry.agentsTitle": "Built-in Agent Ecosystem",
   "admin.telemetry.agentsDesc": "Installed device footprint compared against active sessions and turns",
   "admin.telemetry.agentColName": "Agent",

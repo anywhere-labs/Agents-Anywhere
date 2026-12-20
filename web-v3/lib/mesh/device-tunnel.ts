@@ -72,6 +72,7 @@ import type {
 } from "@/lib/mesh/tunnel/types"
 import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
 import { vault } from "@/lib/storage/idb"
+import { classifyErrorCode, trackConnectionResult } from "@/lib/telemetry/client-telemetry"
 import type {
   AgentEntry,
   AgentUpdate,
@@ -446,9 +447,21 @@ export class DeviceTunnelManager {
           const mesh = new Mesh(new Router(toWebSocketUrl(localConn.routerUrl)), {
             tunnel: tunnelSource,
           })
+          const startedAt = Date.now()
           try {
             await mesh.connect()
+            trackConnectionResult({
+              connection: "local",
+              outcome: "ok",
+              latencyMs: Date.now() - startedAt,
+            })
           } catch (err) {
+            trackConnectionResult({
+              connection: "local",
+              outcome: "error",
+              latencyMs: Date.now() - startedAt,
+              errorCode: classifyErrorCode(err),
+            })
             await mesh.close().catch(() => undefined)
             throw err
           }
@@ -467,32 +480,64 @@ export class DeviceTunnelManager {
       // 1b. Direct LAN / VPN peer added on local Desktop Connector: route through LocalMesh `aa.v3.Device/lan_relay_*`
       //     (Connector maintains the encrypted Noise_IK tunnel to the peer; works even when signed out of cloud).
       if (this.isLanPeer(device) && localConn) {
-        const localPooled = await this.openTunnelForDevice(
-          { id: localConn.deviceId, mode_hint: "normal", presence: "online" },
-          forceRefresh
-        )
-        const pooled: PooledTunnel = {
-          deviceId: device.id,
-          mode: "lan",
-          tunnelId: `lan:${device.id}`,
-          expiresAtMs: localPooled.expiresAtMs,
-          mesh: createLocalLanRelayRpc(localPooled.mesh, localConn.deviceId, device.id),
+        const startedAt = Date.now()
+        try {
+          const localPooled = await this.openTunnelForDevice(
+            { id: localConn.deviceId, mode_hint: "normal", presence: "online" },
+            forceRefresh
+          )
+          const pooled: PooledTunnel = {
+            deviceId: device.id,
+            mode: "lan",
+            tunnelId: `lan:${device.id}`,
+            expiresAtMs: localPooled.expiresAtMs,
+            mesh: createLocalLanRelayRpc(localPooled.mesh, localConn.deviceId, device.id),
+          }
+          trackConnectionResult({
+            connection: "lan",
+            outcome: "ok",
+            latencyMs: Date.now() - startedAt,
+          })
+          return this.commitPooledTunnel(device.id, gen, pooled, "LAN tunnel was closed while connecting")
+        } catch (err) {
+          trackConnectionResult({
+            connection: "lan",
+            outcome: "error",
+            latencyMs: Date.now() - startedAt,
+            errorCode: classifyErrorCode(err),
+          })
+          throw err
         }
-        return this.commitPooledTunnel(device.id, gen, pooled, "LAN tunnel was closed while connecting")
       }
 
       // 1c. Cloud-account-relayed local direct peer (1 hop: Cloud tunnel -> owned host A -> LAN peer B).
       const cloudRelayHost = this.cloudRelayedHosts.get(device.id)
       if (cloudRelayHost) {
-        const hostPooled = await this.openTunnelForDevice(cloudRelayHost, forceRefresh)
-        const pooled: PooledTunnel = {
-          deviceId: device.id,
-          mode: "lan",
-          tunnelId: `cloud-lan:${cloudRelayHost.id}:${device.id}`,
-          expiresAtMs: hostPooled.expiresAtMs,
-          mesh: createLocalLanRelayRpc(hostPooled.mesh, cloudRelayHost.id, device.id),
+        const startedAt = Date.now()
+        try {
+          const hostPooled = await this.openTunnelForDevice(cloudRelayHost, forceRefresh)
+          const pooled: PooledTunnel = {
+            deviceId: device.id,
+            mode: "lan",
+            tunnelId: `cloud-lan:${cloudRelayHost.id}:${device.id}`,
+            expiresAtMs: hostPooled.expiresAtMs,
+            mesh: createLocalLanRelayRpc(hostPooled.mesh, cloudRelayHost.id, device.id),
+          }
+          trackConnectionResult({
+            connection: "lan_relay",
+            outcome: "ok",
+            latencyMs: Date.now() - startedAt,
+          })
+          return this.commitPooledTunnel(device.id, gen, pooled, "Relayed tunnel was closed while connecting")
+        } catch (err) {
+          trackConnectionResult({
+            connection: "lan_relay",
+            outcome: "error",
+            latencyMs: Date.now() - startedAt,
+            errorCode: classifyErrorCode(err),
+          })
+          throw err
         }
-        return this.commitPooledTunnel(device.id, gen, pooled, "Relayed tunnel was closed while connecting")
       }
 
       if (!this.control) {
@@ -516,15 +561,33 @@ export class DeviceTunnelManager {
         )
       }
 
-      const opened: OpenTunnelResponse = await this.control.openTunnel({
-        deviceId: device.id,
-        ...(trust ? { e2eKey: trust.device_pub } : {}),
-      })
+      const cloudStartedAt = Date.now()
+      let opened: OpenTunnelResponse
+      try {
+        opened = await this.control.openTunnel({
+          deviceId: device.id,
+          ...(trust ? { e2eKey: trust.device_pub } : {}),
+        })
+      } catch (err) {
+        trackConnectionResult({
+          connection: "cloud",
+          outcome: "error",
+          latencyMs: Date.now() - cloudStartedAt,
+          errorCode: classifyErrorCode(err),
+        })
+        throw err
+      }
       const remoteRouterUrl = toWebSocketUrl(opened.router_url)
       await ensureDesktopAllowedWs(remoteRouterUrl)
 
       if (requireE2ee) {
         if (!opened.credential.startsWith("mtun_e2e.")) {
+          trackConnectionResult({
+            connection: "cloud",
+            outcome: "error",
+            latencyMs: Date.now() - cloudStartedAt,
+            errorCode: "e2e_handshake_failed",
+          })
           throw new PairingError("e2e_required_locally", "Refused plaintext tunnel for an encrypted device.")
         }
         const identity = await vault.getOrCreateClientIdentity()
@@ -542,6 +605,11 @@ export class DeviceTunnelManager {
         })
         try {
           await mesh.connect()
+          trackConnectionResult({
+            connection: "cloud",
+            outcome: "ok",
+            latencyMs: Date.now() - cloudStartedAt,
+          })
         } catch (err) {
           await mesh.close().catch(() => undefined)
           if (
@@ -550,12 +618,24 @@ export class DeviceTunnelManager {
               pinnedPub: trust?.device_pub,
             })
           ) {
+            trackConnectionResult({
+              connection: "cloud",
+              outcome: "error",
+              latencyMs: Date.now() - cloudStartedAt,
+              errorCode: "permission_denied",
+            })
             this.emitClientRevoked(device.id)
             throw new PairingError(
               "tunnel_revoked",
               inspectRpcError(err).message || "Client pairing was revoked by the device."
             )
           }
+          trackConnectionResult({
+            connection: "cloud",
+            outcome: "error",
+            latencyMs: Date.now() - cloudStartedAt,
+            errorCode: "e2e_handshake_failed",
+          })
           throw new PairingError(
             "e2e_handshake_failed",
             err instanceof Error ? err.message : "E2E Noise_IK handshake failed"
@@ -578,7 +658,18 @@ export class DeviceTunnelManager {
       const mesh = new Mesh(new Router(remoteRouterUrl), { tunnel: tunnelSource })
       try {
         await mesh.connect()
+        trackConnectionResult({
+          connection: "cloud",
+          outcome: "ok",
+          latencyMs: Date.now() - cloudStartedAt,
+        })
       } catch (err) {
+        trackConnectionResult({
+          connection: "cloud",
+          outcome: "error",
+          latencyMs: Date.now() - cloudStartedAt,
+          errorCode: classifyErrorCode(err),
+        })
         await mesh.close().catch(() => undefined)
         throw err
       }
@@ -1059,6 +1150,8 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
+          update.agy_transport !== undefined ||
+          update.codex_desktop_bridge !== undefined ||
           update.auto_title !== undefined ||
           update.proxy !== undefined ||
           Object.keys(envSet).length > 0 ||
@@ -1076,7 +1169,10 @@ export class DeviceTunnelManager {
             update.scratch_dirs,
             update.agy_app_data_dir,
             update.auto_title,
-            update.proxy
+            update.proxy,
+            undefined,
+            update.agy_transport,
+            update.codex_desktop_bridge
           )
           latestSettings = res.settings
         }
@@ -1143,6 +1239,26 @@ export class DeviceTunnelManager {
 
   subscriptionUsage(device: TunnelDeviceRef, id: string, refresh = false) {
     return agentsApi.subscriptionUsage(this.rpcHost, device, id, refresh)
+  }
+
+  getDesktopIntegrationStatus(device: TunnelDeviceRef, id: string) {
+    return agentsApi.getDesktopIntegrationStatus(this.rpcHost, device, id)
+  }
+
+  installAgySidecar(device: TunnelDeviceRef) {
+    return agentsApi.installAgySidecar(this.rpcHost, device)
+  }
+
+  installCodexBridge(device: TunnelDeviceRef) {
+    return agentsApi.installCodexBridge(this.rpcHost, device)
+  }
+
+  uninstallCodexBridge(device: TunnelDeviceRef) {
+    return agentsApi.uninstallCodexBridge(this.rpcHost, device)
+  }
+
+  restoreCodexDesktopConfig(device: TunnelDeviceRef) {
+    return agentsApi.restoreCodexDesktopConfig(this.rpcHost, device)
   }
 
   listAgentConfigs(device: TunnelDeviceRef, agentIds?: string[]) {

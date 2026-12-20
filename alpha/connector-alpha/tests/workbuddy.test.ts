@@ -786,9 +786,21 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
           if (row) row.unread = false;
           return { ok: true } as T;
         }
-        case "wb:conversations:configSetModel":
-        case "wb:conversations:configSetPermissionMode":
-        case "wb:conversations:configSetThoughtLevel":
+        case "wb:conversations:configSetModel": {
+          const row = sessions.get(String(args[0])) as { configManager?: Record<string, unknown> } | undefined;
+          if (row?.configManager) row.configManager.model = String(args[1]);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:configSetPermissionMode": {
+          const row = sessions.get(String(args[0])) as { configManager?: Record<string, unknown> } | undefined;
+          if (row?.configManager) row.configManager.permissionMode = String(args[1]);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:configSetThoughtLevel": {
+          const row = sessions.get(String(args[0])) as { configManager?: Record<string, unknown> } | undefined;
+          if (row?.configManager) row.configManager.thoughtLevel = String(args[1]);
+          return { ok: true } as T;
+        }
         case "wb:conversations:configSetMode":
         case "wb:conversations:configSetExpert":
         case "wb:conversations:configSetWorkspace":
@@ -839,6 +851,26 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   assert.equal(ctx.agent.id, "workbuddy");
   assert.ok(ctx.selections.some((s) => s.id === "model"));
   assert.ok(ctx.commands.some((c) => c.id === "wb-status"));
+  // Reasoning effort reports ordered stops without fabricating a default value or reordering options.
+  const initialThought = ctx.selections.find((s) => s.id === "thought_level");
+  assert.ok(initialThought);
+  assert.equal(initialThought.value, undefined);
+  assert.deepEqual(
+    initialThought.options?.map((o) => o.value),
+    ["low", "medium", "high"],
+  );
+  for (const level of ["low", "medium", "high"] as const) {
+    const drafted = await adapter.inspectContext(
+      { agent: "workbuddy", cwd: tmp, draft_selections: { thought_level: level } },
+      CALL_OPTS,
+    );
+    const thoughtSel = drafted.selections.find((s) => s.id === "thought_level");
+    assert.equal(thoughtSel?.value, level);
+    assert.deepEqual(
+      thoughtSel?.options?.map((o) => o.value),
+      ["low", "medium", "high"],
+    );
+  }
 
   // 2. Sessions & snapshot
   const listed = await adapter.getSessions({ agent: "workbuddy" }, CALL_OPTS);
@@ -858,6 +890,13 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   assert.ok(calls.some((c) => c.method === "wb:conversations:configSetModel" && c.args[1] === "gpt-5"));
   assert.ok(calls.some((c) => c.method === "wb:conversations:configSetThoughtLevel" && c.args[1] === "high"));
   assert.ok(calls.some((c) => c.method === "wb:conversations:configSetPermissionMode" && c.args[1] === "fullAccess"));
+  const snapAfterSel = await adapter.getSnapshot({ session_id: "conv_1" }, CALL_OPTS);
+  const activeThought = snapAfterSel.session.selections?.find((s) => s.id === "thought_level");
+  assert.equal(activeThought?.value, "high");
+  assert.deepEqual(
+    activeThought?.options?.map((o) => o.value),
+    ["low", "medium", "high"],
+  );
 
   // 4. Send, native queue, promote, cancel, interrupt
   const sent = await adapter.send(
@@ -927,6 +966,11 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
 
   const created = await adapter.createSession({ agent: "workbuddy", cwd: tmp }, CALL_OPTS);
   assert.equal(created.session.id, "conv_new");
+  assert.equal(
+    calls.some((c) => c.method === "wb:conversations:configSetThoughtLevel" && c.args[0] === "conv_new"),
+    false,
+    "createSession without explicit thought_level should not override WorkBuddy default behavior",
+  );
 
   await adapter.deleteSession({ session_id: "conv_new" }, CALL_OPTS);
   assert.equal(sessions.has("conv_new"), false);

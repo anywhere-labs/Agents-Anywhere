@@ -83,6 +83,7 @@ final class LiveActivityCoordinator {
     @ObservationIgnored private var recentlyAlertedByKey: [String: AlertSuppressionRecord] = [:]
     @ObservationIgnored private var backgroundFlushTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var backgroundFlushTimer: Task<Void, Never>?
+    @ObservationIgnored var onActivityStarted: (() -> Void)?
     @ObservationIgnored private var turnStartEpochs: [String: Double] = [:]
     @ObservationIgnored private var lastOpenedEpochs: [String: Double] = [:]
     @ObservationIgnored private var cachedProgressByKey: [String: CachedSessionProgress] = [:]
@@ -1525,6 +1526,7 @@ final class LiveActivityCoordinator {
                     self.lastServerPayloadSignature = nil
                     self.observePushTokens(activityID: newID)
                     self.observeActivityState(activityID: newID)
+                    self.onActivityStarted?()
                 } catch {
                     #if DEBUG
                     NSLog("[LiveActivity] request failed: %@", error.localizedDescription)

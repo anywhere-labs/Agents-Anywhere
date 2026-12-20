@@ -261,13 +261,14 @@ fun DeviceSettingsSheet(
                         }
 
                         // Grouped native section list matching iOS `DeviceSettingsSheet`
+                        val navSections = visibleSections.filter { it != DeviceSettingsSection.TELEMETRY }
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                 .background(c.sheetCard),
                         ) {
-                            visibleSections.forEachIndexed { idx, sec ->
+                            navSections.forEachIndexed { idx, sec ->
                                 if (idx > 0) {
                                     UIKitHairline(indent = 56.dp)
                                 }
@@ -294,6 +295,15 @@ fun DeviceSettingsSheet(
                                     UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                 }
                             }
+                        }
+
+                        if (DeviceSettingsSection.TELEMETRY in visibleSections) {
+                            OwnerTelemetryInlineCard(
+                                state = state,
+                                deviceId = pageDeviceId,
+                                deviceOnline = deviceOnline,
+                                deviceAccessible = deviceAccessible,
+                            )
                         }
 
                         if (!isLan && isPaired) {
@@ -363,6 +373,15 @@ fun DeviceSettingsSheet(
                         state = state,
                         deviceId = pageDeviceId,
                         isEncrypted = isEncrypted,
+                    )
+                }
+
+                section == DeviceSettingsSection.TELEMETRY && !isShared -> {
+                    OwnerTelemetrySection(
+                        state = state,
+                        deviceId = pageDeviceId,
+                        deviceOnline = deviceOnline,
+                        deviceAccessible = deviceAccessible,
                     )
                 }
 
@@ -453,7 +472,7 @@ fun DeviceSettingsSheet(
     }
 }
 
-private fun deviceSettingsSectionsFor(
+internal fun deviceSettingsSectionsFor(
     isLanDirect: Boolean,
     isLanRelayed: Boolean,
     isShared: Boolean,
@@ -462,11 +481,13 @@ private fun deviceSettingsSectionsFor(
 ): List<DeviceSettingsSection> = when {
     isLanDirect -> listOf(
         DeviceSettingsSection.GENERAL,
+        DeviceSettingsSection.TELEMETRY,
         DeviceSettingsSection.HIDDEN,
     )
     isLanRelayed -> listOf(
         DeviceSettingsSection.GENERAL,
         DeviceSettingsSection.LAN_CONNECTION,
+        DeviceSettingsSection.TELEMETRY,
         DeviceSettingsSection.HIDDEN,
     )
     isShared -> buildList {
@@ -480,6 +501,7 @@ private fun deviceSettingsSectionsFor(
         add(DeviceSettingsSection.ENCRYPTION)
         if (!isEncrypted) add(DeviceSettingsSection.PERMISSIONS)
         add(DeviceSettingsSection.SHARING)
+        add(DeviceSettingsSection.TELEMETRY)
         add(DeviceSettingsSection.HIDDEN)
     }
 }

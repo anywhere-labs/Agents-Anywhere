@@ -1150,6 +1150,8 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
+          update.agy_transport !== undefined ||
+          update.codex_desktop_bridge !== undefined ||
           update.auto_title !== undefined ||
           update.proxy !== undefined ||
           Object.keys(envSet).length > 0 ||
@@ -1167,7 +1169,10 @@ export class DeviceTunnelManager {
             update.scratch_dirs,
             update.agy_app_data_dir,
             update.auto_title,
-            update.proxy
+            update.proxy,
+            undefined,
+            update.agy_transport,
+            update.codex_desktop_bridge
           )
           latestSettings = res.settings
         }
@@ -1234,6 +1239,26 @@ export class DeviceTunnelManager {
 
   subscriptionUsage(device: TunnelDeviceRef, id: string, refresh = false) {
     return agentsApi.subscriptionUsage(this.rpcHost, device, id, refresh)
+  }
+
+  getDesktopIntegrationStatus(device: TunnelDeviceRef, id: string) {
+    return agentsApi.getDesktopIntegrationStatus(this.rpcHost, device, id)
+  }
+
+  installAgySidecar(device: TunnelDeviceRef) {
+    return agentsApi.installAgySidecar(this.rpcHost, device)
+  }
+
+  installCodexBridge(device: TunnelDeviceRef) {
+    return agentsApi.installCodexBridge(this.rpcHost, device)
+  }
+
+  uninstallCodexBridge(device: TunnelDeviceRef) {
+    return agentsApi.uninstallCodexBridge(this.rpcHost, device)
+  }
+
+  restoreCodexDesktopConfig(device: TunnelDeviceRef) {
+    return agentsApi.restoreCodexDesktopConfig(this.rpcHost, device)
   }
 
   listAgentConfigs(device: TunnelDeviceRef, agentIds?: string[]) {

@@ -1530,16 +1530,17 @@ export class WorkBuddyAgentAdapter implements AapHandler {
       opts: SelectionOption[],
       currentValue: string,
       placement: "primary" | "overflow",
+      selectOptions?: { allowUnset?: boolean },
     ) => {
       if (opts.length === 0 && !currentValue) return;
       const list = [...opts];
       let value = currentValue;
-      if (!session && !list.some((o) => o.value === value)) {
+      if (!selectOptions?.allowUnset && !session && !list.some((o) => o.value === value)) {
         value = list[0]?.value ?? "";
       }
-      const idx = list.findIndex((o) => o.value === value);
-      if (idx > 0) list.unshift(...list.splice(idx, 1));
-      else if (idx < 0 && value) list.unshift({ value, label: cleanLabel(value, 120) });
+      if (value && !list.some((o) => o.value === value)) {
+        list.push({ value, label: cleanLabel(value, 120) });
+      }
 
       selections.push({
         id,
@@ -1590,10 +1591,8 @@ export class WorkBuddyAgentAdapter implements AapHandler {
     );
 
     if (activeModel?.supportsReasoning || (session && asStr(session.config.thoughtLevel))) {
-      const thoughtVal =
-        (session ? asStr(session.config.thoughtLevel) : asStr(draft.thought_level)) ||
-        activeModel?.defaultEffort ||
-        "medium";
+      // Do not fabricate or apply a default thought level when unset; report ordered stops as-is.
+      const thoughtVal = session ? asStr(session.config.thoughtLevel) : asStr(draft.thought_level);
       pushSelect(
         "thought_level",
         "reasoning",
@@ -1605,6 +1604,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
         ],
         thoughtVal,
         "overflow",
+        { allowUnset: true },
       );
     }
 

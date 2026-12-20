@@ -28,6 +28,8 @@ import {
 } from "../../common/network-proxy.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
+import { resolveAgyPluginDirectory, resolveStandaloneNodeExecutable } from "./agy-native-manager.js";
+import type { CodexBridgeManager } from "./codex-bridge-manager.js";
 import {
   DshAgentAdapter,
   isUnknownAapMethodError,
@@ -217,12 +219,15 @@ export function resolveClaudeExecutableForSpec(
 }
 
 /**
- * Antigravity defaults to ACP transport (`transport: "acp"`). Setting `AA_AGY_TRANSPORT=native`
+ * Antigravity defaults to ACP transport (`transport: "acp"`). Explicit persisted `configured`
+ * (`"native"` | `"acp"`) takes precedence; otherwise setting `AA_AGY_TRANSPORT=native`
  * opts into the experimental Connect RPC backend while keeping ACP as the stable default.
  */
 export function resolveAgyTransport(
   env: Record<string, string | undefined>,
+  configured?: "acp" | "native" | null,
 ): "acp" | "native" {
+  if (configured === "native" || configured === "acp") return configured;
   const raw = env.AA_AGY_TRANSPORT?.trim().toLowerCase();
   return raw === "native" ? "native" : "acp";
 }
@@ -235,6 +240,7 @@ export function createDefaultAgentHandlerFactory(
     forkParent?: (agentId: string, sessionId: string) => string | undefined;
     hasInteractionReceipt?: (agentId: string, sessionId: string, interactionId: string) => boolean;
     shouldAutoTitle?: (agentId: string, sessionId: string) => boolean;
+    codexBridgeManager?: CodexBridgeManager;
   } = {},
 ): AgentHandlerFactory {
   const resolveSystemProxy = deps.detectSystemProxy ?? (() => detectSystemProxy({ forceRefresh: true }));
@@ -250,12 +256,23 @@ export function createDefaultAgentHandlerFactory(
     const resolvedEnv = childEnv(spec, systemProxy);
     if (spec.native === "agy") {
       const exit = createExitChannel();
+      const transport = resolveAgyTransport(resolvedEnv, spec.agyTransport);
+      const standaloneNode = transport === "native" ? resolveStandaloneNodeExecutable(resolvedEnv) : null;
       const adapter = await AgyAgentAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
         agyCommand: spec.command,
         acpArgs: spec.args,
-        transport: resolveAgyTransport(resolvedEnv),
+        transport,
+        ...(transport === "native"
+          ? {
+              native: {
+                pluginDirectory: resolveAgyPluginDirectory(resolvedEnv),
+                ...(standaloneNode ? { node: standaloneNode } : {}),
+                idleMs: 60_000,
+              },
+            }
+          : {}),
         defaultCwd,
         ...(spec.agyAppDataDir ? { createAppDataDir: spec.agyAppDataDir } : {}),
         env: resolvedEnv,
@@ -309,8 +326,14 @@ export function createDefaultAgentHandlerFactory(
       const exit = createExitChannel();
       const codexExecutable =
         spec.env.CODEX_PATH ?? (spec.command && spec.command !== "codex" ? spec.command : undefined);
-      // Keep experimental Codex desktop App Server routing (`desktop`) disabled by default;
-      // managed `codex app-server` remains the default backend.
+      let desktopOptions: { endpoint: () => ReturnType<CodexBridgeManager["readLiveEndpoint"]>; idleMs: number } | undefined;
+      if (spec.codexDesktopBridge && deps.codexBridgeManager) {
+        // Pure business toggle: only controls whether CodexAdapter attaches to the independently
+        // installed persistent codex-bridge background service. Never starts/stops the service
+        // or modifies ~/.codex/config.toml.
+        const mgr = deps.codexBridgeManager;
+        desktopOptions = { endpoint: () => mgr.readLiveEndpoint({ env: resolvedEnv }), idleMs: 60_000 };
+      }
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
@@ -319,6 +342,7 @@ export function createDefaultAgentHandlerFactory(
         shouldAutoTitle: (sessionId) => deps.shouldAutoTitle?.(spec.agentId, sessionId) ?? false,
         ...(codexExecutable ? { codexExecutable } : {}),
         ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
+        ...(desktopOptions ? { desktop: desktopOptions } : {}),
         defaultCwd,
         env: resolvedEnv,
         onStderr,

@@ -114,6 +114,11 @@ extension AppModel {
             enabledByUser: pushEnabledByUser,
             preferences: currentMobilePushTokenPreferences()
         )
+        if pushEnabledByUser, pushState.activeRoute != .disabled {
+            recordTelemetryPushActiveIfNeeded()
+        } else if pushState.lastError != nil {
+            recordTelemetryClientError(module: .push, errorCode: "network")
+        }
         if ensureSystemPermission,
            isSignedIn,
            pushEnabledByUser,

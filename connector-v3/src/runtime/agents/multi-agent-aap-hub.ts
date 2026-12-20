@@ -117,7 +117,8 @@ import {
   type ProbeBinary,
   type ProbeTool,
 } from "./agent-catalog.js";
-import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { AgentProcess, createDefaultAgentHandlerFactory, resolveAgyTransport, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { CodexBridgeManager } from "./codex-bridge-manager.js";
 import { DSH_RECONNECT_BACKOFF_MS, probeDshBridgeInstallation } from "./dsh-bridge.js";
 import type { AgentConfigEngine } from "../agent-config/index.js";
 import type { CcSwitchStore } from "./cc-switch.js";
@@ -137,6 +138,11 @@ import {
   type InteractionNotification,
   type PendingInteractionSummary,
 } from "./session-interaction-watcher.js";
+import {
+  classifyRuntimeErrorCode,
+  resolveCallerTelemetryConnection,
+  type TelemetrySink,
+} from "../telemetry/telemetry-reporter.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -297,6 +303,8 @@ export interface MultiAgentAapHubOptions {
   onSessionNotification?: (event: SessionNotificationEvent) => void;
   /** Invoked when a session auto-registers a new project in `state.db`. */
   onProjectsChanged?: () => void;
+  /** Optional anonymized telemetry sink for installed agents, session/turn counts, and launch outcomes. */
+  telemetry?: TelemetrySink;
   now?: () => number;
   /** Default 10 minutes. */
   refreshIntervalMs?: number;
@@ -319,6 +327,8 @@ export interface MultiAgentAapHubOptions {
   progressPushThrottleMs?: number;
   /** Bounded backoff schedule (ms) for transient DSH plugin-reload reconnect (default `[250, 500, 1000, 2000, 4000]`). */
   dshReconnectBackoffMs?: readonly number[];
+  /** Optional injected Codex desktop bridge manager (tests inject mocks). */
+  codexBridgeManager?: CodexBridgeManager;
 }
 
 interface AgentRuntime {
@@ -398,12 +408,14 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly agentConfig: AgentConfigEngine | undefined;
   private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly factory: AgentHandlerFactory;
+  private readonly codexBridgeManager: CodexBridgeManager;
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly resolveCaller: () => CallerIdentity | undefined;
   private readonly onSessionNotification: ((event: SessionNotificationEvent) => void) | undefined;
   private readonly onProjectsChanged: (() => void) | undefined;
+  private readonly telemetry: TelemetrySink | undefined;
   private readonly now: () => number;
   private readonly refreshIntervalMs: number;
   private readonly refreshDebounceMs: number;
@@ -459,12 +471,19 @@ export class MultiAgentAapHub implements AapHandler {
     this.catalog = options.catalog ?? AGENT_CATALOG;
     this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
+    this.codexBridgeManager =
+      options.codexBridgeManager ??
+      new CodexBridgeManager({
+        stateDb: options.stateDb,
+        log: (level, message, fields) => this.log(level, message, fields),
+      });
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
       forkParent: (agentId, childId) => this.stateDb.getNativeForkParent(agentId, childId),
       hasInteractionReceipt: (agentId, childId, id) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
       shouldAutoTitle: (agentId, childId) =>
         this.effectiveAutoTitle(agentId) === true && this.stateDb.canAutoTitleSession(this.composite(agentId, childId)),
+      codexBridgeManager: this.codexBridgeManager,
     });
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
@@ -472,6 +491,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
     this.onSessionNotification = options.onSessionNotification;
     this.onProjectsChanged = options.onProjectsChanged;
+    this.telemetry = options.telemetry;
     this.now = options.now ?? Date.now;
     this.refreshIntervalMs = options.refreshIntervalMs ?? 10 * 60_000;
     this.refreshDebounceMs = options.refreshDebounceMs ?? 2000;
@@ -515,6 +535,7 @@ export class MultiAgentAapHub implements AapHandler {
     if (this.started || this.disposed) return;
     this.started = true;
     this.lastActivityAt = this.now();
+    this.codexBridgeManager.recoverStaleBackup();
     this.pruneAutoScratchProjects();
     void this.startEnabledOnBoot().catch(noop);
     if (this.tickIntervalMs > 0) {
@@ -573,6 +594,9 @@ export class MultiAgentAapHub implements AapHandler {
         await rt.process.stop().catch(noop);
       }),
     );
+    // Note: Codex Desktop Bridge runs as an independent persistent background service
+    // (installed/uninstalled explicitly by the user), so Connector shutdown never stops it
+    // or modifies ~/.codex/config.toml.
   }
 
   private log(level: "debug" | "info" | "warn" | "error", message: string, fields?: Record<string, unknown>): void {
@@ -689,6 +713,30 @@ export class MultiAgentAapHub implements AapHandler {
   effectiveAgyAppDataDir(agentId: string): AgyAppDataDir | null {
     if (agentId !== "antigravity") return null;
     return this.stateDb.getAgentConfig(agentId)?.agyAppDataDir ?? "antigravity-cli";
+  }
+
+  /** Antigravity only: effective transport (`"acp"` default, or `"native"` Connect RPC). */
+  effectiveAgyTransport(agentId: string): "acp" | "native" | undefined {
+    if (agentId !== "antigravity") return undefined;
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    const mergedEnv = { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
+    return resolveAgyTransport(mergedEnv, cfg?.agyTransport);
+  }
+
+  /** Codex only: whether experimental local Go desktop bridge integration is enabled. */
+  effectiveCodexDesktopBridge(agentId: string): boolean | undefined {
+    if (agentId !== "codex") return undefined;
+    return this.stateDb.getAgentConfig(agentId)?.codexDesktopBridge === true;
+  }
+
+  getCodexBridgeManager(): CodexBridgeManager {
+    return this.codexBridgeManager;
+  }
+
+  /** Effective merged env for an agent (used for desktop bridge / sidecar status probes). */
+  effectiveAgentEnv(agentId: string): NodeJS.ProcessEnv {
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    return { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
   }
 
   /** Apply a newly persisted `agyAppDataDir` to a running Antigravity adapter live without restarting it. */
@@ -832,6 +880,9 @@ export class MultiAgentAapHub implements AapHandler {
       now: this.now,
     }).then((entries) => {
       this.lastScan = entries;
+      this.telemetry?.recordInstalledAgents(
+        entries.filter((entry) => entry.installed).map((entry) => entry.agent_id),
+      );
       return entries;
     });
     if (!forceRefresh) {
@@ -979,46 +1030,59 @@ export class MultiAgentAapHub implements AapHandler {
       this.isEnabled(rt.id);
 
     const promise = (async () => {
-      if (supersedingBackgroundReconnect) {
-        // Abort any in-flight `dshAutoStart: false` process startup before launching freshly with `dshAutoStart: true`.
-        await rt.process.stop().catch(noop);
+      try {
+        if (supersedingBackgroundReconnect) {
+          // Abort any in-flight `dshAutoStart: false` process startup before launching freshly with `dshAutoStart: true`.
+          await rt.process.stop().catch(noop);
+          if (!isCurrentStart()) {
+            throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
+          }
+        }
+        const resolved = await this.resolveSpec(rt.id);
         if (!isCurrentStart()) {
           throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
         }
-      }
-      const resolved = await this.resolveSpec(rt.id);
-      if (!isCurrentStart()) {
-        throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
-      }
-      if (!resolved.ok) {
-        rt.process.fail(resolved.error);
-        // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
-        if (/has no command to start|is not installed on this device/.test(resolved.error)) {
-          throw new AapError("not_found", resolved.error, { retryable: false, details: { reason: "agent_not_installed" } });
+        if (!resolved.ok) {
+          rt.process.fail(resolved.error);
+          // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
+          if (/has no command to start|is not installed on this device/.test(resolved.error)) {
+            throw new AapError("not_found", resolved.error, { retryable: false, details: { reason: "agent_not_installed" } });
+          }
+          throw new AapError("internal", resolved.error, { retryable: false });
         }
-        throw new AapError("internal", resolved.error, { retryable: false });
-      }
-      rt.process.title = this.agentName(rt.id);
-      // Do NOT cache or seed AAP `selections` in the upper-layer Connector host:
-      // each AAP adapter owns its own live probing/caching so stale session values never poison startup.
-      await rt.process.start(
-        resolved.spec,
-        options?.dshAutoStart !== undefined
-          ? { dshAutoStart: options.dshAutoStart }
-          : resolved.spec.native === "dsh"
-            ? { dshAutoStart: true }
-            : undefined,
-      );
-      if (this.disposed || this.runtimes.get(rt.id) !== rt || !this.isEnabled(rt.id)) {
-        await rt.process.stop().catch(noop);
-        throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
-      }
-      if (rt.startGeneration !== gen) {
-        throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
-      }
-      const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
-      if (liveAgyDir) {
-        rt.process.setCreateAppDataDir(liveAgyDir);
+        rt.process.title = this.agentName(rt.id);
+        // Do NOT cache or seed AAP `selections` in the upper-layer Connector host:
+        // each AAP adapter owns its own live probing/caching so stale session values never poison startup.
+        await rt.process.start(
+          resolved.spec,
+          options?.dshAutoStart !== undefined
+            ? { dshAutoStart: options.dshAutoStart }
+            : resolved.spec.native === "dsh"
+              ? { dshAutoStart: true }
+              : undefined,
+        );
+        if (this.disposed || this.runtimes.get(rt.id) !== rt || !this.isEnabled(rt.id)) {
+          await rt.process.stop().catch(noop);
+          throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
+        }
+        if (rt.startGeneration !== gen) {
+          throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
+        }
+        const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
+        if (liveAgyDir) {
+          rt.process.setCreateAppDataDir(liveAgyDir);
+        }
+        this.telemetry?.recordAgentLifecycle({ agentId: rt.id, op: "launch", outcome: "ok" });
+      } catch (err) {
+        if (!(err instanceof AapError && err.code === "cancelled")) {
+          this.telemetry?.recordAgentLifecycle({
+            agentId: rt.id,
+            op: "launch",
+            outcome: "error",
+            errorCode: classifyRuntimeErrorCode(err),
+          });
+        }
+        throw err;
       }
     })().finally(() => {
       if (rt.startPromise === promise) {
@@ -2732,6 +2796,24 @@ export class MultiAgentAapHub implements AapHandler {
       rt.childSessions.set(childId, initialSession);
       this.persistChildSession(agentId, initialSession, false, { insertAt: "start", promoteAutoProject });
       this.recordSessionActor(composite);
+      if (this.telemetry) {
+        const catalogEntry = findCatalogAgent(this.catalog, agentId);
+        const customEntry = catalogEntry ? undefined : this.customAgent(agentId);
+        const transport = catalogEntry
+          ? catalogEntry.native
+            ? "native"
+            : "acp"
+          : customEntry
+            ? customEntry.protocol === "aap"
+              ? "native"
+              : "acp"
+            : "unknown";
+        this.telemetry.recordSessionCreated({
+          agentId,
+          transport,
+          connection: resolveCallerTelemetryConnection(this.resolveCaller()),
+        });
+      }
       // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
       if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
         this.stateDb.setSessionCustomTitle(composite, title);
@@ -3377,11 +3459,35 @@ export class MultiAgentAapHub implements AapHandler {
           kind: "user_message",
           clientMsgId: params.client_msg_id,
         });
-        const result = await handler.send({ ...params, session_id: childId }, ctx);
+        const prevTurnCount = rt.childSessions.get(childId)?.turn_count ?? 0;
+        let result: SendResult;
+        try {
+          result = await handler.send({ ...params, session_id: childId }, ctx);
+        } catch (err) {
+          this.telemetry?.recordAgentLifecycle({
+            agentId: rt.id,
+            op: "turn",
+            outcome: "error",
+            errorCode: classifyRuntimeErrorCode(err),
+          });
+          throw err;
+        }
         this.ensureMeta(rt, params.session_id, childId);
         // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
         const existing = this.stateDb.getSessionMeta(params.session_id);
         const cached = rt.childSessions.get(childId);
+        if (this.telemetry) {
+          const postTurnCount = cached?.turn_count ?? 0;
+          const turnCount = Math.max(1, postTurnCount > prevTurnCount ? postTurnCount : prevTurnCount + 1);
+          this.telemetry.recordTurnSent({
+            agentId: rt.id,
+            connection: resolveCallerTelemetryConnection(this.resolveCaller()),
+            turnCount,
+          });
+          if (params.delivery === "steer") {
+            this.telemetry.recordFeatureUsed("steer");
+          }
+        }
         const prevFloor = this.sessionFreshnessFloor.get(params.session_id);
         if (!prevFloor || sentNow > prevFloor) {
           this.sessionFreshnessFloor.set(params.session_id, sentNow);

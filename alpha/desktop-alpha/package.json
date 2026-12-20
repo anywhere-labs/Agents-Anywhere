@@ -2,7 +2,7 @@
   "name": "@anywhere-labs/aa-desktop-v3",
   "productName": "Agents Anywhere Alpha",
   "private": true,
-  "version": "3.0.0-beta.11",
+  "version": "3.0.0-beta.12",
   "description": "Agents Anywhere v3 Desktop: Electron host shell, managed/attached connector-v3 supervisor, app://aa/ workbench protocol and OS keychain bridge",
   "homepage": "https://agents-anywhere.com",
   "packageManager": "yarn@4.6.0",
@@ -125,7 +125,7 @@
       "entitlementsInherit": "resources/entitlements.mac.plist",
       "gatekeeperAssess": false,
       "notarize": false,
-      "x64ArchFiles": "Contents/Resources/{connector/bin/orches-darwin-*,connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
+      "x64ArchFiles": "Contents/Resources/{connector/bin/orches-darwin-*,connector/bin/codex-bridge-darwin-*,connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
       "signIgnore": [
         "\\.(?:pak|dat|bin|nib|icns|ico|png|asar|wasm|pyc|pickle|whl)$"
       ],

@@ -11,12 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `9bf32d35f1b31f8b0f6291fbe9901ea754863bca` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `5f133f9b881c1b5347d92cff219aed2acea9e2f9` | `adapters/pi` |
+
+`5f133f9` ([#30](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/30)) speeds up `aap-adapter-agy` native hydration via `CLIENT_TRAJECTORY_VERBOSITY_PROD_UI`, recovers huge or payload-truncated trajectories (>4k steps or `steps.length < numTotalSteps`) via `GetCascadeTrajectorySteps` (Sidecar plugin `0.1.6`) / paged `StreamAgentStateUpdates` with fail-safe fallback to `transcript.jsonl`, parallelizes independent metadata RPCs and recent `GetTurnDiff` / `GetRevertPreview` checks with foreground-priority background backfill, formats `CORTEX_STEP_TYPE_GENERIC` `stepRenderInfo`, canonicalizes native permission modes to `DEFAULT_AGY_MODES`, filters empty 0-step `native/summaries` placeholders, fixes Electron `app.asar` version reads, `CLEARED` terminal states, and `gitFolder` URIs; enforces weak-to-strong reasoning effort ordering across ACP, AGY, Codex, Claude, and Pi adapters; and upgrades `adapters/codex/bridge` (`v0.2.0`) with HTTP/1.1 TLS ALPN for WebSocket upgrades, unconstrained `workspace_backend_origin` backfill for Codex Desktop 0.179+, `--service-dir` persistent daemon mode, and Bearer-authenticated `GET /aa/health`.
 
 `9bf32d3` ([#29](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/29)) keeps Codex child approvals and questions with their originating conversation. The five other packages have identical contents.
 
@@ -55,12 +57,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-60ed45cea3326df47af66764d8a8605ce39915eef4b70536bf246076f038094e  anywhere-labs-aap-0.1.0.tgz
-4783ddd5d8a6a74358ef1a6310e70d66a1fb30418c97ad9118cb7704a07bee4c  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-f0b3ca16b69b5d0ce9734e47cb59ff17388c869e22231796a9e2f404bb624996  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-d6705db902f1fe2174292078cb9f4138ce6ce6e2e90b280d88656e257d67ad50  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-6ab1a12e98a29bd7c1c9affabdd6e645e41ae9134b86c27697ee057605cbe954  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-193990f14116b6fb86bd43de8ad3832a052e5cd6039ff79c25ead5d9167e1b92  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+53e12d5a19f3c118b3f82274f2338bd1ae5a6912d91598fab6662ca9aa0c651c  anywhere-labs-aap-0.1.0.tgz
+9d5fde3f66a01678b3a6e0d7b161a3d5063198663a8655824a931e23e36d4db7  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+322e42760d246bc641bd3c9e2348fbeb4aca51826b46920b8bca7eb22826ec73  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+5b08ca5a4477db32c2db6da96aea201814ad5596c62a84065f2dd31e1d5aaede  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+a123be174b9d57e8ff03fed7a44dd1ec24beaad4821793c3c488e69fd0178fd4  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+501ebe4d2f0d13a623abf232c7005e370ec222f16689c6f615c05b79f023cbb7  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

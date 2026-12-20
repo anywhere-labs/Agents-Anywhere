@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { AgentDesktopIntegrationCard } from "@/components/workbench/agent-desktop-integration-card"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentModels } from "@/components/workbench/agent-models"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
@@ -955,6 +956,16 @@ function AgentSettingsBody({
                     />
                   )}
                 </Group>
+              )}
+              {managed && entry && (agent.id === "antigravity" || agent.id === "codex") && (
+                <AgentDesktopIntegrationCard
+                  agentId={agent.id}
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  online={online}
+                  entry={entry}
+                  onUpdate={update}
+                />
               )}
               {managed && entry && agent.id === "antigravity" && (
                 <Group

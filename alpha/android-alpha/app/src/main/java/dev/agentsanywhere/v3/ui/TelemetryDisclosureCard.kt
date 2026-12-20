@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,10 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.ui.UiErrorFormatter
 import dev.anywherelabs.uikit.GlassSwitch
@@ -38,6 +40,7 @@ import dev.anywherelabs.uikit.UIKitHairline
 import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.continuousRect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -47,12 +50,20 @@ data class TelemetryDisclosureItem(
     val detail: String,
 )
 
+enum class TelemetryInfoScope {
+    ANDROID_APP,
+    COMPUTER_DEVICE,
+}
+
 data class TelemetryStrings(
     val sectionTitle: String,
     val appSwitchTitle: String,
     val appSwitchSubtitle: String,
     val deviceSwitchTitle: String,
     val deviceSwitchSubtitle: String,
+    val learnMore: String,
+    val gotIt: String,
+    val dialogIntro: String,
     val statusEnabled: String,
     val statusDisabled: String,
     val statusEnvDisabled: String,
@@ -60,123 +71,158 @@ data class TelemetryStrings(
     val deviceOfflineCaption: String,
     val collectedHeading: String,
     val collectedItems: List<TelemetryDisclosureItem>,
+    val deviceCollectedItems: List<TelemetryDisclosureItem>,
     val neverCollectedHeading: String,
     val neverCollectedItems: List<TelemetryDisclosureItem>,
-    val appScopeFooter: String,
-    val deviceScopeFooter: String,
+    val handlingHeading: String,
+    val handlingBody: String,
     val saveFailedFallback: String,
 )
 
 /**
- * Bilingual (`zh-CN` & `en`) Apple-style UX writing for the Product Improvement Program.
- * Follows `.agents/skills/apple-ux-writing/SKILL.md`: calm, honest, jargon-free user copy.
+ * Plain-language bilingual (`zh-CN` & `en`) copy for the Product Improvement Program.
+ * Follows `.agents/skills/apple-ux-writing/SKILL.md`: calm, honest, jargon-free human language.
  */
 object TelemetryCopy {
     val zh: TelemetryStrings = TelemetryStrings(
         sectionTitle = "用户体验改进计划",
-        appSwitchTitle = "共享匿名使用与诊断数据",
-        appSwitchSubtitle = "帮助我们改进应用稳定性、兼容性和常用功能。可随时关闭。",
-        deviceSwitchTitle = "共享此设备的匿名诊断数据",
-        deviceSwitchSubtitle = "帮助我们改进这台电脑的连接稳定性和 Agent 兼容性。可随时关闭。",
+        appSwitchTitle = "用户体验改进计划",
+        appSwitchSubtitle = "帮助改进此应用的稳定性与常用功能，可随时关闭。",
+        deviceSwitchTitle = "用户体验改进计划",
+        deviceSwitchSubtitle = "帮助改进这台电脑的连接稳定性与 Agent 兼容性，可随时关闭。",
+        learnMore = "了解详情",
+        gotIt = "知道了",
+        dialogIntro = "开启后，应用会匿名告诉我们哪些功能常用、哪些地方容易卡顿或出错，帮助我们优先修问题、适配更多 Agent，并把常用体验做得更顺手。你可以随时关闭。",
         statusEnabled = "已开启",
         statusDisabled = "已关闭",
         statusEnvDisabled = "环境变量已禁用",
-        envLockCaption = "这台电脑已通过环境变量（AA_TELEMETRY 或 DO_NOT_TRACK）关闭诊断上报，此处开关已锁定。",
-        deviceOfflineCaption = "这台电脑当前离线，联网后即可修改此设置。",
-        collectedHeading = "会收集（匿名计数与运行环境）",
+        envLockCaption = "这台电脑已通过环境变量关闭，无法在此修改。",
+        deviceOfflineCaption = "设备当前离线，连接后可修改此设置。",
+        collectedHeading = "会收集什么",
         collectedItems = listOf(
             TelemetryDisclosureItem(
-                title = "版本与系统环境",
-                detail = "应用版本、系统大版本、设备形态与 Android 系统浏览器内核大版本，用于排查不同机型的显示和滚动兼容问题。",
+                title = "版本与运行环境",
+                detail = "应用版本、系统版本、设备类型，以及 Android 系统内置浏览器的大版本（用于排查页面显示和滚动兼容问题）。",
             ),
             TelemetryDisclosureItem(
-                title = "内置 Agent 生态",
-                detail = "已安装和使用的内置 Agent 分类计数，帮助优先完善热门 Agent 的适配。",
+                title = "内置 Agent 使用情况",
+                detail = "安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。",
             ),
             TelemetryDisclosureItem(
-                title = "核心功能频次",
-                detail = "终端、文件、端口预览、导出上下文、推送通知与 Orches 等常用功能的开启次数。",
+                title = "常用功能频次",
+                detail = "终端、文件浏览、端口预览、推送通知等常用功能的打开次数。",
             ),
             TelemetryDisclosureItem(
-                title = "稳定性与错误分类",
-                detail = "连接方式与粗粒度耗时区间，以及固定分类的连接或界面异常计数。",
+                title = "稳定性与出错类型",
+                detail = "连接大致耗时区间，以及连接或界面出错时的粗略分类。",
             ),
         ),
-        neverCollectedHeading = "不会收集（自动脱敏或本地拦截）",
+        deviceCollectedItems = listOf(
+            TelemetryDisclosureItem(
+                title = "版本与运行环境",
+                detail = "应用版本、操作系统类型和版本、设备类型以及所处发布通道。",
+            ),
+            TelemetryDisclosureItem(
+                title = "内置 Agent 使用情况",
+                detail = "这台电脑上安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。",
+            ),
+            TelemetryDisclosureItem(
+                title = "常用功能频次",
+                detail = "终端、文件浏览、端口预览、回退、推送通知等常用功能的打开次数。",
+            ),
+            TelemetryDisclosureItem(
+                title = "稳定性与出错类型",
+                detail = "连接大致耗时区间，以及安装、更新、启动或界面出错时的粗略分类。",
+            ),
+        ),
+        neverCollectedHeading = "不会收集什么",
         neverCollectedItems = listOf(
             TelemetryDisclosureItem(
                 title = "对话与代码内容",
-                detail = "绝不读取或发送你的提问、回复、代码片段、终端输出与文件内容。",
+                detail = "绝不读取或发送你的提问、回复、对话标题、源代码、文件内容或终端输出。",
             ),
             TelemetryDisclosureItem(
                 title = "路径与个人身份",
-                detail = "不包含账号邮箱、设备名称、主机名、文件夹路径、仓库名或网络地址，上报请求也不携带登录态。",
+                detail = "不收集文件夹路径、仓库名、电脑名称、账号邮箱、登录状态或网络地址。",
             ),
             TelemetryDisclosureItem(
-                title = "凭据与自定义名称",
-                detail = "不包含任何密钥、令牌或命令参数；自定义 Agent 名称会自动归类为通用类别。",
-            ),
-            TelemetryDisclosureItem(
-                title = "定期轮转匿名标识",
-                detail = "仅使用按月自动更换的随机匿名编号，无法关联到你的账号或跨月追踪设备。",
+                title = "密钥与自定义信息",
+                detail = "不收集模型密钥、令牌或命令行参数；自定义 Agent 统一只记为「自定义」。",
             ),
         ),
-        appScopeFooter = "此开关仅控制当前 Android 应用，关闭后会立即清空未发送的缓存数据。各台电脑的诊断设置可在对应的「设备设置」中单独管理。",
-        deviceScopeFooter = "此开关仅控制这台电脑，与当前手机的设置相互独立。若需通过环境变量长期关闭，可在电脑上设置 AA_TELEMETRY=0 或 DO_NOT_TRACK=1。",
+        handlingHeading = "数据如何处理",
+        handlingBody = "所有信息都会先在本地去掉敏感内容，再通过每月自动更换的随机匿名编号发送，不带你的登录账号，无法关联到你本人，也无法跨月追踪设备。我们只汇总统计整体趋势；关闭开关后会立刻停止发送并清空本地未发出的缓存。",
         saveFailedFallback = "保存用户体验改进计划设置失败，请稍后重试。",
     )
 
     val en: TelemetryStrings = TelemetryStrings(
         sectionTitle = "Product Improvement",
-        appSwitchTitle = "Share Anonymous Diagnostics",
-        appSwitchSubtitle = "Helps improve stability, compatibility, and core features. Turn off anytime.",
-        deviceSwitchTitle = "Share Device Diagnostics",
-        deviceSwitchSubtitle = "Helps improve connection stability and Agent compatibility on this computer.",
+        appSwitchTitle = "Product Improvement",
+        appSwitchSubtitle = "Helps improve app stability and core features. Turn off anytime.",
+        deviceSwitchTitle = "Product Improvement",
+        deviceSwitchSubtitle = "Helps improve connection stability and Agent compatibility on this computer. Turn off anytime.",
+        learnMore = "Learn more",
+        gotIt = "Got It",
+        dialogIntro = "When turned on, anonymous counts and stability signals help us see which features matter most, fix bugs faster, and improve Agent compatibility. You can turn it off anytime.",
         statusEnabled = "On",
         statusDisabled = "Off",
         statusEnvDisabled = "Locked by Env",
-        envLockCaption = "This computer turned off anonymous diagnostics via an environment variable (AA_TELEMETRY or DO_NOT_TRACK), so this switch is locked.",
-        deviceOfflineCaption = "This computer is currently offline. Connect to change this setting.",
-        collectedHeading = "Collected (Anonymous Counts & Environment)",
+        envLockCaption = "Turned off via environment variable on this computer.",
+        deviceOfflineCaption = "This computer is offline. Connect to change this setting.",
+        collectedHeading = "What's Collected",
         collectedItems = listOf(
             TelemetryDisclosureItem(
                 title = "App & System Environment",
-                detail = "App version, major OS version, form factor, and major Android system browser engine version to fix display and scrolling issues.",
+                detail = "App version, OS version, device type, and major Android system browser engine version to troubleshoot display and scrolling issues.",
             ),
             TelemetryDisclosureItem(
-                title = "Built-In Agent Ecosystem",
-                detail = "Anonymous counts for built-in Agents to help prioritize compatibility improvements.",
+                title = "Built-in Agent Usage",
+                detail = "Which built-in Agents are installed or used, launch and session counts, and connection type.",
             ),
             TelemetryDisclosureItem(
-                title = "Core Feature Usage",
-                detail = "Usage counts for core features such as Terminal, Files, Port Previews, Context Export, Notifications, and Orches.",
+                title = "Core Feature Counts",
+                detail = "How often features like Terminal, Files, Port Previews, and Notifications are opened.",
             ),
             TelemetryDisclosureItem(
-                title = "Stability & Error Categories",
-                detail = "Connection type, coarse latency ranges, and predefined error categories for crashes or connection failures.",
+                title = "Stability & Error Types",
+                detail = "Coarse connection latency ranges and general categories when a connection or screen fails.",
             ),
         ),
-        neverCollectedHeading = "Never Collected (Redacted or Blocked Locally)",
+        deviceCollectedItems = listOf(
+            TelemetryDisclosureItem(
+                title = "App & System Environment",
+                detail = "App version, operating system, device type, and release channel.",
+            ),
+            TelemetryDisclosureItem(
+                title = "Built-in Agent Usage",
+                detail = "Which built-in Agents are installed or used on this computer, launch and session counts, and connection type.",
+            ),
+            TelemetryDisclosureItem(
+                title = "Core Feature Counts",
+                detail = "How often features like Terminal, Files, Port Previews, Rewind, and Notifications are opened.",
+            ),
+            TelemetryDisclosureItem(
+                title = "Stability & Error Types",
+                detail = "Coarse connection latency ranges and general categories when an install, update, launch, or screen fails.",
+            ),
+        ),
+        neverCollectedHeading = "What's Never Collected",
         neverCollectedItems = listOf(
             TelemetryDisclosureItem(
                 title = "Conversations & Code",
-                detail = "Never reads or sends your prompts, replies, code snippets, terminal output, or files.",
+                detail = "Never reads or sends your prompts, replies, conversation titles, source code, files, or terminal output.",
             ),
             TelemetryDisclosureItem(
                 title = "Paths & Personal Identity",
-                detail = "Excludes your email, account, device name, hostname, folder paths, repository names, and IP addresses. Reports carry no sign-in credentials.",
+                detail = "Never collects folder paths, repository names, computer names, emails, sign-in credentials, or IP addresses.",
             ),
             TelemetryDisclosureItem(
-                title = "Credentials & Custom Names",
-                detail = "Never includes keys, tokens, or command arguments. Custom Agent names are automatically grouped as generic.",
-            ),
-            TelemetryDisclosureItem(
-                title = "Rotating Anonymous Identifier",
-                detail = "Uses a random identifier that rotates automatically each month, preventing cross-month tracking or account linking.",
+                title = "Keys & Custom Details",
+                detail = "Never collects model keys, tokens, or command arguments; custom Agents are recorded only as \"Custom\".",
             ),
         ),
-        appScopeFooter = "This switch applies only to this Android app and clears unsent data immediately when turned off. Manage each computer separately in its Device Settings.",
-        deviceScopeFooter = "This switch applies only to this computer and is independent of your phone's setting. To lock it off on the computer, set AA_TELEMETRY=0 or DO_NOT_TRACK=1.",
+        handlingHeading = "How Data Is Handled",
+        handlingBody = "Sensitive details are stripped locally before anything leaves your device. Reports use a random anonymous ID that rotates every month, carry no sign-in credentials, and can't be linked to your account or tracked across months. We only look at overall trends; turning the switch off stops reporting immediately and clears unsent local data.",
         saveFailedFallback = "Couldn't save your Product Improvement setting. Please try again.",
     )
 
@@ -185,171 +231,151 @@ object TelemetryCopy {
 }
 
 /**
- * Shared Liquid Glass toggle + two-part disclosure view for both App Settings and Device Settings.
+ * Plain-language modal dialog explaining what Product Improvement is, what's collected,
+ * what's never collected, and how data is handled.
  */
 @Composable
-fun TelemetryDisclosureCard(
-    switchTitle: String,
-    switchSubtitle: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    busy: Boolean = false,
-    envDisabled: Boolean = false,
-    statusNotice: String? = null,
-    scopeFooter: String? = null,
+fun TelemetryInfoDialog(
+    onDismiss: () -> Unit,
+    scope: TelemetryInfoScope = TelemetryInfoScope.ANDROID_APP,
     strings: TelemetryStrings = TelemetryCopy.zh,
 ) {
     val c = UIKit.colors
-    val haptics = LocalHapticFeedback.current
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        // 1. Master toggle card (+ optional env-lock or offline notice)
-        GroupedSection {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    UIKitText(
-                        switchTitle,
-                        font = UIKitFonts.body,
-                        color = if (enabled || busy) c.label else c.secondaryLabel,
-                    )
-                    UIKitText(
-                        switchSubtitle,
-                        font = UIKitFonts.caption,
-                        color = c.secondaryLabel,
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (busy) {
-                        UIKitSpinner(size = 14.dp, color = c.secondaryLabel)
-                    }
-                    GlassSwitch(
-                        checked = checked,
-                        enabled = enabled && !busy,
-                        onChange = { next ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCheckedChange(next)
-                        },
-                    )
-                }
-            }
-
-            val caption = when {
-                envDisabled -> strings.envLockCaption
-                !statusNotice.isNullOrBlank() -> statusNotice
-                else -> null
-            }
-            if (caption != null) {
-                UIKitHairline(indent = 18.dp)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    UIKitSymbol(
-                        "Info",
-                        size = 15.dp,
-                        tint = if (envDisabled) c.orange else c.secondaryLabel,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                    UIKitText(
-                        caption,
-                        font = UIKitFonts.caption,
-                        color = c.secondaryLabel,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        // 2. Collected section (✓)
-        TelemetryDisclosureSection(
-            heading = strings.collectedHeading,
-            items = strings.collectedItems,
-            symbol = "Check",
-            accent = c.green,
-            badgeBg = c.green.copy(alpha = 0.14f),
-        )
-
-        // 3. Never collected section (✕)
-        TelemetryDisclosureSection(
-            heading = strings.neverCollectedHeading,
-            items = strings.neverCollectedItems,
-            symbol = "X",
-            accent = c.red,
-            badgeBg = c.red.copy(alpha = 0.12f),
-        )
-
-        if (!scopeFooter.isNullOrBlank()) {
-            UIKitText(
-                scopeFooter,
-                font = UIKitFonts.footnote,
-                color = c.secondaryLabel,
-                modifier = Modifier.padding(horizontal = 12.dp),
-            )
-        }
+    val collected = if (scope == TelemetryInfoScope.COMPUTER_DEVICE) {
+        strings.deviceCollectedItems
+    } else {
+        strings.collectedItems
     }
-}
 
-@Composable
-private fun TelemetryDisclosureSection(
-    heading: String,
-    items: List<TelemetryDisclosureItem>,
-    symbol: String,
-    accent: Color,
-    badgeBg: Color,
-) {
-    val c = UIKit.colors
-    GroupedSection(header = heading) {
-        items.forEachIndexed { idx, item ->
-            if (idx > 0) {
-                UIKitHairline(indent = 52.dp)
-            }
-            Row(
-                Modifier
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .clip(continuousRect(24.dp))
+                .background(c.sheetBackgroundOpaque)
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            UIKitText(
+                strings.sectionTitle,
+                font = UIKitFonts.headline,
+                weight = 600,
+                color = c.label,
+            )
+
+            Column(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Box(
-                    Modifier
-                        .padding(top = 1.dp)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(badgeBg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    UIKitSymbol(symbol, size = 12.dp, tint = accent)
-                }
-                Column(
-                    Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
+                UIKitText(
+                    strings.dialogIntro,
+                    font = UIKitFonts.footnote,
+                    color = c.secondaryLabel,
+                )
+
+                TelemetryInfoGroup(
+                    heading = strings.collectedHeading,
+                    items = collected,
+                    symbol = "Check",
+                    tint = c.green,
+                )
+
+                UIKitHairline()
+
+                TelemetryInfoGroup(
+                    heading = strings.neverCollectedHeading,
+                    items = strings.neverCollectedItems,
+                    symbol = "Minus",
+                    tint = c.secondaryLabel,
+                )
+
+                UIKitHairline()
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     UIKitText(
-                        item.title,
+                        strings.handlingHeading,
                         font = UIKitFonts.subheadline,
                         weight = 600,
                         color = c.label,
                     )
                     UIKitText(
-                        item.detail,
+                        strings.handlingBody,
                         font = UIKitFonts.footnote,
+                        color = c.secondaryLabel,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(continuousRect(12.dp))
+                        .background(c.label)
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                ) {
+                    UIKitText(
+                        strings.gotIt,
+                        font = UIKitFonts.subheadline,
+                        weight = 600,
+                        color = c.sheetBackgroundOpaque,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryInfoGroup(
+    heading: String,
+    items: List<TelemetryDisclosureItem>,
+    symbol: String,
+    tint: Color,
+) {
+    val c = UIKit.colors
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        UIKitText(
+            heading,
+            font = UIKitFonts.subheadline,
+            weight = 600,
+            color = c.label,
+        )
+        items.forEach { item ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                UIKitSymbol(
+                    symbol,
+                    size = 13.dp,
+                    tint = tint,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    UIKitText(
+                        item.title,
+                        font = UIKitFonts.footnote,
+                        weight = 600,
+                        color = c.label,
+                    )
+                    UIKitText(
+                        item.detail,
+                        font = UIKitFonts.caption,
                         color = c.secondaryLabel,
                     )
                 }
@@ -358,7 +384,102 @@ private fun TelemetryDisclosureSection(
     }
 }
 
-/** Entry Point 2: Android App-level Product Improvement Program page inside `SettingsSheet`. */
+/**
+ * Single clean toggle row with a subtle inline `了解详情` / `Learn more` link that opens
+ * `TelemetryInfoDialog`. Used directly inside Settings and Device Settings.
+ */
+@Composable
+fun TelemetryCompactSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    infoScope: TelemetryInfoScope,
+    modifier: Modifier = Modifier,
+    busy: Boolean = false,
+    strings: TelemetryStrings = TelemetryCopy.zh,
+) {
+    val c = UIKit.colors
+    val haptics = LocalHapticFeedback.current
+    var showInfo by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            UIKitText(
+                title,
+                font = UIKitFonts.body,
+                color = if (enabled || busy) c.label else c.secondaryLabel,
+            )
+            UIKitText(
+                subtitle,
+                font = UIKitFonts.caption,
+                color = c.secondaryLabel,
+            )
+            UIKitText(
+                "${strings.learnMore} ›",
+                font = UIKitFonts.caption,
+                weight = 500,
+                color = c.label,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .clickable { showInfo = true },
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (busy) {
+                UIKitSpinner(size = 14.dp, color = c.secondaryLabel)
+            }
+            GlassSwitch(
+                checked = checked,
+                enabled = enabled && !busy,
+                onChange = { next ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCheckedChange(next)
+                },
+            )
+        }
+    }
+
+    if (showInfo) {
+        TelemetryInfoDialog(
+            onDismiss = { showInfo = false },
+            scope = infoScope,
+            strings = strings,
+        )
+    }
+}
+
+/** Inline single-row Product Improvement toggle inside Android App Settings (`此应用`). */
+@Composable
+internal fun SettingsTelemetryInlineRow(
+    state: AppState,
+    strings: TelemetryStrings = TelemetryCopy.zh,
+) {
+    TelemetryCompactSwitchRow(
+        title = strings.appSwitchTitle,
+        subtitle = strings.appSwitchSubtitle,
+        checked = state.telemetry.enabled,
+        enabled = true,
+        onCheckedChange = { next -> state.telemetry.updateEnabled(next) },
+        infoScope = TelemetryInfoScope.ANDROID_APP,
+        strings = strings,
+    )
+}
+
+/** Deep-link target page for `SettingsPage.Telemetry`. */
 @Composable
 internal fun SettingsTelemetryPage(
     state: AppState,
@@ -370,22 +491,16 @@ internal fun SettingsTelemetryPage(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
-        TelemetryDisclosureCard(
-            switchTitle = strings.appSwitchTitle,
-            switchSubtitle = strings.appSwitchSubtitle,
-            checked = state.telemetry.enabled,
-            enabled = true,
-            onCheckedChange = { next -> state.telemetry.updateEnabled(next) },
-            scopeFooter = strings.appScopeFooter,
-            strings = strings,
-        )
+        GroupedSection {
+            SettingsTelemetryInlineRow(state = state, strings = strings)
+        }
         Spacer(Modifier.height(20.dp))
     }
 }
 
-/** Entry Point 1: Owner Device-level Product Improvement Program section inside `DeviceSettingsSheet`. */
+/** Inline single-row Product Improvement card inside Owner Device Settings. */
 @Composable
-internal fun OwnerTelemetrySection(
+internal fun OwnerTelemetryInlineCard(
     state: AppState,
     deviceId: String,
     deviceOnline: Boolean,
@@ -409,22 +524,22 @@ internal fun OwnerTelemetrySection(
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-    ) {
-        TelemetryDisclosureCard(
-            switchTitle = strings.deviceSwitchTitle,
-            switchSubtitle = strings.deviceSwitchSubtitle,
+    val subtitle = when {
+        envDisabled -> strings.envLockCaption
+        !canControl -> strings.deviceOfflineCaption
+        else -> strings.deviceSwitchSubtitle
+    }
+
+    GroupedSection {
+        TelemetryCompactSwitchRow(
+            title = strings.deviceSwitchTitle,
+            subtitle = subtitle,
             checked = effectiveChecked,
             enabled = canControl && !loading,
             busy = loading || saving,
-            envDisabled = envDisabled,
-            statusNotice = if (!envDisabled && !canControl) strings.deviceOfflineCaption else null,
+            infoScope = TelemetryInfoScope.COMPUTER_DEVICE,
             onCheckedChange = { next ->
-                if (saving || envDisabled) return@TelemetryDisclosureCard
+                if (saving || envDisabled) return@TelemetryCompactSwitchRow
                 saving = true
                 scope.launch {
                     try {
@@ -441,7 +556,31 @@ internal fun OwnerTelemetrySection(
                     }
                 }
             },
-            scopeFooter = strings.deviceScopeFooter,
+            strings = strings,
+        )
+    }
+}
+
+/** Deep-link section target inside `DeviceSettingsSheet`. */
+@Composable
+internal fun OwnerTelemetrySection(
+    state: AppState,
+    deviceId: String,
+    deviceOnline: Boolean,
+    deviceAccessible: Boolean,
+    strings: TelemetryStrings = TelemetryCopy.zh,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        OwnerTelemetryInlineCard(
+            state = state,
+            deviceId = deviceId,
+            deviceOnline = deviceOnline,
+            deviceAccessible = deviceAccessible,
             strings = strings,
         )
         Spacer(Modifier.height(20.dp))
