@@ -100,24 +100,24 @@
     "decisions.backward-compat": {
       "zh-CN": {
         "file": "docs/zh-CN/design-decisions.md",
-        "line": 174,
+        "line": 175,
         "sha256": "a246e96448dd2693"
       },
       "en": {
         "file": "docs/en/design-decisions.md",
-        "line": 174,
+        "line": 175,
         "sha256": "6af0db78eb69173e"
       }
     },
     "decisions.desktop-security": {
       "zh-CN": {
         "file": "docs/zh-CN/design-decisions.md",
-        "line": 121,
+        "line": 122,
         "sha256": "a5a9cd123d0c46a3"
       },
       "en": {
         "file": "docs/en/design-decisions.md",
-        "line": 121,
+        "line": 122,
         "sha256": "78e0b3445c9b2af1"
       }
     },
@@ -148,12 +148,12 @@
     "decisions.mobile-bridge-webview": {
       "zh-CN": {
         "file": "docs/zh-CN/design-decisions.md",
-        "line": 150,
+        "line": 151,
         "sha256": "fe11fed09a208ed3"
       },
       "en": {
         "file": "docs/en/design-decisions.md",
-        "line": 150,
+        "line": 151,
         "sha256": "7aec218b1541fd42"
       }
     },
@@ -401,12 +401,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 1,
-        "sha256": "c3013e3ff9c2861a"
+        "sha256": "d1a6ee0b56787521"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 1,
-        "sha256": "61d39f5f4b03609d"
+        "sha256": "7011d3b7ea0cbe91"
       }
     },
     "docs-index.role-map": {
@@ -616,12 +616,12 @@
     "proto.specialized-specs": {
       "zh-CN": {
         "file": "docs/zh-CN/protocols-and-contracts.md",
-        "line": 117,
+        "line": 120,
         "sha256": "420f3a5d858f151f"
       },
       "en": {
         "file": "docs/en/protocols-and-contracts.md",
-        "line": 117,
+        "line": 120,
         "sha256": "44638e2e77a5c51d"
       }
     },
@@ -689,24 +689,24 @@
       "zh-CN": {
         "file": "README.md",
         "line": 110,
-        "sha256": "dfabca4b948a5c65"
+        "sha256": "bf84fcba976ce61c"
       },
       "en": {
         "file": "README.en.md",
         "line": 110,
-        "sha256": "a0dc8242b554c87e"
+        "sha256": "2ac28520c2dd2ad4"
       }
     },
     "readme.hero": {
       "zh-CN": {
         "file": "README.md",
         "line": 1,
-        "sha256": "df6815250c712941"
+        "sha256": "8a5a3a2b91102373"
       },
       "en": {
         "file": "README.en.md",
         "line": 1,
-        "sha256": "7bba8326a0225f37"
+        "sha256": "9c9e59244d70c498"
       }
     },
     "readme.license": {

@@ -25,6 +25,7 @@ from aa_control.api import previews as previews_api
 from aa_control.api import providers as providers_api
 from aa_control.api import push as push_api
 from aa_control.api import shares as shares_api
+from aa_control.api import telemetry as telemetry_api
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ControlError
 from aa_control.core.utc import utc_now_iso
@@ -56,6 +57,7 @@ from aa_control.services.mcp_service import McpService
 from aa_control.services.preview_service import PreviewCleanupWorker, PreviewService
 from aa_control.services.push_service import PushService
 from aa_control.services.share_service import ShareService
+from aa_control.services.telemetry_service import TelemetryService
 from aa_control.services.tunnel_service import TunnelService
 
 
@@ -234,6 +236,10 @@ def create_app(
         redis_store=redis_store,
         router_pool=pool,
     )
+    telemetry_service = TelemetryService(
+        repo=repo,
+        redis_store=redis_store,
+    )
     control_rpc = ControlRpcService(
         device_service=device_service,
         tunnel_service=tunnel_service,
@@ -401,6 +407,7 @@ def create_app(
     app.state.mcp_service = mcp_service
     app.state.preview_service = preview_service
     app.state.admin_service = admin_service
+    app.state.telemetry_service = telemetry_service
     app.state.control_rpc = control_rpc
     app.state.push_worker = push_worker
     app.state.push_provider = provider
@@ -421,5 +428,6 @@ def create_app(
     app.include_router(providers_api.router)
     app.include_router(mcp_api.router)
     app.include_router(push_api.router)
+    app.include_router(telemetry_api.router)
     app.include_router(admin_api.router)
     return app

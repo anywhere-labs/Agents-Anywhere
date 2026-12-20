@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "base_commit": "50e270d2a1a7189aff03d6c536e1b123deaaff37",
-  "updated_at": "2026-12-19T18:13:09.807Z",
+  "base_commit": "aae0a560c7f4d2d4cc30186def7d7483910cea42",
+  "updated_at": "2026-12-20T04:45:38.345Z",
   "modules": {
     "connector": {
       "stable": "connector-v3",
@@ -24,28 +24,28 @@
           "base_git_blob": "c43fcfe4b259522cfbb2a298b50eca7457c51ef5"
         },
         "generated/aa-v3-connector.meshcall.json": {
-          "sha256": "bb6c05696d7e1f74944a40def5c5f96549660d49a23b4f35d4e409b10723f959",
-          "base_git_blob": "6a192d07e6f511505d5918e015d200162849723b"
+          "sha256": "d1ed3defe679fc024c4c824b6772df6fbe5bc3f1379f5e51946f37344bf90ca1",
+          "base_git_blob": "ba5ebbeee152485e9130fbe7f71a3b35d8f90698"
         },
         "generated/clients/agents.ts": {
-          "sha256": "86a3898264439e8195a5a1f1c2f652d3d19c3378c3b38b594b8333558c630dda",
-          "base_git_blob": "d6f6972daa5f30806113670ab3306e25baa3e7df"
+          "sha256": "d28b394b039dbc1291b74eb94fa66beef73cd3dba84a6fb12879db594256e190",
+          "base_git_blob": "63fe8fa1949e2a953cc217a66dd7a4b9a754ea98"
         },
         "generated/clients/device-admin.ts": {
           "sha256": "d43eb18498c10c1491b7a235e44a7f5be94677daa74c91db4b6f24ffadef0997",
           "base_git_blob": "1bfcc4b52e6bbaf47cd64bf5bb292153e9d81a5c"
         },
         "generated/clients/device.ts": {
-          "sha256": "875db6c3d18fbcd4f87d1167b8fad4ec017111871663216b68c95e03a508dce4",
-          "base_git_blob": "31fe532c9782f0af1e722f2c80520d4d320eca54"
+          "sha256": "c3befa291576c933dbc25e992ef26eee019cc4fe593106b3fe5be05e1affc10e",
+          "base_git_blob": "16b012469425dfffc109a7a96f71c5a73c23216a"
         },
         "generated/clients/index.ts": {
           "sha256": "8a5e003ea90bb9085939d55f8cc45b8b55667f0cfc50e1265cb3d0576615e39e",
           "base_git_blob": "2d0857ec9881cd25443bdda8de5c578b532df8d9"
         },
         "generated/clients/local-admin.ts": {
-          "sha256": "910f97042a96ce06873e5401eb51ff631caaef41084a71a8d055ee55c219a698",
-          "base_git_blob": "2a9b908b4361a3d798b71749716f8a02a94f7db0"
+          "sha256": "3e10f9572b371c3e2f19fb9f976fccc15b31af821caeb50e0b8822bf01e9a324",
+          "base_git_blob": "a052b1b32b3c4c16bd42c1f31ab0c515c2c5d7e5"
         },
         "generated/clients/logs.ts": {
           "sha256": "decf7fb42eb8f55b77223c935556331eaaaac727277a4ab48b0ef2edfaa200e3",
@@ -168,8 +168,8 @@
           "base_git_blob": "ea59662fe6256a6523670c97b5b3f132b6d602f6"
         },
         "src/common/version.ts": {
-          "sha256": "9a2dc6491a9b421ce07677fc11d957c09bdde85692a05e0e1e29933686876f41",
-          "base_git_blob": "58f2af5a45e06b0748db59f56a15977c7955575d"
+          "sha256": "3c6d914c2ba7ff3ec7972e9a3f0f19c1c0d405a50902b1aa0d9d9cb6be50a6b6",
+          "base_git_blob": "2df2d045d0fb230cb91d4755ad0548379736f1bd"
         },
         "src/common/warnings.ts": {
           "sha256": "60588b45d468cb9a2fb60a8296b85d6cd243b64e04e7116218090b59579689c9",
@@ -184,8 +184,8 @@
           "base_git_blob": "52064a8adf71b4f71df11128d6774d96257aace8"
         },
         "src/host/connector-host.ts": {
-          "sha256": "1468ab8d9398977df08b6e3f7e10b49b0601d49244cb8d3c48f5685e2408ee00",
-          "base_git_blob": "d0c7f485eef305a1c10d5fd57025d803f1d72f37"
+          "sha256": "cef46f27142307b0c599e11922a037458eeee47fbab4995f611b31b0c5f8513e",
+          "base_git_blob": "c58e5d1e02b2a75af8625d8c89897cf7f5de778d"
         },
         "src/host/local-router-host.ts": {
           "sha256": "88b1772b8e68d5cf6dd8781bf61bb9ce1d95f901c9e3d0a876f885984585e50f",
@@ -196,8 +196,8 @@
           "base_git_blob": "80287e2b38fc7bfe2d9b9039d53f5a4f9e5a44de"
         },
         "src/index.ts": {
-          "sha256": "681eea114850430cd758bf6d9feb137cdd82c248aca837e83b46e13cc4d7937a",
-          "base_git_blob": "ad554b1de1ae169b88a2054c2a8e2fc86cfb333f"
+          "sha256": "9f0eb11c95987ed612383fdaa5bc14e9d92d6a9e64738adae5cbeaee30e932ce",
+          "base_git_blob": "d71a50e35662ecf121d300c732347f23d8f15965"
         },
         "src/orches-cli.ts": {
           "sha256": "c51c02f006fa3089edc16fb87f89eafdc3af14493a1ae44b618dbf5dc2ab9fd0",
@@ -300,20 +300,28 @@
           "base_git_blob": "142346db7cdde2916d6606b3ee1fe852ca576dfd"
         },
         "src/runtime/agents/agent-catalog.ts": {
-          "sha256": "014c20b6efa9fac41a5f3428a4181fbd224a9683943a836daad7ce3f7a94ed26",
-          "base_git_blob": "90137a0fcf098562100e199a44b7fb8ba9fb891d"
+          "sha256": "742314ed3df42ab87f90301148945824d79a078a4a9aeb58e62bedb48d107b9e",
+          "base_git_blob": "b310bec16b85a34d8b57227905308595f6ad6a00"
         },
         "src/runtime/agents/agent-process.ts": {
-          "sha256": "260497160ea84461bba6a7afd996619590462b2b6f4c41094a168d44e0da9b46",
-          "base_git_blob": "c8fb994d10066e2a41a078bd4da575976d75b1f2"
+          "sha256": "f838a0f9c10cf1dea8ff5baf2808804e24135ebc28a7caf0a3a66c19619abc75",
+          "base_git_blob": "845bd225e768852e80078f8d31d732659d777c6b"
         },
         "src/runtime/agents/agent-updater.ts": {
           "sha256": "1a3c6f3dc166f2c6761f722a0437b244c1d38521b488fa2de73182b833a9ba7b",
           "base_git_blob": "43fbd0ddf561788b829b53ed3a34fa68a1c1661d"
         },
+        "src/runtime/agents/agy-native-manager.ts": {
+          "sha256": "6f57b4e356099d781a5592b78432a6df4e82e94f584fe0d025a17c4c11d91b7a",
+          "base_git_blob": "7bbb8afdb4b8f4357b79267d33441056ebc3b051"
+        },
         "src/runtime/agents/cc-switch.ts": {
           "sha256": "7f8dfbb1f69d25a3de5fe3458c6ec567cd933eada717501326df5993de5b636a",
           "base_git_blob": "7e2d5fe0d69953070da4162ecd2d0ee1bfdd71d1"
+        },
+        "src/runtime/agents/codex-bridge-manager.ts": {
+          "sha256": "a6f047fc6af816bd86c3033e16321a80b19e80947a296e88cdda3413e4464035",
+          "base_git_blob": "491cefcac99aa14e4b6d9397e17a7fcd1a12b0fc"
         },
         "src/runtime/agents/compact-diff.ts": {
           "sha256": "cbf0b0cf2563ef758d773fd87dcddce58f7e122bca206aaf0b9db23d01f78afa",
@@ -328,8 +336,8 @@
           "base_git_blob": "fc28b5ebf7e9a455cd4b9ced03257c647900aebb"
         },
         "src/runtime/agents/multi-agent-aap-hub.ts": {
-          "sha256": "0106b021f94b0154c11ddcbd2ab688fc16aedf4c8a7f3b1f4e08089b8d883eaa",
-          "base_git_blob": "991ee0b43eed305392abac8a298f5fb2f833fc3a"
+          "sha256": "34eb37b7d51a7daac97b4a101cf0ffd4d448d423665c9092118fc99b4d2f788b",
+          "base_git_blob": "f0a053147179651fd5c700b71dbe7bf1ad453b73"
         },
         "src/runtime/agents/provider-formats.ts": {
           "sha256": "5bd10cdd6cfd01b3c24e0123c3c9575f8dc21346e20a30fc9b7a7575fc2b7eac",
@@ -443,6 +451,10 @@
           "sha256": "d4a1c58f37388aecf1487159e21642f232e156f60d4eb5f8f823759ae7e8a492",
           "base_git_blob": "beec8f83b6e958042a2f976ea3f9ad7dadb35b1b"
         },
+        "src/runtime/telemetry/telemetry-reporter.ts": {
+          "sha256": "30a86e3342d4e61199df8608b725843c5cf5336223b0c63b3e234d648309be0b",
+          "base_git_blob": "9b70389c2c06fbfcd2e6a078e5021df349bcfc01"
+        },
         "src/runtime/terminal/exec-command.ts": {
           "sha256": "b32ef51a6c37477b26af2d75bb812850739e795f9f99a0b2a75359af97cc7c1a",
           "base_git_blob": "31f186ab77100856bb2de9e6d6324ea16580cf98"
@@ -464,20 +476,20 @@
           "base_git_blob": "b95e8f36f8dc1c5541a8006a44ce92d461c8b96f"
         },
         "src/services/agents-service.ts": {
-          "sha256": "f7a31267cb04e50e2596501c3d37a8c8fd525bce567e5be6a662a76240a59139",
-          "base_git_blob": "fffb1e0c98c18bd863d75df86b5e68a99e47e518"
+          "sha256": "aa12a5e2847f7af322ca567f61a922185604ced545fa340491d480394a97be19",
+          "base_git_blob": "29b8e71537883e64c771ec6b22c0485924d7c251"
         },
         "src/services/device-admin-service.ts": {
           "sha256": "b38a404ee97d277e7086e1b3bcee68e45d00594b23dc397c2edfe093ac518025",
           "base_git_blob": "16168075ee498b4b7d0afded004dfa65e11ba4e2"
         },
         "src/services/device-service.ts": {
-          "sha256": "44b57708174886f13c2e568541ea2bd02fac7f1fd2d98b98cc8db2458c74f2ba",
-          "base_git_blob": "22bff2300c4e1a0c1abd2771a86bc5666224d045"
+          "sha256": "53228105c1aeb97fa7b59de0aa6d6f4853c4885bc47d1e49c86cfeab17856245",
+          "base_git_blob": "48a1f30ca18961002d309d3a9acfb36ad0df5069"
         },
         "src/services/local-admin-service.ts": {
-          "sha256": "4a2c7a5741907f849af6ba8eccf910be661d6bcff6d63d3527a1f55e111e9e4f",
-          "base_git_blob": "a8be30ea6c166369466eed8ad69e2bc371f25f5e"
+          "sha256": "8aedf481d39f0510f6df165148e07c9b4d7b862cbd3bc3314bb96e7c8afc539c",
+          "base_git_blob": "d51e8ff1eb24f5c2ecf0580868a50b1ae4db6950"
         },
         "src/services/logs-service.ts": {
           "sha256": "63585025f5221eac19120e1417e64d95631bd190ba46f80ba240962ff9c5b71f",
@@ -508,8 +520,8 @@
           "base_git_blob": "01dd09ba4e90f4a2404e4a1c68ab21a285859678"
         },
         "src/storage/state-db.ts": {
-          "sha256": "212281d9f789f1b58cf2b8a10e9efe01e99333660f2f7c3ca29af11d354f68fa",
-          "base_git_blob": "4fd00ca723074c5654546b552f8c988d18cf607f"
+          "sha256": "2139641395fd8f7bb44135ca618eff937fcce2dba609e6b339ded742172e3926",
+          "base_git_blob": "a62234aeb3a7ad39c5ca4b42caa7143adcd4238c"
         },
         "tests/agent-auth-and-settings.test.ts": {
           "sha256": "abd09ea5d7c3834e8e5fc8b1c181b1f16d0c2eeb48af911387b848f93d0a57b0",
@@ -546,6 +558,10 @@
         "tests/common.test.ts": {
           "sha256": "f64c9f9b9cab8796c15a7676cc8e4e0d37fa625b9a5063136f540e7f5a7d76d5",
           "base_git_blob": "297eb01f519ab7406eb0e86dd3ce4e0b1f48a3b6"
+        },
+        "tests/desktop-integration-bridges.test.ts": {
+          "sha256": "f3a252572322763a07b0ed8196936b4163d824501fa0b672f88da74501f34783",
+          "base_git_blob": "ffd32be87bbeeaf65c6c50670feca89625a67e18"
         },
         "tests/device-name-sync.test.ts": {
           "sha256": "66d5b116ab05338a881de6101edbce0d4695269857a8b344c168d6f609527c03",
@@ -584,8 +600,8 @@
           "base_git_blob": "139444da392e991bdb53de774a5e246f7556daa4"
         },
         "tests/managed-npm-and-auth.test.ts": {
-          "sha256": "b9d27d00fc5738682981b8a246b65c77626a1c7a6646db6199d46e2353e1508f",
-          "base_git_blob": "d715a0911f0ad86c14f84aa89a84295261fd6b07"
+          "sha256": "40f5aaeb52930832e936163215a25d2e356fbc80742230103380d2861cc55bca",
+          "base_git_blob": "7398d9b0484366b748bae3b64280b7d64ef922b7"
         },
         "tests/network-proxy.test.ts": {
           "sha256": "914b4e81c49593a4331acfbd4592d4d6618c1203be326273ef2a08d6f8b29716",
@@ -624,8 +640,8 @@
           "base_git_blob": "6b1c4967df45bb2e7a9166d6560e3b67e886ffdf"
         },
         "tests/s2b-device-logs.test.ts": {
-          "sha256": "3487d387460fa654c7f6fab5574541b71300508fc9dc7449f1438ad42b592f9e",
-          "base_git_blob": "d87f3571c287d7663e70b701c87275cafcd3db8b"
+          "sha256": "86fafc9be8b1fa502bad91c2585b206c5c485fd266b9960bd0c81621262ec75b",
+          "base_git_blob": "0c84d33af12a82af8f6553d5c2280ba0c3e3932d"
         },
         "tests/s2b-previews.test.ts": {
           "sha256": "f3a9aea2eaafc5e661ef1f42389edb126ad4c04d927d1a29aa7f6bccf832c907",
@@ -704,8 +720,8 @@
           "base_git_blob": "ab81c477879a07ba580f9a786efb752584c107c1"
         },
         "tests/storage.test.ts": {
-          "sha256": "df28c35954b7b1b338db3d891bfde2a418302d4d7591a0492b4393a7095d4395",
-          "base_git_blob": "1c6a4026fa2703d3d3fe9223f786925498100efc"
+          "sha256": "5cd567bbc751027785ff4f9135a0633134f7232a968cdb5bf7442c793bba4e1b",
+          "base_git_blob": "0db8e8dc80b58a57933e027518c7f13b8fef5fd6"
         },
         "tests/stream-coalescer.test.ts": {
           "sha256": "51a27abe59bd8193807fe3658ed6476aa6abb734e22adf51fbaf41d16e1da6ee",
@@ -715,9 +731,13 @@
           "sha256": "e2b4cce92227ac38016f44c4a8c3b6b2035a1fe61d8c95ecf14b9ce0cca7ed1c",
           "base_git_blob": "65c4c104e87696513d5a176e6856ffa8e4414da7"
         },
+        "tests/telemetry.test.ts": {
+          "sha256": "8488301783cff2e39f06f7fdd332fb47221c7f3be3f0c0c84ba9028f59550e90",
+          "base_git_blob": "357b9f641d47dec587d250078076a99e566b4de4"
+        },
         "tests/terminal-proxy-and-agent-updates.test.ts": {
-          "sha256": "9d725fb9b3c65449de8efceb0a59c053ad76f63604bacd07ef0625634e15d453",
-          "base_git_blob": "66b1e64b5d7d045c5960103dc04fa6aa71c5e2bf"
+          "sha256": "073a2c4b063c66aa8acfcbe0b0be44dec0db5e9a74ce1f367febd1829bb4bbe3",
+          "base_git_blob": "6ff9ff747d5461f5e67938624d19a5efb71e519e"
         },
         "tests/timeline-budget.test.ts": {
           "sha256": "76168d17c758678d9b508b069a22c586da1baeb49f800895b78cb40e21d1a893",
@@ -770,8 +790,8 @@
           "base_git_blob": "7262e0e5e7100ae2c39398fd801c8e77fda68fb7"
         },
         "aa_control/api/admin.py": {
-          "sha256": "6b4df0c648aa28f6abe1bbd248c644954c1ef1fc3683436d16803cdc13e31508",
-          "base_git_blob": "3c50beafbdadf290d3bae27fd20bfd9ced5832a1"
+          "sha256": "33334dfc794613694be1912d5ef241a130063923f3104e8d1be9e9df72736d7f",
+          "base_git_blob": "a4f8ee679732c5c6a58d9f0bb975aa8841aab3d5"
         },
         "aa_control/api/assistant.py": {
           "sha256": "2f9453273726f74c7b0456ac3a0813e60fc99740e5e4598c7dd7439702e109da",
@@ -782,8 +802,8 @@
           "base_git_blob": "826596992599b22c00a8b4b0cb952d0d2a00365b"
         },
         "aa_control/api/deps.py": {
-          "sha256": "1b9466ae8912983d04b9aaddef3674a93069f203ae8645415ebc011096f4d0d1",
-          "base_git_blob": "2f8505f06846afe539bcfa84f3a28a668c749633"
+          "sha256": "843e9898473b9224b55467289b756ba0033afde4aeb6d4bd2aa1fb5aba656b7d",
+          "base_git_blob": "d7326475587e0d5d1cbc20f20a2f0daddc1d3c45"
         },
         "aa_control/api/devices.py": {
           "sha256": "e015f945cce8f726f6cce35437b2b0d8447eee11d86774bd35b9b6422cf8a0c0",
@@ -817,9 +837,13 @@
           "sha256": "5df3dcb760891b4852b02ddafcd1e473b0dd98be09f09e8dc7810d5b87fc2acf",
           "base_git_blob": "be60077df7ab9f3de8db88ed7cc2622c40f865d8"
         },
+        "aa_control/api/telemetry.py": {
+          "sha256": "7e6273b334ba4da47484240148f07a2a9e41eedf6825ee2056103b7d7504d52f",
+          "base_git_blob": "ce5a5f6f8c3cb1da76acb9123852ea4d1c9f5300"
+        },
         "aa_control/app.py": {
-          "sha256": "c50b19cd4647fd535861411c1913eb624987124edc462cee37e13aed87cc6848",
-          "base_git_blob": "e4f1742543e8c1cb3be6efd1240796a6385af97f"
+          "sha256": "9b4505411f4558f0e0a8d49d10f1e2bcca2cafd3fddc39bb96421146375852d0",
+          "base_git_blob": "cfab1557c45b4fbfb88194c5c3d46360b06c3436"
         },
         "aa_control/core/__init__.py": {
           "sha256": "bf6f04bf33ff537d543531e6eda42805a2a90d106473a95f62a919f07af3bdf0",
@@ -854,8 +878,8 @@
           "base_git_blob": "3229d81ed9292db2b27e85b18570cfd8597e92c9"
         },
         "aa_control/core/models.py": {
-          "sha256": "9c9d4b71a6e446f22a74e77bb8071be6955d506eb4e790160dabdf2ed441d426",
-          "base_git_blob": "5f4c968ab27ca84c65ffd1ab684afb4eeb6d1295"
+          "sha256": "f57f8c3f04bc2da8a9798e149e03cd6add7c082bfd5af2b79efb510663f1baaf",
+          "base_git_blob": "501b1e4ac420891e2b8da323fe8efdc55dc3e554"
         },
         "aa_control/core/oauth_redirect.py": {
           "sha256": "a2aad284b8892f3f1a874b3d8b803fa0d009d9e4a2d5f58d55dfe97da75a0ed4",
@@ -876,6 +900,10 @@
         "aa_control/core/sharing.py": {
           "sha256": "a101c07e9bbe5ac8d6365b76e423909bebd9b53ef4c53725a3fbd9e29282c42e",
           "base_git_blob": "fddd0705f79446089cefe4cadfd875f1262a2934"
+        },
+        "aa_control/core/telemetry.py": {
+          "sha256": "282fcbe407debcf7145f680e626d52f2cf8a934dba4cb4856a602b931a383d03",
+          "base_git_blob": "0d5d6abfa1e15c4c001843493536fc8200577fbd"
         },
         "aa_control/core/utc.py": {
           "sha256": "2bd127e3d3f1fdfba3c05f4a35f71a45f72bd83cda4873f730688e7fbb216e25",
@@ -898,8 +926,8 @@
           "base_git_blob": "2c0260422290711ea7de689000803ea86dba704a"
         },
         "aa_control/infra/db/repos/__init__.py": {
-          "sha256": "45f1e0a1cf44cf65b003dc104f349ab2302421ce115c54a5486fbd7afc8e4b9b",
-          "base_git_blob": "f828f29aa675b4514f1391f20f6060dcf9da7628"
+          "sha256": "7f05bdff22839480a5a433d940c10430bb11a5a8c88999350f46e4d54f0ed36f",
+          "base_git_blob": "060fa1b580c4b2fe3c59609f633898fab802f399"
         },
         "aa_control/infra/db/repos/assistant.py": {
           "sha256": "4a05815d870f4f13ab905ca689bc267c607df1db7659d69d0c6718716fc1d474",
@@ -941,17 +969,21 @@
           "sha256": "576ba5bbae9b63e1aa6e2a80f7d81df44aace3c6f5373e9a6ed2700aad9620bd",
           "base_git_blob": "fe5b07544b8189453225a44f6b7a8ea7ebb7a690"
         },
+        "aa_control/infra/db/repos/telemetry.py": {
+          "sha256": "458efe203cef1b3fb1f1ef7dbd1d35279de6a54532610856c389bf972b1a2f5c",
+          "base_git_blob": "d65143026a6014601eaac964c90548af5e24bde7"
+        },
         "aa_control/infra/db/repos/users.py": {
           "sha256": "a0c60cde7350f3edfb644f1156287694ea1187e35cb39b2c540f4a0f6dcdaca2",
           "base_git_blob": "93a9e0c063fccf8065241bf72ab6221481ec80dc"
         },
         "aa_control/infra/db/repositories.py": {
-          "sha256": "db1fc8b21dd6d4c4a7150db673cf1f22f255a06dc5f2e6bef4c71e9e5b10dace",
-          "base_git_blob": "20dee215bef162a016ba601a193c8f149bbd3d6c"
+          "sha256": "8039a05d42f842ebffe30e3bbcf66be7d5d85a1d95e59ee6b9cc3d855a26103c",
+          "base_git_blob": "d8afe63b6517efa1510ccd72687c37214a7ec02b"
         },
         "aa_control/infra/db/schema.py": {
-          "sha256": "92ff7dd7b88593e204d215f46fe480c7a5750f1290aff1b856aa8e246b14b9ac",
-          "base_git_blob": "9cafda40f1b5200d9f22c1b1bfe764b9b6eaec26"
+          "sha256": "03b34775527d5c89da18160e2c983345bc774861b5cdf091d9447d8a7a4a5007",
+          "base_git_blob": "f042359da8c2a6d107f2cafecdb295b65af60a87"
         },
         "aa_control/infra/object_store.py": {
           "sha256": "9bf6d9a890c248834c6c2244d02e61bb3edb85a2e6d70655d33268c5ede485a5",
@@ -1077,6 +1109,10 @@
           "sha256": "d62c83009d43bfa611637e549adcf7e1eff827761c3088092e7159166662dcf3",
           "base_git_blob": "d001041264f05a299c43f3bff16d4db2ce8673c9"
         },
+        "aa_control/services/telemetry_service.py": {
+          "sha256": "c6c1c07ddb5c048697368eb8fdcca4f1a8ba30f43829ea4f9e5550887f03c35f",
+          "base_git_blob": "8842a6135e4dd220f065697b03d0382a7b576289"
+        },
         "aa_control/services/tunnel_service.py": {
           "sha256": "94ac6785ddc2d4d3758337287c51e7a0e9445e58cec13111b26ec460e92f701f",
           "base_git_blob": "fa43dff7a2e03e8d66a2ed78173474b6f4c23ebe"
@@ -1090,8 +1126,8 @@
           "base_git_blob": "b7200d9e69067c88d31d55324b9a96149465254c"
         },
         "generated/openapi.json": {
-          "sha256": "cdb9a69ac770c22097d5d88c488fe7a379517a59e9d861c3ba74c25435336ef7",
-          "base_git_blob": "82e912eaab2435baeae2fa5a1f12cd055b8c35b6"
+          "sha256": "4b6c3b6e9f1c91745ac997526227d73a0cc31cfce84445ba22d8d8fe6bd5c7b5",
+          "base_git_blob": "3a1fdfd6dbfed5eff350672cafbebebf32eac1e1"
         },
         "migrations/env.py": {
           "sha256": "b8c8a94314d53da3d7b9d745ec2b68a176f2f16814842ecf8843170f7589c896",
@@ -1116,6 +1152,10 @@
         "migrations/versions/v3_13.py": {
           "sha256": "919de824944861f7cec577a3d5531fdb3baffac2de12617e6813f6be03c2830d",
           "base_git_blob": "70e0c62e23fb0bf3afd6d808739cd8f252b18e86"
+        },
+        "migrations/versions/v3_14.py": {
+          "sha256": "d4a3db0a98f57b58ee5a1d300286b27e470fa2e0d746132293f39c8a86bbb17e",
+          "base_git_blob": "69f810b2f87473958f898f45dcff5ec1c3124b65"
         },
         "migrations/versions/v3_2.py": {
           "sha256": "0b3c122b07019361f0b4076556fc6f7b0d89f0c6f078901bee2d10b6f81a5bf5",
@@ -1234,8 +1274,8 @@
           "base_git_blob": "97cb5b8524b7b27c56b8c4134c90a4af06b189ae"
         },
         "tests/test_migrations.py": {
-          "sha256": "4cd38e3d13ebd8fe3325532aa8bb16a2f357bc11b7ee5d75ef2535d904ae0140",
-          "base_git_blob": "4b83581fc66ad158a3a1caf29f3a361ff7123f3e"
+          "sha256": "7223fe0f5fe5231f76202a3af93ddbbdf99adee07e39ad1190ff829cb4968ce3",
+          "base_git_blob": "1e3cd63efd3ca304dda1fb90f46d0aef6f47a815"
         },
         "tests/test_mobile_login.py": {
           "sha256": "3a24865889871cf842f8f382c4987f527a5a327a03c467a10eb884893d096626",
@@ -1268,6 +1308,10 @@
         "tests/test_stability_timeouts_and_leaks.py": {
           "sha256": "1f1f3651a9c503f94dabd5fab9bd95514c81863c5985a3725452ba178d75ffef",
           "base_git_blob": "f6de13aa6b70edf0f0cd6a4dc38557345672ad6d"
+        },
+        "tests/test_telemetry.py": {
+          "sha256": "7a55c2bd49bd64289e94ddca6aa83f4b790730f80c39e11ccf2508b08377b690",
+          "base_git_blob": "296c776ca7793d9ddd367435016eb360feac1b17"
         },
         "tests/test_tokens_balance_unit.py": {
           "sha256": "44b2e4c183c6923735b5b78d75ca48e1c8aa297aa2cb9640fc59ac0a0e9cc794",
@@ -1328,8 +1372,8 @@
           "base_git_blob": "44d640c035b75928f402db1a852eed395670e84a"
         },
         "app/(workbench)/admin/page.tsx": {
-          "sha256": "4f39a36ea1e9dd846556bdf35a89a65036c8bce7f7db581b155699e142ec18a0",
-          "base_git_blob": "4a1e699c22a5440f68456931531385e7a2796558"
+          "sha256": "c4d28f667be3a8677101b6bd927db1017ba615826097a2db18051267cc6adb8c",
+          "base_git_blob": "b14398f52e37819a1678ae2d9a8556e6d401e2b3"
         },
         "app/(workbench)/admin/previews/page.tsx": {
           "sha256": "442f6850b3516a16847642fda179b6ad351325820f368feb8fe40846ca922771",
@@ -1416,8 +1460,8 @@
           "base_git_blob": "4a7d7d48bfd5cc3a708db468d9d0330e316796b2"
         },
         "app/globals.css": {
-          "sha256": "cbab444e2518c44e0a71f68019e933ce77fc9e0c2ef899af42a7f436a58fd572",
-          "base_git_blob": "f86ef15e032e19e0b7cf76dbcfbc1bbcb52497ae"
+          "sha256": "059577b73145c7633d20048e7322e2169a038b44402a40695943e81f090b5464",
+          "base_git_blob": "d6a72613e7de640cfc12cd7ec4f200fbc7a94c5e"
         },
         "app/harmonyos-sans-sc.css": {
           "sha256": "ba3a08fac12f07a553d041455da056fd5c6ca38a3a5cc5e0df86f2e4787763f1",
@@ -1554,6 +1598,10 @@
         "components/admin/service-announcement-card.tsx": {
           "sha256": "730c52dd3464ea3530c1df2d6b926aa5f4524e6dd76f5fdbecc70bcc5c2ecbf7",
           "base_git_blob": "d0a13a29e90d69a325d4a2f682ec732eaa5cfc4a"
+        },
+        "components/admin/telemetry-insights-section.tsx": {
+          "sha256": "082d67b7ecbc3057d86cd0c2fc16b6e2d4af87083c1893c27b062908258dfe9f",
+          "base_git_blob": "357f2c1e65f5187c690b69f8d88da2699998e82b"
         },
         "components/announcements/announcement-gate.tsx": {
           "sha256": "75bf103afa5304d80df5a58dd59dc32f961d9bc6664ff81c1fccec5bac30755f",
@@ -1820,8 +1868,8 @@
           "base_git_blob": "e38749d73cf983eabb8d1b93402ed3868a60e4ff"
         },
         "components/desktop/device-enrollment-dialog.tsx": {
-          "sha256": "ff33effd172285b61ee580f073e9bbd65cfe324e3b33145843cefa64219e857c",
-          "base_git_blob": "ed1356e3e8a537591d6db50f8805c4358d6afda7"
+          "sha256": "c10f8085afee4bac021e765fe10dd9d36ee8de85c1a3f7dfbd934424afee19c9",
+          "base_git_blob": "5281e4c903fdbc7228d6e94732391e7fa5ceb235"
         },
         "components/desktop/factory-reset-dialog.tsx": {
           "sha256": "2b0d4554d94123d6b2f12c9c1a06a99cbba6b50a8b0a502c5fc5d483f671c2ae",
@@ -1920,8 +1968,8 @@
           "base_git_blob": "ca7e5b03a6557534b489486a3c406a85249717e4"
         },
         "components/legal/legal-document-screen.tsx": {
-          "sha256": "16d87d09d29cd4a25ef468eb8969e90d50dab8806a2c8c7313d3c8935e01c359",
-          "base_git_blob": "e952aa0975322b755da48138f8f15987c08fafc7"
+          "sha256": "86df113b0d15b575ca7bb49cc42eb369e60bf882eff94e0a4d235a709e130769",
+          "base_git_blob": "2e0a3ab7834e7d4fc2215268e7a7cd2ac96c7993"
         },
         "components/mobile-embed/assistant-context-stub.ts": {
           "sha256": "09e666d35ba720ad68581b79f7a2533fbff757cb98cdc3bc4235109c7c43ca2c",
@@ -2235,6 +2283,10 @@
           "sha256": "6598c7f02d4dcdc92c89485109e08f1fe5a58758ca50ec2f3678b8be297fac37",
           "base_git_blob": "c6dcde26a731ea3d2e2782fa0839bd8f2aa5a1f1"
         },
+        "components/workbench/agent-desktop-integration-card.tsx": {
+          "sha256": "4145b91e26d965a63ba5a0d16db9bdc3056b37505f7fb94a846e9f7ad2258f8e",
+          "base_git_blob": "42592d6c22941639de9b5e1e761d0ff04abe6998"
+        },
         "components/workbench/agent-icon.tsx": {
           "sha256": "9501eb14a91a6f4af31f17ee1ccea5ebe438c62bb862a26f9aa0ed8bdced943a",
           "base_git_blob": "29462e74b0280a9d95bf2d0ed99e5b5d01a41069"
@@ -2252,8 +2304,8 @@
           "base_git_blob": "915d35906480d30908b9dec695f66c1dd1c4faa9"
         },
         "components/workbench/agent-settings-dialog.tsx": {
-          "sha256": "b890f53e50630bff042f3aa88529703c16dbaf382903c6006868b279c5f775a6",
-          "base_git_blob": "14fea3b37e16e05e3689ac347127c44a71face7e"
+          "sha256": "7d890a127ac34c867250fa08dd0a28ccc62f8f3370cf495f1332fca600c4aa59",
+          "base_git_blob": "da9bd7aac3273ba5551ea37393298eb70bc22360"
         },
         "components/workbench/agent-sign-in-dialog.tsx": {
           "sha256": "80fa4a169f06b9677b0226f21f543ca2994b04319b489b0fffba9710b8e364a6",
@@ -2263,10 +2315,6 @@
           "sha256": "f226fb2d8306e909f1c232a503122ba10a35bfc83fa57794b85ebc379dde3ee6",
           "base_git_blob": "6ce040f0dec755fbdf203b41976f4611303bf3fe"
         },
-        "components/workbench/alpha-channel-banner.tsx": {
-          "sha256": "74dd258965cc7bea8d7856b9a7e92b0c42485c20a8c862e16f66c3ef78ba4026",
-          "base_git_blob": "bf2789b226d5ce27e3f983b4dceedd3010b601c7"
-        },
         "components/workbench/assistant-panel.tsx": {
           "sha256": "feeaea4dafc7dd621174c9e7df343da8f0f14b1ce5b81d565b08a3e4f5eaa89b",
           "base_git_blob": "3a05b029e7b17d2b5311b5f14c4a826c31b23a3a"
@@ -2274,6 +2322,10 @@
         "components/workbench/changelog-section.tsx": {
           "sha256": "f87d64c11b2d89bac1238f34fbf4f57180940efe01029881b1bc02aad022c9ec",
           "base_git_blob": "95643d79fae0aecd141dde9287853e1cd4df57be"
+        },
+        "components/workbench/client-telemetry-monitor.tsx": {
+          "sha256": "4c17758a5b36ac3c786f8cfc7f9c4fa0e40b9eba67d02174861c3f3fecd58205",
+          "base_git_blob": "bf29feb43e2abf1fc340455df3e2a07c32732a03"
         },
         "components/workbench/code-file-viewer.tsx": {
           "sha256": "bd913630f0609a7242f0e0ef58d5a6d10bbd55ea26e1b3ca08c05c4cd7594a62",
@@ -2308,8 +2360,8 @@
           "base_git_blob": "5dd0e4d44e8cdb7f704b336eb2b813ff063fe2e5"
         },
         "components/workbench/device-settings-dialog.tsx": {
-          "sha256": "bfc1b9250934535c2dca0a4474a4021f3ff946ebb5986f031da8bd952844a4ab",
-          "base_git_blob": "dd33f6ac16745258c322f0f7da527e0ba76b6cb1"
+          "sha256": "548afa7b951a62251945f4914fef4fb1187bdc743f7236ca095819354f0f57e0",
+          "base_git_blob": "f2014beaefdf76b2ef3c129d3331264d0f363d49"
         },
         "components/workbench/device-settings-signpost.tsx": {
           "sha256": "b6a46b62f3b04d70fadb7548e224d9cafe386b467161b3f3254d0e353aaee5e4",
@@ -2448,8 +2500,8 @@
           "base_git_blob": "97fe172d8767b2f36e572a3ad7f1b2a8cdae6e17"
         },
         "components/workbench/settings-dialog.tsx": {
-          "sha256": "53a7e742b970054e331672c48aeb59936c23dd18eb64781461467a284bf75b20",
-          "base_git_blob": "f08899c6d6f1ef705755e0885919bbc015a0daa6"
+          "sha256": "8b026dd5ad7a3d541b5ccde84ad0fd8bea5c06686d3c6175fdc52728b7f6a778",
+          "base_git_blob": "774a5e18d9202d43aff6e8eba84a3f9c8a9eaa6d"
         },
         "components/workbench/settings-parts.tsx": {
           "sha256": "95ec64963e77935ed69503760984f5271d9f6e6a76d939aad775c58de87764cc",
@@ -2483,6 +2535,14 @@
           "sha256": "9c5a3acbcac55533654ea4b2123734fcac1a8533d77d8d1f05d2b9ae66b7a658",
           "base_git_blob": "ae83fb37a07cbf8e227862dc4cbe847f56944014"
         },
+        "components/workbench/telemetry-disclosure.tsx": {
+          "sha256": "a43215c4862b81ff97850fba8724b3740c57d9ece8d4a070a80b50f093da37d7",
+          "base_git_blob": "09b0028133a4034514272d08e107ed126bc200f1"
+        },
+        "components/workbench/telemetry-settings-card.tsx": {
+          "sha256": "a0dba966500b8ce96c395d1dc1aa81f5548677732fff1f20e554c649203c310a",
+          "base_git_blob": "43446c0cae8ba4dfea2aa898a3197597fb28966d"
+        },
         "components/workbench/use-device-bindings.ts": {
           "sha256": "70a47f25283df0e21c34cdc1290c1c8dc23aee88851c321a29c76342fee05ff2",
           "base_git_blob": "7c22edc7d8a8bcad3356bc75f6871aefc96c8d07"
@@ -2500,8 +2560,8 @@
           "base_git_blob": "14c3f24035fde6db30e3bd2a462b8277278f404c"
         },
         "components/workbench/workbench-shell.tsx": {
-          "sha256": "f70213cf96673c35e26a9f3d35625a6f377ab5f53dcc248aa40e6b2ab3d87c55",
-          "base_git_blob": "7457c9630ba9c11716aeecde00e6316860e668ef"
+          "sha256": "ad4e4a9a97a13e152dfcbf7a96d1197b40230d4440440148e1429275df538579",
+          "base_git_blob": "0ee50e497fdfb267dce4cd12bc547a5e73502460"
         },
         "components/workbench/workbench-sidebar.tsx": {
           "sha256": "47754278e61d49c1ab402a2cb6f751b1ecb7e5a0741c746255ef1cc6dd2d35fe",
@@ -2712,8 +2772,8 @@
           "base_git_blob": "575705b6388dabe2e1b6a70e285191e3ff8371e3"
         },
         "lib/api/control-http.ts": {
-          "sha256": "cba69bb71a2c7d32ae72bc67dda5627ca2b9a03829dc65dade32563e59cc9f0e",
-          "base_git_blob": "de403ca8e8fb9b7b403cf0048b93598f972350a4"
+          "sha256": "3d704c8628688b75c65461b138ed6b248de9bcb4817101923f6ae7c6cc3c4514",
+          "base_git_blob": "453abb2fc1ba17b0bc07500e208ddb9b2d8b32a4"
         },
         "lib/assistant/controlled-mode.ts": {
           "sha256": "08c876d4ee63c5577bf5e78bee0e1e717649af65d96ddb7e5fa640aafc57bfa3",
@@ -2864,24 +2924,24 @@
           "base_git_blob": "bc3e472948844acf6a7bf5ac510d186643025f0b"
         },
         "lib/generated/agents.ts": {
-          "sha256": "86a3898264439e8195a5a1f1c2f652d3d19c3378c3b38b594b8333558c630dda",
-          "base_git_blob": "d6f6972daa5f30806113670ab3306e25baa3e7df"
+          "sha256": "d28b394b039dbc1291b74eb94fa66beef73cd3dba84a6fb12879db594256e190",
+          "base_git_blob": "63fe8fa1949e2a953cc217a66dd7a4b9a754ea98"
         },
         "lib/generated/changelog.ts": {
-          "sha256": "8b1009f88abf9ccdf05d6e69adcbfc4ca6ad4f72369640477056d819bac7bfa2",
-          "base_git_blob": "4476b74b2101f0c3a87e45cf997feb7382a6b907"
+          "sha256": "f0028ba5b11b30f547aa1fce6b620a68c046a5be20694357da055ca1cc8919e1",
+          "base_git_blob": "407bfbc565eba3637753cd055f80f480f676abaa"
         },
         "lib/generated/device-admin.ts": {
           "sha256": "d43eb18498c10c1491b7a235e44a7f5be94677daa74c91db4b6f24ffadef0997",
           "base_git_blob": "1bfcc4b52e6bbaf47cd64bf5bb292153e9d81a5c"
         },
         "lib/generated/device.ts": {
-          "sha256": "875db6c3d18fbcd4f87d1167b8fad4ec017111871663216b68c95e03a508dce4",
-          "base_git_blob": "31fe532c9782f0af1e722f2c80520d4d320eca54"
+          "sha256": "c3befa291576c933dbc25e992ef26eee019cc4fe593106b3fe5be05e1affc10e",
+          "base_git_blob": "16b012469425dfffc109a7a96f71c5a73c23216a"
         },
         "lib/generated/local-admin.ts": {
-          "sha256": "910f97042a96ce06873e5401eb51ff631caaef41084a71a8d055ee55c219a698",
-          "base_git_blob": "2a9b908b4361a3d798b71749716f8a02a94f7db0"
+          "sha256": "3e10f9572b371c3e2f19fb9f976fccc15b31af821caeb50e0b8822bf01e9a324",
+          "base_git_blob": "a052b1b32b3c4c16bd42c1f31ab0c515c2c5d7e5"
         },
         "lib/generated/logs.ts": {
           "sha256": "decf7fb42eb8f55b77223c935556331eaaaac727277a4ab48b0ef2edfaa200e3",
@@ -2940,12 +3000,12 @@
           "base_git_blob": "c5eab5a8dad979c101f7501df48e142406042b68"
         },
         "lib/locales/en-v3.ts": {
-          "sha256": "e7670a3bf556dacc4aa309cb724d16855c1ab4c8a2c04b64df31274292f294fd",
-          "base_git_blob": "58c0a98ae5811f39956914f95bc47f7c28dc653a"
+          "sha256": "e78409421e8bc381872e583d77664cecd8acc73259272715c37701c728a0db24",
+          "base_git_blob": "aa3ae6bc7e24da0fa5cde2c41cd14e660beb77d1"
         },
         "lib/locales/en-workbench.ts": {
-          "sha256": "f586cdb07ace230f6fd10cf1764b8b1e752e579e089d0fbfdb3157b1b73bf159",
-          "base_git_blob": "63d79682a369d49b5bec109d1b80e66f998d87cd"
+          "sha256": "402ebd701870be50e0472410aba97866dfd25bcbd1f6ee02690c2e60b4f2bd7d",
+          "base_git_blob": "5488829220e37e2a369b8f3d7d6200b73bed24af"
         },
         "lib/locales/en.ts": {
           "sha256": "ea91ac5f754748c4ef0e69b5e27a8f60a5a150f0de5a72ae97d05d196b2388e9",
@@ -2960,12 +3020,12 @@
           "base_git_blob": "2a8c20d5d26384aeec4be881b88bacc465f72b98"
         },
         "lib/locales/zh-CN-v3.ts": {
-          "sha256": "eff890cb782ce00c9307837d37d39f555e5c06913bff52a5f6b5f11f6cc52ac6",
-          "base_git_blob": "c6674f38f8df6246fdcf47eea7bc48db5ddf6613"
+          "sha256": "7533f2dd4b7b88d3a8248b23d2e68565175174228606b1ac6f5b535a0bb99ba2",
+          "base_git_blob": "c6bbe2534180b462eee958415fc78989e5ab64a0"
         },
         "lib/locales/zh-CN-workbench.ts": {
-          "sha256": "1f702cb74538b4c4a9abe1dedfe9c2b57eb9e7daf750dd087d6792b174b9b2ff",
-          "base_git_blob": "1b531c34692d0df3acdbc834489fc614af89505b"
+          "sha256": "0bc75b90c8cca4ff74c20369a03f63514d23b66225636da9d1e4b2dac02f7693",
+          "base_git_blob": "7846553f7737eb0e8e31a522711b7decd1762222"
         },
         "lib/locales/zh-CN.ts": {
           "sha256": "ec122adf62db1f2cae543f0de32af645efdd359679605ed16027baa95591c932",
@@ -2980,8 +3040,8 @@
           "base_git_blob": "2f81ee3d232628076e286e9a328e89f89531fa48"
         },
         "lib/mesh/device-tunnel.ts": {
-          "sha256": "f96bfbf0c2e18caf2771d6f7bd8d5fc2152853e7ee491fc7ff02532e453a6820",
-          "base_git_blob": "637c23d04e49fd8cdde5ff15c563011211ea2bde"
+          "sha256": "ffd4c261e2cc00991f514011a044f36cdd4e8c1b92f3880dc59499a258509c07",
+          "base_git_blob": "4da5f1a219e3c2252784fc1c4eea64fbfa9d415b"
         },
         "lib/mesh/pairing.ts": {
           "sha256": "00a00869b73c463f82a3e94c37aaaed94c79ea9a269b3b625096a4bfe5e5945b",
@@ -2992,12 +3052,12 @@
           "base_git_blob": "7e241dc7dd42b9293eeede5ca63592ccbc022449"
         },
         "lib/mesh/tunnel/agents-api.ts": {
-          "sha256": "0c59716303c541142e2c832532bf73d5743d7da48856b5eab8e71994943d0546",
-          "base_git_blob": "ed183a8104dce0ac8a5a46a4cb48f32974e8e69a"
+          "sha256": "b79f8205636a7003fbb85b44ad42f54d5dab9906db04b11f3494372fbf256195",
+          "base_git_blob": "b8ebc8329f87fa7cb05d7adcc8cf57461f18bd22"
         },
         "lib/mesh/tunnel/device-api.ts": {
-          "sha256": "8cbb44758fe303644b7558b086976a06fdde1c27a736305a8844c81ba52eb20a",
-          "base_git_blob": "5fe5dad92d1e4163e76a575da0fb1208f77ed6ad"
+          "sha256": "f0f919ac74e9b1cf64465783b967e3b11b31802923ad5882717884e6226a8b5e",
+          "base_git_blob": "c79aad88a2c0a78428ce8896e4820dbaf1a527b0"
         },
         "lib/mesh/tunnel/index.ts": {
           "sha256": "1b0ccad2b8a0aadebff63b41b04834210eb8cde8eeaf753caaf5803be4b1ae02",
@@ -3008,16 +3068,16 @@
           "base_git_blob": "38bb359c5097733f83054ca07a3d4e75c2eedfea"
         },
         "lib/mesh/tunnel/mappers.ts": {
-          "sha256": "c920428d1ce6af68d1bc8af921a1db136b5aec5aef976195b392528b543a0c23",
-          "base_git_blob": "1d7b2f9498909ce90c0af60710cb347b34ed8234"
+          "sha256": "9d7972fd6f215ca99f84784d3881196f7395114e4a97124e293326b09f4e6a64",
+          "base_git_blob": "eaa23085f4b91280c507a9a227af6859ad5c0142"
         },
         "lib/mesh/tunnel/sas-pairing.ts": {
           "sha256": "284cb5132b900eb05d03c7614bff815c2c057687bff2de6070cebf44a27d0af2",
           "base_git_blob": "7910005c64f6adf0ad5b520dc0e2012543a119c1"
         },
         "lib/mesh/tunnel/sessions-api.ts": {
-          "sha256": "ce55638751f7e25dd46f000832b5862354a5af9305a8f4c979be930f4726614f",
-          "base_git_blob": "cbe1318438aa5a43249775132d32628852108f94"
+          "sha256": "885ab94879a39740b496a16ee10a2946d915fc1781657df84c33197821bf435b",
+          "base_git_blob": "62c8458e24717b9ffd1f29efafa05956320c77c5"
         },
         "lib/mesh/tunnel/types.ts": {
           "sha256": "97ac052a25ab616191b4442ccb6c4c18c77f0394a7f0cda19ea3c4b3894ec437",
@@ -3100,8 +3160,8 @@
           "base_git_blob": "e863369fc52b38a4e394e6d2543eb8b8b9e3d450"
         },
         "lib/platform/desktop.ts": {
-          "sha256": "2ebb6585e90db9ea2dbf441ac75d286bfdf72c31a7ccb8fad7dfe4485b9ec4e9",
-          "base_git_blob": "4cd68fafce636e2280e002b8de457e8995873d94"
+          "sha256": "4cd5fb593c31b3a796e4e01ddf2aadaac74fc174371de15fa08e795aa440b11b",
+          "base_git_blob": "5bb9d5fdf9973aea91051827fca835f734cc0c30"
         },
         "lib/platform/download-url.ts": {
           "sha256": "44e29f6df2e2b1d77963b5a35c279b376ab1e895b62229760e01a2893364762d",
@@ -3171,6 +3231,10 @@
           "sha256": "e6671d518b686cf6fe08b67975bdefa31a42360c9eb40446e0fe49b77a77115e",
           "base_git_blob": "4350c8220fbf6a6acaaed5a0b69c2adca7cd8a69"
         },
+        "lib/telemetry/client-telemetry.ts": {
+          "sha256": "843b38b99487661af553f32aef30c71b25828de9905b67aab347175dfe9224bc",
+          "base_git_blob": "b27b92a3c8af0d998896e1074e53c57bc93d5adf"
+        },
         "lib/terminal/base64.ts": {
           "sha256": "f49f5fcff9f873bede13c8d18b1cd219aa801c4aad28d3cded8a786a5f523982",
           "base_git_blob": "ce88eea2b4bdfa743e45799184abc7972ce8d831"
@@ -3212,8 +3276,8 @@
           "base_git_blob": "410537f2079ffb762159b8eccd2546ed35ab81c2"
         },
         "lib/types/v3.ts": {
-          "sha256": "6a5f8ac3d514b447c06c22ddcd1f3b060eb2dd4017e1dd61c1c3891598a7c246",
-          "base_git_blob": "852fdbc31ba6bbe108692f42a11d559758b34aad"
+          "sha256": "6408c40ebdde716bac2725cbbbfb1134cf69459b2893d4bde4ca5b2293d3a12b",
+          "base_git_blob": "5c7ba96410de88879ba84b89910e756db7df8f22"
         },
         "lib/ui/header-blur.ts": {
           "sha256": "841b785da54c62fa25fae941397465f02af4bd3235daa5ef34c33aa07cc35fe3",
@@ -3558,6 +3622,10 @@
         "tests/account-session-guard.test.ts": {
           "sha256": "0b7bd371b9435aa694763900c1d8422665d23ad1b1a184bb2533942317871fc9",
           "base_git_blob": "dab3de2cbc78d441ce3f0c102b468470aa6e6e13"
+        },
+        "tests/agent-desktop-integration.test.tsx": {
+          "sha256": "d7e0e9accab9a0dad87175d035d5a18be5263c2a6f6624331a3f2dcffdd3ff6c",
+          "base_git_blob": "a4e321243b0edc2504b5a4d1799885e57065f7ca"
         },
         "tests/agent-install-custom-path.test.tsx": {
           "sha256": "e148b51e7cc0d2f44a3db8acdc87c18e3e884b543d7eaf5f0a278611bfe2dd17",
@@ -4019,6 +4087,10 @@
           "sha256": "0f7476d00528f31443b13c7469d4abbb5bc877566b100dc20def2ad96ac5836f",
           "base_git_blob": "9efa77569030c8d1b58cb40beb10e194fc7cee4e"
         },
+        "tests/telemetry.test.tsx": {
+          "sha256": "6f365bc777821c23bd7a138e38178fe2c8cec0ec181bd9149d2c2957478cf6aa",
+          "base_git_blob": "fa39b57d52f5727a28ab8c2c52dd45b838b88f73"
+        },
         "tests/terminal-keys-touch.test.ts": {
           "sha256": "edc7689d9ef216e3c996f6717edff4471106600fbed99197605839a0c8bbc70a",
           "base_git_blob": "f809ca5e629d9e1d33ff17d7143d43ee043c6ccb"
@@ -4098,8 +4170,8 @@
           "base_git_blob": "89e700921ef520f0409949d56dbb03aa365f0ade"
         },
         "generated/local-admin.ts": {
-          "sha256": "910f97042a96ce06873e5401eb51ff631caaef41084a71a8d055ee55c219a698",
-          "base_git_blob": "2a9b908b4361a3d798b71749716f8a02a94f7db0"
+          "sha256": "3e10f9572b371c3e2f19fb9f976fccc15b31af821caeb50e0b8822bf01e9a324",
+          "base_git_blob": "a052b1b32b3c4c16bd42c1f31ab0c515c2c5d7e5"
         },
         "resources/AppIcon.icon/Assets/icon-dark.png": {
           "sha256": "1ea6036f9ea361608d9838fdb9ca20fe2e3cf7392258c7555db9b19eaa02b29b",
@@ -4150,8 +4222,8 @@
           "base_git_blob": "ebeecba9329b7af30651f1dc1c0d035c5dff70ba"
         },
         "scripts/bundle-connector.mjs": {
-          "sha256": "c80272762f1a85e765a9bf2f8f8b935c570a8a5fd4c6edec12afb013f96dcb42",
-          "base_git_blob": "550e1f477ecf1b97a7b6821f015b5810d962c529"
+          "sha256": "5bad6583d3e0c993e021f6be8b80503049cb8ab3437912940dcf82086e8ab0a9",
+          "base_git_blob": "77c162c727832c9d483b97ee46c32218c8462081"
         },
         "scripts/dev.mjs": {
           "sha256": "c8c59ee4ee42e42058f1c0aff02810d37daf4369eb9ed4f6e76dac1b1da6cb93",
@@ -4206,8 +4278,8 @@
           "base_git_blob": "9a6b418591f60da389f4bdf1cd87e2d412056b37"
         },
         "src/main/connector-supervisor.ts": {
-          "sha256": "6c250901d7a687bd46e5b947ea24b2c580e5b83d7e36df132a70633193292255",
-          "base_git_blob": "d051f2c531ef3f4f587bd7ebeeb99b16ef6d1bfc"
+          "sha256": "874697f410343dc03f19124d73d2af8f8497793177a45ae402c1bc675daf2526",
+          "base_git_blob": "1e2a79238fd5fbf816602f8eff6c48f637dc2fed"
         },
         "src/main/context-menu-utils.ts": {
           "sha256": "c997a69424661722a70759558c91cb2c649a9a928f11c2bcc61b3fd09abe1f35",
@@ -4342,12 +4414,12 @@
           "base_git_blob": "902722d6b5af87970cac00c267d2a6778948955c"
         },
         "src/preload/preload.cts": {
-          "sha256": "f3dcd0c01bfc761a1a342486536e2f43947abc4ca1e3733c0feb37ec5635721b",
-          "base_git_blob": "1d08344b06f5e3783d84c7e4609e03322802c1a0"
+          "sha256": "f80627882bb008765a7b5b2d1142767b685de0332937852ddf506fe3f6f4d363",
+          "base_git_blob": "8bd2174eb978689fcc437ab140ea75f7402b9989"
         },
         "src/shared/bridge.ts": {
-          "sha256": "739e7d45ff6bcbbcdf8cb2835db039205f83b1aaf0c6f167e4b44019cf40533a",
-          "base_git_blob": "cc8a7bd6323f5ac9ae91f98ea6f2be75156bf520"
+          "sha256": "e60962d34cb411a5d5797312ba1a0e04587fe4147a0c8639a0a484d9ac71b599",
+          "base_git_blob": "57295b2fe15657458cfe7fb2c4a723e9ea6ddb0e"
         },
         "tests/app-protocol.test.ts": {
           "sha256": "e5889c9605c695e391383e75d193631336470af7502312efdb60e6029024a633",
@@ -4366,8 +4438,8 @@
           "base_git_blob": "7e55bfa3d6bc5a37f8e13ee742c3b25ed5042079"
         },
         "tests/connector-supervisor.test.ts": {
-          "sha256": "e8cecd8f4af89913efa71140184b595eca96555f64ec477c9f96e005d5670650",
-          "base_git_blob": "4e51bcbd35e71060e66c2ddd87fb0aea00472342"
+          "sha256": "546eee984ea90f71473be81b2d22a602c2da50baf0ba94429236117a1dc5880a",
+          "base_git_blob": "f08fd310ff430b68681f3152515beb201cf4796f"
         },
         "tests/context-menu.test.ts": {
           "sha256": "0a6d856bf0a31d3def4b9d56bbd5c2ae9c8701bf9cb3ba0362e34fa15aaf60dd",
@@ -4476,8 +4548,8 @@
           "base_git_blob": "29326e3df4863734d28a0934cabfc10891697fcf"
         },
         "AgentsAnywhere.xcodeproj/project.pbxproj": {
-          "sha256": "92f8f1c8b9c9c71ab644ae03cdab07e4c89b12a30b0c5e5cc1b567b91bb87642",
-          "base_git_blob": "a5b8ffe34f4900aca9edd41f18e7bf8ae30bde27"
+          "sha256": "7e57458ab4384a6ca66b4f673b792cd3d7dd7904b85f230f64995ea06e57542e",
+          "base_git_blob": "e6920ba41254ba4293f832826fcdbfa45fd5182e"
         },
         "AgentsAnywhere.xcodeproj/xcshareddata/xcschemes/AgentsAnywhere.xcscheme": {
           "sha256": "2e1cf756cf6c3302c182868acde30072853399184a063d820e3a279fba96b61e",
@@ -4500,16 +4572,20 @@
           "base_git_blob": "74b2714d31476d4be3a3da06dc45ad3beee0555e"
         },
         "AgentsAnywhere/App/AppModel+Notifications.swift": {
-          "sha256": "a17b9184b722400cc58f7f56f34fb39e599176d3829b5cb41359ef8c43f15186",
-          "base_git_blob": "01b2a7e41ae27562b42691e1f0ae18d2b2bf478f"
+          "sha256": "e9c993efc26bb4503de0eb903b69534e949d7d9c6e49fb5f26dc5244538aa90d",
+          "base_git_blob": "7178aa5f3926801db0a14b05d7532d82751113ca"
+        },
+        "AgentsAnywhere/App/AppModel+Telemetry.swift": {
+          "sha256": "cb8828881da9714d8b044e40c4a11750ef11941262539cb54d606d89c51ef57a",
+          "base_git_blob": "4d63d6e219a04501b20768e98cff25f9245f2e41"
         },
         "AgentsAnywhere/App/AppModel+WorkspaceMutations.swift": {
           "sha256": "eed7ad2fabad4c718bde6386d9e9a1b00b7cdddc53ec47f3c65608f93b6e06cd",
           "base_git_blob": "79f7d930dae7d1b09f02398516223e6c9a8610fe"
         },
         "AgentsAnywhere/App/AppModel.swift": {
-          "sha256": "603bd0c12ea4a952bcaa0c8f0a023de46205ab2bd82afd70d8539bd54221b198",
-          "base_git_blob": "462b1292c3642f9414a5e30759f0a87715d7280e"
+          "sha256": "50e759badc8b7b46311f2459c637d9dc31eb8c2770871c43fd51d1be3e0b0b67",
+          "base_git_blob": "304565d0187c715dc82c5e7f877b7c8f3a6aa572"
         },
         "AgentsAnywhere/App/DebugLaunch.swift": {
           "sha256": "83770304ea042151a5e7218cd9aa76ea8b75c021f781076604049523a19d29e0",
@@ -4520,8 +4596,8 @@
           "base_git_blob": "9488717afa8dddfcf11947cec15209df002e1f98"
         },
         "AgentsAnywhere/App/LiveActivityCoordinator.swift": {
-          "sha256": "3133edf6ff2801b516e046d30be9dd0c244ecf95c5dfb3d6dc6fcad0723b6651",
-          "base_git_blob": "367ac1274a04e2a69b165ff1bfc551cbe005d583"
+          "sha256": "248073cf6b2fe72a15004d99973e100ac5337693d938a540c453c7f74a752db4",
+          "base_git_blob": "e04357c5ed538574a3b3946a29443f2c4db7603a"
         },
         "AgentsAnywhere/App/LocalNotificationDispatcher.swift": {
           "sha256": "7ae2e9cf9c6d926eeb7546de3bc83b52c5804a32a76cb3a096a4c0723978cdc0",
@@ -4648,8 +4724,8 @@
           "base_git_blob": "d8a79202050bb69d1f8727cc94370f565266b625"
         },
         "AgentsAnywhere/Conversation/ConversationPanelSheet.swift": {
-          "sha256": "f85acba3ecf377d992c09d51c1d9168b0bb76e1530e301cd8c92680fbdb32988",
-          "base_git_blob": "e1208aca82263ea113edf798fa4f350cafe5e6e9"
+          "sha256": "6503466ac945bf08798ec7eb69c6e2c58c50c1754c6aa90050b98bc2df4b1ae1",
+          "base_git_blob": "00467b8fece5e404166c795bc48e02c3be96db35"
         },
         "AgentsAnywhere/Conversation/ExportContextSheet.swift": {
           "sha256": "8b6593839a8c69184da5af43b9824055638586370ae95474cc1a52452cdcd4a0",
@@ -5980,8 +6056,8 @@
           "base_git_blob": "0329d14bcda2a308e239399df6168249530ab344"
         },
         "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": {
-          "sha256": "2df658f77e36c749ac311628e3be60d8b9051f8be73fdc6c56042d4a583e429c",
-          "base_git_blob": "51c0d9a15df28aea9f79d3edd42d1ef37eacdc96"
+          "sha256": "acdb055d634fcffb16bf05cf92d6c8941f79d353b3bd4ed778c55359480214b8",
+          "base_git_blob": "74e6dc0a2b4a3a60c10615ca589d79c1d55ae5e4"
         },
         "AgentsAnywhere/Shell/ShellViewController.swift": {
           "sha256": "21592dc9b24389b9da6aa4249b6c6354eac9d0fe2566dc7780295f1998ac6654",
@@ -6012,12 +6088,12 @@
           "base_git_blob": "a946d6cf7d5590d98c81ddc90e88bcc6dae378e2"
         },
         "AgentsAnywhere/Terminal/TerminalStreamBridge.swift": {
-          "sha256": "e74156b4b6b60cd69746cfd32eb6c8c5778341ca129f0aa8865b068743ff766e",
-          "base_git_blob": "95a1daae0309f95b27d07db13b0ec0b080f14b39"
+          "sha256": "4b55fe296e71876f17c41220c6247b9b4f5cde108bcf43cfdb0a38f7c498f448",
+          "base_git_blob": "ce4637a37090498bdd96400313eb5da412d4ab44"
         },
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": {
-          "sha256": "8c194a08584f789d16681e87a27c12517ecbe8d3611235acea0f06d523628538",
-          "base_git_blob": "140b0adccfa2f065e0022d61069a0428cc16dc1f"
+          "sha256": "58416419127390c0517c681228f173c8337707c914ded57a76554771779a3194",
+          "base_git_blob": "bc2b3557c3fbc10a587e327e41975ca60e2b94d3"
         },
         "AgentsAnywhere/Views/AppUpdateSheet.swift": {
           "sha256": "83edb9fae423bf4a0f3325a169bcf5badccf2db5d9013d69946a10d38e817b9a",
@@ -6028,8 +6104,8 @@
           "base_git_blob": "1e2dd3c8a22d6ef725840fa2c1d1bc82d02fbd8d"
         },
         "AgentsAnywhere/Views/DeviceSettingsSheet.swift": {
-          "sha256": "430f73bcc2e34efa9db24765cecfa1c90308212664b110ecfac5c07e150dde01",
-          "base_git_blob": "4fff78d34ace655c27c38a567aa61d7484f35eea"
+          "sha256": "d41bba0e0f6d4905aa8111dad97752c926063124f488c97ea9d6fffeb2f3913a",
+          "base_git_blob": "ba411b9506687dfb7993cb45474f1d086ee373a7"
         },
         "AgentsAnywhere/Views/ImageViewerViewController.swift": {
           "sha256": "db1a0a9db95f83abcdd7e66429cd375db707a1a8c1e47aafef8d21bb40fce3ee",
@@ -6083,6 +6159,10 @@
           "sha256": "aad3fd737dd52ea4e3fa4793b40b7b42a61357f9a856dddc948cca161fae62d1",
           "base_git_blob": "37f7300eb70775c381b59f32ac81067ea84213dc"
         },
+        "AgentsAnywhere/Views/TelemetryDisclosureView.swift": {
+          "sha256": "fa77ab1814f26c3ab2b6985b83771a28526988f5133e2d5fac3e1c6e346c6906",
+          "base_git_blob": "ef0b1b0f20027035786f122c2a715037d8646dc3"
+        },
         "AgentsAnywhere/Web/NativeOverlayCoordinator.swift": {
           "sha256": "84a69e2b4bf648a982af8dd86425cbe07b9d6808e4223d4bc8ab3ba53a8f7204",
           "base_git_blob": "530afb7ae4d261fdf9c381480b0778b97221433e"
@@ -6108,8 +6188,8 @@
           "base_git_blob": "d1813d5017ef1497c504acfd6dd52d90ada5c9ae"
         },
         "Info.plist": {
-          "sha256": "e1cc8ab04ee9cb10635d96e2b39d8368ed4bf60ae1bca3942a0cdf1dabede27c",
-          "base_git_blob": "53bab06c156201ec8e57db598dc6e9b8f8023f0b"
+          "sha256": "bec2cbad10e282e2feb5ea28c62a94481417c6f7117ae4f0a587bf326c19526a",
+          "base_git_blob": "866946d4d8bfd8cbfb71c3f759b66350c83b8bac"
         },
         "LiveActivityExtension/AgentsAnywhereLiveActivity.entitlements": {
           "sha256": "97704a8960b4facceef54397a08fb5d0a456247c3627359215aa2a27df22656c",
@@ -6228,16 +6308,16 @@
           "base_git_blob": "b81552c66b0f40d730dbb36f37b10b8f20a40d61"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Generated/AgentsClient.swift": {
-          "sha256": "da7b39c93f5845e47711d7965b7751d127e09ba5fe48d37f17f2545ac8a5b0e5",
-          "base_git_blob": "bd88bd48d7de60ed5f03a66c822797292e01b4ba"
+          "sha256": "b1ffc4beaf909c23f54e4a86143c337c8abebbdcecfc323be1e222bd8f8b3617",
+          "base_git_blob": "0381f1340a4f75f2d6100a7c5466bc0a5792c26f"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Generated/ControlClient.swift": {
           "sha256": "2a58a19d96cde9a39f6b0cf070ebc0527e411ca2f5f398cbf96c62011f43e945",
           "base_git_blob": "7bee9ab98cb39ec529db12e68dc24b4f9df403af"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Generated/DeviceClient.swift": {
-          "sha256": "8e485a4b767183c96e4ef5bf4d6e54e963de34695f5e90d3f305a47b04b3d0a0",
-          "base_git_blob": "ea5102d49f482ce110465519730b6d745ac11a71"
+          "sha256": "ee8f6716a2df3c994d6b0a9d4f7459d7d4016f4e41854d79c486a95270da0e64",
+          "base_git_blob": "ffb352a58440fa69ff2d7dfaf3ab80211f2830a9"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Generated/LogsClient.swift": {
           "sha256": "55c25b85062d5f02674ed0853a6a59d6a57294802994fcacb96d21c5c2bf0346",
@@ -6300,8 +6380,8 @@
           "base_git_blob": "75856bf35b802113fe16e996963a3f14773254ef"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Mesh/DeviceTunnelPool.swift": {
-          "sha256": "aecd6dd203e88f0c405a8d0bce18f71e73454f78eeb15d654c3fbbaee02c09a1",
-          "base_git_blob": "323880d9478386e2cd37f2d39a8cc51fa89ffbde"
+          "sha256": "5d73d4144f9543a3fcb4935444df4ccde80353671ab2967d49d26a02a394284a",
+          "base_git_blob": "97b43022b4af620afd1bb97b60288f20e70e7cac"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Mesh/SessionMerge.swift": {
           "sha256": "a390ee84807f628a0dc1cde63bf5f2f5fe15a8a297b74448ae536648b8c52ce5",
@@ -6374,6 +6454,10 @@
         "Packages/AAClientCore/Sources/AAClientCore/Sharing/DeviceSharingModels.swift": {
           "sha256": "ab4cb6694939300ef33d4e8d14445b76870a3ac0ab81f60c0662a11ae612c899",
           "base_git_blob": "6d3ff0f283d4b0ede19044457fae6f496252be32"
+        },
+        "Packages/AAClientCore/Sources/AAClientCore/Telemetry/TelemetryReporter.swift": {
+          "sha256": "2bb378515f2c37af7256d9b83c43119585eda7a177ad6dd39efd6eaa5a638268",
+          "base_git_blob": "5d921b443ae0adf47bcaf42e6b16f9648997b148"
         },
         "Packages/AAClientCore/Sources/AAClientCore/Updates/AppUpdateChecker.swift": {
           "sha256": "3901adae6646740d8503e871b7e1b0ca718d7ae4412a35147924b5bff9c57c4c",
@@ -6495,6 +6579,10 @@
           "sha256": "4fe6a590b082b6a476aef9fca94d4e07cbb2a1e4e10e6fa3e137545164f2c4e3",
           "base_git_blob": "9b8a47ad39e20e99016ddb5c317e348d31bab61c"
         },
+        "Packages/AAClientCore/Tests/AAClientCoreTests/TelemetryReporterTests.swift": {
+          "sha256": "7268649e89e84ecd05c1e50634e3a4d616da081056fc7c600403e4e32e77f234",
+          "base_git_blob": "550b739eb2909c4c6207d981e7ea76d813100f29"
+        },
         "README.md": {
           "sha256": "93aae4e7b70730d0ef40e502861b6606fe822fbedc30c86ab1540ac8ff59af85",
           "base_git_blob": "eb608288ceddc95d3b3a516d4935fb171e1f94a8"
@@ -6550,8 +6638,8 @@
           "base_git_blob": "9b997f4a37597a0e4557d8d25dffb13cef62dacf"
         },
         "app/build.gradle.kts": {
-          "sha256": "448adbcddcad9d02a6e8d63b89a88a8c9f7f77729454c9f4cc791f206be7f704",
-          "base_git_blob": "079033eeba56fa37ffd9865bf73faa5d415cf624"
+          "sha256": "64953ebd9c77faaccb5db8012942e915a05c28b176961aa8b53d4b826a14a6b3",
+          "base_git_blob": "957c23bc4b1c90a825d0fa148a896c546e0153b5"
         },
         "app/src/debug/java/dev/agentsanywhere/v3/debug/GlassLabScreen.kt": {
           "sha256": "024ee6d62e8779177443723d5edf57cede155129ccb321007eeb7efaabb08cef",
@@ -6578,8 +6666,8 @@
           "base_git_blob": "9c2d549b95b76783c28389e9e204885e181a0d6c"
         },
         "app/src/main/java/dev/agentsanywhere/v3/AppState.kt": {
-          "sha256": "7e978d17f84773219bcf3f252b16cd0a71320a02aa6bce3aeec095bf5b27a0b3",
-          "base_git_blob": "b2e13d683eee18e73fe47cedab837b5c0d291531"
+          "sha256": "be8efdf9a41e3c730835692bd4b480d1e77b48e798a68f268acedf10cd0565cc",
+          "base_git_blob": "1ab12252a8d96ec12656e29bf4872559a177e8c6"
         },
         "app/src/main/java/dev/agentsanywhere/v3/DebugDemoExtras.kt": {
           "sha256": "e80e0465925af6e7ed906d4b7a255ebfba5da1a93e33e23a50bf146a57fcb7a4",
@@ -6590,24 +6678,24 @@
           "base_git_blob": "460911461eeb2ada916809b061628623814ca7c0"
         },
         "app/src/main/java/dev/agentsanywhere/v3/MainActivity.kt": {
-          "sha256": "831525210b13a48b1dd4dbd142215fc637d2893f33df9a631d8e8c68b2d6c045",
-          "base_git_blob": "c1cb673259402c511ebf8da665cb08da4300afaf"
+          "sha256": "516c4f31d1e6a18ce2e337b371867696c7ab22842adf3acda1fd68888f81efac",
+          "base_git_blob": "af7b304023b77a692b719644722f049f9b0cb94d"
         },
         "app/src/main/java/dev/agentsanywhere/v3/bridge/MobileEmbedAssets.kt": {
           "sha256": "39af585717a03c8f26f0ef85804ffbdb7aa0eca92016d0ccd78df971d9490c55",
           "base_git_blob": "199817e6f22240a032f69e0ec8903839159890d5"
         },
         "app/src/main/java/dev/agentsanywhere/v3/bridge/NativeWebViewBridge.kt": {
-          "sha256": "f8215718ab2550c5a14dd72d95d8acc2e45293378f7339ef60f3a8dc21eef218",
-          "base_git_blob": "487348d3c75f6a3a0bf8365c42e95817798d8a12"
+          "sha256": "3b317e55163c4a91366777136a3b7529d403b425f5f5bd0c87ca1656533ba1ce",
+          "base_git_blob": "c06258f96da126bbe2956769d1d59e0a35a92ccf"
         },
         "app/src/main/java/dev/agentsanywhere/v3/bridge/ScrollStabilityPolicy.kt": {
           "sha256": "2f99d8c25eb036015f5ca2cc6cf5447feebbdfb6571e9f77fb6dc80d7966d16d",
           "base_git_blob": "aaa8632e532882171d57776221e68ea9ff673645"
         },
         "app/src/main/java/dev/agentsanywhere/v3/bridge/WebViewPool.kt": {
-          "sha256": "ce708c624bc2bf8e637a0a313d300ad4bcea7136baeb1b18cb89df841ba97173",
-          "base_git_blob": "6b5de7d605d1dea160e3f60295584dea12088167"
+          "sha256": "ddd2b79bf42554eee5e8103f6329fe31e05c9d8939b5a7bb7d4325a685255ece",
+          "base_git_blob": "3470e29dd194885e472fe60478f29f5d9caf27fe"
         },
         "app/src/main/java/dev/agentsanywhere/v3/data/Stores.kt": {
           "sha256": "dd3b92205894c57e935afd4d747d88031f2993de8c75df9ab5a299fe19cf3e70",
@@ -6628,6 +6716,10 @@
         "app/src/main/java/dev/agentsanywhere/v3/platform/AAGlassConfigStore.kt": {
           "sha256": "a25f0a7a946221bc11c6838bf2810abb8a3266c7dc46dc692c9cfd06ad0f427e",
           "base_git_blob": "15805619e23cc61ef8c2be2bc1f2f8736bd4af6f"
+        },
+        "app/src/main/java/dev/agentsanywhere/v3/platform/AndroidTelemetryHost.kt": {
+          "sha256": "b39865f5b481d514ebd66333f7b1a738f48a21ca4d153ca5592177fda126d2de",
+          "base_git_blob": "bb9b3ea6bb3768f5a937f6e582c862999757316e"
         },
         "app/src/main/java/dev/agentsanywhere/v3/platform/AppUpdateManager.kt": {
           "sha256": "65d06a02a6cf587549e5ff9b0dc0d58aa1d3a07c4a4a0cdf1e7443864048ccdc",
@@ -6694,8 +6786,8 @@
           "base_git_blob": "3e6288b814014408103219b1b435ca8431f4d9cf"
         },
         "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt": {
-          "sha256": "1d20d0ede226cb84b92d1fea6f9f070c83573fe928cb7170a6f64552e1a9864b",
-          "base_git_blob": "b2e4d649b8706c2fd9c3fa34c878516cb2b107b2"
+          "sha256": "107b435a176e99232fbc3bbf476b615dc95980006f2167ace54579a725300f06",
+          "base_git_blob": "d835c0b82e2da14c7b4ccf4421ae6d12731ed8c5"
         },
         "app/src/main/java/dev/agentsanywhere/v3/ui/EmbeddedWebPage.kt": {
           "sha256": "68fdb33117ae33c036f0566a75ab28cd6d336d93905141097b68c0da687e3b3b",
@@ -6750,8 +6842,8 @@
           "base_git_blob": "13a49763c6f247a690f1f91fb7c955d000d02a27"
         },
         "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt": {
-          "sha256": "bbbade72b32e1611365c63d871e672265df3a15e950a60b9563d04f29c189188",
-          "base_git_blob": "14b224a93bdf706c8fae2d9c7b557c20ab92c9c1"
+          "sha256": "b321686a571415f3db8f3fc9caf427431ad40dab0f2483e64487f279a0d12452",
+          "base_git_blob": "97070b2488a8ec98b744b54c0a09277b0a07f97e"
         },
         "app/src/main/java/dev/agentsanywhere/v3/ui/ShareAcceptSheet.kt": {
           "sha256": "1d055bd6fa8e8a21e9cbb66c945ad55e1d81d79bdc790f1b29fbe79c2858f53a",
@@ -6764,6 +6856,10 @@
         "app/src/main/java/dev/agentsanywhere/v3/ui/SignInScreen.kt": {
           "sha256": "2067fc9f8c58c0a873e74e99b7cce5e3deb4ab2a4635933a809169bc768d015d",
           "base_git_blob": "45448850e62aa502145d9f63e11aa43f8c9b7016"
+        },
+        "app/src/main/java/dev/agentsanywhere/v3/ui/TelemetryDisclosureCard.kt": {
+          "sha256": "51f6e01b644486fce6f828a6292c33a102886c441aab092e4096998d6ac14aa0",
+          "base_git_blob": "e2d436933aca1a2e3c5cd70bbf8902ca8d5568dc"
         },
         "app/src/main/java/dev/agentsanywhere/v3/ui/TodoDockPill.kt": {
           "sha256": "affe729c0f4179c83af904cfcc209cc4d4ab760ab6e6157f9222f8eadf7eee65",
@@ -6890,8 +6986,12 @@
           "base_git_blob": "24d4f60fce7b15a1aab2ddabb4373802985cf3b4"
         },
         "app/src/test/java/dev/agentsanywhere/v3/ui/SettingsNavRoutingTest.kt": {
-          "sha256": "03adc64c54b83c446e61db42eaa9fe2e4fccf63b663a1aabd7b407b174c404f4",
-          "base_git_blob": "83c552b1061ad1c84ef56f75866be2b8f84b3d86"
+          "sha256": "59cbc6fda6e739957794e8fe4a395bf0c36d80cadc33a2313303154dc15ac712",
+          "base_git_blob": "bd40e3c4bf83d351791fce9c6d70730a4cc07b4f"
+        },
+        "app/src/test/java/dev/agentsanywhere/v3/ui/TelemetryUiAndHostTest.kt": {
+          "sha256": "503090992cf73cacd3c2578c3a7e3c68849ae0a07f37612745ff789f09119b4b",
+          "base_git_blob": "41619929b215a69255e28b0943097319f03ee035"
         },
         "build.gradle.kts": {
           "sha256": "dc2cd44109353a0e4bdcb87362c6af30336a86a52bf2717a36b7db98dd82e6d5",
@@ -6974,16 +7074,16 @@
           "base_git_blob": "e86d334290df1ef16f765d26b6d25df02c37eed0"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/AgentsClient.kt": {
-          "sha256": "73bd351ea3ee4c94048c37c0958fb9eed582027ffc2c87d98eebaedeb1293a8b",
-          "base_git_blob": "9fd13bca18410ac4d9b4e2026a97cb797e800174"
+          "sha256": "3f7c63a8a0bdee430ff796b49b6cd8f0359df1e498ce23016924f1807828254f",
+          "base_git_blob": "95ed0d76221f0974db390b21f15c97239a5f0855"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/ControlClient.kt": {
           "sha256": "34ac32edba7cb4d87d2030dcda14dc38845a85f8535395840599977016a2cb1d",
           "base_git_blob": "26fe8be12c55070c7885197d39aba0c5ff3bb6e4"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/DeviceClient.kt": {
-          "sha256": "1b17eb37752410b8cb8ed45021cd941477934de21a716915c50e01b340637f09",
-          "base_git_blob": "470d296e7921ad418b0df4b923de4848d3ed31a5"
+          "sha256": "2cd4230957613e00cd4c35cefa94e0a608e1309a621fdbf905b13a2ce8c5561b",
+          "base_git_blob": "1f83ed88307ffca22f84ef50668e86d54bda66f5"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/LogsClient.kt": {
           "sha256": "9db8e356979bf57bfd31ba4449ff7fec913945846c5fa3cc7410b7122df5201a",
@@ -7050,8 +7150,8 @@
           "base_git_blob": "ac72e416197cf9e2b7b1d5eb5dde769b31e9f8d8"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/DeviceTunnelPool.kt": {
-          "sha256": "de9a807db7ed6539a84a1e2317ef8acdf9e92803ecfd95a7359e0ad1699d980f",
-          "base_git_blob": "a2828ede2f98d839318425476e294911bda8c00f"
+          "sha256": "599cd31b41f8b239d14c2aa0c38354e70906d84405b88b47e4c64358f8f975c2",
+          "base_git_blob": "fc05a883e509066cffcac2b28a814296258e0ab4"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/DriveUploadProgress.kt": {
           "sha256": "b3f83539f2a853f8ff64ed81326c4aba56494f22f6f965999e3be80e54f693d2",
@@ -7114,12 +7214,16 @@
           "base_git_blob": "a10a069f389653c143331cdf6fe170576255909f"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/DeviceSync.kt": {
-          "sha256": "732456f37da49c33528c35918ffc6a704817078a128de2b03f27281d5eba4dca",
-          "base_git_blob": "79bad8c191e50a70f9c2647fc2d2eaabe17a5982"
+          "sha256": "d81569239b175f0f3d98c154f2a55608d5fe82cde45c61b7929448f628f873bb",
+          "base_git_blob": "f68e6154292c46e5581ccad64f609f7b81fe4681"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/SubscriptionUsageStore.kt": {
           "sha256": "af0b8f4a2482482fa42d717231f314f1366e24cc1399faa382783d4d61d21745",
           "base_git_blob": "0e6aa7dcfe7ff9251844720ef4b262c8bb616b2e"
+        },
+        "core/src/main/kotlin/dev/agentsanywhere/v3/core/telemetry/TelemetryReporter.kt": {
+          "sha256": "a50acbecd69e148d117fc8708b2a424f52fc8dcbc7879a9c891c298c45e04dc7",
+          "base_git_blob": "96e1bf818c41dc9f854e9d5e46db7cf7d449a5e0"
         },
         "core/src/main/kotlin/dev/agentsanywhere/v3/core/ui/UiCopyPolicies.kt": {
           "sha256": "7e05c295a8400b67d1da9b7d7ce562129ddea669e4a14a251548139e5effc3ec",
@@ -7264,6 +7368,10 @@
         "core/src/test/kotlin/dev/agentsanywhere/v3/core/sync/DeviceSyncTest.kt": {
           "sha256": "5f135612e683edbabfb94830a10e5c224b907f47dea40ac53594db9851c17a36",
           "base_git_blob": "bc678de243ab3683652e82eb18c592ed663bf7ed"
+        },
+        "core/src/test/kotlin/dev/agentsanywhere/v3/core/telemetry/TelemetryReporterTest.kt": {
+          "sha256": "676ca38b9b7dfcb0fd592144ab6987d6f169e0e652df024ba873bf25fc5df4ff",
+          "base_git_blob": "1f98449541db02579aa5c268e50577766c076961"
         },
         "gradle.properties": {
           "sha256": "53f98e4f96c5d65f4ff4e5166936753938ef00fb4538a57d2e88937922ebd530",
@@ -7592,8 +7700,8 @@
           "base_git_blob": "863b5d8bc12e603a967fdc78534e7af536a8e61f"
         },
         "internal/version/version.go": {
-          "sha256": "b9173263aced33bd356d61bd984ec6d94269afe732ac3236a6b8d2d6f59b63c7",
-          "base_git_blob": "11453e8ddfb3146b3592b28db2b61f041dc23613"
+          "sha256": "091f9251f0f58544535b2b73310f6afa51ff8bcd8c1c0b57be32d5aa35bd5e1c",
+          "base_git_blob": "a1740e8106bd60338a392b83c3382d8ceff8dc74"
         }
       }
     },
@@ -7602,8 +7710,8 @@
       "alpha": "alpha/contracts",
       "files": {
         "aa-v3/README.md": {
-          "sha256": "80a50fa8a1e14bb53ebcc8312fa60132d162f2f34afba9a1ab87e92a416f3924",
-          "base_git_blob": "0ddc5c1178ad177a6e6a95ee41097b2281cde3a3"
+          "sha256": "ec438dbfd4b68af243c0546fc12daa02a499ba1e0d86b8c1f0a55905ab630d1d",
+          "base_git_blob": "56e8ca2a416c3c91c34e28c9594917f841f15a79"
         },
         "aa-v3/collaborator-acl.json": {
           "sha256": "02799e0ae05dd8d4bbdedbe8284f12c8bd402bcb13c76f67d5b4d05f7792df15",
@@ -7640,6 +7748,10 @@
         "aa-v3/session-merge-vectors.json": {
           "sha256": "fb2934d5184259be1e83edd4a186a458b4832c6ab841be02a7a7d809fc78a257",
           "base_git_blob": "8758028f8aeac0b91ca0a6e90436ef68d21133ee"
+        },
+        "aa-v3/telemetry.json": {
+          "sha256": "5c0f3dcacc4c0207fc2643d0f5eb42ac683a328c2e8591766c84af59938878b1",
+          "base_git_blob": "4726e69a8a1d327897cbdb0f0289fcbc4b9c2d42"
         }
       }
     }

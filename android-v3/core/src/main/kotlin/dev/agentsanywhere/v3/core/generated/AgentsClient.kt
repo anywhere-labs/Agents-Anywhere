@@ -49,6 +49,8 @@ public data class AgentsListResponseAgentInfo(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
@@ -132,6 +134,8 @@ public data class AgentSettings(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettings? = null,
     @SerialName("updated_at") val updatedAt: String?,
@@ -158,6 +162,8 @@ public data class AgentsServiceUpdateSettingsRequest(
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettingsInput? = null,
     @SerialName("validate_command") val validateCommand: Boolean? = null,
+    @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
 )
 
 @Serializable
@@ -175,6 +181,8 @@ public data class AgentSettingsResultAgentSettings(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettings? = null,
     @SerialName("updated_at") val updatedAt: String?,
@@ -227,6 +235,8 @@ public data class AgentInfo(
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
+    @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
@@ -822,6 +832,86 @@ public data class SubscriptionUsageResponse(
     }
 }
 
+@Serializable
+public data class AgentsServiceGetDesktopIntegrationStatusRequest(
+    @SerialName("agent_id") val agentId: String,
+)
+
+@Serializable
+public data class AgyNativeStatus(
+    val transport: String,
+    @SerialName("plugin_state") val pluginState: String,
+    @SerialName("plugin_version") val pluginVersion: String?,
+    @SerialName("expected_plugin_version") val expectedPluginVersion: String,
+    @SerialName("desktop_running") val desktopRunning: Boolean,
+    @SerialName("sidecar_connected") val sidecarConnected: Boolean,
+    @SerialName("node_available") val nodeAvailable: Boolean,
+    @SerialName("language_server_available") val languageServerAvailable: Boolean,
+    val detail: String?,
+)
+
+@Serializable
+public data class CodexDesktopBridgeStatus(
+    val enabled: Boolean,
+    @SerialName("bridge_available") val bridgeAvailable: Boolean,
+    @SerialName("bridge_running") val bridgeRunning: Boolean,
+    @SerialName("config_patched") val configPatched: Boolean,
+    @SerialName("config_path") val configPath: String,
+    @SerialName("has_backup") val hasBackup: Boolean,
+    @SerialName("stale_backup") val staleBackup: Boolean,
+    @SerialName("last_error") val lastError: String?,
+    @SerialName("service_state") val serviceState: String? = null,
+    @SerialName("service_version") val serviceVersion: String? = null,
+    @SerialName("expected_service_version") val expectedServiceVersion: String? = null,
+    @SerialName("host_connected") val hostConnected: Boolean? = null,
+    @SerialName("adapter_attached") val adapterAttached: Boolean? = null,
+    @SerialName("service_dir") val serviceDir: String? = null,
+)
+
+@Serializable
+public data class AgentDesktopIntegrationStatus(
+    @SerialName("agent_id") val agentId: String,
+    val antigravity: AgyNativeStatus? = null,
+    val codex: CodexDesktopBridgeStatus? = null,
+)
+
+@Serializable
+public class AgentsServiceInstallAgySidecarRequest()
+
+@Serializable
+public data class InstallAgySidecarResult(
+    val outcome: String,
+    val status: AgyNativeStatus,
+)
+
+@Serializable
+public class AgentsServiceInstallCodexBridgeRequest()
+
+@Serializable
+public data class InstallCodexBridgeResult(
+    val outcome: String,
+    val status: CodexDesktopBridgeStatus,
+)
+
+@Serializable
+public class AgentsServiceUninstallCodexBridgeRequest()
+
+@Serializable
+public data class UninstallCodexBridgeResult(
+    val uninstalled: Boolean,
+    @SerialName("config_restored") val configRestored: Boolean,
+    val status: CodexDesktopBridgeStatus,
+)
+
+@Serializable
+public class AgentsServiceRestoreCodexDesktopConfigRequest()
+
+@Serializable
+public data class RestoreCodexDesktopConfigResult(
+    val restored: Boolean,
+    val status: CodexDesktopBridgeStatus,
+)
+
 /** Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys. */
 public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstance: String) {
     /** A view of this client with [options] applied to every call. */
@@ -873,13 +963,13 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
         rpc.future { getSettings(agentId, options) }
 
     /** Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true. */
-    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
-        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
+    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
+        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand, agyTransport = agyTransport, codexDesktopBridge = codexDesktopBridge), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
-        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, options) }
+    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
+        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, agyTransport, codexDesktopBridge, options) }
 
     /** Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true. */
     public suspend fun addCustom(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentInfo =
@@ -1114,6 +1204,51 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun subscriptionUsageAsync(agentId: String, refresh: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<SubscriptionUsageResponse> =
         rpc.future { subscriptionUsage(agentId, refresh, options) }
+
+    /** Inspect experimental desktop integration status for Antigravity (native Connect RPC + Sidecar plugin) or Codex (bundled Go codex-bridge + config.toml status). */
+    public suspend fun getDesktopIntegrationStatus(agentId: String, options: CallOptions = CallOptions.DEFAULT): AgentDesktopIntegrationStatus =
+        rpc.unary(SERVICE_NAME, "get_desktop_integration_status", AgentsServiceGetDesktopIntegrationStatusRequest(agentId = agentId), serializer<AgentsServiceGetDesktopIntegrationStatusRequest>(), serializer<AgentDesktopIntegrationStatus>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [getDesktopIntegrationStatus] for Java. */
+    @JvmOverloads
+    public fun getDesktopIntegrationStatusAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentDesktopIntegrationStatus> =
+        rpc.future { getDesktopIntegrationStatus(agentId, options) }
+
+    /** Install or update the Antigravity Desktop Sidecar plugin (`agents-anywhere`) so Antigravity native mode can attach to a running Antigravity Desktop session. */
+    public suspend fun installAgySidecar(options: CallOptions = CallOptions.DEFAULT): InstallAgySidecarResult =
+        rpc.unary(SERVICE_NAME, "install_agy_sidecar", AgentsServiceInstallAgySidecarRequest(), serializer<AgentsServiceInstallAgySidecarRequest>(), serializer<InstallAgySidecarResult>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [installAgySidecar] for Java. */
+    @JvmOverloads
+    public fun installAgySidecarAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<InstallAgySidecarResult> =
+        rpc.future { installAgySidecar(options) }
+
+    /** Install, update, or start the independent persistent background Codex Desktop Bridge service and configure ~/.codex/config.toml once with a reversible backup. */
+    public suspend fun installCodexBridge(options: CallOptions = CallOptions.DEFAULT): InstallCodexBridgeResult =
+        rpc.unary(SERVICE_NAME, "install_codex_bridge", AgentsServiceInstallCodexBridgeRequest(), serializer<AgentsServiceInstallCodexBridgeRequest>(), serializer<InstallCodexBridgeResult>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [installCodexBridge] for Java. */
+    @JvmOverloads
+    public fun installCodexBridgeAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<InstallCodexBridgeResult> =
+        rpc.future { installCodexBridge(options) }
+
+    /** Restore ~/.codex/config.toml from the saved backup, stop and uninstall the persistent background Codex Desktop Bridge service, and clean up its service files. */
+    public suspend fun uninstallCodexBridge(options: CallOptions = CallOptions.DEFAULT): UninstallCodexBridgeResult =
+        rpc.unary(SERVICE_NAME, "uninstall_codex_bridge", AgentsServiceUninstallCodexBridgeRequest(), serializer<AgentsServiceUninstallCodexBridgeRequest>(), serializer<UninstallCodexBridgeResult>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [uninstallCodexBridge] for Java. */
+    @JvmOverloads
+    public fun uninstallCodexBridgeAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<UninstallCodexBridgeResult> =
+        rpc.future { uninstallCodexBridge(options) }
+
+    /** Restore ~/.codex/config.toml from the saved backup and uninstall the Codex desktop bridge service (retained for backward compatibility). */
+    public suspend fun restoreCodexDesktopConfig(options: CallOptions = CallOptions.DEFAULT): RestoreCodexDesktopConfigResult =
+        rpc.unary(SERVICE_NAME, "restore_codex_desktop_config", AgentsServiceRestoreCodexDesktopConfigRequest(), serializer<AgentsServiceRestoreCodexDesktopConfigRequest>(), serializer<RestoreCodexDesktopConfigResult>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [restoreCodexDesktopConfig] for Java. */
+    @JvmOverloads
+    public fun restoreCodexDesktopConfigAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RestoreCodexDesktopConfigResult> =
+        rpc.future { restoreCodexDesktopConfig(options) }
 
     public companion object {
         /** The service these calls address. */

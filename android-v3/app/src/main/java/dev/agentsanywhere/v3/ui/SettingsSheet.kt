@@ -139,6 +139,7 @@ internal sealed interface SettingsPage {
     data object SendWhileRunning : SettingsPage { override val title = "运行中发送方式" }
     data object Notifications : SettingsPage { override val title = "通知与后台" }
     data object Encryption : SettingsPage { override val title = "高级" }
+    data object Telemetry : SettingsPage { override val title = "用户体验改进计划" }
     data object About : SettingsPage { override val title = "关于" }
 }
 
@@ -152,6 +153,7 @@ internal fun resolveSettingsNavPage(rawSection: String?, isSignedIn: Boolean): S
         "general", "appearance", "local" -> SettingsPage.General
         "notifications", "alerts", "push" -> SettingsPage.Notifications
         "advanced", "encryption", "vault" -> SettingsPage.Encryption
+        "telemetry", "improvement", "diagnostics" -> SettingsPage.Telemetry
         "about", "releases", "changelog" -> SettingsPage.About
         else -> null
     }
@@ -517,6 +519,8 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.Encryption -> SettingsEncryptionPage(state = state)
 
+                SettingsPage.Telemetry -> SettingsTelemetryPage(state = state)
+
                 SettingsPage.About -> SettingsAboutPage(
                     state = state,
                     onOpenPrivacy = { privacyOpen = true },
@@ -726,6 +730,8 @@ private fun SettingsRootPage(
                 value = if (trustedCount > 0) "$trustedCount 台已批准" else null,
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
+            GroupedDivider()
+            SettingsTelemetryInlineRow(state = state)
             GroupedDivider()
             GroupedNavigationRow(
                 "帮助中心",

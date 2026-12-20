@@ -53,6 +53,7 @@ import {
   type LocalAdminPairingEvent,
   type LocalAdminResolvePairingResponse,
   type LocalAdminStatus,
+  type LocalAdminTelemetryResponse,
   type PairedClientsListResponse,
   type RevokePairedClientResponse,
 } from "../../generated/local-admin.js";
@@ -65,7 +66,7 @@ import type {
   DeviceMode,
 } from "../shared/bridge.js";
 
-export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.11";
+export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.12";
 
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -119,7 +120,7 @@ export interface ConnectorSupervisorOptions {
   dataDir: string;
   /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
   env: () => NodeJS.ProcessEnv;
-  /** Expected Connector version for attach compatibility (default `3.0.0-beta.11`). */
+  /** Expected Connector version for attach compatibility (default `3.0.0-beta.12`). */
   expectedVersion?: string;
   /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
   extraServeArgs?: string[];
@@ -1538,6 +1539,14 @@ export class ConnectorSupervisor extends EventEmitter {
   }): Promise<void> {
     if (!this.#localAdmin) return;
     await this.#localAdmin.set_service_proxy(input.mode, input.url, input.no_proxy);
+  }
+
+  async setTelemetry(enabled: boolean): Promise<LocalAdminTelemetryResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.set_telemetry(enabled);
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
   }
 
   // ── Independent LAN / VPN service & outbound LAN peers ──

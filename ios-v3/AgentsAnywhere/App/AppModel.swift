@@ -223,6 +223,7 @@ final class AppModel {
     let push: PushCoordinator
     let liveActivity: LiveActivityCoordinator
     let updateChecker: AppUpdateChecker
+    let telemetry: TelemetryReporter
     @ObservationIgnored weak var observedConversation: ConversationModel?
 
     var cache: LocalCache?
@@ -248,6 +249,8 @@ final class AppModel {
     @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
     @ObservationIgnored var lastPublishedBadgeCount: Int?
     @ObservationIgnored var isHydratingPushPreferences = false
+    @ObservationIgnored var hasRecordedPushTelemetryThisSession = false
+    var telemetryEnabled: Bool = UserDefaultsTelemetryPreferencesStore().isEnabled()
 
     static let lanWorkbenchActiveKey = "aa.v3.lanWorkbenchActive"
     var hasResolvedAuth = false
@@ -389,6 +392,9 @@ final class AppModel {
         didSet {
             liveActivity.handleEnteredDestination(destination)
             syncLiveActivity()
+            if destination != oldValue {
+                recordTelemetryDestination(destination)
+            }
         }
     }
     let subscriptionUsageStore = SubscriptionUsageStore()
@@ -633,6 +639,7 @@ final class AppModel {
         )
         let notificationDedup = SharedNotificationEventDedup()
         let liveActivity = LiveActivityCoordinator(auth: auth, eventDedup: notificationDedup)
+        let telemetry = Self.makeTelemetryReporter(auth: auth)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
         let updateChecker = AppUpdateChecker(
@@ -666,9 +673,25 @@ final class AppModel {
         self.notificationDedup = notificationDedup
         self.liveActivity = liveActivity
         self.updateChecker = updateChecker
+        self.telemetry = telemetry
         self.updateState = initialUpdateState
         let weakBox = WeakAppModelBox(self)
-        Task { [tunnels] in
+        liveActivity.onActivityStarted = {
+            Task { @MainActor in
+                weakBox.value?.recordTelemetryFeature(.liveActivity)
+            }
+        }
+        Task { [tunnels, telemetry] in
+            await tunnels.setConnectionResultHandler { connection, outcome, latencyMs, errorCode in
+                Task {
+                    await telemetry.recordConnectionResult(
+                        connection: connection,
+                        outcome: outcome,
+                        latencyMs: latencyMs,
+                        errorCode: errorCode
+                    )
+                }
+            }
             await tunnels.setClientRevokedHandler { deviceID in
                 Task { @MainActor in
                     await weakBox.value?.handleRemoteClientRevoked(deviceID: deviceID)
@@ -871,6 +894,7 @@ final class AppModel {
 
     func bootstrap() async {
         defer { hasResolvedAuth = true }
+        startTelemetryIfNeeded()
         startAppUpdateChecksIfNeeded()
         #if DEBUG
         if await DebugLaunch.apply(to: self) {
@@ -1149,6 +1173,7 @@ final class AppModel {
         self.sessionNotificationTracker.removeAll()
         self.notificationDedup.removeAll()
         self.lastPublishedBadgeCount = nil
+        self.hasRecordedPushTelemetryThisSession = false
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
         self.destination = .newSession()
         self.devicesLoaded = false
@@ -1159,10 +1184,12 @@ final class AppModel {
         isAppInForeground = false
         backgroundedAt = Date()
         stopAllDeviceSessionWatchers()
+        handleTelemetryDidEnterBackground()
     }
 
     func handleForegroundWake() async {
         isAppInForeground = true
+        handleTelemetryForegroundWake()
         let awayDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         Task { [weak self] in

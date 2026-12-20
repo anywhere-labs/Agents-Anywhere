@@ -23,8 +23,10 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Switch } from "@/components/ui/switch"
 import { DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dialog"
+import { TelemetryLearnMoreLink } from "@/components/workbench/telemetry-disclosure"
 import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { getDesktopBridge, type DesktopOwnershipMode } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
@@ -55,6 +57,23 @@ export function shouldShowDesktopEnrollmentDialog(input: EnrollmentGateInput): b
   return true
 }
 
+/** Persist the enrollment dialog's telemetry choice to the local Connector (or device RPC fallback). */
+export async function persistEnrollmentTelemetry(input: {
+  enabled: boolean
+  envDisabled: boolean
+  setTelemetry?: (enabled: boolean) => Promise<unknown>
+  updateDeviceSettings?: (patch: { telemetry_enabled: boolean }) => Promise<unknown>
+}): Promise<void> {
+  if (input.envDisabled) return
+  if (input.setTelemetry) {
+    await input.setTelemetry(input.enabled).catch(() => undefined)
+    return
+  }
+  if (input.updateDeviceSettings) {
+    await input.updateDeviceSettings({ telemetry_enabled: input.enabled }).catch(() => undefined)
+  }
+}
+
 export function DeviceEnrollmentDialog({
   suppressed = false,
   skipIdentityRow = false,
@@ -78,6 +97,7 @@ export function DeviceEnrollmentDialog({
   const encryptedId = useId()
   const normalId = useId()
   const deviceNameInputId = useId()
+  const telemetrySwitchId = useId()
 
   const bridge = getDesktopBridge()
   const status = desktopState?.status ?? null
@@ -135,11 +155,18 @@ export function DeviceEnrollmentDialog({
   const [draftColorId, setDraftColorId] = useState(resolvedLocalColor.id)
   const [nameDirty, setNameDirty] = useState(false)
   const [colorDirty, setColorDirty] = useState(false)
+  const telemetryEnvDisabled = Boolean(status?.telemetry_env_disabled)
+  const persistedTelemetryEnabled = status?.telemetry_enabled ?? true
+  const [draftTelemetryEnabled, setDraftTelemetryEnabled] = useState<boolean>(persistedTelemetryEnabled)
+  const [telemetryDirty, setTelemetryDirty] = useState(false)
   if (!nameDirty && suggestedName && draftName !== suggestedName) {
     setDraftName(suggestedName)
   }
   if (!colorDirty && draftColorId !== resolvedLocalColor.id) {
     setDraftColorId(resolvedLocalColor.id)
+  }
+  if (!telemetryDirty && draftTelemetryEnabled !== persistedTelemetryEnabled) {
+    setDraftTelemetryEnabled(persistedTelemetryEnabled)
   }
 
   // Load persisted localOnlyProfiles on mount and refresh whenever a blocking modal (e.g. Settings) closes.
@@ -170,6 +197,8 @@ export function DeviceEnrollmentDialog({
     setChoice(null)
     setError(null)
     setDismissedKey(null)
+    setTelemetryDirty(false)
+    setDraftTelemetryEnabled(status?.telemetry_enabled ?? true)
   }
 
   if (!bridge) return null
@@ -204,10 +233,24 @@ export function DeviceEnrollmentDialog({
     }
   }
 
+  const persistTelemetryPreference = async () => {
+    await persistEnrollmentTelemetry({
+      enabled: draftTelemetryEnabled,
+      envDisabled: telemetryEnvDisabled,
+      setTelemetry: bridge.connector.setTelemetry,
+      updateDeviceSettings:
+        tunnelManager && localDevice
+          ? (patch) => tunnelManager.updateDeviceSettings(localDevice, patch)
+          : undefined,
+    })
+  }
+
   const handleStayLocalOnly = async () => {
     setBusy("localOnly")
     setError(null)
     try {
+      await persistTelemetryPreference()
+      await refreshDesktopState().catch(() => undefined)
       if (activeProfileId) {
         const next = [...new Set([...localOnlyProfiles, activeProfileId])]
         if (bridge.settings.update) {
@@ -232,6 +275,7 @@ export function DeviceEnrollmentDialog({
     setBusy("enroll")
     setError(null)
     try {
+      await persistTelemetryPreference()
       if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
         const next = localOnlyProfiles.filter((id) => id !== activeProfileId)
         if (bridge.settings.update) {
@@ -367,7 +411,7 @@ export function DeviceEnrollmentDialog({
         }
       }}
     >
-      <DialogContent className="sm:max-w-[40rem]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[40rem]">
         <DialogHeader className="pr-8">
           <DialogTitle className="text-lg font-semibold tracking-tight">
             {t("desktop.enrollTitle")}
@@ -543,6 +587,37 @@ export function DeviceEnrollmentDialog({
               </label>
             </RadioGroup>
           </fieldset>
+
+          <div
+            data-slot="enroll-telemetry-row"
+            className="flex items-center justify-between gap-3 border-t border-border/60 pt-3.5"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <label
+                htmlFor={telemetrySwitchId}
+                className="block text-sm font-medium text-foreground"
+              >
+                {t("telemetry.title")}
+              </label>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {telemetryEnvDisabled
+                  ? t("telemetry.envDisabledHint")
+                  : t("telemetry.enrollSubtitle")}{" "}
+                <TelemetryLearnMoreLink />
+              </p>
+            </div>
+            <Switch
+              id={telemetrySwitchId}
+              checked={telemetryEnvDisabled ? false : draftTelemetryEnabled}
+              disabled={busy !== null || telemetryEnvDisabled}
+              aria-label={t("telemetry.title")}
+              onCheckedChange={(checked) => {
+                setDraftTelemetryEnabled(Boolean(checked))
+                setTelemetryDirty(true)
+              }}
+              className="shrink-0"
+            />
+          </div>
 
           {offlineProvidersMergedCount > 0 && (
             <p

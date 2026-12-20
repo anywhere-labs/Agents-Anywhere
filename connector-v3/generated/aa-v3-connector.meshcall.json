@@ -189,6 +189,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -433,6 +439,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -1650,6 +1662,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -1892,6 +1910,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -2147,6 +2171,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -4153,6 +4183,61 @@
             "key": null
           },
           "description": "Delete the rebuildable disk cache (agent scan, capabilities, cached session lists); state.db is untouched.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_telemetry",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceSetTelemetryRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          },
+          "parameters": [
+            "enabled"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminTelemetryResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "telemetry_enabled",
+                "telemetry_env_disabled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Enable or disable this device's Product Improvement Program (anonymous telemetry & diagnostics) preference. Environment opt-out variables (AA_TELEMETRY / DO_NOT_TRACK) still take precedence when set.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -7561,6 +7646,16 @@
                         }
                       ]
                     },
+                    "agy_transport": {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    "codex_desktop_bridge": {
+                      "type": "boolean"
+                    },
                     "auto_title": {
                       "type": "boolean"
                     },
@@ -7927,6 +8022,16 @@
                         }
                       ]
                     },
+                    "agy_transport": {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    "codex_desktop_bridge": {
+                      "type": "boolean"
+                    },
                     "auto_title": {
                       "type": "boolean"
                     },
@@ -8279,6 +8384,16 @@
                         }
                       ]
                     },
+                    "agy_transport": {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    "codex_desktop_bridge": {
+                      "type": "boolean"
+                    },
                     "auto_title": {
                       "type": "boolean"
                     },
@@ -8623,6 +8738,16 @@
                     }
                   ]
                 },
+                "agy_transport": {
+                  "type": "string",
+                  "enum": [
+                    "acp",
+                    "native"
+                  ]
+                },
+                "codex_desktop_bridge": {
+                  "type": "boolean"
+                },
                 "auto_title": {
                   "type": "boolean"
                 },
@@ -8806,6 +8931,26 @@
                 },
                 "validate_command": {
                   "type": "boolean"
+                },
+                "agy_transport": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "codex_desktop_bridge": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -8855,7 +9000,9 @@
             "agy_app_data_dir",
             "auto_title",
             "proxy",
-            "validate_command"
+            "validate_command",
+            "agy_transport",
+            "codex_desktop_bridge"
           ],
           "response": {
             "module": "typescript",
@@ -8964,6 +9111,16 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "agy_transport": {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    "codex_desktop_bridge": {
+                      "type": "boolean"
                     },
                     "auto_title": {
                       "type": "boolean"
@@ -9306,6 +9463,16 @@
                       "type": "null"
                     }
                   ]
+                },
+                "agy_transport": {
+                  "type": "string",
+                  "enum": [
+                    "acp",
+                    "native"
+                  ]
+                },
+                "codex_desktop_bridge": {
+                  "type": "boolean"
                 },
                 "auto_title": {
                   "type": "boolean"
@@ -9713,6 +9880,16 @@
                     }
                   ]
                 },
+                "agy_transport": {
+                  "type": "string",
+                  "enum": [
+                    "acp",
+                    "native"
+                  ]
+                },
+                "codex_desktop_bridge": {
+                  "type": "boolean"
+                },
                 "auto_title": {
                   "type": "boolean"
                 },
@@ -10063,6 +10240,16 @@
                     }
                   ]
                 },
+                "agy_transport": {
+                  "type": "string",
+                  "enum": [
+                    "acp",
+                    "native"
+                  ]
+                },
+                "codex_desktop_bridge": {
+                  "type": "boolean"
+                },
                 "auto_title": {
                   "type": "boolean"
                 },
@@ -10412,6 +10599,16 @@
                       "type": "null"
                     }
                   ]
+                },
+                "agy_transport": {
+                  "type": "string",
+                  "enum": [
+                    "acp",
+                    "native"
+                  ]
+                },
+                "codex_desktop_bridge": {
+                  "type": "boolean"
                 },
                 "auto_title": {
                   "type": "boolean"
@@ -14930,6 +15127,690 @@
           },
           "deprecated": null,
           "duplex_reason": null
+        },
+        {
+          "name": "get_desktop_integration_status",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceGetDesktopIntegrationStatusRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "agent_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "AgentDesktopIntegrationStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string"
+                },
+                "antigravity": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/AgyNativeStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "codex": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/CodexDesktopBridgeStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "agent_id"
+              ],
+              "$defs": {
+                "AgyNativeStatus": {
+                  "type": "object",
+                  "properties": {
+                    "transport": {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    "plugin_state": {
+                      "type": "string",
+                      "enum": [
+                        "installed",
+                        "outdated",
+                        "disabled",
+                        "not_installed",
+                        "agy_missing",
+                        "error"
+                      ]
+                    },
+                    "plugin_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected_plugin_version": {
+                      "type": "string"
+                    },
+                    "desktop_running": {
+                      "type": "boolean"
+                    },
+                    "sidecar_connected": {
+                      "type": "boolean"
+                    },
+                    "node_available": {
+                      "type": "boolean"
+                    },
+                    "language_server_available": {
+                      "type": "boolean"
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "transport",
+                    "plugin_state",
+                    "plugin_version",
+                    "expected_plugin_version",
+                    "desktop_running",
+                    "sidecar_connected",
+                    "node_available",
+                    "language_server_available",
+                    "detail"
+                  ]
+                },
+                "CodexDesktopBridgeStatus": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "bridge_available": {
+                      "type": "boolean"
+                    },
+                    "bridge_running": {
+                      "type": "boolean"
+                    },
+                    "config_patched": {
+                      "type": "boolean"
+                    },
+                    "config_path": {
+                      "type": "string"
+                    },
+                    "has_backup": {
+                      "type": "boolean"
+                    },
+                    "stale_backup": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_state": {
+                      "type": "string",
+                      "enum": [
+                        "not_installed",
+                        "installed",
+                        "outdated",
+                        "stopped",
+                        "error"
+                      ]
+                    },
+                    "service_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected_service_version": {
+                      "type": "string"
+                    },
+                    "host_connected": {
+                      "type": "boolean"
+                    },
+                    "adapter_attached": {
+                      "type": "boolean"
+                    },
+                    "service_dir": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "bridge_available",
+                    "bridge_running",
+                    "config_patched",
+                    "config_path",
+                    "has_backup",
+                    "stale_backup",
+                    "last_error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Inspect experimental desktop integration status for Antigravity (native Connect RPC + Sidecar plugin) or Codex (bundled Go codex-bridge + config.toml status).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "install_agy_sidecar",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceInstallAgySidecarRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "InstallAgySidecarResult",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "installed",
+                    "updated",
+                    "current",
+                    "disabled"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/$defs/AgyNativeStatus"
+                }
+              },
+              "required": [
+                "outcome",
+                "status"
+              ],
+              "$defs": {
+                "AgyNativeStatus": {
+                  "type": "object",
+                  "properties": {
+                    "transport": {
+                      "type": "string",
+                      "enum": [
+                        "acp",
+                        "native"
+                      ]
+                    },
+                    "plugin_state": {
+                      "type": "string",
+                      "enum": [
+                        "installed",
+                        "outdated",
+                        "disabled",
+                        "not_installed",
+                        "agy_missing",
+                        "error"
+                      ]
+                    },
+                    "plugin_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected_plugin_version": {
+                      "type": "string"
+                    },
+                    "desktop_running": {
+                      "type": "boolean"
+                    },
+                    "sidecar_connected": {
+                      "type": "boolean"
+                    },
+                    "node_available": {
+                      "type": "boolean"
+                    },
+                    "language_server_available": {
+                      "type": "boolean"
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "transport",
+                    "plugin_state",
+                    "plugin_version",
+                    "expected_plugin_version",
+                    "desktop_running",
+                    "sidecar_connected",
+                    "node_available",
+                    "language_server_available",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Install or update the Antigravity Desktop Sidecar plugin (`agents-anywhere`) so Antigravity native mode can attach to a running Antigravity Desktop session.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "install_codex_bridge",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceInstallCodexBridgeRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "InstallCodexBridgeResult",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "installed",
+                    "updated",
+                    "started",
+                    "current"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/$defs/CodexDesktopBridgeStatus"
+                }
+              },
+              "required": [
+                "outcome",
+                "status"
+              ],
+              "$defs": {
+                "CodexDesktopBridgeStatus": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "bridge_available": {
+                      "type": "boolean"
+                    },
+                    "bridge_running": {
+                      "type": "boolean"
+                    },
+                    "config_patched": {
+                      "type": "boolean"
+                    },
+                    "config_path": {
+                      "type": "string"
+                    },
+                    "has_backup": {
+                      "type": "boolean"
+                    },
+                    "stale_backup": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_state": {
+                      "type": "string",
+                      "enum": [
+                        "not_installed",
+                        "installed",
+                        "outdated",
+                        "stopped",
+                        "error"
+                      ]
+                    },
+                    "service_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected_service_version": {
+                      "type": "string"
+                    },
+                    "host_connected": {
+                      "type": "boolean"
+                    },
+                    "adapter_attached": {
+                      "type": "boolean"
+                    },
+                    "service_dir": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "bridge_available",
+                    "bridge_running",
+                    "config_patched",
+                    "config_path",
+                    "has_backup",
+                    "stale_backup",
+                    "last_error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Install, update, or start the independent persistent background Codex Desktop Bridge service and configure ~/.codex/config.toml once with a reversible backup.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "uninstall_codex_bridge",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceUninstallCodexBridgeRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "UninstallCodexBridgeResult",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "uninstalled": {
+                  "type": "boolean"
+                },
+                "config_restored": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "$ref": "#/$defs/CodexDesktopBridgeStatus"
+                }
+              },
+              "required": [
+                "uninstalled",
+                "config_restored",
+                "status"
+              ],
+              "$defs": {
+                "CodexDesktopBridgeStatus": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "bridge_available": {
+                      "type": "boolean"
+                    },
+                    "bridge_running": {
+                      "type": "boolean"
+                    },
+                    "config_patched": {
+                      "type": "boolean"
+                    },
+                    "config_path": {
+                      "type": "string"
+                    },
+                    "has_backup": {
+                      "type": "boolean"
+                    },
+                    "stale_backup": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_state": {
+                      "type": "string",
+                      "enum": [
+                        "not_installed",
+                        "installed",
+                        "outdated",
+                        "stopped",
+                        "error"
+                      ]
+                    },
+                    "service_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected_service_version": {
+                      "type": "string"
+                    },
+                    "host_connected": {
+                      "type": "boolean"
+                    },
+                    "adapter_attached": {
+                      "type": "boolean"
+                    },
+                    "service_dir": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "bridge_available",
+                    "bridge_running",
+                    "config_patched",
+                    "config_path",
+                    "has_backup",
+                    "stale_backup",
+                    "last_error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Restore ~/.codex/config.toml from the saved backup, stop and uninstall the persistent background Codex Desktop Bridge service, and clean up its service files.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "restore_codex_desktop_config",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceRestoreCodexDesktopConfigRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "RestoreCodexDesktopConfigResult",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "restored": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "$ref": "#/$defs/CodexDesktopBridgeStatus"
+                }
+              },
+              "required": [
+                "restored",
+                "status"
+              ],
+              "$defs": {
+                "CodexDesktopBridgeStatus": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "bridge_available": {
+                      "type": "boolean"
+                    },
+                    "bridge_running": {
+                      "type": "boolean"
+                    },
+                    "config_patched": {
+                      "type": "boolean"
+                    },
+                    "config_path": {
+                      "type": "string"
+                    },
+                    "has_backup": {
+                      "type": "boolean"
+                    },
+                    "stale_backup": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "service_state": {
+                      "type": "string",
+                      "enum": [
+                        "not_installed",
+                        "installed",
+                        "outdated",
+                        "stopped",
+                        "error"
+                      ]
+                    },
+                    "service_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected_service_version": {
+                      "type": "string"
+                    },
+                    "host_connected": {
+                      "type": "boolean"
+                    },
+                    "adapter_attached": {
+                      "type": "boolean"
+                    },
+                    "service_dir": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "bridge_available",
+                    "bridge_running",
+                    "config_patched",
+                    "config_path",
+                    "has_backup",
+                    "stale_backup",
+                    "last_error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Restore ~/.codex/config.toml from the saved backup and uninstall the Codex desktop bridge service (retained for backward compatibility).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
         }
       ]
     },
@@ -16522,6 +17403,12 @@
                     },
                     "terminal_proxy": {
                       "$ref": "#/$defs/TerminalProxySettings"
+                    },
+                    "telemetry_enabled": {
+                      "type": "boolean"
+                    },
+                    "telemetry_env_disabled": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -16682,6 +17569,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
                 }
               },
               "$defs": {
@@ -16722,7 +17612,8 @@
             "default_cwd",
             "device_name",
             "device_color",
-            "terminal_proxy"
+            "terminal_proxy",
+            "telemetry_enabled"
           ],
           "response": {
             "module": "typescript",
@@ -16768,6 +17659,12 @@
                 },
                 "terminal_proxy": {
                   "$ref": "#/$defs/TerminalProxySettings"
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -16817,7 +17714,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.",
+          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -23347,6 +24244,12 @@
                     },
                     "terminal_proxy": {
                       "$ref": "#/$defs/TerminalProxySettings"
+                    },
+                    "telemetry_enabled": {
+                      "type": "boolean"
+                    },
+                    "telemetry_env_disabled": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

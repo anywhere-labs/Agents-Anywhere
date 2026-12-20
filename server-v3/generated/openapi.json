@@ -1424,6 +1424,337 @@
         "title": "AdminSystemSettingsView",
         "type": "object"
       },
+      "AdminTelemetryAgentUsageItem": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "title": "AdminTelemetryAgentUsageItem",
+        "type": "object"
+      },
+      "AdminTelemetryConnectionItem": {
+        "properties": {
+          "connection": {
+            "title": "Connection",
+            "type": "string"
+          },
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "error_count": {
+            "default": 0,
+            "title": "Error Count",
+            "type": "integer"
+          },
+          "latency_buckets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Latency Buckets",
+            "type": "object"
+          },
+          "ok_count": {
+            "default": 0,
+            "title": "Ok Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "title": "AdminTelemetryConnectionItem",
+        "type": "object"
+      },
+      "AdminTelemetryDailyPoint": {
+        "properties": {
+          "active_devices": {
+            "default": 0,
+            "title": "Active Devices",
+            "type": "integer"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date"
+        ],
+        "title": "AdminTelemetryDailyPoint",
+        "type": "object"
+      },
+      "AdminTelemetryDimensionItem": {
+        "properties": {
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "AdminTelemetryDimensionItem",
+        "type": "object"
+      },
+      "AdminTelemetryErrorItem": {
+        "properties": {
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "error_code": {
+            "title": "Error Code",
+            "type": "string"
+          },
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "module": {
+            "title": "Module",
+            "type": "string"
+          }
+        },
+        "required": [
+          "module",
+          "error_code"
+        ],
+        "title": "AdminTelemetryErrorItem",
+        "type": "object"
+      },
+      "AdminTelemetryInsightsResponse": {
+        "properties": {
+          "active_anon_devices": {
+            "default": 0,
+            "title": "Active Anon Devices",
+            "type": "integer"
+          },
+          "agent_lifecycle": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryLifecycleItem"
+            },
+            "title": "Agent Lifecycle",
+            "type": "array"
+          },
+          "agents_active": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryAgentUsageItem"
+            },
+            "title": "Agents Active",
+            "type": "array"
+          },
+          "agents_installed": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Agents Installed",
+            "type": "array"
+          },
+          "android_webviews": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Android Webviews",
+            "type": "array"
+          },
+          "app_versions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "App Versions",
+            "type": "array"
+          },
+          "by_channel": {
+            "items": {
+              "$ref": "#/components/schemas/AdminKeyCountItem"
+            },
+            "title": "By Channel",
+            "type": "array"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "release",
+                  "beta",
+                  "alpha"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "client_errors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryErrorItem"
+            },
+            "title": "Client Errors",
+            "type": "array"
+          },
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryConnectionItem"
+            },
+            "title": "Connections",
+            "type": "array"
+          },
+          "daily_series": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDailyPoint"
+            },
+            "title": "Daily Series",
+            "type": "array"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "form_factors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Form Factors",
+            "type": "array"
+          },
+          "from_date": {
+            "title": "From Date",
+            "type": "string"
+          },
+          "os_versions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Os Versions",
+            "type": "array"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          },
+          "to_date": {
+            "title": "To Date",
+            "type": "string"
+          },
+          "total_events": {
+            "default": 0,
+            "title": "Total Events",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_date",
+          "to_date",
+          "days",
+          "server_time"
+        ],
+        "title": "AdminTelemetryInsightsResponse",
+        "type": "object"
+      },
+      "AdminTelemetryLifecycleItem": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "error_count": {
+            "default": 0,
+            "title": "Error Count",
+            "type": "integer"
+          },
+          "ok_count": {
+            "default": 0,
+            "title": "Ok Count",
+            "type": "integer"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "top_errors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminKeyCountItem"
+            },
+            "title": "Top Errors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_id",
+          "op"
+        ],
+        "title": "AdminTelemetryLifecycleItem",
+        "type": "object"
+      },
       "AdminTopDriveUserItem": {
         "properties": {
           "display_name": {
@@ -7668,6 +7999,157 @@
         "title": "ShareInvitePreviewResponse",
         "type": "object"
       },
+      "TelemetryBatchRequest": {
+        "properties": {
+          "anon_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Anon Id",
+            "type": "string"
+          },
+          "app_version": {
+            "default": "unknown",
+            "maxLength": 128,
+            "title": "App Version",
+            "type": "string"
+          },
+          "channel": {
+            "enum": [
+              "release",
+              "beta",
+              "alpha"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/TelemetryEventItem"
+            },
+            "maxItems": 50,
+            "title": "Events",
+            "type": "array"
+          },
+          "form_factor": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "unknown",
+            "title": "Form Factor"
+          },
+          "os_version": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "unknown",
+            "title": "Os Version"
+          },
+          "platform": {
+            "enum": [
+              "macos",
+              "linux",
+              "windows",
+              "web",
+              "desktop",
+              "ios",
+              "android"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": 1,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "webview_major": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webview Major"
+          }
+        },
+        "required": [
+          "anon_id",
+          "channel",
+          "platform"
+        ],
+        "title": "TelemetryBatchRequest",
+        "type": "object"
+      },
+      "TelemetryBatchResponse": {
+        "properties": {
+          "accepted": {
+            "default": 0,
+            "title": "Accepted",
+            "type": "integer"
+          },
+          "bucket_date": {
+            "title": "Bucket Date",
+            "type": "string"
+          },
+          "dropped": {
+            "default": 0,
+            "title": "Dropped",
+            "type": "integer"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "bucket_date"
+        ],
+        "title": "TelemetryBatchResponse",
+        "type": "object"
+      },
+      "TelemetryEventItem": {
+        "properties": {
+          "count": {
+            "default": 1,
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "dims": {
+            "additionalProperties": true,
+            "title": "Dims",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TelemetryEventItem",
+        "type": "object"
+      },
       "TokensModelOverrideEntry": {
         "additionalProperties": false,
         "properties": {
@@ -8674,6 +9156,88 @@
           }
         },
         "summary": "Get Admin Analytics Live",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/analytics/telemetry": {
+      "get": {
+        "operationId": "get_admin_analytics_telemetry_admin_analytics_telemetry_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 90,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "release",
+                    "beta",
+                    "alpha"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTelemetryInsightsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Admin Analytics Telemetry",
         "tags": [
           "admin"
         ]
@@ -16713,6 +17277,48 @@
         "summary": "Accept Share Invite",
         "tags": [
           "shares"
+        ]
+      }
+    },
+    "/telemetry/batch": {
+      "post": {
+        "description": "Ingest an anonymous telemetry batch without reading any auth or user identity.\n\nClient IP is passed strictly as an ephemeral rate-limit key (hashed in Redis,\n60 req/min) and is never persisted in the database.",
+        "operationId": "ingest_telemetry_batch_telemetry_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ingest Telemetry Batch",
+        "tags": [
+          "telemetry"
         ]
       }
     }

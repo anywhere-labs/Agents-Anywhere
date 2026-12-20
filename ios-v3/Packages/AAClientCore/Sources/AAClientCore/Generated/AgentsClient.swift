@@ -32,11 +32,13 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var agyTransport: String?
+    public var codexDesktopBridge: Bool?
     public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -63,6 +65,8 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.agyTransport = agyTransport
+        self.codexDesktopBridge = codexDesktopBridge
         self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
@@ -95,6 +99,8 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case agyTransport = "agy_transport"
+        case codexDesktopBridge = "codex_desktop_bridge"
         case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
@@ -128,6 +134,8 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(agyTransport, forKey: .agyTransport)
+        try container.encodeIfPresent(codexDesktopBridge, forKey: .codexDesktopBridge)
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
@@ -303,11 +311,13 @@ public struct AgentSettings: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var agyTransport: String?
+    public var codexDesktopBridge: Bool?
     public var autoTitle: Bool?
     public var proxy: ProxySettings?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -321,6 +331,8 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.agyTransport = agyTransport
+        self.codexDesktopBridge = codexDesktopBridge
         self.autoTitle = autoTitle
         self.proxy = proxy
         self.updatedAt = updatedAt
@@ -340,6 +352,8 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case agyTransport = "agy_transport"
+        case codexDesktopBridge = "codex_desktop_bridge"
         case autoTitle = "auto_title"
         case proxy
         case updatedAt = "updated_at"
@@ -360,6 +374,8 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(agyTransport, forKey: .agyTransport)
+        try container.encodeIfPresent(codexDesktopBridge, forKey: .codexDesktopBridge)
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encode(updatedAt, forKey: .updatedAt)
@@ -397,8 +413,10 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var autoTitle: Bool?
     public var proxy: ProxySettingsInput?
     public var validateCommand: Bool?
+    public var agyTransport: String?
+    public var codexDesktopBridge: Bool?
 
-    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil) {
+    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil) {
         self.agentID = agentID
         self.name = name
         self.command = command
@@ -411,6 +429,8 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         self.autoTitle = autoTitle
         self.proxy = proxy
         self.validateCommand = validateCommand
+        self.agyTransport = agyTransport
+        self.codexDesktopBridge = codexDesktopBridge
     }
 
     enum CodingKeys: String, CodingKey {
@@ -426,6 +446,8 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         case autoTitle = "auto_title"
         case proxy
         case validateCommand = "validate_command"
+        case agyTransport = "agy_transport"
+        case codexDesktopBridge = "codex_desktop_bridge"
     }
 }
 
@@ -443,11 +465,13 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var agyTransport: String?
+    public var codexDesktopBridge: Bool?
     public var autoTitle: Bool?
     public var proxy: ProxySettings?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -461,6 +485,8 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.agyTransport = agyTransport
+        self.codexDesktopBridge = codexDesktopBridge
         self.autoTitle = autoTitle
         self.proxy = proxy
         self.updatedAt = updatedAt
@@ -480,6 +506,8 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case agyTransport = "agy_transport"
+        case codexDesktopBridge = "codex_desktop_bridge"
         case autoTitle = "auto_title"
         case proxy
         case updatedAt = "updated_at"
@@ -500,6 +528,8 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(agyTransport, forKey: .agyTransport)
+        try container.encodeIfPresent(codexDesktopBridge, forKey: .codexDesktopBridge)
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encode(updatedAt, forKey: .updatedAt)
@@ -584,11 +614,13 @@ public struct AgentInfo: Codable, Sendable, Hashable {
     public var scratchDirs: [String]
     public var defaultScratchDirs: [String]
     public var agyAppDataDir: String?
+    public var agyTransport: String?
+    public var codexDesktopBridge: Bool?
     public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -615,6 +647,8 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         self.scratchDirs = scratchDirs
         self.defaultScratchDirs = defaultScratchDirs
         self.agyAppDataDir = agyAppDataDir
+        self.agyTransport = agyTransport
+        self.codexDesktopBridge = codexDesktopBridge
         self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
@@ -647,6 +681,8 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         case scratchDirs = "scratch_dirs"
         case defaultScratchDirs = "default_scratch_dirs"
         case agyAppDataDir = "agy_app_data_dir"
+        case agyTransport = "agy_transport"
+        case codexDesktopBridge = "codex_desktop_bridge"
         case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
@@ -680,6 +716,8 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         try container.encode(scratchDirs, forKey: .scratchDirs)
         try container.encode(defaultScratchDirs, forKey: .defaultScratchDirs)
         try container.encode(agyAppDataDir, forKey: .agyAppDataDir)
+        try container.encodeIfPresent(agyTransport, forKey: .agyTransport)
+        try container.encodeIfPresent(codexDesktopBridge, forKey: .codexDesktopBridge)
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
@@ -2499,6 +2537,218 @@ public struct SubscriptionUsageResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct AgentsServiceGetDesktopIntegrationStatusRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+
+    public init(agentID: String) {
+        self.agentID = agentID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+    }
+}
+
+public struct AgyNativeStatus: Codable, Sendable, Hashable {
+    public var transport: String
+    public var pluginState: String
+    public var pluginVersion: String?
+    public var expectedPluginVersion: String
+    public var desktopRunning: Bool
+    public var sidecarConnected: Bool
+    public var nodeAvailable: Bool
+    public var languageServerAvailable: Bool
+    public var detail: String?
+
+    public init(transport: String, pluginState: String, pluginVersion: String? = nil, expectedPluginVersion: String, desktopRunning: Bool, sidecarConnected: Bool, nodeAvailable: Bool, languageServerAvailable: Bool, detail: String? = nil) {
+        self.transport = transport
+        self.pluginState = pluginState
+        self.pluginVersion = pluginVersion
+        self.expectedPluginVersion = expectedPluginVersion
+        self.desktopRunning = desktopRunning
+        self.sidecarConnected = sidecarConnected
+        self.nodeAvailable = nodeAvailable
+        self.languageServerAvailable = languageServerAvailable
+        self.detail = detail
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case transport
+        case pluginState = "plugin_state"
+        case pluginVersion = "plugin_version"
+        case expectedPluginVersion = "expected_plugin_version"
+        case desktopRunning = "desktop_running"
+        case sidecarConnected = "sidecar_connected"
+        case nodeAvailable = "node_available"
+        case languageServerAvailable = "language_server_available"
+        case detail
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(transport, forKey: .transport)
+        try container.encode(pluginState, forKey: .pluginState)
+        try container.encode(pluginVersion, forKey: .pluginVersion)
+        try container.encode(expectedPluginVersion, forKey: .expectedPluginVersion)
+        try container.encode(desktopRunning, forKey: .desktopRunning)
+        try container.encode(sidecarConnected, forKey: .sidecarConnected)
+        try container.encode(nodeAvailable, forKey: .nodeAvailable)
+        try container.encode(languageServerAvailable, forKey: .languageServerAvailable)
+        try container.encode(detail, forKey: .detail)
+    }
+}
+
+public struct CodexDesktopBridgeStatus: Codable, Sendable, Hashable {
+    public var enabled: Bool
+    public var bridgeAvailable: Bool
+    public var bridgeRunning: Bool
+    public var configPatched: Bool
+    public var configPath: String
+    public var hasBackup: Bool
+    public var staleBackup: Bool
+    public var lastError: String?
+    public var serviceState: String?
+    public var serviceVersion: String?
+    public var expectedServiceVersion: String?
+    public var hostConnected: Bool?
+    public var adapterAttached: Bool?
+    public var serviceDir: String?
+
+    public init(enabled: Bool, bridgeAvailable: Bool, bridgeRunning: Bool, configPatched: Bool, configPath: String, hasBackup: Bool, staleBackup: Bool, lastError: String? = nil, serviceState: String? = nil, serviceVersion: String? = nil, expectedServiceVersion: String? = nil, hostConnected: Bool? = nil, adapterAttached: Bool? = nil, serviceDir: String? = nil) {
+        self.enabled = enabled
+        self.bridgeAvailable = bridgeAvailable
+        self.bridgeRunning = bridgeRunning
+        self.configPatched = configPatched
+        self.configPath = configPath
+        self.hasBackup = hasBackup
+        self.staleBackup = staleBackup
+        self.lastError = lastError
+        self.serviceState = serviceState
+        self.serviceVersion = serviceVersion
+        self.expectedServiceVersion = expectedServiceVersion
+        self.hostConnected = hostConnected
+        self.adapterAttached = adapterAttached
+        self.serviceDir = serviceDir
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case bridgeAvailable = "bridge_available"
+        case bridgeRunning = "bridge_running"
+        case configPatched = "config_patched"
+        case configPath = "config_path"
+        case hasBackup = "has_backup"
+        case staleBackup = "stale_backup"
+        case lastError = "last_error"
+        case serviceState = "service_state"
+        case serviceVersion = "service_version"
+        case expectedServiceVersion = "expected_service_version"
+        case hostConnected = "host_connected"
+        case adapterAttached = "adapter_attached"
+        case serviceDir = "service_dir"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(bridgeAvailable, forKey: .bridgeAvailable)
+        try container.encode(bridgeRunning, forKey: .bridgeRunning)
+        try container.encode(configPatched, forKey: .configPatched)
+        try container.encode(configPath, forKey: .configPath)
+        try container.encode(hasBackup, forKey: .hasBackup)
+        try container.encode(staleBackup, forKey: .staleBackup)
+        try container.encode(lastError, forKey: .lastError)
+        try container.encodeIfPresent(serviceState, forKey: .serviceState)
+        try container.encodeIfPresent(serviceVersion, forKey: .serviceVersion)
+        try container.encodeIfPresent(expectedServiceVersion, forKey: .expectedServiceVersion)
+        try container.encodeIfPresent(hostConnected, forKey: .hostConnected)
+        try container.encodeIfPresent(adapterAttached, forKey: .adapterAttached)
+        try container.encodeIfPresent(serviceDir, forKey: .serviceDir)
+    }
+}
+
+public struct AgentDesktopIntegrationStatus: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var antigravity: AgyNativeStatus?
+    public var codex: CodexDesktopBridgeStatus?
+
+    public init(agentID: String, antigravity: AgyNativeStatus? = nil, codex: CodexDesktopBridgeStatus? = nil) {
+        self.agentID = agentID
+        self.antigravity = antigravity
+        self.codex = codex
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case antigravity
+        case codex
+    }
+}
+
+public struct AgentsServiceInstallAgySidecarRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct InstallAgySidecarResult: Codable, Sendable, Hashable {
+    public var outcome: String
+    public var status: AgyNativeStatus
+
+    public init(outcome: String, status: AgyNativeStatus) {
+        self.outcome = outcome
+        self.status = status
+    }
+}
+
+public struct AgentsServiceInstallCodexBridgeRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct InstallCodexBridgeResult: Codable, Sendable, Hashable {
+    public var outcome: String
+    public var status: CodexDesktopBridgeStatus
+
+    public init(outcome: String, status: CodexDesktopBridgeStatus) {
+        self.outcome = outcome
+        self.status = status
+    }
+}
+
+public struct AgentsServiceUninstallCodexBridgeRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct UninstallCodexBridgeResult: Codable, Sendable, Hashable {
+    public var uninstalled: Bool
+    public var configRestored: Bool
+    public var status: CodexDesktopBridgeStatus
+
+    public init(uninstalled: Bool, configRestored: Bool, status: CodexDesktopBridgeStatus) {
+        self.uninstalled = uninstalled
+        self.configRestored = configRestored
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case uninstalled
+        case configRestored = "config_restored"
+        case status
+    }
+}
+
+public struct AgentsServiceRestoreCodexDesktopConfigRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct RestoreCodexDesktopConfigResult: Codable, Sendable, Hashable {
+    public var restored: Bool
+    public var status: CodexDesktopBridgeStatus
+
+    public init(restored: Bool, status: CodexDesktopBridgeStatus) {
+        self.restored = restored
+        self.status = status
+    }
+}
+
 /// Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.
 public struct AgentsClient: Sendable {
     /// The service these calls address.
@@ -2554,10 +2804,10 @@ public struct AgentsClient: Sendable {
     }
 
     /// Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
-    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
+    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy, validateCommand: validateCommand), as: AgentSettingsResult.self, options: options)
+        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy, validateCommand: validateCommand, agyTransport: agyTransport, codexDesktopBridge: codexDesktopBridge), as: AgentSettingsResult.self, options: options)
     }
 
     /// Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true.
@@ -2740,5 +2990,40 @@ public struct AgentsClient: Sendable {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "subscription_usage", AgentsServiceSubscriptionUsageRequest(agentID: agentID, refresh: refresh), as: SubscriptionUsageResponse.self, options: options)
+    }
+
+    /// Inspect experimental desktop integration status for Antigravity (native Connect RPC + Sidecar plugin) or Codex (bundled Go codex-bridge + config.toml status).
+    public func getDesktopIntegrationStatus(agentID: String, options: CallOptions = CallOptions()) async throws -> AgentDesktopIntegrationStatus {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "get_desktop_integration_status", AgentsServiceGetDesktopIntegrationStatusRequest(agentID: agentID), as: AgentDesktopIntegrationStatus.self, options: options)
+    }
+
+    /// Install or update the Antigravity Desktop Sidecar plugin (`agents-anywhere`) so Antigravity native mode can attach to a running Antigravity Desktop session.
+    public func installAgySidecar(options: CallOptions = CallOptions()) async throws -> InstallAgySidecarResult {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_agy_sidecar", AgentsServiceInstallAgySidecarRequest(), as: InstallAgySidecarResult.self, options: options)
+    }
+
+    /// Install, update, or start the independent persistent background Codex Desktop Bridge service and configure ~/.codex/config.toml once with a reversible backup.
+    public func installCodexBridge(options: CallOptions = CallOptions()) async throws -> InstallCodexBridgeResult {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_codex_bridge", AgentsServiceInstallCodexBridgeRequest(), as: InstallCodexBridgeResult.self, options: options)
+    }
+
+    /// Restore ~/.codex/config.toml from the saved backup, stop and uninstall the persistent background Codex Desktop Bridge service, and clean up its service files.
+    public func uninstallCodexBridge(options: CallOptions = CallOptions()) async throws -> UninstallCodexBridgeResult {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "uninstall_codex_bridge", AgentsServiceUninstallCodexBridgeRequest(), as: UninstallCodexBridgeResult.self, options: options)
+    }
+
+    /// Restore ~/.codex/config.toml from the saved backup and uninstall the Codex desktop bridge service (retained for backward compatibility).
+    public func restoreCodexDesktopConfig(options: CallOptions = CallOptions()) async throws -> RestoreCodexDesktopConfigResult {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "restore_codex_desktop_config", AgentsServiceRestoreCodexDesktopConfigRequest(), as: RestoreCodexDesktopConfigResult.self, options: options)
     }
 }

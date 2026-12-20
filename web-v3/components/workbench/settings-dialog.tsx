@@ -65,6 +65,7 @@ import { SettingsDeveloperSection } from "@/components/workbench/settings-develo
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SettingsSyncPinSection } from "@/components/workbench/settings-sync-pin"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
+import { AppTelemetryGroup } from "@/components/workbench/telemetry-settings-card"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import {
   fetchAuthConfig,
@@ -189,7 +190,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: "app",
     label: "settings.nav.general",
     Icon: SlidersHorizontalIcon,
-    keywords: "theme language appearance startup login silent tray queue steer detail 主题 语言 开机 静默 展开",
+    keywords: "theme language appearance startup login silent tray queue steer detail privacy telemetry improvement diagnostics 主题 语言 开机 静默 展开 隐私 改进 诊断 匿名",
   },
   {
     id: "notifications",
@@ -762,6 +763,8 @@ function SettingsBody({
           {desktop && <DesktopStartupGroup />}
 
           {desktop && <DesktopServiceProxyGroup onNavigateHelp={onClose} />}
+
+          <AppTelemetryGroup onNavigatePrivacy={onClose} />
 
           <DeviceSettingsSignpost
             targetTab="general"

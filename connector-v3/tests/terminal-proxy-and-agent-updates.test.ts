@@ -143,6 +143,7 @@ test("DeviceService updates terminal_proxy and TerminalsService applies it to ex
       undefined,
       undefined,
       { mode: "custom", url: "socks5://127.0.0.1:10808", no_proxy: "example.internal" },
+      undefined,
       fakeCtx(),
     );
     assert.deepEqual(updated.terminal_proxy, {
@@ -167,6 +168,7 @@ test("DeviceService updates terminal_proxy and TerminalsService applies it to ex
       undefined,
       undefined,
       { mode: "direct" },
+      undefined,
       fakeCtx(),
     );
     const resDirect = await svc.exec_command(cmd, dir, 10_000, undefined, undefined, undefined, fakeCtx());

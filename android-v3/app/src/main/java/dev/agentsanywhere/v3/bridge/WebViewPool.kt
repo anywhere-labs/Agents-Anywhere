@@ -56,6 +56,7 @@ class WebViewPool(private val app: Application) {
     private var _sheet: NativeWebViewBridge? = null
     private var attachedActivity: Context? = null
     @Volatile private var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
+    @Volatile private var renderProcessCrashListener: (() -> Unit)? = null
 
     val sheetIfCreated: NativeWebViewBridge? get() = _sheet
     val currentActivityOrApp: Context get() = attachedActivity ?: app
@@ -64,6 +65,12 @@ class WebViewPool(private val app: Application) {
         deviceFileReader = reader
         main.deviceFileReader = reader
         _sheet?.deviceFileReader = reader
+    }
+
+    fun setOnRenderProcessCrash(listener: (() -> Unit)?) {
+        renderProcessCrashListener = listener
+        main.onRenderProcessCrash = listener
+        _sheet?.onRenderProcessCrash = listener
     }
 
     fun startMain() {
@@ -85,6 +92,7 @@ class WebViewPool(private val app: Application) {
             blobStore = sharedBlobStore,
         )
         created.deviceFileReader = deviceFileReader
+        created.onRenderProcessCrash = renderProcessCrashListener
         created.attachActivity(attachedActivity)
         created.ensureStarted()
         _sheet = created

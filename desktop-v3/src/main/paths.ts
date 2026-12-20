@@ -74,7 +74,7 @@ export function sanitizeCrossChannelEnv(
   if (clean.AA_LOCAL_MCP_PORT?.trim() === String(otherProfile.defaultLocalMcpPort)) {
     delete clean.AA_LOCAL_MCP_PORT;
   }
-  for (const key of ["AA_FRPC_BIN", "AA_ORCHES_BIN", "AA_CONNECTOR_CLI_ENTRY", "AA_CONNECTOR_EXEC_PATH"] as const) {
+  for (const key of ["AA_FRPC_BIN", "AA_ORCHES_BIN", "AA_CODEX_BRIDGE_BIN", "AA_CONNECTOR_CLI_ENTRY", "AA_CONNECTOR_EXEC_PATH"] as const) {
     const val = clean[key]?.trim();
     if (val && isOppositeChannelBundlePath(val, channel)) {
       delete clean[key];
@@ -213,6 +213,44 @@ export function resolveBundledOrchesBinPath(options: {
         path.join(options.appRoot, "build", "connector", "bin", archBin),
         path.join(options.appRoot, "build", "connector", "bin", plainBin),
         path.join(resolveSiblingPackageDir(options.appRoot, "orches-cli", "orches-cli-alpha"), "bin", plainBin),
+      ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Resolves the bundled native Go `codex-bridge` binary (`connector/bin/codex-bridge-<platform>-<arch>[.exe]`).
+ * Returns `null` when unavailable so Codex desktop bridge integration reports unavailable gracefully.
+ */
+export function resolveBundledCodexBridgeBinPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = options.env ?? process.env;
+  if (env.AA_CODEX_BRIDGE_BIN?.trim()) {
+    const explicit = path.resolve(env.AA_CODEX_BRIDGE_BIN.trim());
+    if (existsSync(explicit)) return explicit;
+  }
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const ext = platform === "win32" ? ".exe" : "";
+  const archBin = `codex-bridge-${platform}-${arch}${ext}`;
+  const plainBin = `codex-bridge${ext}`;
+  const candidates = options.isPackaged
+    ? [
+        path.join(options.resourcesPath, "connector", "bin", archBin),
+        path.join(options.resourcesPath, "connector", "bin", plainBin),
+      ]
+    : [
+        path.join(options.appRoot, "build", "connector", "bin", archBin),
+        path.join(options.appRoot, "build", "connector", "bin", plainBin),
+        path.join(resolveSiblingPackageDir(options.appRoot, "codex-bridge", "codex-bridge-alpha"), "bin", plainBin),
       ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;

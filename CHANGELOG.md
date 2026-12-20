@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 用户体验改进计划（匿名统计）与管理后台「产品体验洞察」需要 Server v3 执行 `v3_14` 数据库迁移（仅新增 `telemetry_daily_buckets` 汇总表，不改写已有数据，兼容旧版客户端与设备端）。（[#1276](https://github.com/anywhere-labs/Agents-Anywhere/pull/1276)）
 - 跨设备同步通知分类与提示音偏好（等待审批、Agent 提问、回复完成、运行出错与提示音）需要 Server v3 执行 `v3_13` 数据库迁移（仅在用户表新增默认开启列，不改写已有数据，兼容旧版客户端与设备端）。（[#1263](https://github.com/anywhere-labs/Agents-Anywhere/issues/1263)）
 - 控制面安全默认值全面收紧为启动即失败 / 默认拒绝：生产启动必须显式设置不少于 16 位且非占位符的 `AA_CONTROL_SECRET`；`AA_CONTROL_CORS_ORIGINS` 默认仅允许配置的 `AA_CONTROL_WEB_ORIGIN` / `AA_CONTROL_PUBLIC_ORIGIN` 且不再接受 `"*"`（仅本机回环开发可通过 `AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1` 放行）；启用 Caddy 按需签发证书（`on_demand_tls`）的端口预览部署必须配置非空的 `AA_PREVIEW_TLS_ASK_SECRET` 并在 `Caddyfile` 透传 `?secret={$AA_PREVIEW_TLS_ASK_SECRET}`，未配置时 `/internal/previews/tls-ask` 直接拒绝访问（使用通配符证书方案 `Caddyfile.preview-wildcard` 不受影响）。
 - 云盘可撤销短下载链接需要 Server v3 执行 `v3_11` 数据库迁移（仅新增 `drive_share_links` 表，不改写已有数据，兼容旧版客户端），并需在自托管反向代理（如 `docker/v3/Caddyfile`）将 `/d/*` 转发至控制面以启用根路径短链。
@@ -20,6 +21,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 升级内置 Antigravity 原生模式、Codex 独立桌面后台服务与思考强度排序：在「设备设置 › Agent › Antigravity」可按需启用实验性原生模式并一键安装/更新桌面端插件（`0.1.6`，默认仍保持 ACP），大幅加快长会话加载（4–15 倍）并恢复跨进程超长对话历史避免误显示空白；Codex 桌面集成（默认关闭）改为独立常驻后台服务（支持一键安装/更新/启动/卸载并自动保留和还原 `~/.codex/config.toml` 备份），界面开关仅控制业务附着，切换开关或重启应用不再干扰后台服务；全端（含 WorkBuddy 与全部原生/ACP 适配器）思考强度选项现统一按从弱到强单调排序。（[5f133f9](https://github.com/anywhere-labs/anywhere-agent-protocol/commit/5f133f9)）
 - 修复设备端内置 Agent 来源识别、更新结果复核、Antigravity 安全替换与受管 npm 并发安装问题：统一识别应用内置、受管安装、真实 Homebrew Cask/Cellar、pnpm/bun/yarn 与外部 npm 来源（Homebrew Node 下的 npm 安装不再误走 `brew upgrade`，缺少原包管理器时不再静默改用系统 npm 装出第二份）；更新后按真实版本与可执行状态严格区分更新成功、已是最新、未生效、待确认与失败，并复核 Agent 重启真实状态；Antigravity 原位更新前校验二进制头并在替换验证通过前保留备份、异常时自动恢复原文件与运行态；同步修复 `anywhere-cli orches` 参数校验前置、更新检查并发 fingerprint 串用、安装超时强杀定时器失效、多 Agent 并发受管 npm 目录竞争、首装包完整性校验、Windows `%` 路径转义、端口预览关闭竞态以及 WorkBuddy 自定义路径透传与冷启动去重。（[#1254](https://github.com/anywhere-labs/Agents-Anywhere/pull/1254)）
 - 修复服务端云盘并发上传预留可能突破账号容量配额的问题（现按账号在单事务内原子校验并预留额度，预签发失败自动回滚）、修复 `orches` CLI 传入非法参数（如 `--wait --timeout 0`）时仍先发送消息或新建对话再报错的问题，以及修复鸿蒙客户端移除最后一台设备后仍残留旧会话或空白设备卡片的问题。（[#1252](https://github.com/anywhere-labs/Agents-Anywhere/pull/1252)）
 - 同步最新内置 AAP 协议与全部内置 Agent 适配器：修复 Codex 对话已停止后再次发送仍报 `Cannot steer: no active turn to steer`、模型列表分页截断、历史会话恢复误提权以及新建默认模型与思考强度不准的问题；修复 Claude Code 0 轮回退误先改写磁盘文件再报错及忽略本机/项目默认配置的问题；修复 Pi 0 轮回退或空闲重建后丢失所选模型与思考强度及统计残留问题；修复 ACP 适配器打开历史会话污染新建默认值、重复/禁用项触发报错及旧式模式/模型变更通知被丢弃的问题（Antigravity 默认保持 ACP 连接、Codex 默认保持托管后台不启用实验性桌面交接）。（[#1249](https://github.com/anywhere-labs/Agents-Anywhere/pull/1249)）
@@ -233,6 +235,7 @@
 
 ### Web 与 Desktop 界面
 
+- 上线「用户体验改进计划」（默认开启、按设备与客户端生效）：在桌面端登录后的「开启远程访问」弹窗、全端「设置 › 通用」与设备设置中均以单行紧凑开关配「了解详情」白话弹窗清晰说明收集内容、绝不收集项与本地脱敏/月度轮换匿名编号机制，随时一键关闭即刻停发并清空本地缓存；管理后台同步上线「产品体验洞察」看板，展示客户端版本、Android WebView 版本区间、内置 Agent 热度、连接延迟与稳定性聚合统计。（[#1276](https://github.com/anywhere-labs/Agents-Anywhere/pull/1276)）
 - Web 与桌面端新增「Agent 提问」提醒开关（非阻塞提问默认静音，不打断运行）并支持将等待审批、Agent 提问、回复完成、运行出错、提示音与共享动态等偏好在登录后跨设备同步（离线或局域网模式下本机通知照常独立工作）；统一网页本地通知、浏览器离线推送与桌面系统通知的跨通道去重与前后台规则（正在前台查看的当前对话始终静音，切到其他对话遵循「仅在后台时提醒」），并修复桌面端聚焦内置侧边浏览器时被误判为后台而重复弹出系统通知的问题。（[#1263](https://github.com/anywhere-labs/Agents-Anywhere/issues/1263)）
 - 修复 Web 端账号切换、Orches 协作与设备管理的多处状态一致性问题：切换账号或退出登录后在途令牌刷新不再把当前账号顶回旧账号或重新写回已退出的账号；Orches 工具审批改为精确匹配当前会话与请求 ID，不再跨会话误批，删除运行中的 Orches 对话或切换账号后不再被晚到的任务回写复活（手动停止仍保留部分回答）；Agent 一键更新与重启不再把未知版本伪造为最新版本或把启动失败误报为重启成功，并按设备与 Agent 隔离批量/单项检查序号、自动过期检查缓存与解耦安装后刷新失败；同步修复设备项目快照回写、已关闭端口预览被晚到事件复活、文件树展开子目录切换「显示隐藏文件」时旧结果覆盖，以及网页通用桌面版下载入口指向历史 `beta.9` 而非发布列表的问题。（[#1257](https://github.com/anywhere-labs/Agents-Anywhere/pull/1257)）
 - 设备页与 Agent 设置中的更新失败提示现在会直接展示更新命令输出的首行原因（例如 `Could not detect the Codex installation method…`），完整输出仍可在更新日志中展开查看；由 ChatGPT 桌面端或 Codex 应用管理的内置 Agent 会显示对应的更新指引，不再出现必定失败的更新按钮。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）

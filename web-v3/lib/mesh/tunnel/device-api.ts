@@ -59,6 +59,7 @@ import type {
   WatchLogsParams,
 } from "@/lib/mesh/tunnel/types"
 import { base64ToBytes } from "@/lib/terminal/base64"
+import { trackFeatureUsed } from "@/lib/telemetry/client-telemetry"
 import type {
   DeviceRemoteUpdateState,
   DeviceSettings,
@@ -210,6 +211,12 @@ export async function getDeviceSettings(
       sort_mode: info.settings.sort_mode,
       default_cwd: info.settings.default_cwd,
       terminal_proxy: info.settings.terminal_proxy ?? { mode: "system", url: null, no_proxy: null },
+      ...(typeof info.settings.telemetry_enabled === "boolean"
+        ? { telemetry_enabled: info.settings.telemetry_enabled }
+        : {}),
+      ...(typeof info.settings.telemetry_env_disabled === "boolean"
+        ? { telemetry_env_disabled: info.settings.telemetry_env_disabled }
+        : {}),
     }
   })
 }
@@ -227,7 +234,8 @@ export async function updateDeviceSettings(
       patch.default_cwd,
       patch.device_name,
       patch.device_color,
-      patch.terminal_proxy
+      patch.terminal_proxy,
+      patch.telemetry_enabled
     )
     return getDeviceSettings(host, device)
   })
@@ -444,6 +452,7 @@ export async function exportSessionContext(
         signal ? { signal, timeoutMs: 30_000 } : { timeoutMs: 30_000 }
       )
     )
+    trackFeatureUsed("export_context")
     return { supported: true, data }
   } catch (err) {
     if (signal?.aborted) throw err
@@ -468,6 +477,13 @@ export async function openSessionTab(
   tab: SessionLayoutTab,
   options?: OpenSessionTabOptions
 ): Promise<WorkbenchSessionMeta> {
+  if (tab.kind === "files" || tab.kind === "file") {
+    trackFeatureUsed("files")
+  } else if (tab.kind === "diff") {
+    trackFeatureUsed("git_diff")
+  } else if (tab.kind === "browser") {
+    trackFeatureUsed("side_browser")
+  }
   try {
     return await host.withRefresh(device, (mesh) =>
       new DeviceClient(mesh, device.id).open_session_tab(
@@ -847,6 +863,7 @@ export async function createTerminal(
       "user",
       options?.args
     )
+    trackFeatureUsed("terminal")
     return mapGeneratedTerminalInfo(info)
   })
 }
@@ -995,6 +1012,7 @@ export function openPreview(
   device: TunnelDeviceRef,
   params: OpenPreviewParams
 ): Promise<PreviewInfo> {
+  trackFeatureUsed("port_preview")
   return host.withRefresh(device, (mesh) =>
     new PreviewsClient(mesh, device.id).open(
       params.local_port,
