@@ -55,6 +55,10 @@ import {
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import {
+  reconcileWebPushAllowlist,
+  unbindAccountsWebPushOnSignOut,
+} from "@/lib/notifications/web-push-auth"
+import {
   applyDeviceSessionsWatchEvent,
   applySessionMergeEvent,
   createSessionMergeState,
@@ -607,6 +611,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setAccounts(savedAccounts)
         setActiveAccountId(resolvedActiveId)
         setPreferences(prefs)
+        void reconcileWebPushAllowlist({ accounts: savedAccounts, clientId: identity.clientId }).catch(() => undefined)
       } finally {
         if (alive) setReady(true)
       }
@@ -656,7 +661,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     void (async () => {
       accountGuardRef.current.invalidateAll()
       activeAccountRef.current = null
+      const priorAccounts = await vault.listAccounts().catch(() => [])
+      const priorIdentity = await vault.getOrCreateClientIdentity().catch(() => null)
       await vault.clearAllAccountSessions().catch(() => undefined)
+      await unbindAccountsWebPushOnSignOut({
+        accountsToSignOut: priorAccounts,
+        remainingAccounts: [],
+        clientId: priorIdentity?.clientId ?? null,
+      }).catch(() => undefined)
       invalidateDriveQuota({ clear: true })
       setDesktopSsoUser(null)
       setAccounts([])
@@ -702,6 +714,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           if (!alive) return
           setAccounts(rest)
           setActiveAccountId((prev) => (prev === msg.accountId ? (rest[0]?.accountId ?? null) : prev))
+          void reconcileWebPushAllowlist({ accounts: rest, clientId: null }).catch(() => undefined)
         })
       } else if (msg.type === "signed_out") {
         accountGuardRef.current.invalidateAccount(msg.accountId)
@@ -711,6 +724,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           if (!alive) return
           setAccounts(rest)
           setActiveAccountId((prev) => (prev === msg.accountId ? (rest[0]?.accountId ?? null) : prev))
+          void reconcileWebPushAllowlist({ accounts: rest, clientId: null }).catch(() => undefined)
         })
       } else if (msg.type === "signed_out_all") {
         accountGuardRef.current.invalidateAll()
@@ -719,6 +733,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         invalidateDriveQuota({ clear: true })
         setAccounts([])
         setActiveAccountId(null)
+        void reconcileWebPushAllowlist({ accounts: [], clientId: null }).catch(() => undefined)
       } else if (msg.type === "session_updated") {
         expiredAccountsRef.current.delete(msg.accountId)
         void vault.listAccounts().then((all) => {
@@ -751,6 +766,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // Ignore storage failures
     }
     const rest = await vault.listAccounts()
+    const currentClientId =
+      clientIdentity?.clientId ?? (await vault.getOrCreateClientIdentity().catch(() => null))?.clientId ?? null
+    await unbindAccountsWebPushOnSignOut({
+      accountsToSignOut: [session],
+      remainingAccounts: rest,
+      clientId: currentClientId,
+      clearLocalPref: false,
+    }).catch(() => undefined)
     invalidateDriveQuota({ clear: true })
     setAccounts(rest)
     setActiveAccountId((prev) => (prev === session.accountId ? (rest[0]?.accountId ?? null) : prev))
@@ -759,7 +782,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       accountId: session.accountId,
       email: session.user?.email ?? undefined,
     })
-  }, [broadcastAuthSync])
+    if (session.authMode === "local" && session.refreshToken) {
+      await logoutLocalSession(session.serverUrl, session.refreshToken).catch(() => undefined)
+    }
+  }, [broadcastAuthSync, clientIdentity?.clientId])
 
   const getFreshAccessToken = useCallback(async (): Promise<string> => {
     const current = activeAccountRef.current
@@ -2553,6 +2579,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setAccounts(rest)
         invalidateDriveQuota({ clear: true })
         setActiveAccountId((prev) => (prev === id ? (rest[0]?.accountId ?? null) : prev))
+        if (stored) {
+          await unbindAccountsWebPushOnSignOut({
+            accountsToSignOut: [stored],
+            remainingAccounts: rest,
+            clientId: clientIdentity?.clientId ?? null,
+          }).catch(() => undefined)
+        }
         broadcastAuthSync({ type: "signed_out", accountId: id })
         if (stored?.authMode === "local" && stored.refreshToken) {
           await logoutLocalSession(stored.serverUrl, stored.refreshToken).catch(() => undefined)
@@ -2563,6 +2596,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       accounts,
       allAccounts,
       broadcastAuthSync,
+      clientIdentity?.clientId,
       desktopSsoAccount,
       desktopState?.status?.active_profile_id,
       refreshDesktopState,
@@ -2573,7 +2607,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const signOutAllAccounts = useCallback(async () => {
     // Synchronously invalidate all account generations & detach every in-flight refresh BEFORE any await.
     accountGuardRef.current.invalidateAll()
-    const localRevocations = accounts
+    const accountsSnapshot = [...accounts]
+    const localRevocations = accountsSnapshot
       .filter((acct) => acct.authMode === "local" && Boolean(acct.refreshToken))
       .map((acct) => ({ serverUrl: acct.serverUrl, refreshToken: acct.refreshToken! }))
 
@@ -2615,6 +2650,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     invalidateDriveQuota({ clear: true })
     setAccounts([])
     setActiveAccountId(null)
+    await unbindAccountsWebPushOnSignOut({
+      accountsToSignOut: accountsSnapshot,
+      remainingAccounts: [],
+      clientId: clientIdentity?.clientId ?? null,
+    }).catch(() => undefined)
     broadcastAuthSync({ type: "signed_out_all" })
     for (const item of localRevocations) {
       await logoutLocalSession(item.serverUrl, item.refreshToken).catch(() => undefined)
@@ -2622,6 +2662,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [
     accounts,
     broadcastAuthSync,
+    clientIdentity?.clientId,
     desktopState?.status?.active_profile_id,
     desktopState?.status?.logged_in,
     refreshDesktopState,
@@ -2906,7 +2947,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const resetBrowserVault = useCallback(async () => {
     const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+    const priorClientId = clientIdentity?.clientId ?? null
     const trustIds = Object.keys(deviceTrustsRef.current)
+    await unbindAccountsWebPushOnSignOut({
+      accountsToSignOut: accounts,
+      remainingAccounts: [],
+      clientId: priorClientId,
+      clearLocalPref: false,
+    }).catch(() => undefined)
     await tunnelsRef.current?.closeAll()
     const fresh = await vault.regenerateClientIdentity()
     for (const devId of trustIds) {
@@ -2930,7 +2978,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     encryptedMeshStatesRef.current = {}
     setEncryptedMeshStates({})
     connectingEncryptedRef.current.clear()
-  }, [updateProjectsState])
+  }, [accounts, clientIdentity?.clientId, updateProjectsState])
 
   const retryMesh = useCallback(() => {
     setMeshError(null)

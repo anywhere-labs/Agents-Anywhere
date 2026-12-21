@@ -121,7 +121,9 @@ class PressFeedbackChannelsTest {
             layoutDirection = LayoutDirection.Ltr
             rimPressed = 0f
         }
-        // Changing rimPressed alone never invalidates the interior blur/refraction RenderEffect cache.
+        // Changing rimPressed alone never invalidates the interior blur/refraction RenderEffect cache
+        // (both legacy panel path and small-control text-softening pyramid path).
+        cache.useTextSoftening = true
         cache.rimPressed = 0.85f
         assertTrue(
             cache.matches(
@@ -135,6 +137,22 @@ class PressFeedbackChannelsTest {
                 isSheet = false,
                 shape = CircleShape,
                 layoutDirection = LayoutDirection.Ltr,
+                useTextSoftening = true,
+            ),
+        )
+        assertTrue(
+            !cache.matches(
+                w = 240f,
+                h = 64f,
+                visW = 240f,
+                visH = 64f,
+                density = 3f,
+                dark = true,
+                frost = 0.5f,
+                isSheet = false,
+                shape = CircleShape,
+                layoutDirection = LayoutDirection.Ltr,
+                useTextSoftening = false,
             ),
         )
     }

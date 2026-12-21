@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	OrchesConfigFile  = "orches-config.json"
-	OrchesMcpAuthFile = "orches-mcp-auth.json"
-	OrchesCacheFile   = "orches-cache.json"
-	LocalMcpFile      = "local-mcp.json"
-	LocalAdminFile    = "local-admin.json"
+	OrchesConfigFile    = "orches-config.json"
+	OrchesMcpAuthFile   = "orches-mcp-auth.json"
+	OrchesCacheFile     = "orches-cache.json"
+	OrchesCacheLockFile = OrchesCacheFile + ".lock"
+	LocalMcpFile        = "local-mcp.json"
+	LocalAdminFile      = "local-admin.json"
 )
 
 // ResolveHomeDir returns explicit home override or the OS user home directory.

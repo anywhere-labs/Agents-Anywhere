@@ -100,7 +100,16 @@ export function writeAtomicFileSync(
   }
   closeSync(fd);
   setSecureFileModeSync(tmpPath, mode);
-  renameSync(tmpPath, filePath);
+  try {
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 const WINDOWS_DRIVE_ONLY_RE = /^[A-Za-z]:$/;

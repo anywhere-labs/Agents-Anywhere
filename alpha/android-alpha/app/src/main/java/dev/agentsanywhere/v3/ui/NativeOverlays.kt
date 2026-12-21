@@ -202,12 +202,17 @@ fun NativeOverlaysHost(state: AppState) {
 private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
     ModalSheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
         val current = sheet ?: return@ModalSheet
-        val sheetBridge = remember(current.kind) { state.acquireSheetBridge() }
+        val sheetBridge = rememberDeferredSheetBridge(state, current.kind)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
 
-        LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
-            sheetBridge.setTheme(
+        LaunchedEffect(sheetBridge, current.route) {
+            sheetBridge?.navigate(current.route)
+        }
+
+        LaunchedEffect(sheetBridge, dark, config.fontScale, sheetBridge?.isReady) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
+            bridge.setTheme(
                 dark = dark,
                 topDp = 0f,
                 bottomDp = 0f,
@@ -215,18 +220,20 @@ private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
                 reduceMotion = false,
                 highContrast = false,
             )
-            if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
+            if (bridge.isReady) bridge.setSafeTop(0f)
         }
 
         SheetHeader(title = current.title) { state.closeComplexWebSheet() }
         CompositionLocalProvider(LocalWebBackdrop provides null) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                WebViewHost(
-                    bridge = sheetBridge,
-                    owner = "complex_sheet:${current.kind}",
-                    modifier = Modifier.fillMaxSize(),
-                    backdrop = null,
-                )
+                if (sheetBridge != null) {
+                    WebViewHost(
+                        bridge = sheetBridge,
+                        owner = "complex_sheet:${current.kind}",
+                        modifier = Modifier.fillMaxSize(),
+                        backdrop = null,
+                    )
+                }
             }
         }
     }

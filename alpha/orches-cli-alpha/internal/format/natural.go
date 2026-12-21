@@ -359,7 +359,7 @@ func Sessions(data any, st Style) string {
 			if handle != "" {
 				firstHandle = handle
 			} else {
-				firstHandle = ShortSessionID(sid)
+				firstHandle = sid
 			}
 		}
 		title := Truncate(strVal(s, "title"), 72)
@@ -384,7 +384,7 @@ func Sessions(data any, st Style) string {
 				int(offset)+i+1, st.Cyan(handle), st.Status(state), updated, agent, dev, st.Bold(title), st.Dim(shortSID))
 		} else {
 			fmt.Fprintf(&b, "%d. [%s, %s, %s on %s] \"%s\" (%s)",
-				int(offset)+i+1, st.Status(state), updated, agent, dev, st.Bold(title), st.Cyan(shortSID))
+				int(offset)+i+1, st.Status(state), updated, agent, dev, st.Bold(title), st.Cyan(sid))
 		}
 		if cwd != "" {
 			fmt.Fprintf(&b, ", cwd: %s", st.Dim(cwd))
@@ -430,13 +430,17 @@ func SessionTranscript(data any, st Style) string {
 		handle = strVal(m, "handle")
 	}
 	shortSID := ShortSessionID(sid)
-	cmdRef := shortSID
+	cmdRef := sid
 	if handle != "" {
 		cmdRef = handle
 	}
 	title := strVal(sess, "title")
 	if title == "" {
-		title = shortSID
+		if handle != "" {
+			title = shortSID
+		} else {
+			title = sid
+		}
 	}
 	agent := normalizeAgentDisplay(strVal(sess, "agent"), sid)
 	state := strVal(sess, "status")
@@ -458,7 +462,7 @@ func SessionTranscript(data any, st Style) string {
 	if handle != "" {
 		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s (%s)", st.Bold(title), st.Status(state), agent, st.Cyan(handle), st.Dim(shortSID))
 	} else {
-		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s", st.Bold(title), st.Status(state), agent, st.Cyan(shortSID))
+		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s", st.Bold(title), st.Status(state), agent, st.Cyan(sid))
 	}
 	if devName != "" {
 		fmt.Fprintf(&b, ", device: %s", devName)

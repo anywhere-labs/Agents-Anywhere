@@ -282,4 +282,29 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
             inspect(conn).get_table_names()
         )
 
+        # Incremental v3_14 -> v3_15 -> v3_14 -> head check (clients.push_token_version Expand-First column).
+        command.downgrade(cfg, "v3_14")
+        assert "push_token_version" not in {col["name"] for col in inspect(conn).get_columns("clients")}
+        conn.execute(
+            text(
+                "INSERT INTO clients (id, user_id, platform, label, push_token, created_at, last_seen_at) "
+                "VALUES ('cli_pre_15', 'u_mig_12', 'web', 'Chrome', '{\"endpoint\":\"https://p.test/1\"}', "
+                "'2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')"
+            )
+        )
+        conn.commit()
+
+        command.upgrade(cfg, "v3_15")
+        assert "push_token_version" in {col["name"] for col in inspect(conn).get_columns("clients")}
+        migrated_client = conn.execute(
+            text("SELECT push_token, push_token_version FROM clients WHERE id = 'cli_pre_15'")
+        ).first()
+        assert migrated_client == ('{"endpoint":"https://p.test/1"}', None)
+
+        command.downgrade(cfg, "v3_14")
+        assert "push_token_version" not in {col["name"] for col in inspect(conn).get_columns("clients")}
+
+        command.upgrade(cfg, "head")
+        assert "push_token_version" in {col["name"] for col in inspect(conn).get_columns("clients")}
+
     sync_engine.dispose()

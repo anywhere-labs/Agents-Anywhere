@@ -326,7 +326,8 @@ export function formatSessions(data: unknown, style: FormatStyle): string {
     const sid = String(s.id ?? "");
     const handle = typeof s.handle === "string" ? s.handle : "";
     const shortSid = shortSessionId(sid);
-    if (!firstRef) firstRef = handle || shortSid;
+    const displaySid = handle ? shortSid : sid;
+    if (!firstRef) firstRef = handle || sid;
     const link = sessionNavLink(String(s.device_id ?? ""), sid);
     return [
       String(offset + idx + 1),
@@ -336,7 +337,7 @@ export function formatSessions(data: unknown, style: FormatStyle): string {
       truncate(formatAgentLabel(s.agent), 16),
       truncate(String(s.device_name || shortId(String(s.device_id ?? "")) || "-"), 20),
       formatShortTime(s.updated_at),
-      paint.dim(shortSid, style),
+      paint.dim(displaySid, style),
       paint.dim(link ?? "-", style),
     ];
   });
@@ -364,8 +365,8 @@ export function formatSessionTranscript(data: unknown, style: FormatStyle): stri
   const sessionId = String(session.id ?? rec.session_id ?? "");
   const handle = String(session.handle ?? rec.handle ?? "");
   const shortSid = shortSessionId(sessionId);
-  const cmdRef = handle || shortSid || "<session>";
-  const title = String(session.title || shortSid || "(session)");
+  const cmdRef = handle || sessionId || "<session>";
+  const title = String(session.title || (handle ? shortSid : sessionId) || "(session)");
   const status = String(rec.status ?? session.status ?? "unknown");
 
   lines.push(`${paint.bold(title, style)}  [${statusBadge(status, style)}]`);
@@ -374,7 +375,7 @@ export function formatSessionTranscript(data: unknown, style: FormatStyle): stri
   if (deviceName) metaParts.push(`device=${deviceName}`);
   else if (deviceId) metaParts.push(`device=${shortId(deviceId)}`);
   if (handle) metaParts.push(`session=${handle} (${shortSid})`);
-  else if (shortSid) metaParts.push(`session=${shortSid}`);
+  else if (sessionId) metaParts.push(`session=${sessionId}`);
   if (session.cwd) metaParts.push(`cwd=${session.cwd}`);
   if (typeof rec.elapsed_ms === "number") metaParts.push(`waited=${(rec.elapsed_ms / 1000).toFixed(1)}s`);
   if (metaParts.length > 0) lines.push(paint.dim(metaParts.join("  "), style));

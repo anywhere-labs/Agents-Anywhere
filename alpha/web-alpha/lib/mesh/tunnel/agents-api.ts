@@ -110,12 +110,15 @@ export async function installAgent(
   id: string,
   method: string
 ): Promise<{ result: InstallAgentResponse; entry: AgentEntry | null; refreshError?: string }> {
-  const result = await host.withRefresh(device, (mesh) =>
-    new AgentsClient(mesh, device.id).install(
-      id,
-      method as "script" | "npm" | "brew" | "winget" | "uv",
-      { timeoutMs: 30 * 60_000 }
-    )
+  const result = await host.withRefresh(
+    device,
+    (mesh) =>
+      new AgentsClient(mesh, device.id).install(
+        id,
+        method as "script" | "npm" | "brew" | "winget" | "uv",
+        { timeoutMs: 30 * 60_000 }
+      ),
+    { retryAfterDispatch: "never" }
   )
   // Decouple follow-up scan from install outcome: a transient refresh_scan failure must NEVER
   // discard a completed install result or cause `withRefresh` to retry `install`.
@@ -215,16 +218,20 @@ export async function updateAgentPackage(
   result: UpdateAgentPackageResult
   entry: AgentEntry | null
 }> {
-  return host.withRefresh(device, async (mesh) => {
-    const client = new AgentsClient(mesh, device.id)
-    const result = await client.update(agentId, { timeoutMs: 30 * 60_000 })
-    const list = await client.list({ timeoutMs: 30_000 }).catch(() => null)
-    const found = list?.agents.find((a) => a.agent_id === agentId)
-    return {
-      result,
-      entry: found ? mapGeneratedAgentToEntry(found) : null,
-    }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const result = await client.update(agentId, { timeoutMs: 30 * 60_000 })
+      const list = await client.list({ timeoutMs: 30_000 }).catch(() => null)
+      const found = list?.agents.find((a) => a.agent_id === agentId)
+      return {
+        result,
+        entry: found ? mapGeneratedAgentToEntry(found) : null,
+      }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function addAgent(
@@ -232,19 +239,23 @@ export async function addAgent(
   device: TunnelDeviceRef,
   agent: NewAgent
 ): Promise<AgentEntry> {
-  return host.withRefresh(device, async (mesh) => {
-    const info = await new AgentsClient(mesh, device.id).add_custom(
-      agent.agent_id ?? slugAgentId(agent.name),
-      agent.name,
-      agent.protocol ?? "acp",
-      agent.command,
-      agent.args,
-      agent.env,
-      agent.enabled ?? false,
-      agent.proxy
-    )
-    return mapGeneratedAgentToEntry(info)
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const info = await new AgentsClient(mesh, device.id).add_custom(
+        agent.agent_id ?? slugAgentId(agent.name),
+        agent.name,
+        agent.protocol ?? "acp",
+        agent.command,
+        agent.args,
+        agent.env,
+        agent.enabled ?? false,
+        agent.proxy
+      )
+      return mapGeneratedAgentToEntry(info)
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function removeAgent(
@@ -254,10 +265,14 @@ export async function removeAgent(
   force = false
 ): Promise<{ removed: boolean }> {
   void force
-  return host.withRefresh(device, async (mesh) => {
-    const res = await new AgentsClient(mesh, device.id).remove_custom(id, { timeoutMs: 30_000 })
-    return { removed: res.removed }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await new AgentsClient(mesh, device.id).remove_custom(id, { timeoutMs: 30_000 })
+      return { removed: res.removed }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function restartAgent(
@@ -265,10 +280,14 @@ export async function restartAgent(
   device: TunnelDeviceRef,
   id: string
 ): Promise<AgentEntry> {
-  return host.withRefresh(device, async (mesh) => {
-    const info = await new AgentsClient(mesh, device.id).restart(id, { timeoutMs: 60_000 })
-    return mapGeneratedAgentToEntry(info)
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const info = await new AgentsClient(mesh, device.id).restart(id, { timeoutMs: 60_000 })
+      return mapGeneratedAgentToEntry(info)
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function signInAgent(
@@ -278,10 +297,13 @@ export async function signInAgent(
   method: string,
   input?: Record<string, string>
 ): Promise<SignInResult> {
-  return host.withRefresh(device, (mesh) =>
-    new AgentsClient(mesh, device.id).sign_in(id, method, input, {
-      timeoutMs: 120_000,
-    })
+  return host.withRefresh(
+    device,
+    (mesh) =>
+      new AgentsClient(mesh, device.id).sign_in(id, method, input, {
+        timeoutMs: 120_000,
+      }),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -308,8 +330,10 @@ export async function signOutAgent(
   device: TunnelDeviceRef,
   id: string
 ) {
-  return host.withRefresh(device, (mesh) =>
-    new AgentsClient(mesh, device.id).sign_out(id, { timeoutMs: 30_000 })
+  return host.withRefresh(
+    device,
+    (mesh) => new AgentsClient(mesh, device.id).sign_out(id, { timeoutMs: 30_000 }),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -319,26 +343,30 @@ export async function signInTerminal(
   id: string,
   method: string
 ): Promise<TerminalInfo> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await new AgentsClient(mesh, device.id).sign_in(id, method || "aa:program")
-    // The device answers with the program that signs in; running anything else (a bare shell) would leave the
-    // reader at a prompt that never signs in, and its exit code is what says the sign-in worked.
-    if (res.status !== "terminal" || !res.terminal) {
-      throw new Error(`${id} has no terminal sign-in`)
-    }
-    const { command, args } = res.terminal
-    const term = await new TerminalsClient(mesh, device.id).create(
-      undefined,
-      100,
-      30,
-      command,
-      undefined,
-      `Sign in: ${[command, ...args].join(" ")}`,
-      "user",
-      args
-    )
-    return mapGeneratedTerminalInfo(term)
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await new AgentsClient(mesh, device.id).sign_in(id, method || "aa:program")
+      // The device answers with the program that signs in; running anything else (a bare shell) would leave the
+      // reader at a prompt that never signs in, and its exit code is what says the sign-in worked.
+      if (res.status !== "terminal" || !res.terminal) {
+        throw new Error(`${id} has no terminal sign-in`)
+      }
+      const { command, args } = res.terminal
+      const term = await new TerminalsClient(mesh, device.id).create(
+        undefined,
+        100,
+        30,
+        command,
+        undefined,
+        `Sign in: ${[command, ...args].join(" ")}`,
+        "user",
+        args
+      )
+      return mapGeneratedTerminalInfo(term)
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function listProviders(
@@ -377,24 +405,28 @@ export async function saveProvider(
   device: TunnelDeviceRef,
   input: ProviderInput
 ): Promise<ModelProvider> {
-  return host.withRefresh(device, async (mesh) => {
-    const p = await new AgentsClient(mesh, device.id).save_provider(
-      input.id,
-      input.provider_id,
-      input.name,
-      input.base_url,
-      input.api_key,
-      input.model,
-      input.api_format,
-      input.models,
-      input.model_specs,
-      input.source_provider_id,
-      input.source_format,
-      input.applied_hash,
-      input.applied_summary
-    )
-    return mapGeneratedProvider(p)
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const p = await new AgentsClient(mesh, device.id).save_provider(
+        input.id,
+        input.provider_id,
+        input.name,
+        input.base_url,
+        input.api_key,
+        input.model,
+        input.api_format,
+        input.models,
+        input.model_specs,
+        input.source_provider_id,
+        input.source_format,
+        input.applied_hash,
+        input.applied_summary
+      )
+      return mapGeneratedProvider(p)
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function removeProvider(
@@ -403,8 +435,10 @@ export async function removeProvider(
   id: string,
   providerId: string
 ): Promise<{ ok: true }> {
-  await host.withRefresh(device, (mesh) =>
-    new AgentsClient(mesh, device.id).remove_provider(id, providerId)
+  await host.withRefresh(
+    device,
+    (mesh) => new AgentsClient(mesh, device.id).remove_provider(id, providerId),
+    { retryAfterDispatch: "never" }
   )
   return { ok: true }
 }
@@ -523,8 +557,10 @@ export async function deleteLocalProfile(
   device: TunnelDeviceRef,
   profileId: string
 ): Promise<DeleteLocalProfileResponse> {
-  return host.withRefresh(device, (mesh) =>
-    new AgentsClient(mesh, device.id).delete_local_profile(profileId)
+  return host.withRefresh(
+    device,
+    (mesh) => new AgentsClient(mesh, device.id).delete_local_profile(profileId),
+    { retryAfterDispatch: "never" }
   )
 }
 

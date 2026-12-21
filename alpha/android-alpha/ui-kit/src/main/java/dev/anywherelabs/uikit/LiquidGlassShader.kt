@@ -61,6 +61,227 @@ object IOSLiquidGlass {
     private const val REFRACT_SHADER_KEY = "uikit-liquid-glass-refract-v7"
     private const val POST_SHADER_KEY = "uikit-liquid-glass-post-v6"
 
+    // Calibrated small-control dual-scale text-softening constants (iOS 27.2 `sharedMixFull` fit):
+    // half-res (1/2) detail + progressive 1/2 -> 1/4 -> 1/8 wide blur, bilinearly reconstructed to 1.0x
+    // before full-res edge-only detail refraction and channel-wise nonlinear mix.
+    internal const val TEXT_SOFTEN_SMALL_MAX_MIN_DIM_DP = 68f
+    internal const val TEXT_SOFTEN_WIDE_SIGMA_DARK_DP = 14.35f
+    internal const val TEXT_SOFTEN_WIDE_SIGMA_LIGHT_DP = 14.6f
+    internal const val TEXT_SOFTEN_LENS_WIDTH_DP = 12.0f
+    internal const val TEXT_SOFTEN_REFRACT_DISP_DP = 24.0f
+    internal const val TEXT_SOFTEN_PYRAMID_PAD_DP = 44.0f
+    internal const val TEXT_SOFTEN_WIDE_MARGIN_PX = 1
+    internal const val TEXT_SOFTEN_BAND_GUTTER_PX = 2
+
+    /**
+     * Routes standard small Liquid Glass controls (toolbar circles, pills, capsules, buttons, compact
+     * composer) to the dual-scale full-res nonlinear text-softening pipeline while leaving Sheets and
+     * large panels (`isSheet == true` or `minDim > 68dp`) on the existing panel pipeline.
+     */
+    internal fun usesTextSofteningSmallControlPath(
+        widthDp: Float,
+        heightDp: Float,
+        isSheet: Boolean,
+    ): Boolean {
+        if (isSheet) return false
+        if (!widthDp.isFinite() || !heightDp.isFinite() || widthDp <= 0f || heightDp <= 0f) return false
+        return min(widthDp, heightDp) <= TEXT_SOFTEN_SMALL_MAX_MIN_DIM_DP
+    }
+
+    /**
+     * Channel-wise detail retention factor `k = max(0.10, 0.325 - 0.45 * frost)` for the restricted
+     * polarity direction (bright text on dark bg / dark text on light bg). Reaches `0.10` at default
+     * `frost = 0.50` so the net restricted-direction detail weight `(1 - t) * k` is exactly `0.05`.
+     */
+    internal fun textSofteningKeepFactor(frost: Float): Float {
+        val t = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        return max(0.10f, 0.325f - 0.45f * t)
+    }
+
+    /**
+     * Pure CPU mirror of `FUSED_TEXT_SOFTEN_AGSL`'s channel-wise nonlinear text-softening blend:
+     *   `base = dark ? min(sharp, wide) : max(sharp, wide)`
+     *   `rgb  = mix(mix(base, sharp, k), wide, t)`
+     */
+    internal fun mixTextSofteningChannel(
+        sharp: Float,
+        wide: Float,
+        dark: Boolean,
+        frost: Float,
+    ): Float {
+        val t = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val k = textSofteningKeepFactor(t)
+        val base = if (dark) min(sharp, wide) else max(sharp, wide)
+        val env = base + (sharp - base) * k
+        return env + (wide - env) * t
+    }
+
+    /**
+     * Subtle concave dark-mode tone dip across `frost ∈ (0.50, 1.00)` peaking at `-4/255` at `t = 0.75`
+     * (zero across `0.00..0.50` and at `1.00`) matching iOS 27.2's upper-half dark tint sweep.
+     */
+    internal fun smallControlDarkDim(dark: Boolean, frost: Float): Float {
+        if (!dark) return 0f
+        val t = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val f = (2f * t - 1f).coerceIn(0f, 1f)
+        val bend = 4f * f * (1f - f)
+        return (4f * bend) / 255f
+    }
+
+    /**
+     * Skia blur radius (in `1/8`-resolution buffer px) for the progressive `1/2 -> 1/4 -> 1/8` wide blur
+     * level, density-adapted from the calibrated `14.35dp` (dark) / `14.6dp` (light) sigmas.
+     */
+    internal fun pyramidWideBlurRadiusPx(dark: Boolean, density: Float): Float {
+        val safeDensity = if (density.isFinite()) density.coerceAtLeast(0.5f) else 1f
+        val sigmaDp = if (dark) TEXT_SOFTEN_WIDE_SIGMA_DARK_DP else TEXT_SOFTEN_WIDE_SIGMA_LIGHT_DP
+        val sigmaAtEighthPx = sigmaDp * safeDensity / 8f
+        return ((sigmaAtEighthPx - 0.25f) * 1.73205f).coerceAtLeast(0.5f)
+    }
+
+    /** Exact integer-aligned `1/2 -> 1/4 -> 1/8` pyramid & packed `1.0×` shader atlas geometry. */
+    internal data class TextSofteningPyramidGeometry(
+        val wOpt: Int,
+        val hOpt: Int,
+        val padWide: Int,
+        val padQuarter: Int,
+        val padHalf: Int,
+        val padFull: Int,
+        val halfW: Int,
+        val halfH: Int,
+        val quarterW: Int,
+        val quarterH: Int,
+        val wideW: Int,
+        val wideH: Int,
+        val wideMargin: Int,
+        val wideOriginY: Int,
+        val wideSlotW: Int,
+        val wideSlotH: Int,
+        val opticalW: Int,
+        val opticalH: Int,
+    )
+
+    internal fun computeTextSofteningPyramidGeometry(
+        widthPx: Float,
+        heightPx: Float,
+        density: Float,
+    ): TextSofteningPyramidGeometry? {
+        if (!widthPx.isFinite() || !heightPx.isFinite() || !density.isFinite()) return null
+        if (widthPx <= 1f || heightPx <= 1f || density <= 0f) return null
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val wOpt = kotlin.math.ceil(widthPx.toDouble()).toInt().coerceAtLeast(1)
+        val hOpt = kotlin.math.ceil(heightPx.toDouble()).toInt().coerceAtLeast(1)
+        val padWide = kotlin.math.ceil((TEXT_SOFTEN_PYRAMID_PAD_DP * safeDensity / 8f).toDouble()).toInt().coerceAtLeast(2)
+        val padQuarter = padWide * 2
+        val padHalf = padWide * 4
+        val padFull = padWide * 8
+        val capFullW = ((wOpt + 2 * padFull + 7) / 8) * 8
+        val capFullH = ((hOpt + 2 * padFull + 7) / 8) * 8
+        val wideMargin = TEXT_SOFTEN_WIDE_MARGIN_PX
+        val wideOriginY = hOpt + TEXT_SOFTEN_BAND_GUTTER_PX
+        val wideSlotW = kotlin.math.ceil(widthPx / 8.0).toInt().coerceAtLeast(1) + 2 * wideMargin
+        val wideSlotH = kotlin.math.ceil(heightPx / 8.0).toInt().coerceAtLeast(1) + 2 * wideMargin
+        val opticalW = max(wOpt, wideSlotW)
+        val opticalH = wideOriginY + wideSlotH
+        return TextSofteningPyramidGeometry(
+            wOpt = wOpt,
+            hOpt = hOpt,
+            padWide = padWide,
+            padQuarter = padQuarter,
+            padHalf = padHalf,
+            padFull = padFull,
+            halfW = capFullW / 2,
+            halfH = capFullH / 2,
+            quarterW = capFullW / 4,
+            quarterH = capFullH / 4,
+            wideW = capFullW / 8,
+            wideH = capFullH / 8,
+            wideMargin = wideMargin,
+            wideOriginY = wideOriginY,
+            wideSlotW = wideSlotW,
+            wideSlotH = wideSlotH,
+            opticalW = opticalW,
+            opticalH = opticalH,
+        )
+    }
+
+    /** Computed pyramid metrics & hardware `RenderEffect`s for small-control text-softening glass. */
+    internal data class TextSofteningGlassPlan(
+        val geometry: TextSofteningPyramidGeometry,
+        val wideBlurEffect: PlatformRenderEffect,
+        val fusedEffect: PlatformRenderEffect,
+        val cornerRadiiFullPx: FloatArray,
+    )
+
+    /**
+     * Builds the calibrated small-control dual-scale text-softening plan (`sharedMixFull` equivalent):
+     * 1. `halfLayer` (`1/2`) -> `quarterLayer` (`1/4`) -> `wideLayer` (`1/8` + hardware Gaussian blur).
+     * 2. `opticalLayer` packs bilinearly upsampled `halfLayer` (`1/2 -> 1.0`) on top and `1/8` `wideLayer`
+     *    below, separated by a 2px gutter.
+     * 3. Single full-res `FUSED_TEXT_SOFTEN_AGSL` refracts only the detail edges (`12dp` width / `24dp`
+     *    peak displacement), leaves `wide` unrefracted, performs the per-channel nonlinear mix
+     *    `mix(mix(base, sharp, k), wide, t)` without CAS/microSoften/bloom, then applies vibrancy,
+     *    tone transfer (with dark `upperBend` dim), and Light-mode inner bevel.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    internal fun buildTextSofteningSmallControlPlan(
+        size: Size,
+        shape: Shape,
+        layoutDirection: LayoutDirection,
+        density: Density,
+        dark: Boolean,
+        frost: Float,
+        fusedShader: RuntimeShader = newTextSofteningShader(),
+    ): TextSofteningGlassPlan? {
+        val d = density.density
+        val geometry = computeTextSofteningPyramidGeometry(size.width, size.height, d) ?: return null
+        val tClamped = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val radiiFull = resolveCornerRadiiPx(shape, size, layoutDirection, density)
+
+        val minHalfPx = min(size.width, size.height) * 0.5f
+        val lensWidthPx = min(TEXT_SOFTEN_LENS_WIDTH_DP * d, minHalfPx * 0.90f).coerceAtLeast(1f)
+        val refractAmtPx = min(TEXT_SOFTEN_REFRACT_DISP_DP * d, minHalfPx * 1.45f).coerceAtLeast(0f)
+        val keepK = textSofteningKeepFactor(tClamped)
+        val tone = toneParams(dark = dark, frost = tClamped, panelWeight = 0f, isSheet = false)
+        val c0Effective = tone.c0 - smallControlDarkDim(dark = dark, frost = tClamped)
+
+        fusedShader.apply {
+            setFloatUniform("size", size.width, size.height)
+            setFloatUniform("cornerRadii", radiiFull)
+            setFloatUniform("lensParams", lensWidthPx, 1f / lensWidthPx, refractAmtPx, 1f / max(d, 0.5f))
+            setFloatUniform(
+                "wideRegion",
+                geometry.wideOriginY.toFloat(),
+                geometry.wideMargin.toFloat(),
+                geometry.wideSlotW - 0.5f,
+                geometry.wideOriginY + geometry.wideSlotH - 0.5f,
+            )
+            setFloatUniform(
+                "sharpBounds",
+                geometry.wOpt - 0.5f,
+                geometry.hOpt - 0.5f,
+                keepK,
+                tClamped,
+            )
+            setFloatUniform("toneParams", c0Effective, tone.c1, tone.c2, tone.saturation)
+            setFloatUniform("modeFlags", if (dark) 1f else 0f, 0f)
+        }
+
+        val wideRadiusPx = pyramidWideBlurRadiusPx(dark = dark, density = d)
+        val wideBlurEffect = PlatformRenderEffect.createBlurEffect(
+            wideRadiusPx,
+            wideRadiusPx,
+            PlatformShader.TileMode.CLAMP,
+        )
+        val fusedEffect = PlatformRenderEffect.createRuntimeShaderEffect(fusedShader, "content")
+        return TextSofteningGlassPlan(
+            geometry = geometry,
+            wideBlurEffect = wideBlurEffect,
+            fusedEffect = fusedEffect,
+            cornerRadiiFullPx = radiiFull,
+        )
+    }
+
     /**
      * Adaptive downsampling factor for offscreen Liquid Glass optics (refraction + Gaussian pyramid blur + tone):
      * - On high-DPI screens (`density >= 2.0f`) at normal/frosted glass (`frost >= 0.20f`) or large sheets/menus:
@@ -656,6 +877,9 @@ object IOSLiquidGlass {
     internal fun newPostInteriorShader(): RuntimeShader = RuntimeShader(POST_INTERIOR_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    internal fun newTextSofteningShader(): RuntimeShader = RuntimeShader(FUSED_TEXT_SOFTEN_AGSL)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     internal fun newRimCombinedShader(): RuntimeShader = RuntimeShader(RIM_COMBINED_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -670,6 +894,7 @@ object IOSLiquidGlass {
         Thread(
             {
                 runCatching {
+                    RuntimeShader(FUSED_TEXT_SOFTEN_AGSL)
                     RuntimeShader(REFRACT_AGSL)
                     RuntimeShader(POST_INTERIOR_AGSL)
                     RuntimeShader(RIM_COMBINED_AGSL)
@@ -1164,6 +1389,128 @@ half4 main(float2 coord) {
 }
 """
 
+    // Fused 1.0x small-control text-softening shader (`sharedMixFull` equivalent):
+    // Top region of `content` holds bilinearly reconstructed 1/2->1.0 detail; bottom region holds
+    // 1/8 wide blur. Refracts only detail edges, leaves wide unrefracted, performs full-res channel-wise
+    // nonlinear mix (no CAS, no microSoften, no bloom), then applies vibrancy + tone + Light inner bevel.
+    private const val FUSED_TEXT_SOFTEN_AGSL = """
+uniform shader content;
+uniform float2 size;          // (wFull, hFull) in 1.0x px
+uniform float4 cornerRadii;   // (topLeft, topRight, bottomRight, bottomLeft) in 1.0x px
+uniform float4 lensParams;    // (lensWidthPx, invLensWidthPx, refractAmtPx, invDensity)
+uniform float4 wideRegion;    // (wideOriginY, wideMarginPx, wideMaxX, wideMaxY)
+uniform float4 sharpBounds;   // (sharpMaxX, sharpMaxY, keepK, frostBlend)
+uniform float4 toneParams;    // (c0Effective, c1, c2, saturation)
+uniform float2 modeFlags;     // (isDark, reserved)
+
+float radiusAt(float2 p, float4 radii) {
+    if (p.x >= 0.0) {
+        return (p.y <= 0.0) ? radii.y : radii.z;
+    } else {
+        return (p.y <= 0.0) ? radii.x : radii.w;
+    }
+}
+
+float sdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
+}
+
+float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        float2 m = max(q, 0.0);
+        float len = max(length(m), 1e-4);
+        return sign(p) * (m / len);
+    } else {
+        float gx = step(q.y, q.x);
+        return sign(p) * float2(gx, 1.0 - gx);
+    }
+}
+
+float3 sampleRgb(float2 c) {
+    half4 s = content.eval(c);
+    float3 r = float3(s.rgb);
+    if (s.a > 0.001 && s.a < 0.999) {
+        r = r / float(s.a);
+    }
+    return r;
+}
+
+half4 main(float2 coord) {
+    // Skip pixels in the gutter and bottom 1/8 wide-blur slot.
+    if (coord.y >= sharpBounds.y + 0.5) {
+        return half4(0.0);
+    }
+
+    // 1. Bilinearly reconstruct 1/8-res wide blur (unrefracted).
+    float2 wideUv = float2(
+        coord.x * 0.125 + wideRegion.y,
+        wideRegion.x + coord.y * 0.125 + wideRegion.y
+    );
+    float2 wideMin = float2(0.5, wideRegion.x + 0.5);
+    float2 wideMax = float2(wideRegion.z, wideRegion.w);
+    float3 wide = sampleRgb(clamp(wideUv, wideMin, wideMax));
+
+    // 2. Refract only the 1/2->1.0 detail layer edges; flat interior skips gradient math completely.
+    float2 halfSize = size * 0.5;
+    float2 p = coord - halfSize;
+    float r = radiusAt(p, cornerRadii);
+    float sd = sdRoundedRect(p, halfSize, r);
+    float dPx = -sd;
+
+    float2 uv = coord;
+    float minHalf = min(halfSize.x, halfSize.y);
+    float gradR = min(r * 1.25, minHalf);
+    if (dPx < lensParams.x) {
+        float u = clamp(1.0 - dPx * lensParams.y, 0.0, 1.0);
+        float disp = (1.0 - sqrt(max(0.0, 1.0 - u * u))) * lensParams.z;
+        if (disp > 0.01) {
+            uv -= disp * gradSdRoundedRect(p, halfSize, gradR);
+        }
+    }
+    float3 sharp = sampleRgb(clamp(uv, float2(0.5), sharpBounds.xy));
+
+    // 3. Per-channel nonlinear text-softening mix at full 1.0x resolution.
+    float isDark = modeFlags.x;
+    float3 base = (isDark > 0.5) ? min(sharp, wide) : max(sharp, wide);
+    float3 env = mix(base, sharp, sharpBounds.z);
+    float3 rgb = mix(env, wide, sharpBounds.w);
+
+    // 4. Unclamped vibrancy + piecewise-50% luminance-adaptive tone transfer.
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float3 satRgb = float3(luma) + toneParams.w * (rgb - float3(luma));
+    float3 glass = clamp(float3(toneParams.x) + (toneParams.y + toneParams.z * luma) * satRgb, 0.0, 1.0);
+
+    // 5. Smooth broad-scale Light-mode 3D inner bevel (0.7..28dp band).
+    if (isDark < 0.5) {
+        float dDp = max(dPx, 0.0) * lensParams.w;
+        if (dDp > 0.7 && dDp < 28.0) {
+            float glassLuma = dot(glass, float3(0.2126, 0.7152, 0.0722));
+            float brightBg = smoothstep(0.60, 0.96, glassLuma);
+            if (brightBg > 0.001) {
+                float2 n = gradSdRoundedRect(p, halfSize, gradR);
+                float topWeight = 0.32 + 0.68 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+                float innerBand = smoothstep(0.7, 2.8, dDp) * exp(-max(dDp - 2.8, 0.0) / 5.5);
+                glass = clamp(glass - float3(0.025 * brightBg * topWeight * innerBand), 0.0, 1.0);
+            }
+        }
+    }
+
+    return half4(half3(glass), half(1.0));
+}
+"""
+
     // Analytical 1.0x fused specular rim + hairline contour + optional Light inner bevel + press tint.
     // Drawn in a single BlendMode.SrcOver pass using exact premultiplied equivalence to Screen(s) then Multiply(m):
     //   rgb = float3(m * s), alpha = 1.0 - m * (1.0 - s)   (valid premultiplied since alpha - rgb = 1 - m >= 0)
@@ -1234,20 +1581,20 @@ half4 main(float2 coord) {
     float minHalf = min(halfSize.x, halfSize.y);
     float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
 
-    // Specular rim + Dark press lift (matches RIM_SPEC_AGSL)
+    // Specular rim + Dark press lift (calibrated to iOS 27.2 small controls & panels)
     float vertLobe = pow(abs(n.y), 2.3);
     float topBias = (n.y < 0.0) ? 1.03 : 0.97;
-    float specSharp = exp(-dDp / 0.74);
-    float specCaustic = 0.16 * exp(-dDp / 2.20);
+    float specSharp = exp(-dDp / 0.67);
+    float specCaustic = 0.125 * exp(-dDp / 2.20);
     float cornerAmbient = (isDark > 0.5 ? 0.020 : 0.028) * exp(-dDp / 0.55);
-    float spec = (isDark > 0.5 ? 0.248 : 0.255) * vertLobe * topBias * (specSharp + specCaustic) + cornerAmbient;
+    float spec = (isDark > 0.5 ? mix(0.34, 0.218, step(40.0, minHalf * metrics.x)) : 0.528) * vertLobe * topBias * (specSharp + specCaustic) + cornerAmbient;
     spec *= (1.0 + 0.45 * pressed);
     if (isDark > 0.5 && pressed > 0.001) {
         spec += 0.08 * pressed;
     }
     float s = clamp(spec, 0.0, 1.0);
 
-    // Hairline contour + optional Light inner bevel + Light press dim (matches RIM_HAIR_AGSL)
+    // Hairline contour + optional Light inner bevel + Light press dim (paired with subtle Light outer contour)
     float includeInnerBevel = params.z;
     float sideLobe = pow(abs(n.x), 1.5);
     float outerDark = 0.0;
@@ -1255,7 +1602,7 @@ half4 main(float2 coord) {
         float boundaryHair = 1.0 - smoothstep(0.0, metrics.y, dPx);
         float hairAlpha = 0.19 * sideLobe
                         + (1.0 - isDark) * (0.112 + 0.045 * sideLobe + 0.038 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
-        outerDark = hairAlpha * boundaryHair;
+        outerDark = hairAlpha * boundaryHair * sideLobe * 0.42;
     }
     float sideInner = (isDark > 0.5 ? 0.014 : 0.022) * sideLobe * exp(-dDp / 4.8);
     float innerShade = 0.0;

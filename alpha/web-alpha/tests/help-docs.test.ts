@@ -116,6 +116,10 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(searchHelpContent("en", "copy table").some((h) => h.href.includes("/help/mobile"))).toBe(true)
     expect(searchHelpContent("zh-CN", "已加密").some((h) => h.href.includes("/help/mobile"))).toBe(true)
     expect(searchHelpContent("en", "Encrypted").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "旧版").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "TestFlight").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "TestFlight").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "invalid QR").some((h) => h.href.includes("/help/mobile"))).toBe(true)
   })
 
   it("keeps Settings HelpLearnMoreLink anchors valid and avoids known stale paths or jargon", () => {
@@ -132,6 +136,7 @@ describe("Help Center documentation completeness & contracts", () => {
       "components/workbench/agent-settings-dialog.tsx",
       "components/workbench/device-share-panel.tsx",
       "components/workbench/account-providers-settings.tsx",
+      "components/workbench/mobile-login-qr-dialog.tsx",
     ]
 
     let anchorCount = 0

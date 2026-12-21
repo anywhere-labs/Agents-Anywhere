@@ -4,24 +4,37 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,19 +46,30 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.anywherelabs.uikit.UIKit
-import dev.anywherelabs.uikit.UIKitFonts
-import dev.anywherelabs.uikit.UIKitSymbol
-import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
+import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCircleButton
 import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassSettings
+import dev.anywherelabs.uikit.GlassSlider
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.OnGlass
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.pressable
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Debug-only 1:1 optical calibration stage mirroring the iOS 27.2 `GlassProbe` 900x600pt layout
@@ -54,6 +78,10 @@ import dev.anywherelabs.uikit.glass
  */
 @Composable
 fun GlassLabScreen(plate: String, dark: Boolean, frost: Float) {
+    if (plate == "text_scroll") {
+        TextScrollAcceptanceStage(initialDark = dark, initialFrost = frost)
+        return
+    }
     AATheme(dark) {
         val backdrop = rememberLayerBackdrop()
         CompositionLocalProvider(
@@ -450,5 +478,277 @@ private fun Plate5Glass() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         UIKitText("Message Claude...", font = UIKitFonts.callout, color = c.secondaryLabel)
+    }
+}
+
+private data class TextScrollSampleRow(
+    val badge: String,
+    val badgeColor: Color,
+    val title: String,
+    val subtitle: String,
+    val codeTag: String? = null,
+)
+
+private val TextScrollSampleRows = listOf(
+    TextScrollSampleRow("A", Color(0xFF4A78F6), "调整弹窗圆角与边缘高光", "Mobile / UI Kit / Review", "sharedMixFull"),
+    TextScrollSampleRow("B", Color(0xFF47B385), "整理项目说明和使用示例", "Agents Anywhere · Android"),
+    TextScrollSampleRow("C", Color(0xFFF28B44), "检查动效与滚动手感", "Android / Motion Lab", "1/2→1/4→1/8"),
+    TextScrollSampleRow("D", Color(0xFFC272F2), "重新测量玻璃的清晰度", "Preview · 1080 × 2424 · 420dpi"),
+    TextScrollSampleRow("A", Color(0xFF4A78F6), "修复已读后又变回未读", "pytest tests/test_session_read_state.py"),
+    TextScrollSampleRow("B", Color(0xFF47B385), "对齐 iOS 27.2 液态玻璃文字柔化", "sigma wide 14.35 / 14.6dp · k = 0.10"),
+    TextScrollSampleRow("C", Color(0xFFF28B44), "验证半尺寸细节图与三层宽模糊金字塔", "mix(mix(base, sharp, k), wide, t)"),
+    TextScrollSampleRow("D", Color(0xFFC272F2), "排查顶部按钮组与底部输入框文字透射", "12dp bevel · 24dp refract · 0 CAS"),
+)
+
+/**
+ * Debug-only interactive scrollable text list with real `:ui-kit` small Liquid Glass controls
+ * overlaid directly on top of crisp CJK/Latin/code text, plus live 0%..100% intensity slider
+ * (default 50%) and Dark/Light switcher for hands-on AVD visual acceptance.
+ */
+@Composable
+private fun TextScrollAcceptanceStage(initialDark: Boolean, initialFrost: Float) {
+    var dark by remember(initialDark) { mutableStateOf(initialDark) }
+    var frost by remember(initialFrost) {
+        mutableFloatStateOf(if (initialFrost.isFinite()) initialFrost.coerceIn(0f, 1f) else GlassSettings.DEFAULT_FROST)
+    }
+    var glassEnabled by remember { mutableStateOf(true) }
+
+    AATheme(dark) {
+        val c = UIKit.colors
+        val backdrop = rememberLayerBackdrop()
+        val listState = rememberLazyListState()
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val effectiveMode = if (glassEnabled) GlassMode.Blur else GlassMode.Off
+        val liveBackdrop = if (glassEnabled) backdrop else null
+        val keepK = max(0.10f, 0.325f - 0.45f * frost)
+        val restrictedDetail = (1f - frost) * keepK
+
+        CompositionLocalProvider(
+            LocalGlassMode provides effectiveMode,
+            LocalGlassFrost provides frost,
+        ) {
+            Box(Modifier.fillMaxSize().background(c.background)) {
+                // Full-bleed scrollable text list recorded into real `LayerBackdrop`
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (glassEnabled) Modifier.layerBackdrop(backdrop) else Modifier)
+                        .background(c.background),
+                    contentPadding = PaddingValues(
+                        top = statusTop + 12.dp,
+                        bottom = navBottom + 196.dp,
+                    ),
+                ) {
+                    items(count = 40) { index ->
+                        val row = TextScrollSampleRows[index % TextScrollSampleRows.size]
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(row.badgeColor),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    UIKitText(row.badge, font = UIKitFonts.headline, weight = 600, color = Color.White)
+                                }
+                                Column(
+                                    Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    UIKitText(
+                                        text = row.title,
+                                        font = UIKitFonts.title3,
+                                        weight = 400,
+                                        color = c.label,
+                                        maxLines = 1,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        UIKitText(
+                                            text = row.subtitle,
+                                            font = UIKitFonts.subheadline,
+                                            color = c.secondaryLabel,
+                                            maxLines = 1,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        row.codeTag?.let { tag ->
+                                            UIKitText(
+                                                text = tag,
+                                                font = UIKitFonts.caption,
+                                                color = c.label,
+                                                mono = true,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .clip(continuousRect(6.dp))
+                                                    .background(c.groupedFill)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 72.dp)
+                                    .height(0.5.dp)
+                                    .background(c.separator),
+                            )
+                        }
+                    }
+                }
+
+                // Floating `:ui-kit` Liquid Glass controls directly over scrolling text (zero SoftEdge pre-blur)
+                CompositionLocalProvider(LocalWebBackdrop provides liveBackdrop) {
+                    // Top floating toolbar buttons (44dp circle + 96x44 toolbar group)
+                    Row(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassCircleButton(
+                            symbol = "Sparkles",
+                            label = "切换玻璃开关",
+                            onClick = { glassEnabled = !glassEnabled },
+                        )
+                        GlassToolbarGroup { interaction ->
+                            GlassToolbarAction(
+                                symbol = if (dark) "Sun" else "Moon",
+                                label = if (dark) "浅色模式" else "深色模式",
+                                interaction = interaction,
+                                onClick = { dark = !dark },
+                            )
+                            GlassToolbarAction(
+                                symbol = "RotateCcw",
+                                label = "恢复 50%",
+                                interaction = interaction,
+                                onClick = { frost = GlassSettings.DEFAULT_FROST },
+                            )
+                        }
+                    }
+
+                    // Unobstructed 300x48dp calibration glass pill floating directly over scrolling CJK text
+                    Box(
+                        Modifier
+                            .align(Alignment.Center)
+                            .offset(y = (-82).dp)
+                            .size(width = 300.dp, height = 48.dp)
+                            .glass(ContinuousCapsule),
+                    )
+
+                    // Real labeled GlassButton + 48dp circle floating over scrolling text (interactive press!)
+                    Row(
+                        Modifier
+                            .align(Alignment.Center)
+                            .offset(y = 26.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassCircleButton(
+                            symbol = "Plus",
+                            label = "添加",
+                            size = 48.dp,
+                            iconSize = 20.dp,
+                            onClick = {},
+                        )
+                        GlassButton(
+                            title = "整理项目说明 · 液态玻璃",
+                            height = 48.dp,
+                            modifier = Modifier.width(240.dp),
+                            onClick = {},
+                        )
+                    }
+                }
+
+                // Bottom control deck (outside backdrop capture): live 0%..100% intensity slider + theme switch
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = navBottom + 12.dp)
+                        .clip(continuousRect(24.dp))
+                        .background(c.sheetCard)
+                        .border(0.5.dp, c.separator, continuousRect(24.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        UIKitText(
+                            text = "液态玻璃强度 ${(frost * 100).roundToInt()}%",
+                            font = UIKitFonts.subheadline,
+                            weight = 600,
+                            color = c.label,
+                            tabularNums = true,
+                        )
+                        UIKitText(
+                            text = "k=${"%.2f".format(keepK)} · 细节 ${"%.2f".format(restrictedDetail)}",
+                            font = UIKitFonts.caption,
+                            color = c.secondaryLabel,
+                            mono = true,
+                            tabularNums = true,
+                        )
+                    }
+                    GlassSlider(
+                        value = frost,
+                        defaultTick = GlassSettings.DEFAULT_FROST,
+                        onValueChange = { frost = it },
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0f, 0.25f, 0.50f, 0.75f, 1.0f).forEach { stop ->
+                                val active = kotlin.math.abs(frost - stop) < 0.02f
+                                UIKitText(
+                                    text = "${(stop * 100).roundToInt()}%",
+                                    font = UIKitFonts.caption,
+                                    weight = if (active) 600 else 400,
+                                    color = if (active) c.primaryControlForeground else c.label,
+                                    tabularNums = true,
+                                    modifier = Modifier
+                                        .clip(ContinuousCapsule)
+                                        .background(if (active) c.primaryControlBackground else c.groupedFill)
+                                        .pressable(Press.Dim) { frost = stop }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        UIKitText(
+                            text = if (dark) "切浅色" else "切深色",
+                            font = UIKitFonts.caption,
+                            weight = 600,
+                            color = c.label,
+                            modifier = Modifier
+                                .clip(ContinuousCapsule)
+                                .background(c.groupedFill)
+                                .pressable(Press.Dim) { dark = !dark }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

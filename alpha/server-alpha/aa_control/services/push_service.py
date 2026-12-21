@@ -418,7 +418,7 @@ class PushService:
         *,
         user_id: str,
         req: PutWebPushSubscriptionRequest,
-    ) -> str:
+    ) -> tuple[str, str | None]:
         cleaned_client_id = req.client_id.strip()
         if not cleaned_client_id:
             raise ValidationError("client_id must be non-empty")
@@ -435,7 +435,7 @@ class PushService:
         if existing is not None and existing.user_id != user_id:
             raise ForbiddenError("client_id belongs to another account")
 
-        await self._repo.upsert_client(
+        client_row = await self._repo.upsert_client(
             client_id=cleaned_client_id,
             user_id=user_id,
             platform="web",
@@ -443,13 +443,14 @@ class PushService:
             push_token=validated.to_storage_json(),
             update_push_token=True,
         )
-        return cleaned_client_id
+        return cleaned_client_id, client_row.push_token_version
 
     async def unregister_web_push_subscription(
         self,
         *,
         user_id: str,
         client_id: str,
+        subscription_version: str | None = None,
     ) -> bool:
         cleaned_client_id = client_id.strip()
         if not cleaned_client_id:
@@ -457,11 +458,15 @@ class PushService:
         existing = await self._repo.get_client(cleaned_client_id)
         if existing is not None and existing.user_id != user_id:
             raise ForbiddenError("client_id belongs to another account")
-        await self._redis.delete_client_push_preferences(user_id=user_id, client_id=cleaned_client_id)
-        return await self._repo.clear_client_push_token_for_user(
+        cleaned_version = (subscription_version or "").strip() or None
+        removed = await self._repo.clear_client_push_token_for_user(
             user_id=user_id,
             client_id=cleaned_client_id,
+            expected_version=cleaned_version,
         )
+        if removed or cleaned_version is None:
+            await self._redis.delete_client_push_preferences(user_id=user_id, client_id=cleaned_client_id)
+        return removed
 
     async def register_mobile_push_token(
         self,
@@ -544,11 +549,27 @@ class PushService:
             if existing is not None and existing.user_id != user_id:
                 raise ForbiddenError("client_id belongs to another account")
 
+        existing_pts = await self._redis.get_live_activity_start_token(
+            user_id=user_id,
+            client_id=cleaned_client_id,
+        )
+        if (
+            existing_pts is not None
+            and str(existing_pts.get("push_to_start_token") or "") == cleaned_token
+            and bool(existing_pts.get("enabled", True)) == bool(req.enabled)
+            and isinstance(existing_pts.get("registration_id"), str)
+            and existing_pts["registration_id"]
+        ):
+            registration_id = existing_pts["registration_id"]
+        else:
+            registration_id = secrets.token_hex(8)
+
         user_prefs = await self._get_user_prefs_safe(user_id)
         record: dict[str, Any] = {
             "user_id": user_id,
             "client_id": cleaned_client_id,
             "push_to_start_token": cleaned_token,
+            "registration_id": registration_id,
             "apns_environment": req.apns_environment,
             "enabled": bool(req.enabled),
             "expand_on_progress": bool(req.expand_on_progress),
@@ -1106,9 +1127,11 @@ class PushService:
                 is_silent = (req.event_type == "question") or (not bool(eff["notify_sound"]))
                 job: dict[str, Any] = {
                     "job_id": f"push_{secrets.token_hex(10)}",
+                    "user_id": device.user_id,
                     "client_id": client.id,
                     "platform": client.platform,
                     "push_token": client.push_token,
+                    "push_token_version": getattr(client, "push_token_version", None) or "",
                     "device_id": device.id,
                     "event_type": req.event_type,
                     "encrypted_device": effective_encrypted,
@@ -1435,6 +1458,7 @@ class PushService:
                 la_job: dict[str, Any] = {
                     "schema_version": 2,
                     "job_id": f"push_la_{secrets.token_hex(10)}",
+                    "user_id": device.user_id,
                     "client_id": la_client_id,
                     "platform": "ios_live_activity",
                     "push_token": la_token,
@@ -1689,6 +1713,7 @@ class PushService:
                 "user_id": device.user_id,
                 "activity_id": "",
                 "push_to_start": True,
+                "registration_id": str(pts.get("registration_id") or ""),
                 "apns_event_override": "start",
                 "device_name": device_name,
                 "encrypted": effective_encrypted,
@@ -1724,6 +1749,7 @@ class PushService:
             pts_job: dict[str, Any] = {
                 "schema_version": 2,
                 "job_id": f"push_pts_{secrets.token_hex(10)}",
+                "user_id": device.user_id,
                 "client_id": pts_cid,
                 "platform": "ios_live_activity",
                 "push_token": pts_tok,

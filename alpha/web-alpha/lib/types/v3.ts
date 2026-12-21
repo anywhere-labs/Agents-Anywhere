@@ -401,6 +401,8 @@ export interface SessionSummary {
   last_actor_user_id?: string | null
   /** Set when the session's latest active turn was manually interrupted (`aa/last_interrupted_at`). */
   last_interrupted_at?: string | null
+  /** Parent composite session ID when this session was forked from another session on the same device. */
+  forked_from?: string | null
   /** Unresolved live interactions (`aa/pending_interactions`) emitted by Connector v3 for approval & question alerts. */
   pending_interactions?: PendingInteractionSummary[]
   updated_at: Instant
