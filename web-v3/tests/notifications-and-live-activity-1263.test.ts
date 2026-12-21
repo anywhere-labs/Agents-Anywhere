@@ -372,11 +372,40 @@ describe("Issue #1263 — Notifications & Live Activity SSOT Contract Suite", ()
         observer.observe(
           [
             makeSession({ state: "waiting", pending_interactions: pending }),
-            makeSession({ id: "claude:s_fork", state: "running", pending_interactions: pending }),
+            makeSession({
+              id: "claude:s_fork",
+              forked_from: "claude:s1",
+              state: "running",
+              pending_interactions: pending,
+            }),
           ],
           { accountId: "acc_1", nowMs: 1_006_000 }
         )
       ).toHaveLength(0)
+
+      // A brand-new interaction emitted later by the forked child (not inherited from parent) still alerts
+      const forkOwnAlerts = observer.observe(
+        [
+          makeSession({ state: "waiting", pending_interactions: pending }),
+          makeSession({
+            id: "claude:s_fork",
+            forked_from: "claude:s1",
+            state: "running",
+            pending_interactions: [
+              ...pending,
+              {
+                id: "q_fork_only",
+                role: "question",
+                blocking: false,
+                title: "Child-only question?",
+                created_at: "2026-12-19T12:00:05Z",
+              },
+            ],
+          }),
+        ],
+        { accountId: "acc_1", nowMs: 1_007_000 }
+      )
+      expect(forkOwnAlerts.map((a) => a.eventId)).toEqual(["int:dev_1:claude:s_fork:q_fork_only"])
     }
 
     // 5) Manual stop (interrupted) followed by idle or error -> 0 completion/error alerts
@@ -907,5 +936,93 @@ describe("Issue #1263 — Notifications & Live Activity SSOT Contract Suite", ()
     expect(searchHelpContent("zh-CN", "自动上岛").some((h) => h.href.includes("/help/mobile"))).toBe(true)
     expect(searchHelpContent("en", "Agent questions").some((h) => h.href.includes("/help/mobile"))).toBe(true)
     expect(searchHelpContent("en", "Push-to-Start").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+  })
+
+  it("emits alerts for same-ID non-blocking questions and approvals across independent sessions on the same device (P2-4)", () => {
+    const observer = new SessionNotificationObserver()
+    const sessA = makeSession({ id: "claude:A", device_id: "d", title: "Session A", state: "running" })
+    const sessB = makeSession({ id: "claude:B", device_id: "d", title: "Session B", state: "running" })
+
+    // Seed both running sessions on device `d`.
+    expect(observer.observe([sessA, sessB], { accountId: "acc_1", nowMs: 10_000_000 })).toHaveLength(0)
+
+    const q1: PendingInteractionSummary = {
+      id: "q1",
+      role: "question",
+      blocking: false,
+      title: "Which schema?",
+      created_at: "2026-12-21T00:00:01Z",
+    }
+
+    // Both independent sessions emit non-blocking question `q1` -> BOTH must alert with distinct session-scoped eventIds.
+    const alertsSameBatch = observer.observe(
+      [
+        { ...sessA, pending_interactions: [q1] },
+        { ...sessB, pending_interactions: [q1] },
+      ],
+      { accountId: "acc_1", nowMs: 10_001_000 }
+    )
+    expect(alertsSameBatch.map((a) => ({ kind: a.kind, eventId: a.eventId }))).toEqual([
+      { kind: "question", eventId: "int:d:claude:A:q1" },
+      { kind: "question", eventId: "int:d:claude:B:q1" },
+    ])
+
+    // Re-observing the same pair does not re-fire.
+    expect(
+      observer.observe(
+        [
+          { ...sessA, pending_interactions: [q1] },
+          { ...sessB, pending_interactions: [q1] },
+        ],
+        { accountId: "acc_1", nowMs: 10_002_000 }
+      )
+    ).toHaveLength(0)
+
+    // Consecutive ticks: session A gets approval `p1`, then session B gets approval `p1` -> BOTH fire.
+    const p1: PendingInteractionSummary = {
+      id: "p1",
+      role: "permission",
+      blocking: true,
+      title: "Run test?",
+      created_at: "2026-12-21T00:00:03Z",
+    }
+    const tickA = observer.observe(
+      [
+        { ...sessA, state: "waiting", pending_interactions: [q1, p1] },
+        { ...sessB, pending_interactions: [q1] },
+      ],
+      { accountId: "acc_1", nowMs: 10_003_000 }
+    )
+    expect(tickA.map((a) => a.eventId)).toEqual(["int:d:claude:A:p1"])
+
+    const tickB = observer.observe(
+      [
+        { ...sessA, state: "waiting", pending_interactions: [q1, p1] },
+        { ...sessB, state: "waiting", pending_interactions: [q1, p1] },
+      ],
+      { accountId: "acc_1", nowMs: 10_004_000 }
+    )
+    expect(tickB.map((a) => a.eventId)).toEqual(["int:d:claude:B:p1"])
+
+    // mapAapSessionSummary propagates optional forked_from while remaining backward-compatible when omitted.
+    const mappedFork = mapAapSessionSummary(
+      {
+        id: "claude:B_fork",
+        agent: { id: "claude", title: "Claude Code" },
+        title: "Forked B",
+        cwd: "/repo",
+        status: "running",
+        created_at: "2026-12-21T00:00:00Z",
+        updated_at: "2026-12-21T00:00:00Z",
+        forked_from: { session_id: "claude:B", turn_id: "t1" },
+        capabilities: {},
+        selections: [],
+        commands: [],
+        actions: [],
+        ext: {},
+      } as never,
+      "d"
+    )
+    expect(mappedFork.forked_from).toBe("claude:B")
   })
 })

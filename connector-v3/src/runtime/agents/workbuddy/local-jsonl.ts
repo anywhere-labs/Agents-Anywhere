@@ -146,6 +146,10 @@ export class LocalWorkBuddyJsonlStore {
     }
   }
 
+  evict(sessionId: string): void {
+    this.sessionCache.delete(sessionId);
+  }
+
   clear(): void {
     this.sessionCache.clear();
     this.fileIndex.clear();

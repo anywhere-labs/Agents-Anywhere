@@ -130,13 +130,30 @@ export interface SasPairingHost {
   setPooledTunnel(deviceId: string, pooled: PooledTunnel): void
 }
 
+export interface WithRefreshOptions {
+  /**
+   * Controls whether `withRefresh` may refresh the tunnel and replay `fn` if a tunnel-refreshable
+   * error occurs after an RPC was already dispatched:
+   * - `"auto"` (default): replay only if every dispatched RPC carried `idempotent: true` or a
+   *   non-empty `idempotencyKey`.
+   * - `"never"`: never replay once any RPC has been dispatched (only retries pre-dispatch tunnel
+   *   open / HTTP 401 handshake failures, and evicts broken expiring tunnels before rethrowing).
+   * - `"always"`: caller guarantees the callback is read-only / idempotent and safe to replay.
+   */
+  retryAfterDispatch?: "auto" | "always" | "never"
+}
+
 /**
  * Lightweight transport host supplied by `DeviceTunnelManager` to per-domain RPC facades so
  * `lib/mesh/tunnel/*` modules stay decoupled from tunnel pool / reconnect / pairing internals
  * without circular imports.
  */
 export interface TunnelRpcHost {
-  withRefresh<T>(device: TunnelDeviceTarget, fn: (mesh: MeshCallRpc) => Promise<T>): Promise<T>
+  withRefresh<T>(
+    device: TunnelDeviceTarget,
+    fn: (mesh: MeshCallRpc) => Promise<T>,
+    options?: WithRefreshOptions
+  ): Promise<T>
   streamWithRefresh<T>(
     device: TunnelDeviceTarget,
     open: (mesh: MeshCallRpc) => AsyncIterable<T>,

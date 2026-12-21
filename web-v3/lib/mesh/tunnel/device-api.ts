@@ -273,7 +273,9 @@ export function installDeviceUpdate(
   host: TunnelRpcHost,
   device: TunnelDeviceRef
 ): Promise<{ accepted: true; state: DeviceRemoteUpdateState }> {
-  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update(), {
+    retryAfterDispatch: "never",
+  })
 }
 
 // ── Remote Orches CLI & Agent Skill Setup (owner-only) ──
@@ -363,7 +365,9 @@ export function deleteProject(
   device: TunnelDeviceRef,
   id: string
 ): Promise<{ id: string; deleted: boolean }> {
-  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).delete_project(id))
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).delete_project(id), {
+    retryAfterDispatch: "never",
+  })
 }
 
 export function setSessionPinned(
@@ -691,8 +695,10 @@ export function writeFile(
   content: string,
   encoding: "utf8" | "base64" = "utf8"
 ): Promise<FsWriteResponse> {
-  return host.withRefresh(device, (mesh) =>
-    new DeviceClient(mesh, device.id).fs_write(filePath, content, encoding)
+  return host.withRefresh(
+    device,
+    (mesh) => new DeviceClient(mesh, device.id).fs_write(filePath, content, encoding),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -702,8 +708,10 @@ export function makeDir(
   dirPath: string,
   recursive = false
 ): Promise<FsMkdirResponse> {
-  return host.withRefresh(device, (mesh) =>
-    new DeviceClient(mesh, device.id).fs_mkdir(dirPath, recursive)
+  return host.withRefresh(
+    device,
+    (mesh) => new DeviceClient(mesh, device.id).fs_mkdir(dirPath, recursive),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -735,22 +743,26 @@ export async function saveAttachment(
   payload: SaveAttachmentPayload,
   options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<SaveAttachmentResult> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await new DeviceClient(mesh, device.id).save_attachment(
-      payload.name,
-      payload.base64,
-      payload.session_id,
-      payload.cwd,
-      options
-    )
-    return {
-      id: res.sha256.slice(0, 16),
-      path: res.path,
-      name: payload.name,
-      mime: payload.mime ?? "application/octet-stream",
-      size: res.size_bytes,
-    }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).save_attachment(
+        payload.name,
+        payload.base64,
+        payload.session_id,
+        payload.cwd,
+        options
+      )
+      return {
+        id: res.sha256.slice(0, 16),
+        path: res.path,
+        name: payload.name,
+        mime: payload.mime ?? "application/octet-stream",
+        size: res.size_bytes,
+      }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function fetchDriveFile(
@@ -759,23 +771,27 @@ export async function fetchDriveFile(
   payload: FetchDriveFilePayload,
   options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<FetchDriveFileResult> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await new DeviceClient(mesh, device.id).fetch_drive_file(
-      payload.download_url ?? payload.file_id,
-      payload.name,
-      payload.sha256,
-      payload.file_key,
-      payload.iv_base64url,
-      payload.aad,
-      options
-    )
-    return {
-      path: res.path,
-      name: payload.name,
-      mime: payload.mime ?? "application/octet-stream",
-      size: res.size_bytes,
-    }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).fetch_drive_file(
+        payload.download_url ?? payload.file_id,
+        payload.name,
+        payload.sha256,
+        payload.file_key,
+        payload.iv_base64url,
+        payload.aad,
+        options
+      )
+      return {
+        path: res.path,
+        name: payload.name,
+        mime: payload.mime ?? "application/octet-stream",
+        size: res.size_bytes,
+      }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function pushDriveFile(
@@ -784,22 +800,26 @@ export async function pushDriveFile(
   payload: PushDriveFilePayload,
   options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<PushDriveFileResult> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await new DeviceClient(mesh, device.id).push_drive_file(
-      payload.filePath,
-      payload.uploadUrl,
-      payload.headers,
-      payload.fileId,
-      payload.expectedSha256,
-      options
-    )
-    return {
-      path: res.path,
-      size_bytes: res.size_bytes,
-      sha256: res.sha256,
-      etag: res.etag,
-    }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).push_drive_file(
+        payload.filePath,
+        payload.uploadUrl,
+        payload.headers,
+        payload.fileId,
+        payload.expectedSha256,
+        options
+      )
+      return {
+        path: res.path,
+        size_bytes: res.size_bytes,
+        sha256: res.sha256,
+        etag: res.etag,
+      }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function listPairedClients(
@@ -829,10 +849,14 @@ export async function revokePairedClient(
   device: TunnelDeviceRef,
   clientPub: string
 ): Promise<{ ok: true; revoked: boolean }> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await new DeviceClient(mesh, device.id).revoke_paired_client(clientPub)
-    return { ok: true, revoked: res.revoked }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await new DeviceClient(mesh, device.id).revoke_paired_client(clientPub)
+      return { ok: true, revoked: res.revoked }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 // ── aa.v3.Terminals ──
@@ -852,20 +876,24 @@ export async function createTerminal(
   device: TunnelDeviceRef,
   options?: CreateTerminalOptions
 ): Promise<TerminalInfo> {
-  return host.withRefresh(device, async (mesh) => {
-    const info = await new TerminalsClient(mesh, device.id).create(
-      options?.cwd,
-      options?.cols,
-      options?.rows,
-      options?.shell,
-      undefined,
-      options?.title,
-      "user",
-      options?.args
-    )
-    trackFeatureUsed("terminal")
-    return mapGeneratedTerminalInfo(info)
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const info = await new TerminalsClient(mesh, device.id).create(
+        options?.cwd,
+        options?.cols,
+        options?.rows,
+        options?.shell,
+        undefined,
+        options?.title,
+        "user",
+        options?.args
+      )
+      trackFeatureUsed("terminal")
+      return mapGeneratedTerminalInfo(info)
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function resizeTerminal(
@@ -886,7 +914,9 @@ export async function closeTerminal(
   device: TunnelDeviceRef,
   id: string
 ): Promise<{ ok: true }> {
-  await host.withRefresh(device, (mesh) => new TerminalsClient(mesh, device.id).close(id))
+  await host.withRefresh(device, (mesh) => new TerminalsClient(mesh, device.id).close(id), {
+    retryAfterDispatch: "never",
+  })
   return { ok: true }
 }
 
@@ -1013,14 +1043,17 @@ export function openPreview(
   params: OpenPreviewParams
 ): Promise<PreviewInfo> {
   trackFeatureUsed("port_preview")
-  return host.withRefresh(device, (mesh) =>
-    new PreviewsClient(mesh, device.id).open(
-      params.local_port,
-      params.local_host,
-      params.visibility,
-      params.ttl_minutes,
-      params.title
-    )
+  return host.withRefresh(
+    device,
+    (mesh) =>
+      new PreviewsClient(mesh, device.id).open(
+        params.local_port,
+        params.local_host,
+        params.visibility,
+        params.ttl_minutes,
+        params.title
+      ),
+    { retryAfterDispatch: "never" }
   )
 }
 
