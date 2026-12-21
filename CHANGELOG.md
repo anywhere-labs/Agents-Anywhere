@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### 会话创建与消息交付
+
+- 修复鸿蒙客户端新建对话、发送消息、首次加载对话快照与响应审批时与设备端协议不一致导致报错或重复建会话的问题，并修复解除设备配对或退出账号期间在途连接完成后仍回填连接池的问题。（[#1301](https://github.com/anywhere-labs/Agents-Anywhere/pull/1301)）
+
 ### Codex 与 Claude
 
 - 修复打开超长或大体积分页 Codex 对话（`historyMode: "paginated"`）时持续转圈卡死并超时的问题：首屏改用按需分页加载最新轮次并在向上翻页时惰性拉取更早历史，控制单帧体积并移除全量历史隐式加载，同时为底层 Codex RPC 补齐请求超时、取消透传与损坏响应快速失败恢复（保持对旧版 Codex 的自动回退兼容）。（[#1289](https://github.com/anywhere-labs/Agents-Anywhere/pull/1289)）

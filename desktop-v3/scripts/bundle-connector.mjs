@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { build as esbuild } from "esbuild";
 
-import { isExcludedConnectorPackage } from "./mac-release-utils.mjs";
+import { isExcludedConnectorPackage, resolveCodexBridgeSourceDir } from "./mac-release-utils.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -361,11 +361,7 @@ if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) 
 }
 
 // Build & stage the native Go `codex-bridge` binary into `build/connector/bin/codex-bridge-<platform>-<arch>[.exe]`.
-const alphaCodexBridgeDir = path.join(root, "..", "codex-bridge-alpha");
-const stableCodexBridgeDir = path.join(root, "..", "codex-bridge");
-const defaultCodexBridgeDir =
-  isAlphaDir && existsSync(alphaCodexBridgeDir) ? alphaCodexBridgeDir : stableCodexBridgeDir;
-const codexBridgeSrc = path.resolve(process.env.AA_CODEX_BRIDGE_SRC ?? defaultCodexBridgeDir);
+const codexBridgeSrc = resolveCodexBridgeSourceDir(root);
 const stagedCodexBridgeBins = [];
 const prebuiltCodexBridge = process.env.AA_CODEX_BRIDGE_BIN?.trim();
 if (prebuiltCodexBridge && orchesTargets.length === 1 && existsSync(prebuiltCodexBridge)) {
@@ -400,6 +396,9 @@ if (prebuiltCodexBridge && orchesTargets.length === 1 && existsSync(prebuiltCode
   } else {
     console.warn("warning: `go` toolchain not found; skipping native codex-bridge binary");
   }
+} else if (orchesTargets.length > 0 && process.env.AA_REQUIRE_CODEX_BRIDGE_BIN === "1") {
+  console.error(`AA_REQUIRE_CODEX_BRIDGE_BIN=1 is set, but codex-bridge source was not found at ${codexBridgeSrc}`);
+  process.exit(1);
 }
 
 writeFileSync(

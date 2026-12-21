@@ -1,4 +1,9 @@
-import { AgentsListResponseAgentInfo, ListDevicesResponseDeviceRecord } from "@aa/core";
+import {
+  AgentsListResponseAgentInfo,
+  createAapClientId,
+  deriveInitialClientMsgId,
+  ListDevicesResponseDeviceRecord,
+} from "@aa/core";
 import { AppSymbol, SessionAgentIcon } from "../components/AppSymbol";
 import { ChatComposer } from "../components/ChatComposer";
 import { DeviceStatusIcon } from "../components/DeviceStatusIcon";
@@ -32,6 +37,8 @@ export struct NewSessionView {
   @State private draftText: string = "";
   @State private isCreating: boolean = false;
   @State private createError: string = "";
+  private pendingCreateKey: string = "";
+  private pendingCreateRequestId: string = "";
 
   @State private activePicker: string = "none";
   @State private pickerOpen: boolean = false;
@@ -221,14 +228,26 @@ export struct NewSessionView {
     this.isCreating = true;
     this.createError = "";
     const text: string = this.draftText;
+    const attemptKey: string =
+      this.selectedDeviceId + "\u0000" + this.selectedAgentId + "\u0000" + this.selectedCwd + "\u0000" + text;
+    if (this.pendingCreateKey !== attemptKey || this.pendingCreateRequestId.length === 0) {
+      this.pendingCreateKey = attemptKey;
+      this.pendingCreateRequestId = createAapClientId("req");
+    }
+    const requestId: string = this.pendingCreateRequestId;
+    const initialMsgId: string = deriveInitialClientMsgId(requestId);
     try {
       await AppStore.getInstance().createSessionAndSend(
         this.selectedDeviceId,
         this.selectedAgentId,
         this.selectedCwd,
         text,
+        requestId,
+        initialMsgId,
       );
       this.draftText = "";
+      this.pendingCreateKey = "";
+      this.pendingCreateRequestId = "";
     } catch (err) {
       this.createError = err instanceof Error ? err.message : String(err);
     } finally {

@@ -66,6 +66,7 @@ jobs:
       desktop_alpha: ${{ steps.paths.outputs.desktop_alpha }}
       server_alpha: ${{ steps.paths.outputs.server_alpha }}
       orches_cli_alpha: ${{ steps.paths.outputs.orches_cli_alpha }}
+      codex_bridge_alpha: ${{ steps.paths.outputs.codex_bridge_alpha }}
       ios_alpha: ${{ steps.paths.outputs.ios_alpha }}
     steps:
       - name: Check out repository
@@ -82,6 +83,7 @@ jobs:
           desktop_alpha=false
           server_alpha=false
           orches_cli_alpha=false
+          codex_bridge_alpha=false
           ios_alpha=false
 
           run_all_alpha() {
@@ -91,6 +93,7 @@ jobs:
             desktop_alpha=true
             server_alpha=true
             orches_cli_alpha=true
+            codex_bridge_alpha=true
             ios_alpha=true
           }
 
@@ -121,6 +124,8 @@ jobs:
                   server_alpha=true ;;
                 alpha/orches-cli-alpha/*)
                   orches_cli_alpha=true ;;
+                alpha/codex-bridge-alpha/*)
+                  codex_bridge_alpha=true ;;
                 alpha/ios-alpha/*)
                   ios_alpha=true ;;
               esac
@@ -128,14 +133,15 @@ jobs:
           fi
 
           # Guard against unmaterialized alpha/* directories (e.g., before PR 2 bootstraps alpha/).
-          [[ -d alpha/connector-alpha ]]  || connector_alpha=false
-          [[ -d alpha/web-alpha ]]        || web_alpha=false
-          [[ -d alpha/desktop-alpha ]]    || desktop_alpha=false
-          [[ -d alpha/server-alpha ]]     || server_alpha=false
-          [[ -d alpha/orches-cli-alpha ]] || orches_cli_alpha=false
-          [[ -d alpha/ios-alpha ]]        || ios_alpha=false
+          [[ -d alpha/connector-alpha ]]    || connector_alpha=false
+          [[ -d alpha/web-alpha ]]          || web_alpha=false
+          [[ -d alpha/desktop-alpha ]]      || desktop_alpha=false
+          [[ -d alpha/server-alpha ]]       || server_alpha=false
+          [[ -d alpha/orches-cli-alpha ]]   || orches_cli_alpha=false
+          [[ -d alpha/codex-bridge-alpha ]] || codex_bridge_alpha=false
+          [[ -d alpha/ios-alpha ]]          || ios_alpha=false
 
-          for scope in connector_alpha web_alpha desktop_alpha server_alpha orches_cli_alpha ios_alpha; do
+          for scope in connector_alpha web_alpha desktop_alpha server_alpha orches_cli_alpha codex_bridge_alpha ios_alpha; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -290,6 +296,32 @@ jobs:
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-darwin-arm64 ./cmd/orches
           GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-darwin-amd64 ./cmd/orches
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-windows-amd64.exe ./cmd/orches
+
+  codex-bridge-alpha:
+    name: Codex Bridge Alpha (Go) checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.codex_bridge_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: alpha/codex-bridge-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Vet, test, and cross-compile Codex Bridge Alpha
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/codex-bridge-alpha .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-alpha-darwin-arm64 .
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-alpha-darwin-amd64 .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-alpha-windows-amd64.exe .
 
   ios-alpha:
     name: iOS Alpha core & contract checks

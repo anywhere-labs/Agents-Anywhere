@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "base_commit": "aae0a560c7f4d2d4cc30186def7d7483910cea42",
-  "updated_at": "2026-12-20T04:45:38.345Z",
+  "updated_at": "2026-12-21T14:13:42.219Z",
   "modules": {
     "connector": {
       "stable": "connector-v3",
@@ -7702,6 +7702,32 @@
         "internal/version/version.go": {
           "sha256": "091f9251f0f58544535b2b73310f6afa51ff8bcd8c1c0b57be32d5aa35bd5e1c",
           "base_git_blob": "a1740e8106bd60338a392b83c3382d8ceff8dc74"
+        }
+      }
+    },
+    "codex-bridge": {
+      "stable": "codex-bridge",
+      "alpha": "alpha/codex-bridge-alpha",
+      "files": {
+        "go.mod": {
+          "sha256": "11c02cfd2a1a3b89472762ff6551ed3548226f08a0446ce439d4d288a2accd56",
+          "base_git_blob": "f54ec0ac67631b2e00a118d693baea07aff14458"
+        },
+        "go.sum": {
+          "sha256": "874a91c5fb043526bc117c0f260c77e4372ab11a28eb6ef2b754fdbb55101f7a",
+          "base_git_blob": "4e0a48d666eb69c4b45312c8f171be3d6b07292a"
+        },
+        "main.go": {
+          "sha256": "a7061600108d21d55d6905d6cdd8dcd8ecd94ba4420bec3957c1de83188031b3",
+          "base_git_blob": "dc978497598d75395c837adc7ce4f68f23b10c91"
+        },
+        "main_test.go": {
+          "sha256": "9f78a75deb6b7c8297109b1d192160d07383b48c198586a7924da4442a094aad",
+          "base_git_blob": "77fda5a94ded08ea2e3dbc339931c7f1e82e88a3"
+        },
+        "stream.go": {
+          "sha256": "38e7440c7345e5f80c3da03267895aa1346773563dfbac333a852a5f44d89c87",
+          "base_git_blob": "9c97c157e8fa9e0686cddfd6a5bdc5873ae09f72"
         }
       }
     },
