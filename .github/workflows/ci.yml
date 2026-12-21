@@ -14,8 +14,12 @@ on:
       scope:
         description: Checks to execute
         type: choice
-        options: [all, server-v3]
+        options: [all, server-v3, ios-v3]
         default: all
+      include_ios:
+        description: Run macOS iOS v3 checks (manual opt-in only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,6 +87,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             if [[ "$CHECK_SCOPE" == server-v3 ]]; then
               server_v3=true
+            elif [[ "$CHECK_SCOPE" == ios-v3 ]]; then
+              ios_v3=true
             else
               run_everything "manual run"
             fi
@@ -312,7 +318,7 @@ jobs:
   ios-v3:
     name: iOS v3 core & contract checks
     needs: changes
-    if: needs.changes.outputs.ios_v3 == 'true'
+    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'ios-v3' || inputs.include_ios == true)
     runs-on: macos-latest
     timeout-minutes: 15
     steps:

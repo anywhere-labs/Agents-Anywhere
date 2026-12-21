@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/3.0.0.md"><img src="https://img.shields.io/badge/release-v3.0.0-222222?style=flat" alt="Release v3.0.0"></a>
+  <a href="docs/releases/3.0.1.md"><img src="https://img.shields.io/badge/release-v3.0.1-222222?style=flat" alt="Release v3.0.1"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#开源许可"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
   <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>

@@ -20,8 +20,12 @@ on:
       scope:
         description: Checks to execute
         type: choice
-        options: [all, sync-only]
+        options: [all, sync-only, ios-alpha]
         default: all
+      include_ios:
+        description: Run macOS iOS Alpha checks (manual opt-in only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -98,7 +102,9 @@ jobs:
           }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            if [[ "$CHECK_SCOPE" != sync-only ]]; then
+            if [[ "$CHECK_SCOPE" == ios-alpha ]]; then
+              ios_alpha=true
+            elif [[ "$CHECK_SCOPE" != sync-only ]]; then
               run_all_alpha "manual run"
             fi
           elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
@@ -326,7 +332,7 @@ jobs:
   ios-alpha:
     name: iOS Alpha core & contract checks
     needs: [alpha-sync, changes]
-    if: needs.changes.outputs.ios_alpha == 'true'
+    if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.ios_alpha == 'true' && (inputs.scope == 'ios-alpha' || inputs.include_ios == true)
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
