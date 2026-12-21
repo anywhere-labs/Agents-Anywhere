@@ -536,7 +536,7 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	}
 	cmdRef := target.Handle
 	if cmdRef == "" {
-		cmdRef = format.ShortSessionID(sid)
+		cmdRef = sid
 	}
 
 	if p.has("wait") && sid != "" {
@@ -753,7 +753,7 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	if err != nil {
 		cmdRef := target.Handle
 		if cmdRef == "" {
-			cmdRef = format.ShortSessionID(target.SessionID)
+			cmdRef = target.SessionID
 		}
 		return a.fail(withRetryKeyHint(err, "client-msg-id", clientMsgID, fmt.Sprintf("If delivery is uncertain, inspect with `orches sessions read %s` or", cmdRef)))
 	}
@@ -768,7 +768,7 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	}
 	cmdRef := target.Handle
 	if cmdRef == "" {
-		cmdRef = format.ShortSessionID(target.SessionID)
+		cmdRef = target.SessionID
 	}
 
 	if p.has("wait") {
@@ -911,7 +911,7 @@ func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []stri
 	}
 	cmdRef := target.Handle
 	if cmdRef == "" {
-		cmdRef = format.ShortSessionID(target.SessionID)
+		cmdRef = target.SessionID
 	}
 	fmt.Fprintf(a.io.Stdout, "Submitted approval %s (action: %s) on %s.\nNext: `orches sessions wait %s` to monitor progress.\n",
 		approvalID, actionID, formatSessionTarget(target, a.style), cmdRef)
