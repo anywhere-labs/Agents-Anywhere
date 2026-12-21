@@ -226,13 +226,14 @@ export class AapWebClient {
     service: string,
     method: string,
     params: TReq,
-    options?: AapCallOptions & { idempotencyKey?: string }
+    options?: AapCallOptions & { idempotent?: boolean; idempotencyKey?: string }
   ): Promise<TRes> {
     try {
       return await this.rpc.unary<TReq, TRes>(service, method, params, {
         ...(this.instance !== undefined ? { instance: this.instance } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options?.idempotent ? { idempotent: true } : {}),
         ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       })
     } catch (err) {
@@ -285,7 +286,7 @@ export class AapWebClient {
   // ── aap.v1.Agents ──
 
   getAgents(options?: AapCallOptions): Promise<{ agents: AgentDescriptor[] }> {
-    return this.callUnary(AAP_MESHCALL_AGENTS_SERVICE, "get_agents", {}, options)
+    return this.callUnary(AAP_MESHCALL_AGENTS_SERVICE, "get_agents", {}, { ...options, idempotent: true })
   }
 
   watchAgents(options?: AapCallOptions): AsyncIterable<AgentsWatchEvent> {
@@ -303,7 +304,10 @@ export class AapWebClient {
     params: InspectContextRequest = {},
     options?: AapCallOptions
   ): Promise<InspectContextResponse> {
-    return this.callUnary(AAP_MESHCALL_AGENTS_SERVICE, "inspect_context", params, options)
+    return this.callUnary(AAP_MESHCALL_AGENTS_SERVICE, "inspect_context", params, {
+      ...options,
+      idempotent: true,
+    })
   }
 
   // ── aap.v1.Sessions ──
@@ -312,7 +316,10 @@ export class AapWebClient {
     params: { agent?: string; cwd?: string; cursor?: string; limit?: number; summary_only?: boolean } = {},
     options?: AapCallOptions
   ): Promise<{ sessions: Session[]; next_cursor?: string }> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", params, options)
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", params, {
+      ...options,
+      idempotent: true,
+    })
   }
 
   watchSessions(
@@ -323,7 +330,12 @@ export class AapWebClient {
   }
 
   getSession(sessionId: ID, options?: AapCallOptions): Promise<{ session: Session }> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_session", { session_id: sessionId }, options)
+    return this.callUnary(
+      AAP_MESHCALL_SESSIONS_SERVICE,
+      "get_session",
+      { session_id: sessionId },
+      { ...options, idempotent: true }
+    )
   }
 
   createSession(
@@ -373,7 +385,10 @@ export class AapWebClient {
     params: { session_id: ID; max_turns?: number; include_commands?: boolean; slot_kinds?: SlotKind[] },
     options?: AapCallOptions
   ): Promise<Snapshot> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_snapshot", params, options)
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_snapshot", params, {
+      ...options,
+      idempotent: true,
+    })
   }
 
   getTimeline(
@@ -386,7 +401,10 @@ export class AapWebClient {
     },
     options?: AapCallOptions
   ): Promise<TimelineSlice> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_timeline", params, options)
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_timeline", params, {
+      ...options,
+      idempotent: true,
+    })
   }
 
   watchSession(
@@ -469,14 +487,22 @@ export class AapWebClient {
     sessionId: ID,
     options?: AapCallOptions
   ): Promise<{ commands: CommandDescriptor[] }> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_commands", { session_id: sessionId }, options)
+    return this.callUnary(
+      AAP_MESHCALL_SESSIONS_SERVICE,
+      "get_commands",
+      { session_id: sessionId },
+      { ...options, idempotent: true }
+    )
   }
 
   getSlots(
     params: { session_id: ID; kinds?: SlotKind[] },
     options?: AapCallOptions
   ): Promise<{ slots: SlotSummary[] }> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_slots", params, options)
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_slots", params, {
+      ...options,
+      idempotent: true,
+    })
   }
 
   watchSlots(
@@ -490,7 +516,10 @@ export class AapWebClient {
     params: { session_id: ID; slot_id: ID; max_turns?: number },
     options?: AapCallOptions
   ): Promise<SlotSnapshot> {
-    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_slot", params, options)
+    return this.callUnary(AAP_MESHCALL_SESSIONS_SERVICE, "get_slot", params, {
+      ...options,
+      idempotent: true,
+    })
   }
 
   watchSlot(

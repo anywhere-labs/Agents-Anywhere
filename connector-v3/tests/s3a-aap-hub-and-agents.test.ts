@@ -88,6 +88,10 @@ class AgentStore {
   failStart = false;
   /** `session/new` answers "authentication required" (JSON-RPC -32000) until someone signs in. */
   authRequired = false;
+  /** Fail `session/new` with a transient error when set. */
+  failCreate: string | null = null;
+  /** Fail `session/prompt` with a transient error when set. */
+  failPrompt: string | null = null;
   /** Widen the window in which the hub has an enabled agent that is not running yet. */
   startDelayMs = 0;
   supportsDelete = true;
@@ -234,6 +238,7 @@ class MockAcpAgent {
       }
       case "session/new": {
         if (store.authRequired) throw new JsonRpcRemoteError({ code: -32000, message: "Authentication required" });
+        if (store.failCreate) throw new JsonRpcRemoteError({ code: -32001, message: store.failCreate });
         const id = `${store.prefix}_new_${store.nextId++}`;
         store.sessions.set(id, { id, cwd: String(params.cwd), title: "New session" });
         return { sessionId: id, configOptions: this.configOptions() };
@@ -266,6 +271,7 @@ class MockAcpAgent {
         return { sessionId: id, configOptions: this.configOptions() };
       }
       case "session/prompt": {
+        if (store.failPrompt) throw new JsonRpcRemoteError({ code: -32001, message: store.failPrompt });
         const sid = String(params.sessionId);
         const text = (params.prompt as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
         if (store.version === 2) {
@@ -2454,4 +2460,107 @@ test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI an
       err.code === "not_found" &&
       /Claude Code CLI was not found/i.test(err.message),
   );
+});
+
+test("createSessionWithDedup reuses already-created session when initial_send fails and caller retries with same client_request_id (P2-1)", async (t) => {
+  const h = makeHarness(t);
+  await h.hub.start();
+  await h.hub.enableAgent("claude");
+
+  const initialCount = h.stores.claude!.sessions.size;
+
+  // 1. Creation succeeds (creates S1) while initial_send fails transiently.
+  h.stores.claude!.failPrompt = "transient prompt error";
+  await assert.rejects(
+    () =>
+      h.hub.createSessionWithDedup(
+        {
+          agent: "claude",
+          cwd: "/work/alpha",
+          client_request_id: "req_partial_1",
+          initial_send: {
+            client_msg_id: "msg_partial_1",
+            parts: [{ type: "text", text: "first turn hello" }],
+          },
+        },
+        {},
+      ),
+    /transient prompt error/i,
+  );
+
+  // Exactly 1 new session was created; failure was NOT cached as a full success.
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+  const mock = h.instances.claude![0]!;
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 1);
+
+  // 2. Prompt delivery recovers; retry with the exact same client_request_id & client_msg_id.
+  h.stores.claude!.failPrompt = null;
+  const recovered = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_partial_1",
+      initial_send: {
+        client_msg_id: "msg_partial_1",
+        parts: [{ type: "text", text: "first turn hello" }],
+      },
+    },
+    {},
+  );
+
+  // Still ONLY 1 session created (no duplicate S2!), and initial message delivered cleanly to S1.
+  assert.equal(recovered.deduplicated, false);
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 2);
+  assert.ok(recovered.response.send_result);
+  const createdNativeId = recovered.response.session.native_session_id;
+  assert.equal(mock.callsOf("session/prompt")[1]?.sessionId, createdNativeId);
+
+  // 3. A subsequent retry with the same client_request_id returns cached full success without re-creating or re-sending.
+  const deduped = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_partial_1",
+      initial_send: {
+        client_msg_id: "msg_partial_1",
+        parts: [{ type: "text", text: "first turn hello" }],
+      },
+    },
+    {},
+  );
+  assert.equal(deduped.deduplicated, true);
+  assert.equal(deduped.response.session.id, recovered.response.session.id);
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 2);
+
+  // 4. If session creation itself fails before any session exists, retrying with the same client_request_id creates cleanly.
+  h.stores.claude!.failCreate = "transient create failure";
+  await assert.rejects(
+    () =>
+      h.hub.createSessionWithDedup(
+        {
+          agent: "claude",
+          cwd: "/work/alpha",
+          client_request_id: "req_create_fail_1",
+        },
+        {},
+      ),
+    /transient create failure/i,
+  );
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+
+  h.stores.claude!.failCreate = null;
+  const createdAfterFail = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_create_fail_1",
+    },
+    {},
+  );
+  assert.equal(createdAfterFail.deduplicated, false);
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 2);
 });

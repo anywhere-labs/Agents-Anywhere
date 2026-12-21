@@ -137,27 +137,30 @@ export async function createSession(
   device: TunnelDeviceNamedRef,
   payload: CreateSessionPayload
 ): Promise<Session> {
+  // Keep `client_request_id` fixed across any pre-dispatch or idempotent tunnel-refresh retry
+  // so Connector deduplicates the creation instead of minting a second session.
+  const clientRequestId = `req_${randomUuid()}`
+  let initialSend:
+    | {
+        client_msg_id: string
+        parts: ContentPart[]
+        command?: CommandInvocation
+        delivery?: "auto" | "steer" | "queue"
+      }
+    | undefined
+  if (payload.initial_send) {
+    const parts = buildAapContentParts(payload.initial_send)
+    initialSend = {
+      client_msg_id: payload.initial_send.client_msg_id,
+      parts,
+      ...(payload.initial_send.command ? { command: payload.initial_send.command } : {}),
+      ...(payload.initial_send.delivery ? { delivery: payload.initial_send.delivery } : {}),
+    }
+  }
   return host.withRefresh(device, async (mesh) => {
     const aap = connectAapWeb(mesh, { instance: device.id })
-    let initialSend:
-      | {
-          client_msg_id: string
-          parts: ContentPart[]
-          command?: CommandInvocation
-          delivery?: "auto" | "steer" | "queue"
-        }
-      | undefined
-    if (payload.initial_send) {
-      const parts = buildAapContentParts(payload.initial_send)
-      initialSend = {
-        client_msg_id: payload.initial_send.client_msg_id,
-        parts,
-        ...(payload.initial_send.command ? { command: payload.initial_send.command } : {}),
-        ...(payload.initial_send.delivery ? { delivery: payload.initial_send.delivery } : {}),
-      }
-    }
     const res = await aap.createSession({
-      client_request_id: `req_${randomUuid()}`,
+      client_request_id: clientRequestId,
       agent: payload.agent,
       ...(payload.cwd ? { cwd: payload.cwd } : {}),
       ...(payload.config && Object.keys(payload.config).length > 0 ? { selections: payload.config } : {}),
@@ -185,8 +188,10 @@ export async function deleteSession(
   device: TunnelDeviceRef,
   id: string
 ): Promise<{ ok: true }> {
-  return host.withRefresh(device, (mesh) =>
-    connectAapWeb(mesh, { instance: device.id }).deleteSession(id)
+  return host.withRefresh(
+    device,
+    (mesh) => connectAapWeb(mesh, { instance: device.id }).deleteSession(id),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -320,12 +325,15 @@ export async function runSessionCommand(
   commandId: string,
   args?: string
 ): Promise<{ notice?: string }> {
-  return host.withRefresh(device, (mesh) =>
-    connectAapWeb(mesh, { instance: device.id }).runCommand({
-      session_id: sessionId,
-      command_id: commandId,
-      ...(args ? { args } : {}),
-    })
+  return host.withRefresh(
+    device,
+    (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).runCommand({
+        session_id: sessionId,
+        command_id: commandId,
+        ...(args ? { args } : {}),
+      }),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -334,8 +342,10 @@ export async function interactSession(
   device: TunnelDeviceRef,
   payload: InteractSessionPayload
 ): Promise<{ resolved: boolean }> {
-  return host.withRefresh(device, (mesh) =>
-    connectAapWeb(mesh, { instance: device.id }).interact(payload)
+  return host.withRefresh(
+    device,
+    (mesh) => connectAapWeb(mesh, { instance: device.id }).interact(payload),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -391,39 +401,43 @@ export async function rewindSession(
   content?: string,
   mode: "conversation" | "files" | "both" = "conversation"
 ): Promise<{ message_id?: string }> {
-  return host.withRefresh(device, async (mesh) => {
-    const aap = connectAapWeb(mesh, { instance: device.id })
-    const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
-    const resolution = inspectRewindAfterTurnId(bridge, messageId)
-    let afterTurnId: string | null
-    if (resolution.status === "resolved") {
-      afterTurnId = resolution.afterTurnId
-    } else if (resolution.status === "needs_older_boundary" && bridge?.view) {
-      // Target is at index 0 of a truncated window (`has_more === true`): fetch the single turn immediately
-      // before it so rewinding keeps earlier history instead of sending `after_turn_id: null` and wiping everything.
-      const prevSlice = await aap.getTimeline({
-        session_id: id,
-        epoch: bridge.view.epoch,
-        before_turn_seq: resolution.beforeTurnSeq,
-        max_turns: 1,
-      })
-      afterTurnId = prevSlice.turns.at(-1)?.id ?? null
-    } else {
-      throw new Error("Cannot resolve rewind target in the loaded conversation timeline.")
-    }
-    await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
-    trackFeatureUsed("rewind")
-    if (content) {
-      const sent = await aap.send({
-        session_id: id,
-        client_msg_id: `msg_${randomUuid()}`,
-        parts: [{ type: "text", text: content }],
-        delivery: "auto",
-      })
-      return { message_id: sent.outcome === "queued" ? sent.queue_id : sent.item_id }
-    }
-    return {}
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const aap = connectAapWeb(mesh, { instance: device.id })
+      const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
+      const resolution = inspectRewindAfterTurnId(bridge, messageId)
+      let afterTurnId: string | null
+      if (resolution.status === "resolved") {
+        afterTurnId = resolution.afterTurnId
+      } else if (resolution.status === "needs_older_boundary" && bridge?.view) {
+        // Target is at index 0 of a truncated window (`has_more === true`): fetch the single turn immediately
+        // before it so rewinding keeps earlier history instead of sending `after_turn_id: null` and wiping everything.
+        const prevSlice = await aap.getTimeline({
+          session_id: id,
+          epoch: bridge.view.epoch,
+          before_turn_seq: resolution.beforeTurnSeq,
+          max_turns: 1,
+        })
+        afterTurnId = prevSlice.turns.at(-1)?.id ?? null
+      } else {
+        throw new Error("Cannot resolve rewind target in the loaded conversation timeline.")
+      }
+      await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
+      trackFeatureUsed("rewind")
+      if (content) {
+        const sent = await aap.send({
+          session_id: id,
+          client_msg_id: `msg_${randomUuid()}`,
+          parts: [{ type: "text", text: content }],
+          delivery: "auto",
+        })
+        return { message_id: sent.outcome === "queued" ? sent.queue_id : sent.item_id }
+      }
+      return {}
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function forkSession(
@@ -433,18 +447,22 @@ export async function forkSession(
   messageId: string,
   title?: string
 ): Promise<Session> {
-  return host.withRefresh(device, async (mesh) => {
-    const aap = connectAapWeb(mesh, { instance: device.id })
-    const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
-    const uptoTurnId = bridge?.turnIdByMessageId.get(messageId) ?? messageId
-    const res = await aap.forkSession({
-      session_id: id,
-      upto_turn_id: uptoTurnId,
-      ...(title ? { title } : {}),
-    })
-    trackFeatureUsed("fork")
-    return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const aap = connectAapWeb(mesh, { instance: device.id })
+      const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
+      const uptoTurnId = bridge?.turnIdByMessageId.get(messageId) ?? messageId
+      const res = await aap.forkSession({
+        session_id: id,
+        upto_turn_id: uptoTurnId,
+        ...(title ? { title } : {}),
+      })
+      trackFeatureUsed("fork")
+      return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function cancelQueued(
@@ -455,8 +473,10 @@ export async function cancelQueued(
 ): Promise<{ ok: true }> {
   const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
   const queueId = bridge?.queueIdByClientMsgId.get(clientMsgId) ?? clientMsgId
-  return host.withRefresh(device, (mesh) =>
-    connectAapWeb(mesh, { instance: device.id }).cancelQueued(id, queueId)
+  return host.withRefresh(
+    device,
+    (mesh) => connectAapWeb(mesh, { instance: device.id }).cancelQueued(id, queueId),
+    { retryAfterDispatch: "never" }
   )
 }
 
@@ -466,15 +486,19 @@ export async function compactSession(
   id: string,
   instructions?: string
 ): Promise<{ message_id: string }> {
-  return host.withRefresh(device, async (mesh) => {
-    const aap = connectAapWeb(mesh, { instance: device.id })
-    await aap.runCommand({
-      session_id: id,
-      command_id: "compact",
-      ...(instructions ? { args: instructions } : {}),
-    })
-    return { message_id: `compact_${Date.now()}` }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const aap = connectAapWeb(mesh, { instance: device.id })
+      await aap.runCommand({
+        session_id: id,
+        command_id: "compact",
+        ...(instructions ? { args: instructions } : {}),
+      })
+      return { message_id: `compact_${Date.now()}` }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function runSessionAction(
@@ -485,23 +509,27 @@ export async function runSessionAction(
   input?: string,
   options?: { timeoutMs?: number }
 ): Promise<{ session?: Session; created_session?: Session; deleted?: boolean; notice?: string }> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
-      {
-        session_id: id,
-        action_id: actionId,
-        ...(input !== undefined ? { input } : {}),
-      },
-      { timeoutMs: options?.timeoutMs ?? 60_000 }
-    )
-    const deviceMeta = { id: device.id, name: device.name ?? device.id }
-    return {
-      ...(res.session ? { session: mapAapSession(res.session, deviceMeta) } : {}),
-      ...(res.created_session ? { created_session: mapAapSession(res.created_session, deviceMeta) } : {}),
-      ...(res.deleted ? { deleted: true } : {}),
-      ...(res.notice ? { notice: res.notice } : {}),
-    }
-  })
+  return host.withRefresh(
+    device,
+    async (mesh) => {
+      const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
+        {
+          session_id: id,
+          action_id: actionId,
+          ...(input !== undefined ? { input } : {}),
+        },
+        { timeoutMs: options?.timeoutMs ?? 60_000 }
+      )
+      const deviceMeta = { id: device.id, name: device.name ?? device.id }
+      return {
+        ...(res.session ? { session: mapAapSession(res.session, deviceMeta) } : {}),
+        ...(res.created_session ? { created_session: mapAapSession(res.created_session, deviceMeta) } : {}),
+        ...(res.deleted ? { deleted: true } : {}),
+        ...(res.notice ? { notice: res.notice } : {}),
+      }
+    },
+    { retryAfterDispatch: "never" }
+  )
 }
 
 export async function reloadSession(
@@ -528,12 +556,15 @@ export async function steerQueued(
 ): Promise<{ delivered: "steered" }> {
   const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
   const queueId = bridge?.queueIdByClientMsgId.get(clientMsgId) ?? clientMsgId
-  await host.withRefresh(device, (mesh) =>
-    connectAapWeb(mesh, { instance: device.id }).promoteQueued({
-      session_id: id,
-      queue_id: queueId,
-      mode: "steer",
-    })
+  await host.withRefresh(
+    device,
+    (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).promoteQueued({
+        session_id: id,
+        queue_id: queueId,
+        mode: "steer",
+      }),
+    { retryAfterDispatch: "never" }
   )
   return { delivered: "steered" }
 }

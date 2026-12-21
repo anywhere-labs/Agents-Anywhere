@@ -373,13 +373,15 @@ export function confirmMobileLogin(
   serverUrl: string,
   token: string,
   loginToken: string,
-  approved: boolean
+  approved: boolean,
+  signal?: AbortSignal
 ): Promise<MobileLoginStatusResponse> {
   return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/confirm", {
     method: "POST",
     token,
     cache: "no-store",
     body: JSON.stringify({ login_token: loginToken, approved }),
+    ...(signal ? { signal } : {}),
   })
 }
 

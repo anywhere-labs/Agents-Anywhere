@@ -301,6 +301,10 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     typeof rawInterruptedAt === "string" && rawInterruptedAt.trim()
       ? rawInterruptedAt.trim()
       : undefined
+  const forkedFrom =
+    typeof aap.forked_from?.session_id === "string" && aap.forked_from.session_id.trim()
+      ? aap.forked_from.session_id.trim()
+      : undefined
   const pendingInteractions = readPendingInteractions(ext["aa/pending_interactions"])
   return {
     id: aap.id,
@@ -318,6 +322,7 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     ...(lastActorRole ? { last_actor_role: lastActorRole } : {}),
     ...(lastActorUserId ? { last_actor_user_id: lastActorUserId } : {}),
     ...(lastInterruptedAt ? { last_interrupted_at: lastInterruptedAt } : {}),
+    ...(forkedFrom ? { forked_from: forkedFrom } : {}),
     ...(pendingInteractions ? { pending_interactions: pendingInteractions } : {}),
     updated_at: aap.updated_at,
   }
