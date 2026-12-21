@@ -224,7 +224,13 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
 
     const mobilePageSrc = readFileSync(path.join(root, "components/workbench/mobile-connect-page.tsx"), "utf8")
     expect(mobilePageSrc).toContain("openMobileLoginQr")
-    expect(mobilePageSrc).toContain("officialDownloadPageUrl")
+    expect(mobilePageSrc).toContain("MobileDownloadQrDialog")
+
+    const mobileDownloadDialogSrc = readFileSync(
+      path.join(root, "components/workbench/mobile-download-qr-dialog.tsx"),
+      "utf8"
+    )
+    expect(mobileDownloadDialogSrc).toContain("officialDownloadPageUrl")
 
     const updateProviderSrc = readFileSync(
       path.join(root, "components/desktop/desktop-update-provider.tsx"),
