@@ -113,12 +113,48 @@ export function mergeSha256Sums(existingText, updates) {
     .join("\n")}\n`;
 }
 
-function loadEnvFileIfNeeded(env) {
-  if (env.MAC_CERT_P12_BASE64 || env.CSC_LINK || env.CSC_NAME) return env;
-  const candidate = join(REPO_ROOT, ".env.release.local");
-  if (!existsSync(candidate)) return env;
+export const HOST_ENV_STRIP_KEYS = [
+  "AA_ORCHES_BIN",
+  "AA_CODEX_BRIDGE_BIN",
+  "AA_FRPC_BIN",
+  "AA_ORCHES_SRC",
+  "AA_CODEX_BRIDGE_SRC",
+  "AA_DESKTOP_CONNECTOR_SRC",
+  "AA_DESKTOP_WEB_SRC",
+  "AA_CONNECTOR_CLI_ENTRY",
+  "AA_CONNECTOR_EXEC_PATH",
+  "AA_CONNECTOR_USE_ELECTRON_NODE",
+  "AA_CONNECTOR_DATA_DIR",
+  "AA_CONNECTOR_BIN",
+  "AA_DESKTOP_MAC_UNIVERSAL",
+  "AA_DESKTOP_TARGET_ARCH",
+  "ELECTRON_RUN_AS_NODE",
+];
+
+/**
+ * Strip inherited host Desktop/Connector runtime override env vars so packaging inside an
+ * active Agents Anywhere Desktop session never copies stale or wrong-architecture binaries
+ * (e.g. an arm64 `codex-bridge` or `orches` binary into an x64 release build).
+ */
+export function sanitizeReleaseEnv(baseEnv) {
+  const clean = { ...baseEnv };
+  const stripped = [];
+  for (const key of HOST_ENV_STRIP_KEYS) {
+    if (key in clean && clean[key] !== undefined && clean[key] !== "") {
+      delete clean[key];
+      stripped.push(key);
+    } else if (key in clean) {
+      delete clean[key];
+    }
+  }
+  return { env: clean, stripped };
+}
+
+export function loadEnvFile(env, envFilePath = join(REPO_ROOT, ".env.release.local")) {
+  if (!existsSync(envFilePath)) return { env, loadedKeys: [] };
   const loaded = { ...env };
-  for (const rawLine of readFileSync(candidate, "utf8").split(/\r?\n/)) {
+  const loadedKeys = [];
+  for (const rawLine of readFileSync(envFilePath, "utf8").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
@@ -130,10 +166,18 @@ function loadEnvFileIfNeeded(env) {
     }
     if (!(key in loaded) || !loaded[key]) {
       loaded[key] = val;
+      loadedKeys.push(key);
     }
   }
-  log("Loaded signing & notarization credentials from .env.release.local");
-  return loaded;
+  return { env: loaded, loadedKeys };
+}
+
+function loadEnvFileIfNeeded(env) {
+  const { env: merged, loadedKeys } = loadEnvFile(env);
+  if (loadedKeys.length > 0) {
+    log(`Loaded ${loadedKeys.length} signing & notarization env var(s) from .env.release.local`);
+  }
+  return merged;
 }
 
 async function main() {
@@ -145,9 +189,13 @@ async function main() {
   const ref = rawTag || `v${pkgVersion}`;
   const safeSlug = ref.replace(/[^A-Za-z0-9._-]/g, "-");
 
+  const { env: cleanHostEnv, stripped } = sanitizeReleaseEnv(process.env);
+  if (stripped.length > 0) {
+    log(`Stripped inherited host env override(s): ${stripped.join(", ")}`);
+  }
   const env = loadEnvFileIfNeeded({
-    ...process.env,
-    ...(existsSync("/Applications/Xcode.app/Contents/Developer") && !process.env.DEVELOPER_DIR
+    ...cleanHostEnv,
+    ...(existsSync("/Applications/Xcode.app/Contents/Developer") && !cleanHostEnv.DEVELOPER_DIR
       ? { DEVELOPER_DIR: "/Applications/Xcode.app/Contents/Developer" }
       : {}),
   });
@@ -248,7 +296,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((error) => {
     fail(error instanceof Error ? error.message : String(error));
   });
