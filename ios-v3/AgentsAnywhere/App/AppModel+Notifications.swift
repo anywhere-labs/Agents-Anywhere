@@ -129,6 +129,14 @@ extension AppModel {
         await syncPushToStartRegistration()
     }
 
+    private var currentPushAccountID: String? {
+        guard isSignedIn else { return nil }
+        let server = serverURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uid = currentUser?.id.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if server.isEmpty && uid.isEmpty { return nil }
+        return "\(server)|\(uid)"
+    }
+
     func syncPushToStartRegistration(force: Bool = false) async {
         await liveActivity.syncPushToStartRegistration(
             isSignedIn: isSignedIn,
@@ -136,6 +144,7 @@ extension AppModel {
             pushToStartEnabled: liveActivityPushToStartEnabled,
             serverSupportsPushToStart: pushState.liveActivityPushToStartEnabled,
             alertPreferences: currentLiveActivityAlertPreferences(),
+            accountID: currentPushAccountID,
             force: force
         )
     }
@@ -207,11 +216,13 @@ extension AppModel {
         guard !isHydratingPushPreferences else { return }
         syncLiveActivity()
         guard isSignedIn else { return }
+        let capturedAuthEpoch = authSessionEpoch
         Task { [weak self] in
             guard let self else { return }
             if let accountPatch {
                 _ = try? await self.auth.updatePushPreferences(accountPatch)
             }
+            guard self.authSessionEpoch == capturedAuthEpoch, self.isSignedIn else { return }
             if self.pushEnabledByUser {
                 await self.syncPushRegistration()
             } else {

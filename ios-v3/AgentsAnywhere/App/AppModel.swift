@@ -273,6 +273,7 @@ final class AppModel {
     var lanRelayedPeersByHost: [String: [LanRelayedDeviceMeta]] = [:]
     var lanRelayedPeers: [String: LanRelayedDeviceMeta] = [:]
     var lanRevision: UInt64 = 0
+    @ObservationIgnored var authSessionEpoch: UInt64 = 0
     var connectivityEpoch: Int = 0
     var currentUser: UserView?
     var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
@@ -1031,6 +1032,7 @@ final class AppModel {
             self.serverWebOrigin = nil
         }
         self.currentUser = user
+        self.authSessionEpoch &+= 1
         await tunnels.setClientUserName(user.displayName)
         if activateImmediately {
             self.isSignedIn = true
@@ -1125,6 +1127,7 @@ final class AppModel {
     }
 
     func signOut() async {
+        authSessionEpoch &+= 1
         devicesWatchTask?.cancel()
         devicesWatchTask = nil
         sessionsTask?.cancel()
