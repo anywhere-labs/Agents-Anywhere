@@ -74,6 +74,9 @@ final class LiveActivityCoordinator {
     @ObservationIgnored private var lastServerTotalActiveCount: Int = 0
     @ObservationIgnored private var lastServerPrimaryIsLanOnly: Bool = false
     @ObservationIgnored private var lastIsSignedIn: Bool = false
+    @ObservationIgnored private var pushToStartSyncSeq: UInt64 = 0
+    @ObservationIgnored private var pushToStartSignOutEpoch: UInt64 = 0
+    @ObservationIgnored private var isSigningOutPushToStart: Bool = false
     @ObservationIgnored private var lastPinnedDeviceEncrypted: Bool = false
     @ObservationIgnored private var previousTrackedByKey: [String: TrackedActiveSessionMeta] = [:]
     @ObservationIgnored private var lastUpdateSentAt: Date = .distantPast
@@ -125,8 +128,15 @@ final class LiveActivityCoordinator {
         pushToStartEnabled: Bool,
         serverSupportsPushToStart: Bool,
         alertPreferences: LiveActivityAlertPreferences,
+        accountID: String? = nil,
         force: Bool = false
     ) async {
+        if isSigningOutPushToStart && isSignedIn {
+            return
+        }
+        let capturedSignOutEpoch = pushToStartSignOutEpoch
+        pushToStartSyncSeq &+= 1
+        let seq = pushToStartSyncSeq
         self.lastIsSignedIn = isSignedIn
         self.alertPreferences = alertPreferences
         let input = LiveActivityPushToStartSyncInput(
@@ -135,11 +145,16 @@ final class LiveActivityCoordinator {
             pushToStartEnabled: pushToStartEnabled,
             serverSupportsPushToStart: serverSupportsPushToStart,
             apnsEnvironment: apnsEnvironment,
-            alertPreferences: alertPreferences
+            alertPreferences: alertPreferences,
+            accountID: accountID
         )
-        _ = await pushToStart.sync(input: input, force: force)
+        _ = await pushToStart.sync(input: input, force: force, sequence: seq)
         // Also immediately re-sync any active registered Live Activity so updated category/sound prefs take effect right away.
+        // Re-verify sign-in & sign-out epoch after suspension so a concurrent sign-out never triggers a stale PUT.
         if isSignedIn,
+           self.lastIsSignedIn,
+           !self.isSigningOutPushToStart,
+           self.pushToStartSignOutEpoch == capturedSignOutEpoch,
            let activityID = activeActivityID,
            let context = activeContext,
            let state = activeState
@@ -149,11 +164,16 @@ final class LiveActivityCoordinator {
     }
 
     func handleSignOut() async {
+        isSigningOutPushToStart = true
+        defer { isSigningOutPushToStart = false }
+        pushToStartSignOutEpoch &+= 1
+        pushToStartSyncSeq &+= 1
+        let seq = pushToStartSyncSeq
         lastIsSignedIn = false
         previousTrackedByKey.removeAll()
         lastServerTrackedSessions.removeAll()
         lastServerTotalActiveCount = 0
-        await pushToStart.handleSignOut()
+        await pushToStart.handleSignOut(sequence: seq)
         endAll()
     }
 
