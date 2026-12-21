@@ -108,7 +108,7 @@ class ShareService:
         connections_by_guest: dict[str, int] = {}
         if shares and await self._redis.get_presence(device.id) is not None:
             try:
-                tunnels = await self._routers.list_tunnels()
+                tunnels = await self._routers.list_tunnels(device_id=device.id)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("list_tunnels failed while listing shares for device={}: {}", device.id, exc)
                 tunnels = []
