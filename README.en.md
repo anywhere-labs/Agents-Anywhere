@@ -116,7 +116,7 @@ Sign in to our official cloud service (or your self-hosted server) for the compl
 | **macOS** | [Download page](https://www.agents-anywhere.com/en/download) · [GitHub Releases (Apple Silicon / Intel)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Windows** | [Download page](https://www.agents-anywhere.com/en/download) · [GitHub Releases (x64 installer)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Linux** | [GitHub Releases (x64 / arm64)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
-| **iOS / iPadOS** | [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) · [TestFlight](https://testflight.apple.com/join/GKGaut99) |
+| **iOS / iPadOS** | [TestFlight (recommended, v3.0)](https://testflight.apple.com/join/GKGaut99) · [App Store (legacy v2)](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) |
 | **Android** | [Download page](https://www.agents-anywhere.com/en/download) · [GitHub Releases (APK)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Web** | [Open Web (v3)](https://v3.agents-anywhere.com) |
 | **CLI / Headless Linux** | `npm install -g anywhere-cli` (includes `anywhere-cli` and `orches`; see [Connector v3 docs](connector-v3/README.md)) |
@@ -137,7 +137,7 @@ anywhere-cli serve          # Connect this host to your workbench; see connector
 - **macOS**: Apple Silicon / Intel, signed and notarized, with silent in-app updates.
 - **Windows**: x64 desktop workbench (with managed local Connector and one-click `anywhere-cli` / `orches` PATH installation) and silent in-place updates.
 - **Linux / headless servers**: Node.js ≥ 22.5; install with `npm install -g anywhere-cli` and connect via `anywhere-cli serve`.
-- **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; available on App Store and TestFlight.
+- **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; install the latest 3.0 release via **TestFlight** (the App Store listing is still legacy v2 and cannot pair with 3.0).
 - **Android**: Native Jetpack Compose app for phones, tablets, and foldables (Android 10+ / API 29+), with in-app update checking and verified direct-APK upgrades.
 - **Release tracks & v2 archive**: `main` tracks v3; the latest stable release is [v3.0.0](docs/releases/3.0.0.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x source and docs have been archived under `_deprecated/v2/`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
 
