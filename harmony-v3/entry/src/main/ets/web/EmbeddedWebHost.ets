@@ -4,10 +4,17 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 import { vibrator } from "@kit.SensorServiceKit";
 import { webview } from "@kit.ArkWeb";
 import {
+  AAP_METHOD_INTERACT,
+  AAP_METHOD_WATCH,
+  AAP_SESSIONS_SERVICE,
   BridgeInsets,
   BridgeOutboundQueue,
+  buildAapInteractRequest,
+  buildAapWatchRequest,
+  buildPreviewAapWatchSnapshotEvent,
   escapeJsonForEval,
   makeBridgeMessage,
+  mapAapWatchEventToBridgeMessage,
   mapBridgeError,
   NativeBarAction,
   ProxyHttpResult,
@@ -64,7 +71,7 @@ function guessMimeType(path: string): string {
   return "application/octet-stream";
 }
 
-function buildPreviewAapSnapshot(deviceId: string, sessionId: string): JsonValue {
+function buildPreviewWatchEvent(deviceId: string, sessionId: string): JsonValue {
   const store: AppStore = AppStore.getInstance();
   let title: string = "HarmonyOS ArkTS SDK 与 Noise_IK 隧道联调";
   let agentId: string = "claude-code";
@@ -77,76 +84,7 @@ function buildPreviewAapSnapshot(deviceId: string, sessionId: string): JsonValue
       break;
     }
   }
-  const agentTitle: string =
-    agentId === "codex" ? "Codex" : (agentId === "antigravity" ? "Antigravity" : "Claude Code");
-  const replyMarkdown: string =
-    "已完成 **HarmonyOS 7（API 26）** 端到端对齐：\n\n" +
-    "- **`aa.native/3` 协议完整打通**：`chrome.theme`、`chrome.route`、`aap.snapshot` 与 `rpc.unary` 字段已与 `web-v3/out-mobile` 严格一致。\n" +
-    "- **Noise_IK + SAS 8 位配对**：使用原生 `@ohos.security.cryptoFramework` X25519 + ChaCha20-Poly1305 与 BLAKE2s 完成真加密通信。\n" +
-    "- **液态玻璃输入框**：独立 `48vp` 圆形 `[+]` 菜单与单行胶囊可在聚焦时平滑形变为双行卡片，支持模型、思考深度滑条与权限模式切换。\n\n" +
-    "```ts\n" +
-    "window.aa.receive({\n" +
-    "  v: 3,\n" +
-    "  type: \"chrome.theme\",\n" +
-    "  scheme: \"light\",\n" +
-    "  insets: { top: 100, bottom: 90, left: 0, right: 0 }\n" +
-    "});\n" +
-    "```";
-  const raw: string =
-    "{" +
-    "\"session\":{" +
-    "\"id\":" + JSON.stringify(sessionId) + "," +
-    "\"agent\":{\"id\":" + JSON.stringify(agentId) + ",\"title\":" + JSON.stringify(agentTitle) + "}," +
-    "\"title\":" + JSON.stringify(title) + "," +
-    "\"cwd\":" + JSON.stringify(cwd) + "," +
-    "\"branch\":\"feat/hm/harmony-v3\"," +
-    "\"status\":\"idle\"," +
-    "\"created_at\":\"2026-12-18T12:00:00Z\"," +
-    "\"updated_at\":\"2026-12-18T13:20:00Z\"," +
-    "\"turn_count\":1," +
-    "\"capabilities\":{" +
-    "\"send\":{\"supported\":true,\"available\":true}," +
-    "\"steer\":{\"supported\":true,\"available\":true}," +
-    "\"queue\":{\"supported\":true,\"available\":true}," +
-    "\"interrupt\":{\"supported\":true,\"available\":true}," +
-    "\"rename\":{\"supported\":true,\"available\":true}," +
-    "\"delete\":{\"supported\":true,\"available\":true}," +
-    "\"fork\":{\"supported\":false,\"available\":false}," +
-    "\"rewind\":{\"supported\":false,\"available\":false}," +
-    "\"compact\":{\"supported\":true,\"available\":true}," +
-    "\"compact_instructions\":{\"supported\":false,\"available\":false}," +
-    "\"set_selections\":{\"supported\":true,\"available\":true}," +
-    "\"run_command\":{\"supported\":true,\"available\":true}," +
-    "\"input_image\":{\"supported\":true,\"available\":true}," +
-    "\"input_file\":{\"supported\":true,\"available\":true}," +
-    "\"input_audio\":{\"supported\":false,\"available\":false}" +
-    "}," +
-    "\"selections\":[]," +
-    "\"commands\":[]," +
-    "\"actions\":[]," +
-    "\"ext\":{\"aa/pinned\":true}" +
-    "}," +
-    "\"load\":{\"state\":\"ready\"}," +
-    "\"epoch\":\"ep_harmony_preview\"," +
-    "\"has_more\":false," +
-    "\"queued\":[]," +
-    "\"interactions\":[]," +
-    "\"slots\":[]," +
-    "\"turns\":[{" +
-    "\"id\":\"turn_hm_1\"," +
-    "\"seq\":1," +
-    "\"status\":\"completed\"," +
-    "\"started_at\":\"2026-12-18T13:18:00Z\"," +
-    "\"ended_at\":\"2026-12-18T13:19:42Z\"," +
-    "\"items\":[" +
-    "{\"id\":\"item_user_1\",\"seq\":1,\"type\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"请帮我把 HarmonyOS 7 的 `aa.native/3` 双向桥接、Noise_IK 加密隧道和液态玻璃输入框全部对齐到 iOS 规格。\"}]}," +
-    "{\"id\":\"item_think_1\",\"seq\":2,\"type\":\"thinking\",\"text\":\"正在核对 web-v3/lib/mobile-embed/protocol.ts 中的 chrome.theme、chrome.route、aap.snapshot 契约字段，以及 iOS ChatComposer Plan B 的液态玻璃形变尺寸。\"}," +
-    "{\"id\":\"item_tool_1\",\"seq\":3,\"type\":\"tool\",\"kind\":\"edit\",\"title\":\"Edit harmony-v3/entry/src/main/ets/web/EmbeddedWebHost.ets\",\"status\":\"completed\",\"input\":{\"path\":\"harmony-v3/entry/src/main/ets/web/EmbeddedWebHost.ets\"},\"output\":\"Aligned chrome.theme (scheme + insets), flat chrome.route, and aap.snapshot with aa.native/3.\"}," +
-    "{\"id\":\"item_msg_1\",\"seq\":4,\"type\":\"message\",\"parts\":[{\"type\":\"text\",\"text\":" + JSON.stringify(replyMarkdown) + "}]}" +
-    "]" +
-    "}]" +
-    "}";
-  return JsonValue.parse(raw);
+  return buildPreviewAapWatchSnapshotEvent(sessionId, title, agentId, cwd);
 }
 
 /**
@@ -171,6 +109,7 @@ export class EmbeddedWebController {
   private readonly activeStreams: Map<string, ServerStream<JsonValue>> = new Map<string, ServerStream<JsonValue>>();
   private aapWatchStream: ServerStream<JsonValue> | null = null;
   private aapWatchKey: string = "";
+  private aapWatchGen: number = 0;
   private lastInsets: BridgeInsets = new BridgeInsets(100, 96, 0, 0);
 
   public onChromeTitle: (title: string, subtitle: string) => void = () => {};
@@ -375,6 +314,7 @@ export class EmbeddedWebController {
   }
 
   public stopAapWatch(): void {
+    this.aapWatchGen += 1;
     this.aapWatchKey = "";
     if (this.aapWatchStream !== null) {
       this.aapWatchStream.cancel();
@@ -388,56 +328,64 @@ export class EmbeddedWebController {
       return;
     }
     this.stopAapWatch();
+    const watchGen: number = this.aapWatchGen;
     this.aapWatchKey = key;
 
-    // In local preview mode, push a deterministic AAP v0.1 snapshot immediately so `EmbedChatView`
-    // renders a full real Markdown + tool + thinking conversation in both Light & Dark themes.
+    // In local preview mode, push a deterministic wire-format AAP v1 `WatchEvent` through the exact
+    // same `mapAapWatchEventToBridgeMessage` unwrapper used by real tunnels.
     const store: AppStore = AppStore.getInstance();
     if (store.isPreviewMode()) {
-      const snapMsg: JsonObject = makeBridgeMessage("aap.snapshot");
-      snapMsg.set("device_id", JsonValue.fromString(deviceId));
-      snapMsg.set("session_id", JsonValue.fromString(sessionId));
-      snapMsg.set("snapshot", buildPreviewAapSnapshot(deviceId, sessionId));
-      this.outbound.enqueueImmediate(JsonValue.fromObject(snapMsg));
+      const previewEvent: JsonValue = buildPreviewWatchEvent(deviceId, sessionId);
+      const snapMsg: JsonValue | null = mapAapWatchEventToBridgeMessage(deviceId, sessionId, previewEvent);
+      if (snapMsg !== null) {
+        this.outbound.enqueueImmediate(snapMsg);
+      }
       return;
     }
-    this.runAapWatch(deviceId, sessionId, key);
+    this.runAapWatch(deviceId, sessionId, key, watchGen);
   }
 
-  private async runAapWatch(deviceId: string, sessionId: string, key: string): Promise<void> {
+  private async runAapWatch(deviceId: string, sessionId: string, key: string, watchGen: number): Promise<void> {
     const store: AppStore = AppStore.getInstance();
     if (store.tunnels === null) {
       return;
     }
+    let localStream: ServerStream<JsonValue> | null = null;
     try {
-      const req: JsonObject = new Map<string, JsonValue>();
-      req.set("session_id", JsonValue.fromString(sessionId));
+      const req: JsonValue = buildAapWatchRequest(sessionId);
       const stream: ServerStream<JsonValue> = await store.tunnels.rawServerStream(
         deviceId,
-        "aap.v1.Sessions",
-        "watch",
-        JsonValue.fromObject(req),
+        AAP_SESSIONS_SERVICE,
+        AAP_METHOD_WATCH,
+        req,
       );
-      if (this.aapWatchKey !== key) {
+      if (this.aapWatchGen !== watchGen || this.aapWatchKey !== key) {
         stream.cancel();
         return;
       }
+      localStream = stream;
       this.aapWatchStream = stream;
-      let first: boolean = true;
-      while (this.aapWatchKey === key) {
+      while (this.aapWatchGen === watchGen && this.aapWatchKey === key) {
         const item: JsonValue | null = await stream.next();
         if (item === null) {
           break;
         }
-        const msg: JsonObject = makeBridgeMessage(first ? "aap.snapshot" : "aap.event");
-        msg.set("device_id", JsonValue.fromString(deviceId));
-        msg.set("session_id", JsonValue.fromString(sessionId));
-        msg.set(first ? "snapshot" : "event", item);
-        first = false;
-        this.outbound.enqueue(JsonValue.fromObject(msg));
+        if (this.aapWatchGen !== watchGen || this.aapWatchKey !== key) {
+          break;
+        }
+        const msg: JsonValue | null = mapAapWatchEventToBridgeMessage(deviceId, sessionId, item);
+        if (msg !== null) {
+          this.outbound.enqueue(msg);
+        }
       }
     } catch (err) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stopped: %{public}s", String(err));
+      if (this.aapWatchGen === watchGen) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stopped: %{public}s", String(err));
+      }
+    } finally {
+      if (localStream !== null && this.aapWatchStream === localStream) {
+        this.aapWatchStream = null;
+      }
     }
   }
 
@@ -709,18 +657,18 @@ export class EmbeddedWebController {
     const actionId: string = obj.get("action_id")?.asString() ?? "";
     const input: JsonValue | undefined = obj.get("input");
     const store: AppStore = AppStore.getInstance();
-    if (store.tunnels === null || deviceId.length === 0 || interactionId.length === 0) {
+    if (
+      store.tunnels === null ||
+      deviceId.length === 0 ||
+      sessionId.length === 0 ||
+      interactionId.length === 0 ||
+      actionId.length === 0
+    ) {
       return;
     }
     try {
-      const req: JsonObject = new Map<string, JsonValue>();
-      req.set("session_id", JsonValue.fromString(sessionId));
-      req.set("interaction_id", JsonValue.fromString(interactionId));
-      req.set("action_id", JsonValue.fromString(actionId));
-      if (input !== undefined) {
-        req.set("input", input);
-      }
-      await store.tunnels.rawUnary(deviceId, "aap.v1.Sessions", "respond", JsonValue.fromObject(req));
+      const req: JsonValue = buildAapInteractRequest(sessionId, interactionId, actionId, input);
+      await store.tunnels.rawUnary(deviceId, AAP_SESSIONS_SERVICE, AAP_METHOD_INTERACT, req);
     } catch (err) {
       AppStore.getInstance().showToast("操作失败：" + (err instanceof Error ? err.message : String(err)));
     }

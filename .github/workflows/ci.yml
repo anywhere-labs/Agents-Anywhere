@@ -1,7 +1,7 @@
 name: CI
 
 # Headless checks for Agents Anywhere v3 (`connector-v3`, `web-v3`, `desktop-v3`,
-# `server-v3`, `orches-cli`, `ios-v3`). The `changes` job inspects modified paths
+# `server-v3`, `orches-cli`, `codex-bridge`, `ios-v3`). The `changes` job inspects modified paths
 # and triggers only the checks affected by a commit or pull request.
 
 on:
@@ -47,6 +47,7 @@ jobs:
       server_v3: ${{ steps.paths.outputs.server_v3 }}
       ios_v3: ${{ steps.paths.outputs.ios_v3 }}
       orches_cli: ${{ steps.paths.outputs.orches_cli }}
+      codex_bridge: ${{ steps.paths.outputs.codex_bridge }}
       docs: ${{ steps.paths.outputs.docs }}
     steps:
       - name: Check out repository
@@ -64,6 +65,7 @@ jobs:
           server_v3=false
           ios_v3=false
           orches_cli=false
+          codex_bridge=false
           docs=false
 
           run_everything() {
@@ -74,6 +76,7 @@ jobs:
             server_v3=true
             ios_v3=true
             orches_cli=true
+            codex_bridge=true
             docs=true
           }
 
@@ -112,6 +115,7 @@ jobs:
                 server-v3/*|scripts/sync-release-to-modelscope.py|scripts/test_sync_release_to_modelscope.py) server_v3=true ;;
                 ios-v3/*) ios_v3=true ;;
                 orches-cli/*) orches_cli=true ;;
+                codex-bridge/*) codex_bridge=true ;;
                 skills/*) connector_v3=true; web_v3=true; orches_cli=true ;;
                 *.md|docs/*|docker/*.md|docker/*/*.md|*/README*.md|scripts/docs-blocks.mjs) docs=true ;;
               esac
@@ -121,7 +125,7 @@ jobs:
             done < "$RUNNER_TEMP/changed-paths"
           fi
 
-          for scope in connector_v3 web_v3 desktop_v3 server_v3 ios_v3 orches_cli docs; do
+          for scope in connector_v3 web_v3 desktop_v3 server_v3 ios_v3 orches_cli codex_bridge docs; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -278,6 +282,32 @@ jobs:
           GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-arm64 ./cmd/orches
           GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-amd64 ./cmd/orches
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-windows-amd64.exe ./cmd/orches
+
+  codex-bridge:
+    name: Codex Bridge (Go) checks
+    needs: changes
+    if: needs.changes.outputs.codex_bridge == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: codex-bridge
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Vet, test, and cross-compile Codex Bridge
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/codex-bridge .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-darwin-arm64 .
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-darwin-amd64 .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-windows-amd64.exe .
 
   ios-v3:
     name: iOS v3 core & contract checks

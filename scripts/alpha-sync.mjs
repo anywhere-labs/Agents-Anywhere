@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 3-way git-powered synchronization & identity guard between Stable (`*-v3`, `orches-cli`, `contracts`)
+ * 3-way git-powered synchronization & identity guard between Stable (`*-v3`, `orches-cli`, `codex-bridge`, `contracts`)
  * and Alpha parallel directories (`alpha/*-alpha`, `alpha/contracts`).
  *
  * Subcommands:
@@ -39,6 +39,7 @@ export const MODULE_MAP = Object.freeze({
   ios: Object.freeze({ stable: "ios-v3", alpha: "alpha/ios-alpha" }),
   android: Object.freeze({ stable: "android-v3", alpha: "alpha/android-alpha" }),
   orches: Object.freeze({ stable: "orches-cli", alpha: "alpha/orches-cli-alpha" }),
+  "codex-bridge": Object.freeze({ stable: "codex-bridge", alpha: "alpha/codex-bridge-alpha" }),
   contracts: Object.freeze({ stable: "contracts", alpha: "alpha/contracts" }),
 });
 
@@ -56,6 +57,7 @@ export const PROTECTED_IDENTITY_FILES = Object.freeze({
   ios: Object.freeze(["Config/Channel.xcconfig"]),
   android: Object.freeze(["channel.properties"]),
   orches: Object.freeze(["internal/config/channel.go"]),
+  "codex-bridge": Object.freeze([]),
   contracts: Object.freeze([]),
 });
 
@@ -192,7 +194,7 @@ export function isIgnoredPath(moduleName, relPath, isDirectory = false) {
   const segments = norm.split("/");
 
   if (IGNORED_ROOT_DIRS.has(segments[0])) return true;
-  if (moduleName === "orches" && segments[0] === "bin") return true;
+  if ((moduleName === "orches" || moduleName === "codex-bridge") && segments[0] === "bin") return true;
 
   for (const seg of segments) {
     if (IGNORED_DIR_SEGMENTS.has(seg)) return true;
