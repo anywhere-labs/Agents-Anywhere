@@ -209,7 +209,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             obj["font_scale"] = .double(theme.fontScale)
             obj["reduce_motion"] = .bool(theme.reduceMotion)
             obj["high_contrast"] = .bool(theme.highContrast)
-            obj["host_capabilities"] = .array([.string("nav.open_route")])
+            obj["host_capabilities"] = .array([.string("nav.open_route"), .string("nav.export_context")])
 
         case .chromeLocale(let locale):
             obj["type"] = .string("chrome.locale")
@@ -344,6 +344,7 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case navOpenNewSession(deviceID: String?, agentID: String?, cwd: String?)
     case navOpenDeviceSettings(deviceID: String, section: String?)
     case navPairDevice(deviceID: String)
+    case navExportContext(deviceID: String, sessionID: String)
     case navOpenRoute(kind: String, deviceID: String?, tab: String?, section: String?, slug: String?, canonicalURL: String?)
     case uiConfirm(reqID: String, title: String, message: String?, confirmLabel: String, cancelLabel: String?, destructive: Bool, anchor: BridgeAnchorRect? = nil)
     case uiMenu(reqID: String, title: String?, options: [NativeMenuOption], anchor: BridgeAnchorRect? = nil)
@@ -470,6 +471,13 @@ public enum WebToNativeMessage: Sendable, Hashable {
         case "nav.pair_device":
             guard let deviceID = raw["device_id"]?.stringValue else { return nil }
             return .navPairDevice(deviceID: deviceID)
+
+        case "nav.export_context":
+            guard let deviceID = raw["device_id"]?.stringValue,
+                  let sessionID = raw["session_id"]?.stringValue,
+                  !deviceID.isEmpty, !sessionID.isEmpty
+            else { return nil }
+            return .navExportContext(deviceID: deviceID, sessionID: sessionID)
 
         case "nav.open_route":
             guard let kind = raw["kind"]?.stringValue, !kind.isEmpty else { return nil }

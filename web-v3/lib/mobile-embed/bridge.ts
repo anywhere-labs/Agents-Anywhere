@@ -111,6 +111,7 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "nav.open_new_session",
   "nav.open_device_settings",
   "nav.pair_device",
+  "nav.export_context",
   "nav.open_route",
 ] as const
 
@@ -742,8 +743,21 @@ export class MobileBridge {
     })
   }
 
+  navExportContext(deviceId: string, sessionId: string): void {
+    this.post({
+      type: "nav.export_context",
+      device_id: deviceId,
+      session_id: sessionId,
+    })
+  }
+
   supportsHostCapability(capability: string): boolean {
     return this.hostCapabilities === null || this.hostCapabilities.has(capability)
+  }
+
+  /** Strict opt-in check: true only after the native host explicitly advertises `capability`. */
+  hasHostCapability(capability: string): boolean {
+    return this.hostCapabilities?.has(capability) === true
   }
 
   navOpenRoute(opts: {

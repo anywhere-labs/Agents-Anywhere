@@ -130,7 +130,7 @@ sealed interface NativeToWebMessage {
             put("font_scale", theme.fontScale)
             put("reduce_motion", theme.reduceMotion)
             put("high_contrast", theme.highContrast)
-            put("host_capabilities", JsonArray(listOf(JsonPrimitive("nav.open_route"))))
+            put("host_capabilities", JsonArray(listOf(JsonPrimitive("nav.open_route"), JsonPrimitive("nav.export_context"))))
         }
     }
 
@@ -399,6 +399,7 @@ sealed interface WebToNativeMessage {
 
     data class NavOpenDeviceSettings(val deviceId: String, val section: String? = null) : WebToNativeMessage
     data class NavPairDevice(val deviceId: String) : WebToNativeMessage
+    data class NavExportContext(val deviceId: String, val sessionId: String) : WebToNativeMessage
     data class NavOpenRoute(
         val kind: String,
         val deviceId: String? = null,
@@ -588,6 +589,11 @@ sealed interface WebToNativeMessage {
                 "nav.pair_device" -> {
                     val deviceId = raw["device_id"].str ?: return null
                     NavPairDevice(deviceId)
+                }
+                "nav.export_context" -> {
+                    val deviceId = raw["device_id"].str?.takeIf { it.isNotEmpty() } ?: return null
+                    val sessionId = raw["session_id"].str?.takeIf { it.isNotEmpty() } ?: return null
+                    NavExportContext(deviceId, sessionId)
                 }
                 "nav.open_route" -> {
                     val kind = raw["kind"].str?.takeIf { it.isNotEmpty() } ?: return null

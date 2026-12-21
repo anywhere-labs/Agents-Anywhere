@@ -2386,6 +2386,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 model.pairingDeviceTarget = dev
             }
 
+        case .navExportContext(let deviceID, let sessionID):
+            guard case .conversation(let activeDeviceID, let activeSessionID) = model.destination,
+                  activeDeviceID == deviceID,
+                  activeSessionID == sessionID,
+                  presentedViewController == nil
+            else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            presentExportContextSheet(deviceID: deviceID, sessionID: sessionID)
+
         case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             switch kind {

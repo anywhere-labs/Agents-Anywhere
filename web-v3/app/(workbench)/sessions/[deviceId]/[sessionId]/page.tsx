@@ -2426,6 +2426,7 @@ export default function SessionWorkspacePage() {
           }
         : undefined,
       fork: canFork ? forkAt : undefined,
+      exportContext: () => setExportContextOpen(true),
       getSlot:
         tunnelManager && tunnelDevice
           ? (slotId) => tunnelManager.getSlot(tunnelDevice, sessionId, slotId)

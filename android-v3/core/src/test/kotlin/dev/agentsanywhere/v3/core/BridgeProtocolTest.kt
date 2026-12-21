@@ -52,6 +52,10 @@ class BridgeProtocolTest {
         assertEquals(1.15, theme["font_scale"].double)
         assertEquals(true, theme["reduce_motion"].bool)
         assertEquals(true, theme["high_contrast"].bool)
+        val hostCaps = (theme["host_capabilities"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.str }
+        assertNotNull(hostCaps)
+        assertTrue("nav.open_route" in hostCaps)
+        assertTrue("nav.export_context" in hostCaps)
 
         val route = NativeToWebMessage.ChromeRoute(
             BridgeRoute(kind = "chat", deviceId = "dev-1", sessionId = "claude:s1", encrypted = true, readonly = false),
@@ -231,6 +235,17 @@ class BridgeProtocolTest {
         assertNull(dlWithoutName.filename)
 
         assertNull(WebToNativeMessage.parseJson("""{"v":3,"type":"nav.download_file","device_id":"dev-1"}"""))
+
+        // `nav.export_context` parses valid device/session IDs and rejects missing or empty IDs.
+        val exportCtx = assertIs<WebToNativeMessage.NavExportContext>(
+            WebToNativeMessage.parseJson(
+                """{"v":3,"type":"nav.export_context","device_id":"dev-1","session_id":"claude:s1"}""",
+            ),
+        )
+        assertEquals("dev-1", exportCtx.deviceId)
+        assertEquals("claude:s1", exportCtx.sessionId)
+        assertNull(WebToNativeMessage.parseJson("""{"v":3,"type":"nav.export_context","device_id":"dev-1"}"""))
+        assertNull(WebToNativeMessage.parseJson("""{"v":3,"type":"nav.export_context","device_id":"","session_id":"claude:s1"}"""))
     }
 
     @Test
