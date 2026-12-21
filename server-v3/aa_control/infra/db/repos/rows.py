@@ -278,6 +278,8 @@ class DrivePathProbe:
 class DrivePlacement:
     file: DriveFileRow
     superseded: list[DriveFileRow]  # soft-deleted older versions whose objects should be removed
+    already_ready: bool = False
+    expired: bool = False
 
 
 @dataclass(frozen=True)

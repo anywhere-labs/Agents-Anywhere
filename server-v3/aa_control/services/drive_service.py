@@ -17,7 +17,6 @@ Gotchas:
 from __future__ import annotations
 
 import secrets
-import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -84,7 +83,7 @@ from aa_control.core.models import (
     ReportDriveTransferProgressRequest,
     UpdateDrivePolicyRequest,
 )
-from aa_control.core.utc import unix_ms_to_iso
+from aa_control.core.utc import unix_ms_to_iso, utc_now
 from aa_control.infra.db.repositories import (
     ControlRepository,
     DriveFileRow,
@@ -228,7 +227,7 @@ class DriveService:
         self._repo = repo
         self._redis = redis_store
         self._objects = object_store
-        self._now = clock or (lambda: int(time.time()))
+        self._now = clock or (lambda: int(utc_now().timestamp()))
 
     @property
     def enabled(self) -> bool:
@@ -534,6 +533,7 @@ class DriveService:
             expires_at=now + ttl_seconds,
             quota_bytes=policy.quota_bytes,
             now_ts=now,
+            clock=self._now,
         )
         try:
             upload_target = await store.presign_upload(
@@ -544,7 +544,7 @@ class DriveService:
             )
         except Exception:
             try:
-                await self._repo.delete_drive_file(row.id)
+                await self._repo.delete_drive_file(row.id, expected_status="pending")
             except Exception:  # noqa: BLE001
                 logger.warning("failed to release pending drive reservation {} after presign failure", row.id)
             raise
@@ -568,16 +568,26 @@ class DriveService:
             return _file_view(row)
 
         if row.upload_expires_at <= now:
-            await self._safe_delete_object(store, row.object_key)
-            await self._repo.delete_drive_file(row.id)
+            claimed = await self._repo.claim_pending_drive_file_for_abort(
+                file_id=row.id,
+                user_id=caller.user_id,
+                require_expired=True,
+                clock=self._now,
+            )
+            if claimed is not None:
+                await self._purge_objects([claimed])
             raise ValidationError("upload reservation has expired", code="upload_expired")
 
         head = await store.head_object(row.object_key)
         if head is None:
             raise ValidationError("uploaded object not found in storage", code="upload_not_found")
         if head.size_bytes != row.size_bytes:
-            await self._safe_delete_object(store, row.object_key)
-            await self._repo.delete_drive_file(row.id)
+            claimed = await self._repo.claim_pending_drive_file_for_abort(
+                file_id=row.id,
+                user_id=caller.user_id,
+            )
+            if claimed is not None:
+                await self._purge_objects([claimed])
             raise ValidationError(
                 f"uploaded object size mismatch (expected {row.size_bytes}, got {head.size_bytes})",
                 code="upload_size_mismatch",
@@ -593,19 +603,24 @@ class DriveService:
         placement = await self._repo.place_drive_file(
             file_id=row.id,
             user_id=caller.user_id,
-            target_path=row.path,
             on_conflict=policy,
             # An Orches file whose mirrored path is blocked (a folder there, a file above it) still syncs.
             fallback_path=join_drive_path(ORCHES_FOLDER, row.id) if orches else None,
-            now_ts=now,
             etag=head.etag or req.etag,
-            expires_at=now + row.ttl_seconds,
             rename_filename=(row.purpose == "transfer" and row.encryption_mode == "none" and row.filename is not None),
             # Overwriting an Orches vfs_path supersedes its older versions; their objects are reclaimed now.
             supersede_vfs_path=row.vfs_path if orches else None,
+            clock=self._now,
         )
         if placement is None:
             raise NotFoundError(f"file {file_id} not found")
+        if placement.already_ready:
+            if placement.expired:
+                raise NotFoundError("file has expired")
+            return _file_view(placement.file)
+        if placement.expired:
+            await self._purge_objects([placement.file])
+            raise ValidationError("upload reservation has expired", code="upload_expired")
         updated = placement.file
         await self._purge_objects(placement.superseded)
 
@@ -881,7 +896,7 @@ class DriveService:
         when storage answers, otherwise by the cleanup worker."""
         row = await self._require_owned_file(user_id=caller.user_id, file_id=file_id)
         was_pending = row.status == "pending"
-        deleted = await self._repo.mark_drive_files_deleted([row.id]) > 0
+        deleted = await self._repo.mark_drive_files_deleted([row.id], user_id=caller.user_id) > 0
         if deleted:
             await self._purge_objects([row])
             await self._repo.record_audit(
@@ -921,10 +936,17 @@ class DriveService:
             batch = await self._repo.list_expired_drive_files(now_ts=self._now(), limit=limit)
             batch_removed = 0
             for row in batch:
+                claimed = await self._repo.claim_drive_file_for_cleanup(
+                    file_id=row.id,
+                    user_id=row.user_id,
+                    clock=self._now,
+                )
+                if claimed is None:
+                    continue
                 if self._objects is not None:
-                    if not await self._safe_delete_object(self._objects, row.object_key):
+                    if not await self._safe_delete_object(self._objects, claimed.object_key):
                         continue
-                if await self._repo.delete_drive_file(row.id):
+                if await self._repo.delete_drive_file(claimed.id, expected_status="deleted"):
                     batch_removed += 1
             removed += batch_removed
             if batch_removed == 0 or len(batch) < limit:
@@ -936,7 +958,7 @@ class DriveService:
         files = await self._repo.list_account_dek_drive_files(user_id)
         if not files:
             return 0
-        purged = await self._repo.mark_drive_files_deleted([item.id for item in files])
+        purged = await self._repo.mark_drive_files_deleted([item.id for item in files], user_id=user_id)
         await self._purge_objects(files)
         if purged:
             await self._repo.record_audit(
@@ -1062,7 +1084,7 @@ class DriveService:
             user_id=caller.user_id,
             path=path,
             exist_ok=req.exist_ok,
-            now_ts=self._now(),
+            clock=self._now,
         )
         if created:
             await self._repo.record_audit(
@@ -1102,8 +1124,8 @@ class DriveService:
             file_id=row.id,
             user_id=caller.user_id,
             new_path=new_path,
-            now_ts=now,
             rename_filename=row.purpose == "transfer" and row.encryption_mode == "none",
+            clock=self._now,
         )
         if moved is None:
             raise NotFoundError(f"file {file_id} is unavailable or expired")
@@ -1144,7 +1166,7 @@ class DriveService:
             folder_id=folder.id,
             user_id=caller.user_id,
             new_path=new_path,
-            now_ts=self._now(),
+            clock=self._now,
         )
         if result is None:
             raise NotFoundError(f"folder {folder_id} not found", code="drive_folder_not_found")
@@ -1170,7 +1192,11 @@ class DriveService:
         """Delete a folder with everything in it (pending uploads into it are cancelled)."""
         await self._require_owned_folder(user_id=caller.user_id, folder_id=folder_id)
         now = self._now()
-        result = await self._repo.soft_delete_drive_folder(folder_id=folder_id, user_id=caller.user_id, now_ts=now)
+        result = await self._repo.soft_delete_drive_folder(
+            folder_id=folder_id,
+            user_id=caller.user_id,
+            clock=self._now,
+        )
         if result is None:
             raise NotFoundError(f"folder {folder_id} not found", code="drive_folder_not_found")
         await self._purge_objects(result.deleted_files)
@@ -1313,7 +1339,7 @@ class DriveService:
         for row in rows[:_IMMEDIATE_PURGE_LIMIT]:
             if self._objects is not None and not await self._safe_delete_object(self._objects, row.object_key):
                 continue
-            if await self._repo.delete_drive_file(row.id):
+            if await self._repo.delete_drive_file(row.id, expected_status="deleted"):
                 purged += 1
         return purged
 
