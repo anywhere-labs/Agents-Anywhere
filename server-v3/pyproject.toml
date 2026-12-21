@@ -1,6 +1,6 @@
 [project]
 name = "aa-control-plane"
-version = "3.0.0"
+version = "3.0.1"
 description = "Agents Anywhere v3 control plane (aa.v3.Control + FastAPI auth/devices/previews/drive/assistant/MCP)"
 readme = "README.md"
 requires-python = ">=3.12"

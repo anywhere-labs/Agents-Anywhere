@@ -401,12 +401,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 1,
-        "sha256": "e93d2b0d46d2e3f4"
+        "sha256": "ad666e88185fd7f5"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 1,
-        "sha256": "19639a3c0b4f63cd"
+        "sha256": "4fdcb94866b85479"
       }
     },
     "docs-index.role-map": {
@@ -701,12 +701,12 @@
       "zh-CN": {
         "file": "README.md",
         "line": 1,
-        "sha256": "2c964659a3a6177e"
+        "sha256": "0a4e1e521e2ff866"
       },
       "en": {
         "file": "README.en.md",
         "line": 1,
-        "sha256": "26521452de530e5f"
+        "sha256": "057ff2c751ad9c3f"
       }
     },
     "readme.license": {
