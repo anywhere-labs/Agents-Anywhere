@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import time
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -527,7 +528,38 @@ class UsersRepoMixin(RepositoryBase):
                 )
                 .values(revoked_at=now)
             )
+            await conn.execute(
+                update(schema.clients)
+                .where(
+                    schema.clients.c.user_id == user_id,
+                    schema.clients.c.push_token.is_not(None),
+                )
+                .values(push_token=None, push_token_version=None)
+            )
             return int(res.rowcount or 0)
+
+    async def has_active_refresh_token_for_client(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        now_unix: int | None = None,
+    ) -> bool:
+        cutoff = int(time.time()) if now_unix is None else int(now_unix)
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(schema.refresh_tokens.c.id)
+                    .where(
+                        schema.refresh_tokens.c.user_id == user_id,
+                        schema.refresh_tokens.c.client_id == client_id,
+                        schema.refresh_tokens.c.revoked_at.is_(None),
+                        schema.refresh_tokens.c.expires_at >= cutoff,
+                    )
+                    .limit(1)
+                )
+            ).first()
+            return row is not None
 
     async def set_user_disabled(self, user_id: str, disabled: bool) -> UserRow | None:
         now = utc_now_iso()

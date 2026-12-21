@@ -102,7 +102,16 @@ async def logout(
     payload: LogoutRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
 ) -> OkResponse:
-    await auth.logout(payload.refresh_token)
+    await auth.logout(payload.refresh_token, all_sessions=payload.all_sessions)
+    return OkResponse(ok=True)
+
+
+@router.post("/auth/logout-all", response_model=OkResponse)
+async def logout_all(
+    user: Annotated[UserView, Depends(current_user)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> OkResponse:
+    await auth.logout_all(user.id)
     return OkResponse(ok=True)
 
 

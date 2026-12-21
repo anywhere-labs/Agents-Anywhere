@@ -365,7 +365,10 @@ async def test_web_push_http_endpoints_dedup_ownership_and_410_autoclean(
                 headers=hdr1,
             )
             assert ok_sub.status_code == 200
-            assert ok_sub.json() == {"ok": True, "client_id": "web-u1"}
+            ok_sub_body = ok_sub.json()
+            assert ok_sub_body["ok"] is True
+            assert ok_sub_body["client_id"] == "web-u1"
+            assert isinstance(ok_sub_body["subscription_version"], str) and len(ok_sub_body["subscription_version"]) >= 8
 
             # User 2 cannot hijack or delete User 1's client_id
             hijack = await client.put(

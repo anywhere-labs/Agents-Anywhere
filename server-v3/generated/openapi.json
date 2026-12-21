@@ -5285,6 +5285,11 @@
       },
       "LogoutRequest": {
         "properties": {
+          "all_sessions": {
+            "default": false,
+            "title": "All Sessions",
+            "type": "boolean"
+          },
           "refresh_token": {
             "minLength": 16,
             "title": "Refresh Token",
@@ -7543,6 +7548,17 @@
             "default": true,
             "title": "Ok",
             "type": "boolean"
+          },
+          "subscription_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscription Version"
           }
         },
         "required": [
@@ -12139,6 +12155,55 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/logout-all": {
+      "post": {
+        "operationId": "logout_all_auth_logout_all_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Logout All",
         "tags": [
           "auth"
         ]
@@ -16899,6 +16964,23 @@
               "minLength": 1,
               "title": "Client Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subscription_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subscription Version"
             }
           },
           {

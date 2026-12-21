@@ -225,6 +225,148 @@ async function renderSwNotificationIcon(payload) {
 
 const SW_LIVE_ACTIVITY_ONLY_EVENTS = new Set(["started", "progress", "interrupted"])
 
+const SW_PUSH_AUTH_DB = "aa-v3-push-auth"
+const SW_PUSH_AUTH_DB_VERSION = 1
+const SW_PUSH_AUTH_STORE = "state"
+const SW_PUSH_AUTH_KEY = "allowlist"
+
+function getSwIndexedDb() {
+  if (self && self.indexedDB) return self.indexedDB
+  if (typeof indexedDB !== "undefined") return indexedDB
+  return null
+}
+
+function readSwPushAllowlist(idb) {
+  return new Promise((resolve, reject) => {
+    let req
+    try {
+      req = idb.open(SW_PUSH_AUTH_DB, SW_PUSH_AUTH_DB_VERSION)
+    } catch (err) {
+      reject(err)
+      return
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(SW_PUSH_AUTH_STORE)) {
+        db.createObjectStore(SW_PUSH_AUTH_STORE)
+      }
+    }
+    req.onerror = () => reject(req.error || new Error("Failed to open push auth IDB"))
+    req.onblocked = () => reject(new Error("Push auth IDB open blocked"))
+    req.onsuccess = () => {
+      const db = req.result
+      let settled = false
+      const finish = (ok, value) => {
+        if (settled) return
+        settled = true
+        try {
+          db.close()
+        } catch {
+          // Ignore close failures.
+        }
+        if (ok) resolve(value)
+        else reject(value)
+      }
+      try {
+        const tx = db.transaction(SW_PUSH_AUTH_STORE, "readonly")
+        const getReq = tx.objectStore(SW_PUSH_AUTH_STORE).get(SW_PUSH_AUTH_KEY)
+        getReq.onsuccess = () => finish(true, getReq.result || null)
+        getReq.onerror = () => finish(false, getReq.error || new Error("Failed to read push allowlist"))
+        tx.onabort = () => finish(false, tx.error || new Error("Push allowlist transaction aborted"))
+      } catch (err) {
+        finish(false, err)
+      }
+    }
+  })
+}
+
+async function getCurrentSwPushEndpoint() {
+  try {
+    const pm = self.registration && self.registration.pushManager
+    if (!pm || typeof pm.getSubscription !== "function") return ""
+    const sub = await pm.getSubscription()
+    return sub && typeof sub.endpoint === "string" ? sub.endpoint.trim() : ""
+  } catch {
+    return ""
+  }
+}
+
+async function isSwPushAuthorized(payload) {
+  const idb = getSwIndexedDb()
+  if (!idb) {
+    // Minimal non-browser unit-test sandboxes without IndexedDB fall through cleanly.
+    return true
+  }
+  let state = null
+  try {
+    state = await readSwPushAllowlist(idb)
+  } catch {
+    return false
+  }
+  if (!state || typeof state !== "object" || !Array.isArray(state.bindings) || state.bindings.length === 0) {
+    return false
+  }
+
+  const currentEndpoint = await getCurrentSwPushEndpoint()
+  const payloadUserId =
+    typeof payload.user_id === "string" && payload.user_id.trim()
+      ? payload.user_id.trim()
+      : typeof payload.account_id === "string" && payload.account_id.trim()
+        ? payload.account_id.trim()
+        : ""
+  const payloadClientId =
+    typeof payload.client_id === "string" && payload.client_id.trim() ? payload.client_id.trim() : ""
+  const payloadSubVersion =
+    typeof payload.subscription_version === "string" && payload.subscription_version.trim()
+      ? payload.subscription_version.trim()
+      : ""
+
+  const endpointMatches = (binding) => {
+    if (!currentEndpoint) return true
+    const boundEndpoint =
+      typeof binding.endpoint === "string" && binding.endpoint.trim() ? binding.endpoint.trim() : ""
+    return !boundEndpoint || boundEndpoint === currentEndpoint
+  }
+
+  if (payloadUserId) {
+    return state.bindings.some((binding) => {
+      if (!binding || typeof binding !== "object") return false
+      const bUser = typeof binding.userId === "string" ? binding.userId.trim() : ""
+      const bAcct = typeof binding.accountId === "string" ? binding.accountId.trim() : ""
+      if (bUser !== payloadUserId && bAcct !== payloadUserId) return false
+      if (payloadClientId) {
+        const bClient = typeof binding.clientId === "string" ? binding.clientId.trim() : ""
+        if (bClient && bClient !== payloadClientId) return false
+      }
+      const bVer =
+        typeof binding.subscriptionVersion === "string" ? binding.subscriptionVersion.trim() : ""
+      if (bVer && bVer !== payloadSubVersion) return false
+      return endpointMatches(binding)
+    })
+  }
+
+  if (payloadClientId) {
+    return state.bindings.some((binding) => {
+      if (!binding || typeof binding !== "object") return false
+      const bClient = typeof binding.clientId === "string" ? binding.clientId.trim() : ""
+      if (bClient !== payloadClientId) return false
+      const bVer =
+        typeof binding.subscriptionVersion === "string" ? binding.subscriptionVersion.trim() : ""
+      if (bVer && bVer !== payloadSubVersion) return false
+      return endpointMatches(binding)
+    })
+  }
+
+  // Legacy pre-upgrade payload without user_id/client_id: allow only while an authorized
+  // legacy binding (lacking subscriptionVersion) remains active on this browser.
+  return state.bindings.some((binding) => {
+    if (!binding || typeof binding !== "object") return false
+    const bVer =
+      typeof binding.subscriptionVersion === "string" ? binding.subscriptionVersion.trim() : ""
+    return !bVer && endpointMatches(binding)
+  })
+}
+
 function normalizeRoutePath(rawUrl) {
   try {
     const pathname = new URL(rawUrl, "https://aa.local").pathname
@@ -294,6 +436,9 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(
     (async () => {
+      const authorized = await isSwPushAuthorized(payload)
+      if (!authorized) return
+
       const windowClients = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
