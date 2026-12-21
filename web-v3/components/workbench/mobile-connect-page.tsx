@@ -2,25 +2,15 @@
 
 import { useCallback, useMemo, useState } from "react"
 import Link from "next/link"
-import { ArrowUpRightIcon, ChevronRightIcon, DownloadIcon, QrCodeIcon } from "lucide-react"
+import { ChevronRightIcon, DownloadIcon, QrCodeIcon } from "lucide-react"
 
-import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
+import { MobileDownloadQrDialog } from "@/components/workbench/mobile-download-qr-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { officialDownloadPageUrl } from "@/lib/platform/download-url"
-import { buildQrSvgPath, encodeQrMatrix } from "@/lib/qr/qr-svg"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 const MULTI_DEVICE_ASSETS = {
@@ -31,10 +21,9 @@ const MULTI_DEVICE_ASSETS = {
 } as const
 
 export function MobileConnectPage() {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
   const { activeAccount, desktopState, devices } = useWorkbench()
   const { openMobileLoginQr, openSignIn } = useWorkbenchUi()
-  const bridge = getDesktopBridge()
   const desktopMode = isDesktopApp()
 
   const [downloadDialogOpen, setDownloadDialogOpen] = useState(false)
@@ -48,28 +37,6 @@ export function MobileConnectPage() {
       null
     )
   }, [desktopMode, desktopState, devices])
-
-  const downloadPageUrl = officialDownloadPageUrl(locale)
-
-  const downloadQrSvg = useMemo(() => {
-    try {
-      const matrix = encodeQrMatrix(downloadPageUrl, "M")
-      return buildQrSvgPath(matrix, 4)
-    } catch {
-      return null
-    }
-  }, [downloadPageUrl])
-
-  const openExternal = useCallback(
-    (url: string) => {
-      if (bridge) {
-        void bridge.openExternal(url).catch(() => undefined)
-        return
-      }
-      window.open(url, "_blank", "noopener,noreferrer")
-    },
-    [bridge]
-  )
 
   const handleScanLogin = useCallback(() => {
     if (!activeAccount) {
@@ -206,55 +173,11 @@ export function MobileConnectPage() {
       </div>
 
       {/* Scan to download dialog: QR code pointing directly to the official download page */}
-      <Dialog open={downloadDialogOpen} onOpenChange={setDownloadDialogOpen}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t("mobileConnect.downloadDialogTitle")}</DialogTitle>
-            <DialogDescription>{t("mobileConnect.downloadDialogDesc")}</DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-col items-center gap-4 py-2 text-center">
-            {downloadQrSvg && (
-              <div className="aspect-square rounded-2xl bg-white p-3 ring-1 ring-border/60">
-                <svg
-                  viewBox={`0 0 ${downloadQrSvg.viewBoxSize} ${downloadQrSvg.viewBoxSize}`}
-                  shapeRendering="crispEdges"
-                  role="img"
-                  aria-label={t("mobileConnect.downloadQrLabel")}
-                  className="block size-52"
-                >
-                  <rect width={downloadQrSvg.viewBoxSize} height={downloadQrSvg.viewBoxSize} fill="white" />
-                  <path d={downloadQrSvg.pathData} fill="black" />
-                </svg>
-              </div>
-            )}
-
-            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground text-pretty">
-              {t("mobileConnect.downloadQrHint")}
-            </p>
-
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => openExternal(downloadPageUrl)}
-              >
-                {t("mobileConnect.openDownloadPage")}
-                <ArrowUpRightIcon data-icon="inline-end" className="size-3.5" aria-hidden="true" />
-              </Button>
-              <CopyButton
-                value={downloadPageUrl}
-                label={t("mobileConnect.copyLink")}
-                copyFailedLabel={t("common.copyFailed")}
-                variant="outline"
-                size="sm"
-              />
-            </div>
-          </div>
-
-          <DialogFooter showCloseButton />
-        </DialogContent>
-      </Dialog>
+      <MobileDownloadQrDialog
+        open={downloadDialogOpen}
+        onOpenChange={setDownloadDialogOpen}
+        variant="download"
+      />
     </div>
   )
 }
