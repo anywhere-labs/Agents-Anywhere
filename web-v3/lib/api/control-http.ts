@@ -2071,22 +2071,30 @@ export async function putWebPushSubscription(
     label?: string
     subscription: WebPushSubscriptionInput
   }
-): Promise<{ ok: true; client_id: string }> {
-  return requestJson<{ ok: true; client_id: string }>(serverUrl, "/push/subscription", {
-    method: "PUT",
-    token,
-    body: JSON.stringify(payload),
-  })
+): Promise<{ ok: true; client_id: string; subscription_version?: string | null }> {
+  return requestJson<{ ok: true; client_id: string; subscription_version?: string | null }>(
+    serverUrl,
+    "/push/subscription",
+    {
+      method: "PUT",
+      token,
+      body: JSON.stringify(payload),
+    }
+  )
 }
 
 export async function deleteWebPushSubscription(
   serverUrl: string,
   token: string,
-  clientId: string
+  clientId: string,
+  options?: { subscriptionVersion?: string | null }
 ): Promise<{ ok: true; removed: boolean }> {
+  const qs = new URLSearchParams({ client_id: clientId })
+  const version = options?.subscriptionVersion?.trim()
+  if (version) qs.set("subscription_version", version)
   return requestJson<{ ok: true; removed: boolean }>(
     serverUrl,
-    `/push/subscription?client_id=${encodeURIComponent(clientId)}`,
+    `/push/subscription?${qs.toString()}`,
     {
       method: "DELETE",
       token,

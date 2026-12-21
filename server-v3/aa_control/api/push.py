@@ -77,8 +77,11 @@ async def put_web_push_subscription(
     push: Annotated[PushService, Depends(get_push_service)],
 ) -> PutWebPushSubscriptionResponse:
     """Register or update a browser / PWA Web Push subscription for this client."""
-    client_id = await push.register_web_push_subscription(user_id=user.id, req=body)
-    return PutWebPushSubscriptionResponse(client_id=client_id)
+    client_id, subscription_version = await push.register_web_push_subscription(user_id=user.id, req=body)
+    return PutWebPushSubscriptionResponse(
+        client_id=client_id,
+        subscription_version=subscription_version,
+    )
 
 
 @router.delete("/subscription", response_model=DeleteWebPushSubscriptionResponse)
@@ -86,9 +89,14 @@ async def delete_web_push_subscription(
     user: Annotated[UserView, Depends(current_user)],
     push: Annotated[PushService, Depends(get_push_service)],
     client_id: str = Query(..., min_length=1, max_length=128),
+    subscription_version: str | None = Query(default=None, max_length=128),
 ) -> DeleteWebPushSubscriptionResponse:
     """Remove a browser / PWA Web Push subscription for this client."""
-    removed = await push.unregister_web_push_subscription(user_id=user.id, client_id=client_id)
+    removed = await push.unregister_web_push_subscription(
+        user_id=user.id,
+        client_id=client_id,
+        subscription_version=subscription_version,
+    )
     return DeleteWebPushSubscriptionResponse(removed=removed)
 
 

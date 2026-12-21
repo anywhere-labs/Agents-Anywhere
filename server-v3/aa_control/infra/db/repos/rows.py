@@ -123,6 +123,7 @@ class ClientRow:
     push_token: str | None
     created_at: str
     last_seen_at: str
+    push_token_version: str | None = None
 
 
 @dataclass(frozen=True)

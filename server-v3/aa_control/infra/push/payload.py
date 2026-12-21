@@ -58,6 +58,9 @@ class PushNotice:
     todo_done: int | None = None
     todo_total: int | None = None
     detail: str | None = None
+    user_id: str | None = None
+    client_id: str | None = None
+    subscription_version: str | None = None
 
 
 def _short_hash(value: str) -> str:
@@ -80,6 +83,9 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
     silent = (event_type == "question") if envelope.silent is None else bool(envelope.silent)
 
     device_color = (envelope.device_color or "").strip() or None
+    user_id = (envelope.user_id or "").strip() or None
+    client_id = (envelope.client_id or "").strip() or None
+    subscription_version = (envelope.push_token_version or "").strip() or None
     if envelope.encrypted_device:
         body = GENERIC_ENCRYPTED_ALERTS.get(event_type, FALLBACK_ENCRYPTED_ALERT)
         safe_event_id = sanitize_encrypted_event_id(envelope.device_id, envelope.event_id)
@@ -109,6 +115,9 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
             todo_done=None,
             todo_total=None,
             detail=None,
+            user_id=user_id,
+            client_id=client_id,
+            subscription_version=subscription_version,
         )
 
     default_title = DEFAULT_NORMAL_TITLES.get(event_type, FALLBACK_TITLE)
@@ -152,6 +161,9 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
         todo_done=todo_done,
         todo_total=todo_total,
         detail=detail,
+        user_id=user_id,
+        client_id=client_id,
+        subscription_version=subscription_version,
     )
 
 
@@ -606,4 +618,10 @@ def build_web_push_payload(notice: PushNotice) -> dict[str, Any]:
         payload["agent_id"] = notice.agent_id
     if notice.device_color is not None:
         payload["device_color"] = notice.device_color
+    if notice.user_id is not None:
+        payload["user_id"] = notice.user_id
+    if notice.client_id is not None:
+        payload["client_id"] = notice.client_id
+    if notice.subscription_version is not None:
+        payload["subscription_version"] = notice.subscription_version
     return payload
