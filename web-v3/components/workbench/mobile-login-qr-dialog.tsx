@@ -11,6 +11,7 @@ import {
   SmartphoneIcon,
 } from "lucide-react"
 
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -201,6 +202,14 @@ export function MobileLoginQrDialog({
                 </p>
                 <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
                   {t("mobileLogin.upgradeNoticeBody")}
+                  <HelpLearnMoreLink
+                    href="/help/mobile#troubleshooting"
+                    label={t("mobileLogin.troubleshootingLink")}
+                    onNavigate={() => {
+                      setDownloadDialogOpen(false)
+                      onOpenChange(false)
+                    }}
+                  />
                 </p>
               </div>
             </div>

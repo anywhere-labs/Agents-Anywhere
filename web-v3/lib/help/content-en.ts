@@ -260,8 +260,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "Sign in on your phone with a QR code",
-            text: "When Desktop is already signed in, open the bottom-left account menu and choose **Mobile QR Sign-In** (or open **Settings › Account & Cloud › Account**). Scan the code with your phone to sign in without typing server URLs or passwords.",
+            title: "Sign in on your phone with a QR code (requires 3.0.0+)",
+            text: "When Desktop is already signed in, open **Mobile Connect › Scan to Sign In** from the sidebar (or choose **Mobile QR Sign-In** in the bottom-left account menu) and scan with **Agents Anywhere 3.0.0 or later** to sign in without typing server URLs or passwords. Running an older app or hitting scan errors? See [QR Sign-In & v2 Upgrade Troubleshooting](/help/mobile#troubleshooting).",
           },
           {
             type: "prose",
@@ -276,7 +276,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "mobile",
     title: "iOS & Android Apps",
     description:
-      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, QR code sign-in, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
+      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, installing 3.0, QR code sign-in and v2 upgrade troubleshooting, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
     keywords: [
       "ios",
       "ipad",
@@ -286,6 +286,15 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "foldable",
       "liquid glass",
       "qr sign-in",
+      "older version",
+      "v2",
+      "3.0",
+      "testflight",
+      "app store",
+      "system camera",
+      "invalid qr",
+      "404",
+      "troubleshooting",
       "push",
       "notification permission",
       "dynamic island",
@@ -301,54 +310,152 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     sections: [
       {
         id: "requirements",
-        title: "Supported Devices & OS Requirements",
-        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements"],
+        title: "Supported Devices, OS Requirements & How to Install",
+        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements", "testflight", "app store", "3.0"],
         blocks: [
           {
             type: "prose",
-            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation:",
+            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation. Connecting to a 3.0 computer or cloud account requires **version 3.0.0 or later**:",
           },
           {
             type: "table",
-            head: ["Platform", "Minimum OS", "Native Highlights"],
+            head: ["Platform", "Minimum OS", "Native Highlights & Installation"],
             rows: [
               [
                 "**iOS / iPadOS**",
                 "**iOS 26.0** or later",
-                "Native Liquid Glass chrome & haptics, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view",
+                "Native Liquid Glass chrome, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view; install the latest 3.0 release via **TestFlight** (the App Store listing is still legacy v2)",
               ],
               [
                 "**Android**",
                 "**Android 10 (API 29)** or later",
-                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view",
+                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view; install the latest official APK from the download page with in-app updates",
               ],
             ],
+          },
+          {
+            type: "callout",
+            title: "Quickest way to download or connect your phone",
+            text: "Open **Mobile Connect** in the Desktop or Web sidebar for one-click **Scan to Sign In** and **Scan to Download**. Scanning the download code with your phone's built-in Camera automatically detects iPhone, iPad, or Android and shows the right 3.0 installer.",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-connect-dark.png",
+            srcLight: "/help/img/mobile-connect-light.png",
+            alt: "Mobile Connect page with Scan to Sign In and Scan to Download buttons",
+            caption: "Open Mobile Connect from the sidebar anytime to sign in by QR code or download the latest 3.0 mobile app.",
+            aspect: "wide",
           },
         ],
       },
       {
         id: "sign-in-and-pairing",
         title: "QR Code Sign-In & End-to-End Pairing",
-        keywords: ["qr code", "sign in", "verified app", "green lock", "pairing"],
+        keywords: ["qr code", "sign in", "3.0", "system camera", "downloaded", "verified app", "green lock", "pairing"],
         blocks: [
           {
             type: "prose",
-            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session:",
+            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session (make sure your phone has **version 3.0.0 or later** installed):",
           },
           {
             type: "steps",
             items: [
               {
                 title: "Open “Mobile QR Sign-In” on Desktop or Web",
-                body: "Open the bottom-left account menu and choose **Mobile QR Sign-In** (or go to **Settings (⌘,) › Account & Cloud › Account**) to display a one-time QR code.",
+                body: "Open **Mobile Connect › Scan to Sign In** in the sidebar (or choose **Mobile QR Sign-In** in the bottom-left account menu / **Settings (⌘,) › Account & Cloud › Account**) to display a one-time login QR code.",
               },
               {
-                title: "Scan from your phone and confirm",
-                body: "Scan the code with the iOS or Android app and tap confirm on Desktop—no typing server addresses or passwords.",
+                title: "Need 3.0 or still on an older app? Download with your phone's Camera first",
+                body: "Click **Download Latest Version (3.0.0+)** in the warning card to open the stacked download dialog. Scan that download code using **your phone's built-in Camera app** (not an older Agents Anywhere scanner) to install the latest release, then click **I've Downloaded It** to return straight to the login QR code underneath.",
+              },
+              {
+                title: "Scan from Agents Anywhere 3.0 and approve on Desktop",
+                body: "Open **Agents Anywhere 3.0** on your phone, tap **Scan QR Code** on the sign-in screen, point at the login QR code, and click **Approve Sign-In** on Desktop—no typing server addresses or passwords.",
               },
               {
                 title: "Verify once for End-to-End Encrypted computers",
                 body: "Native iOS and Android apps are recognized as **Verified Apps (green lock)**. The first time you open an encrypted computer, verify the 8-character security code on that computer to approve the connection.",
+              },
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-login-qr-dark.png",
+            srcLight: "/help/img/mobile-login-qr-light.png",
+            alt: "Mobile QR sign-in dialog showing the 3.0.0+ requirement and older-version troubleshooting card",
+            caption: "Step 1 dialog: displays the one-time login QR code with a clear warning card if your phone still runs an older v2 app.",
+            aspect: "dialog",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-download-qr-dark.png",
+            srcLight: "/help/img/mobile-download-qr-light.png",
+            alt: "Stacked download dialog instructing users to scan with their phone's system Camera and click I've Downloaded It",
+            caption: "Step 2 stacked download dialog: scan with your phone's built-in Camera to install 3.0.0+, then click I've Downloaded It to return directly to the login QR code.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "troubleshooting",
+        title: "QR Sign-In & Upgrading From v2: Troubleshooting",
+        keywords: [
+          "troubleshooting",
+          "older version",
+          "v2",
+          "invalid qr",
+          "not a mobile login qr code",
+          "404",
+          "request failed",
+          "no response",
+          "system camera",
+          "wechat",
+          "testflight",
+          "app store",
+          "forgot password",
+          "no email",
+          "expired",
+          "lan",
+        ],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere 3.0 introduces a new mobile app and account system, so older v2 apps and accounts created before December 2026 cannot be mixed with 3.0. Match what you see on screen below to fix it right away:",
+          },
+          {
+            type: "faq",
+            items: [
+              {
+                question: "My phone says “This is not an Agents Anywhere mobile login QR code” or “invalid QR code”",
+                answer:
+                  "Your phone still has an older v2 app installed (for example, from an earlier App Store or APK download), which does not recognize 3.0 sign-in QR codes. Click **Download Latest Version (3.0.0+)** in the sign-in dialog, then scan the new download QR code using **your phone's built-in Camera app** (not the old app's scanner). On iPhone / iPad, install the latest 3.0 release via **TestFlight** (the App Store version is still legacy v2 and cannot pair with 3.0); on Android, download and install the latest APK right over the old app. Once installed, click **I've Downloaded It** and scan the login QR code again from the new app.",
+                defaultOpen: true,
+              },
+              {
+                question: "Scanning fails with “request failed / 404 / cannot connect,” or the computer screen never reacts",
+                answer:
+                  "This usually happens with an older v2 Android app—it still calls legacy endpoints that are no longer active, so the phone errors out while the computer stays stuck on the QR screen. Click **Download Latest Version (3.0.0+)**, scan the download QR code with your phone's built-in Camera to install version 3.0.0 or later over the old app, and scan again from the new app.",
+                defaultOpen: true,
+              },
+              {
+                question: "Scanning the login QR code with my phone's Camera or WeChat only shows gibberish text",
+                answer:
+                  "The two QR codes use different scanners: the **login QR code** must be scanned from **inside Agents Anywhere 3.0** (tap **Scan QR Code** on the app's sign-in screen); your system Camera or WeChat only displays the raw data text and won't open anything. If you haven't installed 3.0 yet, click **Download Latest Version (3.0.0+)** first, scan the **download QR code** with your built-in Camera to install the app, then use the app's scanner on the login QR code.",
+              },
+              {
+                question: "Scanning the download QR code inside the old Agents Anywhere app says it's invalid",
+                answer:
+                  "The download QR code is a website link, while the in-app scanner only reads sign-in codes and cannot open web pages. Switch back to your phone's home screen and scan the download QR code with your **built-in Camera app** (or WeChat) to open the download page in your browser.",
+              },
+              {
+                question: "Desktop says my account doesn't exist, or “Forgot password” never sends a verification email",
+                answer:
+                  "Agents Anywhere 3.0 uses a new account system, so legacy accounts registered before December 2026 are retired—they cannot sign in and won't receive password reset emails. Sign in with a phone verification code or a third-party provider to create a new account automatically, or click **Create account** to register with email, then scan to sign in on your 3.0 mobile app with that new account.",
+              },
+              {
+                question: "I'm already on 3.0, but the QR code expired—or I want to connect over Wi-Fi without signing in",
+                answer:
+                  "Login QR codes expire after a few minutes for security; click **Refresh QR Code** on your computer to generate a fresh one. If you prefer not to sign in to a cloud account and only want to control a computer on the same Wi-Fi or Tailscale network, don't scan the cloud login code—open **Device Settings › Local Direct** on your computer and tap **Use on Local Network** at the bottom of the mobile sign-in screen to scan the local pairing code instead.",
               },
             ],
           },
