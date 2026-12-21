@@ -10,6 +10,7 @@
 
 ### 会话创建与消息交付
 
+- 升级控制面与内置 `aa-router` 镜像至 `meshcall v0.5.3`：建立设备连接隧道时改为由 Router 原生按 O(1) 交集计算可用服务与协作者方法权限，彻底移除建连前全量拉取注册表的开销，并同步为共享设备在线连接统计启用 Router 侧按设备过滤查询，显著降低高并发下的连接延迟与 Router 锁竞争（兼容滚动升级期间的旧版 Router 自动回退）。（[#1306](https://github.com/anywhere-labs/Agents-Anywhere/pull/1306)）
 - 大幅优化 Antigravity 实验性原生模式的长对话打开速度、多会话并发流畅度与历史翻页体验：移除本地数据库直读并全面改用官方接口与分页状态订阅，数万步超长对话首屏仅按需加载最近轮次并在向上滚动时惰性翻页（不影响实时消息流与审批），缓存模型/权限策略/命令目录与已知模式并解除跨会话全局串行阻塞与临时媒体无限累积，同时补齐图片、文件引用、提问结果、系统提示、命令状态与累计文件变更展示，并将桌面端辅助插件升级至 `0.1.7`（在「设备设置 › Agent › Antigravity」可一键更新，兼容旧版插件自动降级）。（[#1303](https://github.com/anywhere-labs/Agents-Anywhere/pull/1303)、[#1304](https://github.com/anywhere-labs/Agents-Anywhere/pull/1304)）
 - 修复创建新对话已成功但首条消息发送失败时，使用同一请求重试会重复建出第二个对话的问题；同步优化 WorkBuddy 超长历史对话的轮询开销并在无人查看且空闲时自动裁剪重缓存。（[#1299](https://github.com/anywhere-labs/Agents-Anywhere/pull/1299)）
 - 修复 `orches` 命令行在多台设备存在相同原生会话编号时短编号可能跨设备错投到另一台电脑的问题，并修复本机多个 `orches` 进程并发执行时分配重复或丢失短编号的问题（存在跨设备歧义时现会明确提示指定设备）。（[#1298](https://github.com/anywhere-labs/Agents-Anywhere/pull/1298)）

@@ -135,8 +135,18 @@ class FakeRouterPool:
         self.active_tunnels = [t for t in self.active_tunnels if t.tunnel_id != tunnel_id]
         return True
 
-    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
-        return list(self.active_tunnels)
+    async def list_tunnels(
+        self,
+        *,
+        device_id: str | None = None,
+        principal: str | None = None,
+    ) -> list[ActiveRouterTunnel]:
+        tunnels = list(self.active_tunnels)
+        if device_id is not None:
+            tunnels = [t for t in tunnels if t.instance_id == device_id]
+        if principal is not None:
+            tunnels = [t for t in tunnels if t.principal == principal]
+        return tunnels
 
     async def call_device_admin(
         self,
