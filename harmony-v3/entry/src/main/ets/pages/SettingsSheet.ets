@@ -2,7 +2,7 @@ import { DevicePalette, DeviceSwatch, ListDevicesResponseDeviceRecord, PinnedDev
 import { AppSymbol } from "../components/AppSymbol";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
-import { AppearanceMode, AppStore, HELP_CENTER_URL } from "../state/AppStore";
+import { AppearanceMode, AppStore, HELP_CENTER_URL, MainDestination } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassButton } from "../uikit/GlassButtons";
 import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
@@ -29,6 +29,7 @@ export struct AccountSettingsSheet {
   @StorageLink("aa_system_dark") systemDark: boolean = false;
   @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
   onDismiss: () => void = () => {};
+  onNavigate: (dest: MainDestination) => void = () => {};
 
   private readonly navStack: NavPathStack = new NavPathStack();
   @State private signingOut: boolean = false;
@@ -146,36 +147,28 @@ export struct AccountSettingsSheet {
               title: "模型网关",
               symbol: "layers",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("请在已连接工作区后使用网页内嵌模型网关设置");
-              },
+              onPress: () => this.onNavigate(MainDestination.providers("providers")),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
               title: "云端服务",
               symbol: "cloud",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("云盘存储配额将在连接控制面后显示");
-              },
+              onPress: () => this.onNavigate(MainDestination.drive("/")),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
               title: "授权应用",
               symbol: "key",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("已授权应用列表将在连接控制面后加载");
-              },
+              onPress: () => this.onNavigate(MainDestination.providers("providers")),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
               title: "同步加密（PIN）",
               symbol: "lock",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("可在 Web / 桌面端配置云端同步口令");
-              },
+              onPress: () => this.onNavigate(MainDestination.providers("syncPin")),
             })
           }
 
@@ -889,7 +882,7 @@ export struct DeviceSettingsSheet {
 
   aboutToAppear(): void {
     if (this.device !== null) {
-      this.nameInput = this.device.name;
+      this.nameInput = AppStore.getInstance().deviceDisplayName(this.device);
       this.selectedColor = this.device.color ?? "";
     }
   }
@@ -957,7 +950,7 @@ export struct DeviceSettingsSheet {
         Column({ space: 14 }) {
           // Exact 1:1 `DeviceSettingsSheet.swift` root: no redundant summary card on top —
           // directly opens to the `.insetGrouped` section headed by `device.name`.
-          GroupedSection({ header: this.device !== null ? this.device.name : "设备配置", isDark: this.isDark }) {
+          GroupedSection({ header: this.device !== null ? AppStore.getInstance().deviceDisplayName(this.device) : "设备配置", isDark: this.isDark }) {
             GroupedNavigationRow({
               title: "通用",
               symbol: "sliders.horizontal",

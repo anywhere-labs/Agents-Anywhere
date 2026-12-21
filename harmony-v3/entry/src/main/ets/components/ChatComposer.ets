@@ -69,6 +69,7 @@ export struct ChatComposer {
   onAttachmentAction: (kind: string) => void = () => {};
 
   @State private editorFocused: boolean = false;
+  @State private showInsertMenu: boolean = false;
   @State private showOptionsSheet: boolean = false;
 
   // Exact `ChatControlMetrics.swift` tokens
@@ -162,42 +163,57 @@ export struct ChatComposer {
     }
   }
 
-  @Builder
-  private buildInsertMenu() {
-    Menu() {
-      MenuItem({ content: "拍照" })
-        .onClick(() => {
-          this.lightHaptic();
-          this.onAttachmentAction("camera");
-        })
-      MenuItem({ content: "照片图库" })
-        .onClick(() => {
-          this.lightHaptic();
-          this.onAttachmentAction("photos");
-        })
-      MenuItem({ content: "本地文件" })
-        .onClick(() => {
-          this.lightHaptic();
-          this.onAttachmentAction("files");
-        })
-      MenuItem({ content: "引用设备文件" })
-        .onClick(() => {
-          this.lightHaptic();
-          this.onAttachmentAction("deviceFile");
-        })
-      MenuItem({ content: "@ 引用资源" })
-        .onClick(() => {
-          this.lightHaptic();
-          this.draftText = this.draftText + (this.draftText.length > 0 && !this.draftText.endsWith(" ") ? " @" : "@");
-        })
-      MenuItem({ content: "/ 斜杠命令" })
-        .onClick(() => {
-          this.lightHaptic();
-          if (!this.draftText.trimStart().startsWith("/")) {
-            this.draftText = "/";
-          }
-        })
+  private dispatchInsertMenu(kind: number): void {
+    if (kind === 0) {
+      this.onAttachmentAction("camera");
+    } else if (kind === 1) {
+      this.onAttachmentAction("photos");
+    } else if (kind === 2) {
+      this.onAttachmentAction("files");
+    } else if (kind === 3) {
+      this.onAttachmentAction("deviceFile");
+    } else if (kind === 4) {
+      this.draftText = this.draftText + (this.draftText.length > 0 && !this.draftText.endsWith(" ") ? " @" : "@");
+    } else if (kind === 5) {
+      if (!this.draftText.trimStart().startsWith("/")) {
+        this.draftText = "/";
+      }
     }
+  }
+
+  @Builder
+  private insertMenuItem(label: string, kind: number) {
+    Row() {
+      Text(label)
+        .fontSize(16)
+        .fontColor(AppTheme.primaryText(this.isDark))
+        .layoutWeight(1)
+    }
+    .width("100%")
+    .height(48)
+    .padding({ left: 18, right: 18 })
+    .onClick(() => {
+      this.lightHaptic();
+      this.dispatchInsertMenu(kind);
+      this.showInsertMenu = false;
+    })
+  }
+
+  @Builder
+  private buildInsertPanel() {
+    Column() {
+      this.insertMenuItem("拍照", 0)
+      this.insertMenuItem("照片图库", 1)
+      this.insertMenuItem("本地文件", 2)
+      this.insertMenuItem("引用设备文件", 3)
+      this.insertMenuItem("@ 引用资源", 4)
+      this.insertMenuItem("/ 斜杠命令", 5)
+    }
+    .width(224)
+    .padding({ top: 8, bottom: 8 })
+    .borderRadius(18)
+    .backgroundColor(this.isDark ? "#1F1F22" : "#FFFFFF")
+    .shadow({ radius: 24, color: "#33000000", offsetX: 0, offsetY: 8 })
   }
 
   @Builder
@@ -639,8 +655,23 @@ export struct ChatComposer {
             .width(34)
             .height(34)
             .backgroundColor(this.chipFill())
+            .focusable(false)
+            .focusOnTouch(false)
             .margin({ left: this.EXPANDED_SIDE_INSET, bottom: this.EXPANDED_BOTTOM_INSET })
-            .bindMenu(this.buildInsertMenu())
+            .onClick(() => {
+              this.showInsertMenu = !this.showInsertMenu;
+            })
+            .bindPopup(this.showInsertMenu, {
+              builder: this.buildInsertPanel,
+              placement: Placement.Top,
+              focusable: false,
+              autoCancel: true,
+              onStateChange: (event) => {
+                if (!event.isVisible) {
+                  this.showInsertMenu = false;
+                }
+              },
+            })
             .animation({ duration: 240, curve: Curve.FastOutSlowIn })
           } else {
             Column() {
@@ -648,6 +679,7 @@ export struct ChatComposer {
                 diameter: this.DIAMETER,
                 isDark: this.isDark,
                 emitClick: false,
+                passThrough: true,
                 backdropSlot: this.backdropSlot,
                 surfaceLayerId: this.bottomLayerId(),
               }) {
@@ -658,7 +690,22 @@ export struct ChatComposer {
                 })
               }
             }
-            .bindMenu(this.buildInsertMenu())
+            .width(this.DIAMETER)
+            .height(this.DIAMETER)
+            .onClick(() => {
+              this.showInsertMenu = !this.showInsertMenu;
+            })
+            .bindPopup(this.showInsertMenu, {
+              builder: this.buildInsertPanel,
+              placement: Placement.Top,
+              focusable: false,
+              autoCancel: true,
+              onStateChange: (event) => {
+                if (!event.isVisible) {
+                  this.showInsertMenu = false;
+                }
+              },
+            })
           }
         }
         .width("100%")

@@ -25,7 +25,7 @@ import {
   WatchDevicesEvent,
 } from "@aa/core";
 import { CallOptions, JsonValue, Mesh, ServerStream } from "meshcall";
-import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
+import { isRunningOnEmulator, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
 const LOG_DOMAIN: number = 0xAA02;
@@ -35,7 +35,7 @@ export const CLOUD_CONTROL_URL: string = "https://v3.agents-anywhere.com/api/con
 export const HELP_CENTER_URL: string = "https://agents-anywhere.com/docs";
 
 export type AppearanceMode = "system" | "light" | "dark";
-export type DestinationKind = "newSession" | "drive" | "device" | "chat";
+export type DestinationKind = "newSession" | "drive" | "device" | "chat" | "providers";
 
 export class MainDestination {
   public readonly kind: DestinationKind;
@@ -72,6 +72,10 @@ export class MainDestination {
 
   public static chat(deviceId: string, sessionId: string): MainDestination {
     return new MainDestination("chat", deviceId, sessionId, "/", "");
+  }
+
+  public static providers(tab: string = "providers"): MainDestination {
+    return new MainDestination("providers", "", "", tab, "");
   }
 
   public key(): string {
@@ -150,6 +154,8 @@ export class AppStore {
   public devices: Array<ListDevicesResponseDeviceRecord> = [];
   public devicesLoaded: boolean = false;
   public devicesError: string = "";
+  private deviceNameOverrides: Map<string, string> = new Map<string, string>();
+  private deviceNameFetching: Set<string> = new Set<string>();
   public sessions: Array<MergedSessionItem> = [];
   public sessionsLoading: boolean = false;
 
@@ -226,6 +232,9 @@ export class AppStore {
         this.customLiquidGlass = false;
       } else if (savedLiquidGlass === "1") {
         this.customLiquidGlass = true;
+      }
+      if (isRunningOnEmulator()) {
+        this.customLiquidGlass = false;
       }
       AppStorage.setOrCreate<boolean>(STORAGE_KEY_CUSTOM_LIQUID_GLASS, this.customLiquidGlass);
       LiquidGlassBackdropHub.getInstance().setGlobalEnabled(this.customLiquidGlass);
@@ -442,6 +451,15 @@ export class AppStore {
     AppStorage.setOrCreate<number>("aa_store_rev", this.rev);
   }
 
+  public backHandler: (() => boolean) | null = null;
+
+  public handleBack(): boolean {
+    if (this.backHandler !== null) {
+      return this.backHandler();
+    }
+    return false;
+  }
+
   public isDarkEffective(): boolean {
     if (this.appearance === "dark") {
       return true;
@@ -644,6 +662,8 @@ export class AppStore {
       }
       this.latestAppliedDevicesRefreshSeq = reqSeq;
       this.devices = list;
+      this.enrichDeviceNames(list);
+      this.pruneRemovedDeviceState();
       this.pruneRemovedDeviceState();
       this.devicesLoaded = true;
       this.devicesError = "";
@@ -771,6 +791,7 @@ export class AppStore {
       }
       this.devices = next;
       this.devicesLoaded = true;
+      this.enrichDeviceNames([updated]);
       this.bump();
       return;
     }
@@ -907,6 +928,57 @@ export class AppStore {
       }
     }
     return null;
+  }
+
+  private isValidDeviceName(name: string, deviceId: string): boolean {
+    const trimmed: string = name.trim();
+    if (trimmed.length === 0) {
+      return false;
+    }
+    return trimmed !== deviceId;
+  }
+
+  public deviceDisplayName(device: ListDevicesResponseDeviceRecord): string {
+    if (this.isValidDeviceName(device.name, device.id)) {
+      return device.name.trim();
+    }
+    const override: string | undefined = this.deviceNameOverrides.get(device.id);
+    if (override !== undefined && override.trim().length > 0) {
+      return override.trim();
+    }
+    return "未命名设备";
+  }
+
+  private enrichDeviceNames(list: Array<ListDevicesResponseDeviceRecord>): void {
+    for (let i = 0; i < list.length; i++) {
+      const d: ListDevicesResponseDeviceRecord = list[i];
+      if (this.isValidDeviceName(d.name, d.id)) {
+        continue;
+      }
+      if (this.deviceNameOverrides.has(d.id) || this.deviceNameFetching.has(d.id)) {
+        continue;
+      }
+      void this.fetchDeviceName(d.id);
+    }
+  }
+
+  private async fetchDeviceName(deviceId: string): Promise<void> {
+    if (this.tunnels === null) {
+      return;
+    }
+    this.deviceNameFetching.add(deviceId);
+    try {
+      const res: JsonValue = await this.tunnels.rawUnary(deviceId, "aa.v3.Device", "info", JsonValue.emptyObject());
+      const name: string = res.asObject()?.get("device_name")?.asString()?.trim() ?? "";
+      if (name.length > 0 && name !== deviceId) {
+        this.deviceNameOverrides.set(deviceId, name);
+        this.bump();
+      }
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "device info name fetch failed: %{public}s", String(err));
+    } finally {
+      this.deviceNameFetching.delete(deviceId);
+    }
   }
 
   public selectDestination(dest: MainDestination): void {

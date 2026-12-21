@@ -29,6 +29,7 @@ export struct LiquidGlassCircleFrame {
   @Prop @Watch("syncModifier") isDark: boolean = false;
   @Prop disabledBtn: boolean = false;
   @Prop emitClick: boolean = true;
+  @Prop passThrough: boolean = false;
   @Prop @Watch("syncModifier") staticBackdrop: boolean = false;
   @Prop @Watch("onBackdropPropChanged") backdropSlot: string = "";
   @Prop @Watch("onBackdropPropChanged") surfaceLayerId: string = "";
@@ -223,6 +224,7 @@ export struct LiquidGlassCircleFrame {
           this.onPress();
         }
       })
+      .hitTestBehavior(this.passThrough ? HitTestMode.None : HitTestMode.Default)
     } else if (!this.customLiquidGlass) {
       // Native ArkUI system blur fallback when custom Liquid Glass is OFF on emulator / API 12–25 / SMOOTH devices
       Column() {
@@ -267,6 +269,7 @@ export struct LiquidGlassCircleFrame {
           this.onPress();
         }
       })
+      .hitTestBehavior(this.passThrough ? HitTestMode.None : HitTestMode.Default)
     } else {
       Column() {
         if (this.staticBackdrop) {
@@ -333,6 +336,7 @@ export struct LiquidGlassCircleFrame {
           this.onPress();
         }
       })
+      .hitTestBehavior(this.passThrough ? HitTestMode.None : HitTestMode.Default)
     }
   }
 }

@@ -35,6 +35,13 @@ struct Index {
     return AppStore.getInstance().toastText;
   }
 
+  onBackPress(): boolean {
+    if (this.glassLab || !this.isSignedIn()) {
+      return false;
+    }
+    return AppStore.getInstance().handleBack();
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.glassLab) {

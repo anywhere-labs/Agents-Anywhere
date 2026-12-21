@@ -13,6 +13,7 @@ import {
   buildAapWatchRequest,
   buildPreviewAapWatchSnapshotEvent,
   escapeJsonForEval,
+  ListDevicesResponseDeviceRecord,
   makeBridgeMessage,
   mapAapWatchEventToBridgeMessage,
   mapBridgeError,
@@ -115,6 +116,7 @@ export class EmbeddedWebController {
   public onChromeTitle: (title: string, subtitle: string) => void = () => {};
   public onChromeActions: (actions: Array<NativeBarAction>) => void = () => {};
   public onScrollAtBottom: (atBottom: boolean) => void = () => {};
+  public onChromeModal: (open: boolean) => void = () => {};
   public onWebReady: () => void = () => {};
   public onContentVisualUpdate: (isMotion: boolean) => void = () => {};
   public onContentScrollY: (scrollYVp: number) => void = () => {};
@@ -229,6 +231,9 @@ export class EmbeddedWebController {
       return;
     }
     this.probedSurface = true;
+    if (!AppStore.getInstance().customLiquidGlass) {
+      return;
+    }
     setTimeout(() => {
       try {
         const sid: string = this.getWebSurfaceId();
@@ -269,6 +274,28 @@ export class EmbeddedWebController {
     this.sendTheme(store.isDarkEffective(), store.locale, insets);
   }
 
+  private buildDevicesJson(): JsonValue {
+    const store: AppStore = AppStore.getInstance();
+    const arr: Array<JsonValue> = [];
+    for (let i = 0; i < store.devices.length; i++) {
+      const d: ListDevicesResponseDeviceRecord = store.devices[i];
+      const o: JsonObject = new Map<string, JsonValue>();
+      o.set("id", JsonValue.fromString(d.id));
+      o.set("name", JsonValue.fromString(store.deviceDisplayName(d)));
+      if (d.color !== undefined) {
+        o.set("color", JsonValue.fromString(d.color));
+      }
+      o.set("platform", JsonValue.fromString(d.platform));
+      o.set("connector_version", JsonValue.fromString(d.connectorVersion));
+      o.set("mode_hint", JsonValue.fromString(d.modeHint));
+      o.set("presence", JsonValue.fromString(d.presence));
+      o.set("created_at", JsonValue.fromString(d.createdAt));
+      o.set("last_seen_at", JsonValue.fromString(d.lastSeenAt));
+      arr.push(JsonValue.fromObject(o));
+    }
+    return JsonValue.fromArray(arr);
+  }
+
   /**
    * Sends flat `ChromeRouteMessage` matching `web-v3/lib/mobile-embed/protocol.ts`.
    */
@@ -282,6 +309,7 @@ export class EmbeddedWebController {
       msg.set("kind", JsonValue.fromString("chat"));
       msg.set("device_id", JsonValue.fromString(dest.deviceId));
       msg.set("session_id", JsonValue.fromString(dest.sessionId));
+      msg.set("devices", this.buildDevicesJson());
       this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
       this.startAapWatch(dest.deviceId, dest.sessionId);
       return;
@@ -290,6 +318,7 @@ export class EmbeddedWebController {
       this.stopAapWatch();
       msg.set("kind", JsonValue.fromString("device"));
       msg.set("device_id", JsonValue.fromString(dest.deviceId));
+      msg.set("devices", this.buildDevicesJson());
       this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
       return;
     }
@@ -297,6 +326,13 @@ export class EmbeddedWebController {
       this.stopAapWatch();
       msg.set("kind", JsonValue.fromString("drive"));
       msg.set("path", JsonValue.fromString(dest.drivePath));
+      this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    }
+    if (dest.kind === "providers") {
+      this.stopAapWatch();
+      msg.set("kind", JsonValue.fromString("providers"));
+      msg.set("tab", JsonValue.fromString(dest.drivePath.length > 0 ? dest.drivePath : "providers"));
+      msg.set("devices", this.buildDevicesJson());
       this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
     }
   }
@@ -488,6 +524,10 @@ export class EmbeddedWebController {
       this.onScrollAtBottom(atBottom);
       return;
     }
+    if (msgType === "chrome.modal") {
+      this.onChromeModal(obj.get("open")?.asBool() === true);
+      return;
+    }
     if (msgType === "ui.content_dirty") {
       this.onContentDirty();
       return;
@@ -518,14 +558,18 @@ export class EmbeddedWebController {
       const deviceId: string = obj.get("device_id")?.asString() ?? "";
       const sessionId: string = obj.get("session_id")?.asString() ?? "";
       if (deviceId.length > 0 && sessionId.length > 0) {
-        AppStore.getInstance().selectDestination(MainDestination.chat(deviceId, sessionId));
+        const dest: MainDestination = MainDestination.chat(deviceId, sessionId);
+        AppStore.getInstance().selectDestination(dest);
+        this.sendRoute(dest);
       }
       return;
     }
     if (msgType === "nav.open_device") {
       const deviceId: string = obj.get("device_id")?.asString() ?? "";
       if (deviceId.length > 0) {
-        AppStore.getInstance().selectDestination(MainDestination.device(deviceId));
+        const dest: MainDestination = MainDestination.device(deviceId);
+        AppStore.getInstance().selectDestination(dest);
+        this.sendRoute(dest);
       }
       return;
     }
@@ -797,7 +841,7 @@ export struct EmbeddedWebHost {
 
   build() {
     Stack() {
-      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.ASYNC_RENDER })
+      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.SYNC_RENDER })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)

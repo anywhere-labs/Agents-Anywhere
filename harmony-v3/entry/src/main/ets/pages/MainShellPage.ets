@@ -76,6 +76,7 @@ export struct MainShellPage {
   @State private webSubtitle: string = "";
   @State private webActions: Array<NativeBarAction> = [];
   @State private atBottom: boolean = true;
+  @State private chromeModalOpen: boolean = false;
 
   @State private chatDraft: string = "";
   @State private chatSending: boolean = false;
@@ -129,6 +130,7 @@ export struct MainShellPage {
   }
 
   aboutToAppear(): void {
+    AppStore.getInstance().backHandler = (): boolean => this.handleBackPress();
     this.webBridge.onChromeTitle = (title: string, subtitle: string) => {
       this.webTitle = title;
       this.webSubtitle = subtitle;
@@ -138,6 +140,9 @@ export struct MainShellPage {
     };
     this.webBridge.onScrollAtBottom = (bottom: boolean) => {
       this.atBottom = bottom;
+    };
+    this.webBridge.onChromeModal = (open: boolean) => {
+      this.chromeModalOpen = open;
     };
     this.webBridge.onWebReady = () => {
       const store: AppStore = AppStore.getInstance();
@@ -190,6 +195,9 @@ export struct MainShellPage {
   }
 
   aboutToDisappear(): void {
+    if (AppStore.getInstance().backHandler !== null) {
+      AppStore.getInstance().backHandler = null;
+    }
     if (this.drawerCloseTimer >= 0) {
       clearTimeout(this.drawerCloseTimer);
       this.drawerCloseTimer = -1;
@@ -299,8 +307,11 @@ export struct MainShellPage {
       if (sess !== null && sess.agent.length > 0) {
         parts.push(agentDisplayName(sess.agent));
       }
-      if (dev !== null && dev.name.length > 0) {
-        parts.push(dev.name);
+      if (dev !== null) {
+        const devName: string = AppStore.getInstance().deviceDisplayName(dev);
+        if (devName.length > 0) {
+          parts.push(devName);
+        }
       }
       return parts.join(" · ");
     }
@@ -358,6 +369,26 @@ export struct MainShellPage {
       bottomLeft: this.screenCornerBL,
       bottomRight: this.screenCornerBR,
     };
+  }
+
+  private handleBackPress(): boolean {
+    if (this.drawerOpen) {
+      this.setDrawerOpen(false);
+      return true;
+    }
+    const dest: MainDestination = this.currentDestination();
+    if (dest.kind === "chat") {
+      const backDest: MainDestination = dest.deviceId.length > 0
+        ? MainDestination.device(dest.deviceId)
+        : MainDestination.newSession();
+      this.navigateTo(backDest);
+      return true;
+    }
+    if (dest.kind === "device" || dest.kind === "drive" || dest.kind === "providers") {
+      this.navigateTo(MainDestination.newSession());
+      return true;
+    }
+    return false;
   }
 
   private navigateTo(dest: MainDestination): void {
@@ -427,6 +458,10 @@ export struct MainShellPage {
         onDismiss: () => {
           this.sheetOpen = false;
           this.webBridge.sendTheme(AppStore.getInstance().isDarkEffective(), AppStore.getInstance().locale);
+        },
+        onNavigate: (dest: MainDestination) => {
+          this.sheetOpen = false;
+          this.navigateTo(dest);
         },
       })
     } else if (this.activeSheet === "addDevice") {
@@ -505,7 +540,8 @@ export struct MainShellPage {
         })
       }
 
-      FloatingTopBar({
+      if (!this.chromeModalOpen) {
+        FloatingTopBar({
         title: this.resolvedHeaderTitle(),
         subtitle: this.resolvedHeaderSubtitle(),
         showTitle: this.currentDestination().kind === "chat",
@@ -557,8 +593,9 @@ export struct MainShellPage {
           }
         },
       })
+      }
 
-      if (this.currentDestination().kind === "chat") {
+      if (this.currentDestination().kind === "chat" && !this.chromeModalOpen) {
         Column() {
           Blank()
           ChatComposer({
@@ -661,7 +698,9 @@ export struct MainShellPage {
         // Underlying Sidebar: hidden when closed so hit-test / accessibility tree never leaks underneath.
         // Scales `0.94 -> 1.0` from leading edge with fading background veil (`SidebarDrawer.swift:825`, `AdaptiveSplitShell.kt:631`).
         Stack() {
-          this.buildSidebar(false)
+          if (this.drawerProgress > 0.001) {
+            this.buildSidebar(false)
+          }
 
           // Always mounted so opening/closing animates veil opacity smoothly in lockstep with drawerProgress!
           Column()

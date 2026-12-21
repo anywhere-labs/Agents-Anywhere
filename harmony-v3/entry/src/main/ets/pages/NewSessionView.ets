@@ -272,7 +272,7 @@ export struct NewSessionView {
       .width(22)
       .alignItems(HorizontalAlign.Center)
 
-      Text(dev.name)
+      Text(AppStore.getInstance().deviceDisplayName(dev))
         .fontSize(16)
         .fontWeight(dev.id === this.selectedDeviceId ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(
