@@ -436,6 +436,38 @@ func nativeWebBridgeParsesNavDownloadFile() {
     #expect(missingPath == nil)
 }
 
+@Test("NativeWebBridge advertises nav.export_context and parses valid requests while rejecting empty IDs")
+func nativeWebBridgeSupportsNavExportContext() {
+    let theme = NativeToWebMessage.chromeTheme(
+        BridgeTheme(scheme: "dark", insets: BridgeInsets(top: 44, bottom: 34))
+    ).toJSONValue()
+    let caps = theme["host_capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    #expect(caps.contains("nav.export_context"))
+
+    let valid = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.export_context"),
+        "device_id": .string("dev_1"),
+        "session_id": .string("claude:s1"),
+    ]))
+    #expect(valid == .navExportContext(deviceID: "dev_1", sessionID: "claude:s1"))
+
+    let missingSession = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.export_context"),
+        "device_id": .string("dev_1"),
+    ]))
+    #expect(missingSession == nil)
+
+    let emptyDevice = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.export_context"),
+        "device_id": .string(""),
+        "session_id": .string("claude:s1"),
+    ]))
+    #expect(emptyDevice == nil)
+}
+
 @Test("SidebarDrawerGesturePolicy yields closed-state left-edge right-swipe to right-scrolled horizontal regions and resumes at scrollLeft == 0")
 func sidebarDrawerGesturePolicyYieldsToNestedHorizontalScroll() {
     // `canScrollLeft` overflow & offset boundaries.

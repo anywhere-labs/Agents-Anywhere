@@ -62,6 +62,8 @@ export interface ThreadEnv {
   /** Ask for the last reply again: the host resends the prompt `message_id` (a rewind with the same text). */
   regenerate?: (message_id: string) => void
   fork?: (message_id: string) => void
+  /** Open the host's Export Context flow (offered on the last completed turn). */
+  exportContext?: () => void
   /** Optional AAP v0.1 slot reader/watcher for expanding Subagent timeline slots live. */
   getSlot?: (slotId: string) => Promise<SlotSnapshot>
   watchSlot?: (slotId: string, signal?: AbortSignal) => AsyncIterable<SlotWatchEvent>

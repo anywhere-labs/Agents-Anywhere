@@ -5843,6 +5843,14 @@ class AppState(
                 complexWebSheet = null
                 sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, resolveDeviceName(msg.deviceId))
             }
+            is WebToNativeMessage.NavExportContext -> {
+                val active = destination as? PrimaryDestination.Conversation
+                if (active != null && active.deviceId == msg.deviceId && active.sessionId == msg.sessionId) {
+                    panelSheet = null
+                    complexWebSheet = null
+                    exportContextOpen = true
+                }
+            }
             is WebToNativeMessage.NavOpenRoute -> {
                 when (msg.kind) {
                     "device" -> {

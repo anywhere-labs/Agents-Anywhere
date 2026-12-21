@@ -6,7 +6,7 @@
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
-import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon, XIcon } from 'lucide-react'
+import { ChevronRightIcon, CopyIcon, FileIcon, FileOutputIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import type { AssistantMessage, CompactPart, Control, FilePart, ImagePart, PendingRequest, UserMessage } from '@/lib/types/v3'
@@ -877,6 +877,7 @@ function AgentTurn({
   const canRegenerate = Boolean(
     env.regenerate && turn.user?.rewindable && !turn.outgoing && turn.user.parts.every((p) => p.type === 'text'),
   )
+  const canExportContext = Boolean(last && env.exportContext)
   return (
     <Message
       onContextMenu={(e) => {
@@ -908,6 +909,14 @@ function AgentTurn({
                 label: t('conv.forkHere'),
                 icon: 'git-fork',
                 onSelect: () => env.fork!(lastItem.id),
+              }
+            : null,
+          !live && canExportContext
+            ? {
+                id: 'export-context',
+                label: t('conv.exportContext'),
+                icon: 'file',
+                onSelect: () => env.exportContext!(),
               }
             : null,
         ])
@@ -992,7 +1001,7 @@ function AgentTurn({
             </Bubble>
           </div>
         )}
-        {!live && (text || (last && canRegenerate)) && (
+        {!live && (text || (last && canRegenerate) || canExportContext) && (
           <MessageFooter className="-ml-1.5 gap-0.5 px-0">
             {text && (
               <MessageAction label={t('conv.copy')} onClick={() => env.copy(text)}>
@@ -1007,6 +1016,11 @@ function AgentTurn({
             {env.fork && lastItem && (
               <MessageAction label={t('conv.forkHere')} onClick={() => env.fork!(lastItem.id)}>
                 <GitForkIcon />
+              </MessageAction>
+            )}
+            {canExportContext && (
+              <MessageAction label={t('conv.exportContext')} onClick={() => env.exportContext!()}>
+                <FileOutputIcon />
               </MessageAction>
             )}
           </MessageFooter>
