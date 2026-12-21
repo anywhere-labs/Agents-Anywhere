@@ -38,6 +38,7 @@ def _to_client(row: Any) -> ClientRow:
         push_token=row["push_token"],
         created_at=str(row["created_at"]),
         last_seen_at=str(row["last_seen_at"]),
+        push_token_version=row["push_token_version"] if "push_token_version" in row else None,
     )
 
 
@@ -251,13 +252,16 @@ class DevicesRepoMixin(RepositoryBase):
                 await conn.execute(select(schema.clients).where(schema.clients.c.id == client_id))
             ).mappings().first()
             if existing is None:
+                effective_token = push_token if update_push_token else None
+                effective_version = secrets.token_hex(8) if effective_token else None
                 await conn.execute(
                     insert(schema.clients).values(
                         id=client_id,
                         user_id=user_id,
                         platform=platform,
                         label=label,
-                        push_token=push_token if update_push_token else None,
+                        push_token=effective_token,
+                        push_token_version=effective_version,
                         created_at=now,
                         last_seen_at=now,
                     )
@@ -272,9 +276,21 @@ class DevicesRepoMixin(RepositoryBase):
                     values["label"] = label
                 if update_push_token:
                     values["push_token"] = push_token
+                    if not push_token:
+                        values["push_token_version"] = None
+                    elif (
+                        str(existing["user_id"]) == user_id
+                        and existing["push_token"] == push_token
+                        and existing["push_token_version"]
+                    ):
+                        # Idempotent re-sync of the exact same token for the same account preserves version.
+                        values["push_token_version"] = existing["push_token_version"]
+                    else:
+                        values["push_token_version"] = secrets.token_hex(8)
                 elif existing["user_id"] != user_id:
                     # Never let a different account inherit a previous user's push subscription.
                     values["push_token"] = None
+                    values["push_token_version"] = None
                 await conn.execute(update(schema.clients).where(schema.clients.c.id == client_id).values(**values))
             row = (await conn.execute(select(schema.clients).where(schema.clients.c.id == client_id))).mappings().one()
             return _to_client(row)
@@ -291,6 +307,15 @@ class DevicesRepoMixin(RepositoryBase):
             ).mappings().all()
             return [_to_client(r) for r in rows if r["push_token"]]
 
+    async def list_client_ids_for_user(self, user_id: str) -> list[str]:
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(schema.clients.c.id).where(schema.clients.c.user_id == user_id)
+                )
+            ).all()
+            return [str(r[0]) for r in rows]
+
     async def clear_client_push_token(self, *, client_id: str, push_token: str) -> bool:
         """Drop a push token the platform reported dead, unless the client re-registered meanwhile."""
         async with self._engine.begin() as conn:
@@ -300,20 +325,115 @@ class DevicesRepoMixin(RepositoryBase):
                     schema.clients.c.id == client_id,
                     schema.clients.c.push_token == push_token,
                 )
-                .values(push_token=None)
+                .values(push_token=None, push_token_version=None)
             )
             return res.rowcount > 0
 
-    async def clear_client_push_token_for_user(self, *, user_id: str, client_id: str) -> bool:
-        """Clear a client's push subscription when requested by the owning user."""
+    async def clear_client_push_token_for_user(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        expected_version: str | None = None,
+    ) -> bool:
+        """Clear a client's push subscription when requested by the owning user (optionally version-guarded)."""
+        conditions = [
+            schema.clients.c.id == client_id,
+            schema.clients.c.user_id == user_id,
+            schema.clients.c.push_token.is_not(None),
+        ]
+        if expected_version is not None:
+            conditions.append(schema.clients.c.push_token_version == expected_version)
         async with self._engine.begin() as conn:
             res = await conn.execute(
                 update(schema.clients)
+                .where(*conditions)
+                .values(push_token=None, push_token_version=None)
+            )
+            return res.rowcount > 0
+
+    async def clear_all_push_tokens_for_user(self, user_id: str) -> list[str]:
+        """Clear every push token / Web Push subscription belonging to `user_id` and return its client IDs."""
+        async with self._engine.begin() as conn:
+            rows = (
+                await conn.execute(
+                    select(schema.clients.c.id).where(schema.clients.c.user_id == user_id)
+                )
+            ).all()
+            client_ids = [str(r[0]) for r in rows]
+            await conn.execute(
+                update(schema.clients)
                 .where(
-                    schema.clients.c.id == client_id,
                     schema.clients.c.user_id == user_id,
                     schema.clients.c.push_token.is_not(None),
                 )
-                .values(push_token=None)
+                .values(push_token=None, push_token_version=None)
             )
-            return res.rowcount > 0
+            return client_ids
+
+    async def verify_client_push_registration(
+        self,
+        *,
+        client_id: str,
+        push_token: str,
+        user_id: str,
+        push_token_version: str | None = None,
+        check_version: bool = True,
+    ) -> tuple[bool, str]:
+        """Re-verify right before push delivery that `(user_id, client_id, push_token, version)` is still active."""
+        c = schema.clients
+        u = schema.users
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(
+                        c.c.user_id,
+                        c.c.push_token,
+                        c.c.push_token_version,
+                        u.c.disabled,
+                    )
+                    .select_from(c.join(u, c.c.user_id == u.c.id))
+                    .where(c.c.id == client_id)
+                )
+            ).mappings().first()
+        if row is None:
+            return False, "client_not_found"
+        if bool(row["disabled"]):
+            return False, "user_disabled"
+        if str(row["user_id"]) != user_id:
+            return False, "user_mismatch"
+        current_token = row["push_token"]
+        if not current_token:
+            return False, "token_unregistered"
+        if str(current_token) != push_token:
+            return False, "token_mismatch"
+        if check_version:
+            current_ver = str(row["push_token_version"] or "")
+            expected_ver = str(push_token_version or "")
+            if current_ver != expected_ver:
+                return False, "version_mismatch"
+        return True, "ok"
+
+    async def verify_client_push_owner(
+        self,
+        *,
+        client_id: str,
+        user_id: str,
+    ) -> tuple[bool, str]:
+        """Verify that `user_id` is active and `client_id` has not been reassigned to another user."""
+        u = schema.users
+        c = schema.clients
+        async with self._engine.connect() as conn:
+            user_row = (
+                await conn.execute(select(u.c.disabled).where(u.c.id == user_id))
+            ).mappings().first()
+            if user_row is None:
+                return False, "user_not_found"
+            if bool(user_row["disabled"]):
+                return False, "user_disabled"
+            client_row = (
+                await conn.execute(select(c.c.user_id).where(c.c.id == client_id))
+            ).mappings().first()
+        if client_row is not None and str(client_row["user_id"]) != user_id:
+            return False, "user_mismatch"
+        return True, "ok"

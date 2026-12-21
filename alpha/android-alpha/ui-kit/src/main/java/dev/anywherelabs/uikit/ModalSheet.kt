@@ -641,6 +641,9 @@ private fun ModalSheetOverlay(
             var dismissing by remember { mutableStateOf(false) }
             val tabletMotion = remember { SheetMotionFlags(wasVisible = visible) }
             val sheetFreeze = remember { BackdropFreezeState() }
+            val tabletTransitionMotion = remember {
+                TransitionMotionState(initialAnimating = !reducedMotion && visible)
+            }
             if (visible && !tabletMotion.wasVisible) {
                 dismissing = false
                 tabletMotion.settling = false
@@ -654,6 +657,7 @@ private fun ModalSheetOverlay(
 
             fun syncTabletFreeze() {
                 sheetFreeze.frozen = tabletMotion.entryAnimating || dismissing || abs(dragDeltaY) > 0.5f
+                tabletTransitionMotion.ownAnimating = tabletMotion.entryAnimating || dismissing
             }
 
             fun cancelTabletSettle() {
@@ -691,6 +695,12 @@ private fun ModalSheetOverlay(
                             val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
                             animOffsetY.snapTo(startY)
                             dragDeltaY = 0f
+                            if (abs(startY - offscreenY) <= 1f) {
+                                // Commit initial sheet composition, layout, and RenderNode upload offscreen
+                                // before starting the spring clock so Frame 0 never drops or jumps.
+                                withFrameNanos { }
+                                withFrameNanos { }
+                            }
                             animOffsetY.animateTo(0f, presentSpec)
                         }
                     } finally {
@@ -886,6 +896,7 @@ private fun ModalSheetOverlay(
                 CompositionLocalProvider(
                     LocalWebBackdrop provides null,
                     LocalBackdropFreeze provides sheetFreeze,
+                    LocalTransitionMotion provides tabletTransitionMotion,
                     LocalIsSidebarBackdropScope provides false,
                     LocalNestedGlass provides false,
                     LocalSheetHeaderDrag provides tabletHeaderDrag,
@@ -893,7 +904,9 @@ private fun ModalSheetOverlay(
                     LocalSheetCornerMetrics provides tabletCornerMetrics,
                     LocalSheetNotifyDismissing provides latestNotifyTabletDismissing,
                 ) {
-                    Column(Modifier.fillMaxSize()) { content() }
+                    SpinnersActiveScope(activeProvider = { !tabletTransitionMotion.animating }) {
+                        Column(Modifier.fillMaxSize()) { content() }
+                    }
                 }
             }
             return@BoxWithConstraints
@@ -913,6 +926,9 @@ private fun ModalSheetOverlay(
         var phoneDismissing by remember { mutableStateOf(false) }
         val phoneMotion = remember { SheetMotionFlags(wasVisible = visible) }
         val sheetFreeze = remember { BackdropFreezeState() }
+        val phoneTransitionMotion = remember {
+            TransitionMotionState(initialAnimating = !reducedMotion && visible)
+        }
         // Lock initial height during entry/exit slide so both `.large` and `.medium` sheets slide
         // purely on outer GPU `translationY` with ZERO per-frame relayouts or shape/shadow invalidations!
         var activeDetentFloor by remember(targetOpenHeight, minOpenHeight) {
@@ -932,6 +948,7 @@ private fun ModalSheetOverlay(
 
         fun syncPhoneFreeze() {
             sheetFreeze.frozen = phoneMotion.entryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
+            phoneTransitionMotion.ownAnimating = phoneMotion.entryAnimating || phoneDismissing
         }
 
         fun cancelPhoneSettle() {
@@ -970,6 +987,12 @@ private fun ModalSheetOverlay(
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
+                        if (startH <= 1f) {
+                            // Commit initial sheet composition, layout, and RenderNode upload offscreen
+                            // before starting the spring clock so Frame 0 never drops or jumps.
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
                         height.animateTo(targetOpenHeight, presentSpec)
                         activeDetentFloor = minOpenHeight
                     }
@@ -1349,6 +1372,7 @@ private fun ModalSheetOverlay(
                         CompositionLocalProvider(
                             LocalWebBackdrop provides null,
                             LocalBackdropFreeze provides sheetFreeze,
+                            LocalTransitionMotion provides phoneTransitionMotion,
                             LocalIsSidebarBackdropScope provides false,
                             LocalNestedGlass provides false,
                             LocalSheetHeaderDrag provides headerDragController,
@@ -1356,7 +1380,9 @@ private fun ModalSheetOverlay(
                             LocalSheetCornerMetrics provides phoneCornerMetrics,
                             LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                         ) {
-                            Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+                            SpinnersActiveScope(activeProvider = { !phoneTransitionMotion.animating }) {
+                                Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+                            }
                         }
                     }
                     // Centered grabber drag strip leaves corner action zones 100% clear for `[<]` and `[×]`.
@@ -1383,6 +1409,7 @@ private fun ModalSheetOverlay(
                     CompositionLocalProvider(
                         LocalWebBackdrop provides null,
                         LocalBackdropFreeze provides sheetFreeze,
+                        LocalTransitionMotion provides phoneTransitionMotion,
                         LocalIsSidebarBackdropScope provides false,
                         LocalNestedGlass provides false,
                         LocalSheetHeaderDrag provides headerDragController,
@@ -1390,7 +1417,9 @@ private fun ModalSheetOverlay(
                         LocalSheetCornerMetrics provides phoneCornerMetrics,
                         LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                     ) {
-                        Column(Modifier.fillMaxSize()) { content() }
+                        SpinnersActiveScope(activeProvider = { !phoneTransitionMotion.animating }) {
+                            Column(Modifier.fillMaxSize()) { content() }
+                        }
                     }
                     Box(
                         Modifier

@@ -182,7 +182,7 @@ fun Root(
                         .background(UIKit.colors.background),
                 ) {
                 if (!state.canEnterWorkspace) {
-                    SignInScreen(state = state, debugInitialSheet = debugDemoScreen)
+                    SignInScreen(state = state, glass = app.glass, debugInitialSheet = debugDemoScreen)
                 } else {
                     val drawerEdgeEnabled = !app.webPool.main.chromeModalOpen && !app.webPool.main.canGoBack
 
@@ -215,6 +215,10 @@ fun Root(
                             app.webPool.main.isHorizontalGestureLockedAt(downX, downY)
                         },
                         isUnfoldedPosture = isUnfoldedPosture,
+                        openSidebarOnBack = true,
+                        backAllowed = !app.webPool.main.chromeModalOpen,
+                        backResetKey = state.destination,
+                        onExitBackHint = { state.showToast("再按一次返回退出应用", "info") },
                         onOpenChange = { state.drawerOpen = it },
                         onSplitSidebarOpenChange = { state.splitSidebarOpen = it },
                         sidebar = stableSidebar,

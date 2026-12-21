@@ -476,6 +476,7 @@ class PutWebPushSubscriptionRequest(BaseModel):
 class PutWebPushSubscriptionResponse(BaseModel):
     ok: Literal[True] = True
     client_id: str
+    subscription_version: str | None = None
 
 
 class DeleteWebPushSubscriptionResponse(BaseModel):
@@ -691,7 +692,10 @@ class RefreshRequest(BaseModel):
 
 
 class LogoutRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     refresh_token: str = Field(min_length=16)
+    all_sessions: bool = False
 
 
 class DeviceAuthStartRequest(BaseModel):

@@ -123,6 +123,7 @@ class ClientRow:
     push_token: str | None
     created_at: str
     last_seen_at: str
+    push_token_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -278,6 +279,8 @@ class DrivePathProbe:
 class DrivePlacement:
     file: DriveFileRow
     superseded: list[DriveFileRow]  # soft-deleted older versions whose objects should be removed
+    already_ready: bool = False
+    expired: bool = False
 
 
 @dataclass(frozen=True)

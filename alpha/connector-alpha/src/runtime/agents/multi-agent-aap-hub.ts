@@ -447,6 +447,11 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly sessionFreshnessFloor = new Map<string, string>();
   /** Refcounted newly targeted project cwds while `createSession`/`forkSession`/`runSessionAction` is in flight, so racing watch upserts insert at top. */
   private readonly pendingNewProjectCwds = new Map<string, number>();
+  private readonly createSessionStageIdempotency: TtlIdempotencyCache<{
+    childId: string;
+    composite: string;
+    session: Session;
+  }>;
   private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
   private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
   private readonly progressWatcher: SessionProgressWatcher;
@@ -502,6 +507,11 @@ export class MultiAgentAapHub implements AapHandler {
     this.watchMaxBufferedBytes = Math.max(1, options.watchMaxBufferedBytes ?? DEFAULT_WATCH_MAX_BUFFERED_BYTES);
     this.streamThrottleMs = Math.max(0, options.streamThrottleMs ?? DEFAULT_HUB_STREAM_THROTTLE_MS);
     this.dshReconnectBackoffMs = options.dshReconnectBackoffMs ?? DSH_RECONNECT_BACKOFF_MS;
+    this.createSessionStageIdempotency = new TtlIdempotencyCache({
+      ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
+      maxEntries: 512,
+      now: this.now,
+    });
     this.createIdempotency = new TtlIdempotencyCache<CreateSessionResponse>({
       ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
       maxEntries: 512,
@@ -2744,7 +2754,12 @@ export class MultiAgentAapHub implements AapHandler {
     this.touch();
     const agentId = this.pickAgent(params.agent);
     const requestId = params.client_request_id?.trim();
-    const execute = async (): Promise<CreateSessionResponse> => {
+    const dedupKey = requestId ? `${agentId}\0${requestId}` : undefined;
+    // Any title at creation can disable the runtime's own naming (including external AAP agents).
+    const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
+    void _agent;
+
+    const createStage = async (): Promise<{ childId: string; composite: string; session: Session }> => {
       const rt = await this.ensureRunning(agentId);
       const handler = this.handlerOf(rt);
       const explicit = params.selections ?? {};
@@ -2760,9 +2775,6 @@ export class MultiAgentAapHub implements AapHandler {
         }
       }
       const createSelections: Record<string, SelectionValue> = { ...createOnlyRemembered, ...explicit };
-      // Any title at creation can disable the runtime's own naming (including external AAP agents).
-      const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
-      void _agent;
       const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
       const pendingProject = this.beginPendingNewProjectCreate(agentId, cwd);
       let created: CreateSessionResponse;
@@ -2872,11 +2884,29 @@ export class MultiAgentAapHub implements AapHandler {
         session_capabilities: session.capabilities,
         commands: session.commands,
       });
+      return { childId, composite, session };
+    };
+
+    const execute = async (): Promise<CreateSessionResponse> => {
+      const stage1 = dedupKey
+        ? (await this.createSessionStageIdempotency.run(dedupKey, createStage)).value
+        : await createStage();
+      const { childId, composite } = stage1;
+      const rt = await this.ensureRunning(agentId);
+      const handler = this.handlerOf(rt);
+      let session = rt.childSessions.get(childId) ?? stage1.session;
 
       let sendResult: SendResult | undefined;
       if (initialSend) {
         const sentNow = new Date(this.now()).toISOString();
-        sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
+        try {
+          sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
+        } catch (err) {
+          // Surface the already-created session while letting the send failure propagate so
+          // `createIdempotency` never caches a failed response and retries reuse `stage1`.
+          this.broadcastSession(agentId, session);
+          throw err;
+        }
         try {
           session = this.normalizeSessionTimestamps(
             (await handler.getSession({ session_id: childId }, ctx)).session,
@@ -2892,10 +2922,10 @@ export class MultiAgentAapHub implements AapHandler {
       return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
     };
 
-    if (!requestId) {
+    if (!dedupKey) {
       return { response: await execute(), deduplicated: false };
     }
-    const { value, deduplicated } = await this.createIdempotency.run(`${agentId}\0${requestId}`, execute);
+    const { value, deduplicated } = await this.createIdempotency.run(dedupKey, execute);
     return { response: value, deduplicated };
   }
 

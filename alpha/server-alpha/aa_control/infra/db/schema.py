@@ -118,6 +118,7 @@ clients = Table(
     Column("platform", Text, nullable=False),
     Column("label", Text, nullable=False, server_default=""),
     Column("push_token", Text),
+    Column("push_token_version", Text),
     Column("created_at", Text, nullable=False),
     Column("last_seen_at", Text, nullable=False),
     Index("idx_clients_user_id", "user_id"),

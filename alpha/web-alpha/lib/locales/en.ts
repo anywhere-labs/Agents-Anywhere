@@ -71,6 +71,7 @@ export const en = {
   "shell.openWebApp": "Open Web App",
   "shell.navAdmin": "Admin console",
   "shell.navDrive": "Drive",
+  "shell.navMobileConnect": "Mobile",
   "admin.navGroup": "Overview",
   "admin.navManageGroup": "Management",
   "admin.nav.overview": "Overview & Analytics",

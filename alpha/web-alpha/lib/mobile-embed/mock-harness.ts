@@ -456,7 +456,7 @@ export function attachMockNativeHarness(
       font_scale: 1,
       reduce_motion: false,
       high_contrast: false,
-      host_capabilities: ["nav.open_route"],
+      host_capabilities: ["nav.open_route", "nav.export_context"],
     })
   }
 
@@ -989,6 +989,17 @@ export function attachMockNativeHarness(
       emit()
       return
     }
+    if (msg.type === "nav.export_context") {
+      state = {
+        ...state,
+        lastToast: {
+          message: `导出上下文 · ${msg.session_id}`,
+          tone: "info",
+        },
+      }
+      emit()
+      return
+    }
     if (msg.type === "ui.toast") {
       state = { ...state, lastToast: { message: msg.message, tone: msg.tone } }
       emit()
@@ -1107,7 +1118,7 @@ export function attachMockNativeHarness(
           font_scale: 1,
           reduce_motion: false,
           high_contrast: false,
-          host_capabilities: ["nav.open_route"],
+          host_capabilities: ["nav.open_route", "nav.export_context"],
         },
         { v: BRIDGE_PROTOCOL_VERSION, type: "chrome.locale", locale: "zh-CN" },
         { v: BRIDGE_PROTOCOL_VERSION, type: "chrome.route", ...state.route },

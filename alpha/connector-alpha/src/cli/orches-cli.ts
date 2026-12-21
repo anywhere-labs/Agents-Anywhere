@@ -32,7 +32,8 @@ import {
   inspectOrchesStatus,
   listFreshCachedSessions,
   lookupCachedDeviceName,
-  lookupCachedSession,
+  lookupCachedSessionOnDevice,
+  lookupCachedSessionsById,
   lookupLastSession,
   lookupSessionByHandle,
   lookupSessionByListIndex,
@@ -93,11 +94,12 @@ export interface OrchesCliIo {
 
 class OrchesUsageError extends Error {
   readonly exitCode = EXIT_USAGE;
-  readonly code = "invalid_usage";
+  readonly code: string;
   readonly hint?: string;
-  constructor(message: string, hint?: string) {
+  constructor(message: string, hint?: string, code = "invalid_usage") {
     super(message);
     this.name = "OrchesUsageError";
+    this.code = code;
     if (hint) this.hint = hint;
   }
 }
@@ -285,7 +287,9 @@ function formatSessionTarget(
   style: FormatStyle,
 ): string {
   const shortSid = shortSessionId(target.sessionId);
-  const idPart = target.handle ? `${paint.cyan(target.handle, style)} · ${shortSid}` : paint.cyan(shortSid, style);
+  const idPart = target.handle
+    ? `${paint.cyan(target.handle, style)} · ${shortSid}`
+    : paint.cyan(target.sessionId, style);
   const devLabel = target.deviceName || (target.deviceId ? shortId(target.deviceId) : "local");
   const title = target.title?.trim() ?? "";
   if (title && title !== target.sessionId && title !== shortSid) {
@@ -629,13 +633,15 @@ function ambiguousSessionError(ref: string, matches: readonly CachedSessionRef[]
   const lines = matches.slice(0, 8).map((m) => {
     const h = m.handle ? `[${m.handle}] ` : "";
     const title = m.title || "(untitled)";
-    const dev = m.device_name || shortId(m.device_id);
-    return `  ${h}"${title.length > 50 ? `${title.slice(0, 49)}…` : title}" (${shortSessionId(m.session_id)}) on ${dev}`;
+    const dev = formatDeviceLabel(m.device_id, m.device_name);
+    const displaySid = m.handle ? shortSessionId(m.session_id) : m.session_id;
+    return `  ${h}"${title.length > 50 ? `${title.slice(0, 49)}…` : title}" (${displaySid}) on ${dev}`;
   });
-  const verb = isWrite ? "is ambiguous for a write operation and matches" : "matches";
+  const verb = isWrite ? "is ambiguous for a write operation and matches" : "is ambiguous and matches";
   return new OrchesUsageError(
     `Session "${ref}" ${verb} ${matches.length} sessions:\n${lines.join("\n")}`,
-    "Specify an exact short handle (e.g. s1), a longer ID prefix, or pass -d <device>.",
+    "Specify an exact short handle (e.g. s1), pass -d <device>, or use a more specific ID prefix.",
+    "ambiguous_session",
   );
 }
 
@@ -914,10 +920,20 @@ class SmartResolver {
       return this.#toResolved(hit, "list_index");
     }
 
-    // 4. Exact cached session ID (zero-RPC fast path)
-    const exactCached = lookupCachedSession(this.#dataDir, ref);
-    if (exactCached && (!explicitDevId || exactCached.device_id === explicitDevId)) {
-      return this.#toResolved(exactCached, "exact_id");
+    // 4. Exact cached session ID (zero-RPC fast path when unambiguous)
+    let singleCachedExact: CachedSessionRef | null = null;
+    if (explicitDevId) {
+      const exactCached = lookupCachedSessionOnDevice(this.#dataDir, explicitDevId, ref);
+      if (exactCached) return this.#toResolved(exactCached, "exact_id");
+    } else {
+      const exactMatches = lookupCachedSessionsById(this.#dataDir, ref);
+      if (exactMatches.length > 1) {
+        throw ambiguousSessionError(ref, exactMatches, isWrite);
+      }
+      if (exactMatches.length === 1) {
+        if (!isWrite) return this.#toResolved(exactMatches[0]!, "exact_id");
+        singleCachedExact = exactMatches[0]!;
+      }
     }
 
     // 5. Cached prefix / title check for reads (writes verify live for zero ambiguity)
@@ -943,17 +959,23 @@ class SmartResolver {
     }
 
     try {
+      const scopeLive = (refs: CachedSessionRef[]) =>
+        explicitDevId ? refs.filter((s) => s.device_id === explicitDevId) : refs;
       const live = await this.#fetchLiveSessions(explicitDevId);
-      let { matches, kind } = matchSessionsByPrefixOrTitle(ref, live.refs);
+      let { matches, kind } = matchSessionsByPrefixOrTitle(ref, scopeLive(live.refs));
       if (matches.length === 0 && live.hasMore) {
         const queried = await this.#fetchLiveSessions(explicitDevId, ref);
-        ({ matches, kind } = matchSessionsByPrefixOrTitle(ref, queried.refs));
+        ({ matches, kind } = matchSessionsByPrefixOrTitle(ref, scopeLive(queried.refs)));
       }
       if (matches.length === 1) return this.#toResolved(matches[0]!, kind);
       if (matches.length > 1) throw ambiguousSessionError(ref, matches, isWrite);
     } catch (err) {
       if (err instanceof OrchesUsageError) throw err;
       // If list_sessions failed transiently, fall through for literal IDs.
+    }
+
+    if (singleCachedExact) {
+      return this.#toResolved(singleCachedExact, "exact_id");
     }
 
     // 7. Literal session ID passthrough (explicit device + single token, or composite `<agent>:<id>`)
@@ -1693,7 +1715,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             ...(lastVal(parsed, "title") ? { title: lastVal(parsed, "title") } : {}),
             agent: agentArg,
           });
-          const cmdRef = target.handle || shortSessionId(createdSessionId);
+          const cmdRef = target.handle || createdSessionId;
 
           if (parsed.booleans.has("wait") && prompt !== undefined && createdSessionId) {
             const timeoutSec = waitTimeoutSec;
@@ -1884,7 +1906,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
               ...(delivery ? { delivery } : {}),
             });
           } catch (err) {
-            const retryRef = target.handle || shortSessionId(target.sessionId);
+            const retryRef = target.handle || target.sessionId;
             throw withRetryKeyHint(
               err,
               "client-msg-id",
@@ -1903,7 +1925,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (!sentObj.client_msg_id && sent.data && typeof sent.data === "object" && !Array.isArray(sent.data)) {
             (sent.data as Record<string, unknown>).client_msg_id = returnedKey;
           }
-          const cmdRef = target.handle || shortSessionId(target.sessionId);
+          const cmdRef = target.handle || target.sessionId;
 
           if (parsed.booleans.has("wait")) {
             const timeoutSec = waitTimeoutSec;
@@ -2024,7 +2046,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             ...(lastVal(parsed, "reason") !== undefined ? { reason: lastVal(parsed, "reason") } : {}),
           });
           target = enrichAndRecord(res.data, target);
-          const cmdRef = target.handle || shortSessionId(target.sessionId);
+          const cmdRef = target.handle || target.sessionId;
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
           else {
             stdout.write(

@@ -68,6 +68,7 @@ const SESSION_CONFIG_TTL_MS = 30_000;
 const LIST_POLL_MS = 30_000;
 const ACTIVE_FALLBACK_POLL_MS = 2_500;
 const IDLE_FALLBACK_POLL_MS = 8_000;
+const DEFAULT_MAX_IDLE_RETAINED_RECORDS = 40;
 
 type CatalogKey =
   | "models"
@@ -138,6 +139,7 @@ export interface WorkBuddyAdapterOptions {
   listPollMs?: number;
   activePollMs?: number;
   idlePollMs?: number;
+  maxIdleRetainedRecords?: number;
 }
 
 function pickLocalized(row: Record<string, unknown>, keys: readonly string[]): string {
@@ -183,6 +185,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
   private readonly listPollMs: number;
   private readonly activePollMs: number;
   private readonly idlePollMs: number;
+  private readonly maxIdleRetainedRecords: number;
 
   private readonly sessions = new Map<string, SessionState>();
   private readonly sessionChains = new Map<string, Promise<unknown>>();
@@ -205,6 +208,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
     this.listPollMs = options.listPollMs ?? LIST_POLL_MS;
     this.activePollMs = options.activePollMs ?? ACTIVE_FALLBACK_POLL_MS;
     this.idlePollMs = options.idlePollMs ?? IDLE_FALLBACK_POLL_MS;
+    this.maxIdleRetainedRecords = Math.max(1, options.maxIdleRetainedRecords ?? DEFAULT_MAX_IDLE_RETAINED_RECORDS);
     this.localJsonl = new LocalWorkBuddyJsonlStore(transport.target.configDir, transport.target.isLocalMachine);
 
     const scopeTag = sha256Hex(transport.target.uid, transport.target.targetDeviceId).slice(0, 12);
@@ -500,10 +504,11 @@ export class WorkBuddyAgentAdapter implements AapHandler {
   getSnapshot: AapHandler["getSnapshot"] = async (p, ctx) => {
     const state = await this.ensureSession(p.session_id, ctx.signal);
     await this.syncSessionFull(state, false, ctx.signal);
-    return this.engine.getSnapshot(state.meta.id, p.max_turns, {
+    const snap = this.engine.getSnapshot(state.meta.id, p.max_turns, {
       ...(p.include_commands !== undefined ? { includeCommands: p.include_commands } : {}),
       ...(p.slot_kinds ? { slotKinds: p.slot_kinds } : {}),
     });
+    return state.timeline.hasOlder && !snap.has_more ? { ...snap, has_more: true } : snap;
   };
 
   getTimeline: AapHandler["getTimeline"] = async (p, ctx) => {
@@ -521,16 +526,21 @@ export class WorkBuddyAgentAdapter implements AapHandler {
             { readonly: true, signal: ctx.signal },
           );
           const page = parseHistoryPage(rawPage);
-          const localTools = await this.localJsonl.readToolDetails(state.meta.id);
           const merged = state.timeline.merge(page, true);
-          const fallbackIso = toIsoTimestamp(state.meta.createdAt ?? state.meta.updatedAt);
-          for (const turn of state.timeline.projectDirty(merged.dirty, fallbackIso, state.clientMsgIds, localTools)) {
-            this.engine.upsertTurn(state.meta.id, turn, { silent: true, preserveUpdatedAt: true });
+          if (merged.dirty.length > 0) {
+            const localTools = await this.localJsonl.readToolDetails(state.meta.id);
+            const fallbackIso = toIsoTimestamp(state.meta.createdAt ?? state.meta.updatedAt);
+            for (const turn of state.timeline.projectDirty(merged.dirty, fallbackIso, state.clientMsgIds, localTools)) {
+              this.engine.upsertTurn(state.meta.id, turn, { silent: true, preserveUpdatedAt: true });
+            }
           }
         });
       }
     }
-    return this.engine.getTimeline(p);
+    const slice = this.engine.getTimeline(p);
+    return p.slot_id === undefined && state.timeline.hasOlder && !slice.has_more
+      ? { ...slice, has_more: true }
+      : slice;
   };
 
   watchSession: AapHandler["watchSession"] = async function* (this: WorkBuddyAgentAdapter, p, ctx) {
@@ -559,10 +569,13 @@ export class WorkBuddyAgentAdapter implements AapHandler {
         ...(p.include_commands !== undefined ? { includeCommands: p.include_commands } : {}),
         ...(p.slot_kinds ? { slotKinds: p.slot_kinds } : {}),
       })) {
-        yield ev;
+        yield ev.type === "snapshot" && state.timeline.hasOlder && !ev.snapshot.has_more
+          ? { ...ev, snapshot: { ...ev.snapshot, has_more: true } }
+          : ev;
       }
     } finally {
       release();
+      await this.trimIdleSessionCacheIfEligible(state).catch(() => undefined);
     }
   };
 
@@ -1142,24 +1155,57 @@ export class WorkBuddyAgentAdapter implements AapHandler {
       { readonly: true, signal },
     );
     const page = parseHistoryPage(raw);
-    const localTools = await this.localJsonl.readToolDetails(state.meta.id);
     const merged = state.timeline.merge(page, false);
     state.historyLoadedAt = Date.now();
+    const wasObserved = state.observed;
     state.observed = true;
 
-    const fallbackIso = toIsoTimestamp(state.meta.createdAt ?? state.meta.updatedAt);
-    if (merged.reset) {
-      state.streamTurns.clear();
-      const allTurns = state.timeline.projectDirty(state.timeline.records, fallbackIso, state.clientMsgIds, localTools);
-      this.engine.resetTimelineEpoch(state.meta.id, allTurns);
-    } else {
-      for (const turn of state.timeline.projectDirty(merged.dirty, fallbackIso, state.clientMsgIds, localTools)) {
-        state.streamTurns.delete(turn.id);
-        this.engine.upsertTurn(state.meta.id, turn, { preserveUpdatedAt: true });
+    if (merged.reset || merged.dirty.length > 0) {
+      const localTools = await this.localJsonl.readToolDetails(state.meta.id);
+      const fallbackIso = toIsoTimestamp(state.meta.createdAt ?? state.meta.updatedAt);
+      if (merged.reset) {
+        state.streamTurns.clear();
+        const allTurns = state.timeline.projectDirty(state.timeline.records, fallbackIso, state.clientMsgIds, localTools);
+        this.engine.resetTimelineEpoch(state.meta.id, allTurns);
+      } else {
+        for (const turn of state.timeline.projectDirty(merged.dirty, fallbackIso, state.clientMsgIds, localTools)) {
+          state.streamTurns.delete(turn.id);
+          this.engine.upsertTurn(state.meta.id, turn, { preserveUpdatedAt: true });
+        }
       }
     }
-    this.engine.setLoadState(state.meta.id, { state: "ready" });
-    this.publishSessionHeader(state);
+    if (!wasObserved || merged.reset || merged.dirty.length > 0) {
+      this.engine.setLoadState(state.meta.id, { state: "ready" });
+      this.publishSessionHeader(state);
+    }
+  }
+
+  private async trimIdleSessionCacheIfEligible(state: SessionState): Promise<void> {
+    const sessionId = state.meta.id;
+    await this.serialized(sessionId, async () => {
+      if (this.stopped || this.sessions.get(sessionId) !== state) return;
+      if (this.pollers.has(`session:${sessionId}`)) return;
+      const latestState = state.observed ? (state.timeline.latest?.state ?? state.meta.state) : state.meta.state;
+      if (
+        this.isSessionActive(state) ||
+        state.pendingInteraction !== null ||
+        isWaitingWorkBuddyState(latestState) ||
+        state.streamTurns.size > 0 ||
+        !this.engine.hasSession(sessionId) ||
+        this.engine.getInteractions(sessionId).length > 0 ||
+        this.engine.getQueued(sessionId).length > 0
+      ) {
+        return;
+      }
+      const droppedIds = state.timeline.trimToTail(this.maxIdleRetainedRecords);
+      if (droppedIds.length > 0) {
+        for (const id of droppedIds) state.clientMsgIds.delete(id);
+        const retainedTurns = this.engine.getTurns(sessionId).filter((t) => t.seq >= state.timeline.baseSeq);
+        this.engine.resetTimelineEpoch(sessionId, retainedTurns);
+      }
+      this.localJsonl.evict(sessionId);
+      for (const doc of state.docs.values()) doc.body = undefined;
+    });
   }
 
   private async syncSessionQueue(state: SessionState, signal?: AbortSignal): Promise<void> {
@@ -1269,7 +1315,9 @@ export class WorkBuddyAgentAdapter implements AapHandler {
         void this.syncSessionPending(state).catch(() => undefined);
       } else if (isIdleWorkBuddyState(nextState)) {
         this.clearPendingInteraction(state);
-        void this.syncSessionHistory(state, true).catch(() => undefined);
+        void this.syncSessionHistory(state, true)
+          .then(() => this.trimIdleSessionCacheIfEligible(state))
+          .catch(() => undefined);
         void this.syncSessionQueue(state).catch(() => undefined);
       }
       return;

@@ -1,18 +1,17 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useState } from "react"
 import {
-  ArrowUpRightIcon,
+  AlertTriangleIcon,
   CheckCircle2Icon,
+  DownloadIcon,
   ExternalLinkIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   SmartphoneIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 
-import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
-
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,20 +23,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  confirmMobileLogin,
-  ControlApiError,
-  createMobileLoginQr,
-  fetchMobileLoginStatus,
-  resolveQrServerUrl,
-} from "@/lib/api/control-http"
-import { intlLocale } from "@/lib/i18n"
-import { getDesktopBridge } from "@/lib/platform/desktop"
-import { buildQrSvgPath, encodeQrMatrix } from "@/lib/qr/qr-svg"
-import { useWorkbench } from "@/lib/state/workbench-context"
-import type { MobileLoginQrCreateResponse, MobileLoginQrPayload, MobileLoginStatus } from "@/lib/types/v3"
-
-const POLL_INTERVAL_MS = 1500
+import { MobileDownloadQrDialog } from "@/components/workbench/mobile-download-qr-dialog"
+import { useMobileLoginQr } from "@/components/workbench/use-mobile-login-qr"
 
 export function MobileLoginQrDialog({
   open,
@@ -46,281 +33,46 @@ export function MobileLoginQrDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** When set, shows the Step-2 post-enrollment wording ("Scan to continue on your phone") with app download link. */
+  /** When set, shows the Step-2 post-enrollment wording ("Scan to continue on your phone"). */
   postEnrollDeviceName?: string | null
 }) {
-  const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken, refreshDesktopState } = useWorkbench()
-  const bridge = getDesktopBridge()
+  const { t } = useI18n()
+  const [downloadDialogOpen, setDownloadDialogOpen] = useState(false)
 
-  const [qrRecord, setQrRecord] = useState<MobileLoginQrCreateResponse | null>(null)
-  const [status, setStatus] = useState<MobileLoginStatus>("pending_scan")
-  const [deviceName, setDeviceName] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [fullAccessRequired, setFullAccessRequired] = useState(false)
-  const [upgradingFullAccess, setUpgradingFullAccess] = useState(false)
-  const [upgradeUserCode, setUpgradeUserCode] = useState<string | null>(null)
-  const [confirmBusy, setConfirmBusy] = useState(false)
+  const {
+    qrRecord,
+    qrSvg,
+    status,
+    resolvedDevice,
+    isApproved,
+    loading,
+    error,
+    fullAccessRequired,
+    upgradingFullAccess,
+    upgradeUserCode,
+    confirmBusy,
+    formattedExpiry,
+    canUpgradeFullAccess,
+    mintQr,
+    handleUpgradeFullAccess,
+    handleConfirm,
+  } = useMobileLoginQr({ active: open })
 
-  const abortRef = useRef<AbortController | null>(null)
-
-  const mintQr = useCallback(async () => {
-    if (!activeAccount) return
-    abortRef.current?.abort()
-    const ctrl = new AbortController()
-    abortRef.current = ctrl
-
-    setLoading(true)
-    setError(null)
-    setFullAccessRequired(false)
-    setUpgradingFullAccess(false)
-    setUpgradeUserCode(null)
-    setQrRecord(null)
-    setDeviceName(null)
-    setStatus("pending_scan")
-
-    try {
-      const token = await getFreshAccessToken()
-      const created = await createMobileLoginQr(activeAccount.serverUrl, token, ctrl.signal)
-      if (ctrl.signal.aborted) return
-      setQrRecord(created)
-      setStatus("pending_scan")
-    } catch (err) {
-      if (ctrl.signal.aborted) return
-      if (err instanceof ControlApiError && err.status === 403 && err.code === "full_access_required") {
-        setFullAccessRequired(true)
-        setError(t("mobileLogin.fullAccessRequired"))
-      } else {
-        setError(err instanceof Error ? err.message : String(err))
-      }
-    } finally {
-      if (!ctrl.signal.aborted) setLoading(false)
-    }
-  }, [activeAccount, getFreshAccessToken, t])
-
-  const handleUpgradeFullAccess = useCallback(async () => {
-    if (!bridge || !activeAccount || upgradingFullAccess) return
-    setUpgradingFullAccess(true)
-    setUpgradeUserCode(null)
-    try {
-      const started = await bridge.auth.loginStart({
-        serverUrl: activeAccount.serverUrl,
-        openBrowser: true,
-        watch: true,
-      })
-      setUpgradeUserCode(started.user_code)
-    } catch (err) {
-      setUpgradingFullAccess(false)
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }, [activeAccount, bridge, upgradingFullAccess])
-
-  useEffect(() => {
-    if (!open || !upgradingFullAccess || !bridge) return
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    const tick = async () => {
-      if (cancelled) return
-      try {
-        const res = await bridge.auth.loginPoll()
-        if (cancelled) return
-        if (
-          res.status === "approved" ||
-          (res.status === "none" && res.auth?.logged_in && res.auth.access_level === "full")
-        ) {
-          setUpgradingFullAccess(false)
-          setUpgradeUserCode(null)
-          await refreshDesktopState().catch(() => undefined)
-          if (!cancelled) void mintQr()
-          return
-        }
-        if (res.status === "denied" || res.status === "expired") {
-          setUpgradingFullAccess(false)
-          setUpgradeUserCode(null)
-          return
-        }
-      } catch {
-        if (cancelled) return
-        setUpgradingFullAccess(false)
-        setUpgradeUserCode(null)
-        return
-      }
-      if (!cancelled) {
-        timer = setTimeout(() => {
-          void tick()
-        }, POLL_INTERVAL_MS)
-      }
-    }
-
-    timer = setTimeout(() => {
-      void tick()
-    }, POLL_INTERVAL_MS)
-
-    return () => {
-      cancelled = true
-      if (timer !== null) clearTimeout(timer)
-    }
-  }, [bridge, mintQr, open, refreshDesktopState, upgradingFullAccess])
-
-  useEffect(() => {
-    if (!open || !activeAccount) {
-      abortRef.current?.abort()
-      abortRef.current = null
-      setUpgradingFullAccess(false)
-      setUpgradeUserCode(null)
-      return
-    }
-    queueMicrotask(() => {
-      void mintQr()
-    })
-    return () => {
-      abortRef.current?.abort()
-      abortRef.current = null
-    }
-  }, [activeAccount, mintQr, open])
-
-  // Wall-clock expiry guard (re-arms if monotonic setTimeout fires slightly before wall-clock deadline).
-  useEffect(() => {
-    if (!open || !qrRecord) return
-    if (status === "approved" || status === "consumed" || status === "rejected" || status === "expired") {
-      return
-    }
-    const deadlineMs = Date.parse(qrRecord.expires_at)
-    if (!Number.isFinite(deadlineMs)) return
-
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const arm = () => {
-      const remaining = deadlineMs - Date.now()
-      if (remaining <= 0) {
-        setStatus("expired")
-        return
-      }
-      timer = setTimeout(arm, Math.min(remaining + 25, 30_000))
-    }
-    arm()
-    return () => {
-      if (timer !== null) clearTimeout(timer)
-    }
-  }, [open, qrRecord, status])
-
-  // Poll `/auth/mobile-login/status` while waiting for scan or awaiting user confirmation.
-  useEffect(() => {
-    if (!open || !activeAccount || !qrRecord) return
-    if (status !== "pending_scan" && status !== "pending_web_confirm") return
-
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const pollCtrl = new AbortController()
-
-    const tick = async () => {
-      if (cancelled) return
-      try {
-        const token = await getFreshAccessToken()
-        const res = await fetchMobileLoginStatus(
-          activeAccount.serverUrl,
-          token,
-          qrRecord.login_token,
-          pollCtrl.signal
-        )
-        if (cancelled) return
-        if (res.device_name) setDeviceName(res.device_name)
-        setStatus(res.status)
-        if (res.status !== "pending_scan" && res.status !== "pending_web_confirm") {
-          return
-        }
-      } catch (err) {
-        if (cancelled) return
-        if (err instanceof ControlApiError && (err.status === 410 || err.status === 401)) {
-          setStatus("expired")
-          return
-        }
-      }
-      if (!cancelled) {
-        timer = setTimeout(() => {
-          void tick()
-        }, POLL_INTERVAL_MS)
-      }
-    }
-
-    timer = setTimeout(() => {
-      void tick()
-    }, POLL_INTERVAL_MS)
-
-    return () => {
-      cancelled = true
-      pollCtrl.abort()
-      if (timer !== null) clearTimeout(timer)
-    }
-  }, [activeAccount, getFreshAccessToken, open, qrRecord, status])
-
-  const qrSvg = useMemo(() => {
-    if (!activeAccount || !qrRecord) return null
-    try {
-      const serverUrl = resolveQrServerUrl(activeAccount.serverUrl)
-      const labelParts = [qrRecord.display_name.trim(), qrRecord.user_email?.trim()].filter(Boolean)
-      const payload: MobileLoginQrPayload = {
-        type: "agents-anywhere.mobile-login",
-        version: 3,
-        serverUrl,
-        userId: qrRecord.user_id,
-        userLabel: labelParts.join(" · ") || qrRecord.user_id,
-        loginToken: qrRecord.login_token,
-        expiresAt: qrRecord.expires_at,
-      }
-      const matrix = encodeQrMatrix(JSON.stringify(payload), "M")
-      return buildQrSvgPath(matrix, 4)
-    } catch {
-      return null
-    }
-  }, [activeAccount, qrRecord])
-
-  const formattedExpiry = useMemo(() => {
-    if (!qrRecord) return ""
-    const parsed = new Date(qrRecord.expires_at)
-    if (Number.isNaN(parsed.getTime())) return ""
-    return parsed.toLocaleTimeString(intlLocale(locale), {
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-  }, [locale, qrRecord])
-
-  const handleConfirm = async (approved: boolean) => {
-    if (!activeAccount || !qrRecord || confirmBusy) return
-    setConfirmBusy(true)
-    try {
-      const token = await getFreshAccessToken()
-      const res = await confirmMobileLogin(
-        activeAccount.serverUrl,
-        token,
-        qrRecord.login_token,
-        approved
-      )
-      if (res.device_name) setDeviceName(res.device_name)
-      setStatus(res.status)
-    } catch (err) {
-      if (err instanceof ControlApiError && err.status === 410) {
-        setStatus("expired")
-      } else {
-        toast.error(err instanceof Error ? err.message : String(err))
-      }
-    } finally {
-      setConfirmBusy(false)
-    }
-  }
-
-  const resolvedDevice = deviceName?.trim() || t("mobileLogin.defaultPhoneName")
-  const isApproved = status === "approved" || status === "consumed"
+  const nestedDownloadOpen = open && downloadDialogOpen
+  const showUpgradeNotice =
+    !loading && !error && status !== "pending_web_confirm" && !isApproved
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!confirmBusy) onOpenChange(next)
+        if (!confirmBusy) {
+          if (!next) setDownloadDialogOpen(false)
+          onOpenChange(next)
+        }
       }}
     >
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
             {postEnrollDeviceName ? t("mobileLogin.postEnrollTitle") : t("mobileLogin.dialogTitle")}
@@ -341,7 +93,7 @@ export function MobileLoginQrDialog({
         ) : error ? (
           <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl bg-muted/60 p-5 text-center">
             <p className="text-sm leading-relaxed text-destructive">{error}</p>
-            {fullAccessRequired && bridge ? (
+            {fullAccessRequired && canUpgradeFullAccess ? (
               upgradingFullAccess ? (
                 <div className="flex flex-col items-center gap-2 text-xs text-muted-foreground">
                   <div className="flex items-center gap-1.5">
@@ -374,29 +126,29 @@ export function MobileLoginQrDialog({
             )}
           </div>
         ) : status === "pending_web_confirm" ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
+          <div aria-live="polite" className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
             <SmartphoneIcon className="size-7 stroke-[1.5] text-foreground" aria-hidden="true" />
             <div className="space-y-1">
               <p className="text-base font-semibold text-foreground">
                 {t("mobileLogin.confirmHeading", { device: resolvedDevice })}
               </p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 {t("mobileLogin.confirmBody")}
               </p>
             </div>
           </div>
         ) : isApproved ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
-            <CheckCircle2Icon className="size-10 text-success" />
+          <div aria-live="polite" className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
+            <CheckCircle2Icon className="size-10 text-success" aria-hidden="true" />
             <div className="space-y-1">
               <p className="text-base font-semibold text-foreground">
                 {t("mobileLogin.approvedTitle", { device: resolvedDevice })}
               </p>
-              <p className="text-xs text-muted-foreground">{t("mobileLogin.approvedDesc")}</p>
+              <p className="text-sm text-muted-foreground">{t("mobileLogin.approvedDesc")}</p>
             </div>
           </div>
         ) : status === "rejected" || status === "expired" ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
+          <div aria-live="polite" className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
             <p className="text-sm text-muted-foreground">
               {status === "rejected" ? t("mobileLogin.rejectedNotice") : t("mobileLogin.expired")}
             </p>
@@ -421,7 +173,7 @@ export function MobileLoginQrDialog({
                 </svg>
               </div>
             )}
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
               {formattedExpiry && <span>{t("mobileLogin.expiresAt", { time: formattedExpiry })}</span>}
               <Button
                 type="button"
@@ -434,29 +186,43 @@ export function MobileLoginQrDialog({
                 {t("mobileLogin.refreshQr")}
               </Button>
             </div>
-            {postEnrollDeviceName && (
-              <div className="mt-1 w-full space-y-1.5 rounded-xl bg-muted/50 px-3.5 py-3 text-xs text-muted-foreground">
-                <p>1. {t("mobileLogin.step1")}</p>
-                <p>2. {t("mobileLogin.step2")}</p>
-                <p className="pt-1">
-                  {t("mobileLogin.noAppYet")}{" "}
-                  <a
-                    href={DESKTOP_DOWNLOAD_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => {
-                      if (!bridge) return
-                      e.preventDefault()
-                      void bridge.openExternal(DESKTOP_DOWNLOAD_URL).catch(() => undefined)
+          </div>
+        )}
+
+        {showUpgradeNotice && (
+          <div
+            role="note"
+            className="flex flex-col gap-3 rounded-2xl bg-warning/10 p-4 ring-1 ring-warning/30"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {t("mobileLogin.upgradeNoticeTitle")}
+                </p>
+                <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
+                  {t("mobileLogin.upgradeNoticeBody")}
+                  <HelpLearnMoreLink
+                    href="/help/mobile#troubleshooting"
+                    label={t("mobileLogin.troubleshootingLink")}
+                    onNavigate={() => {
+                      setDownloadDialogOpen(false)
+                      onOpenChange(false)
                     }}
-                    className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
-                  >
-                    {t("mobileLogin.downloadApps")}
-                    <ArrowUpRightIcon className="size-3" aria-hidden="true" />
-                  </a>
+                  />
                 </p>
               </div>
-            )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full border-warning/35 bg-background/85 text-foreground hover:bg-background"
+              onClick={() => setDownloadDialogOpen(true)}
+            >
+              <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+              {t("mobileLogin.downloadLatestAction")}
+            </Button>
           </div>
         )}
 
@@ -489,6 +255,12 @@ export function MobileLoginQrDialog({
         ) : (
           <DialogFooter showCloseButton />
         )}
+
+        <MobileDownloadQrDialog
+          open={nestedDownloadOpen}
+          onOpenChange={setDownloadDialogOpen}
+          variant="upgrade"
+        />
       </DialogContent>
     </Dialog>
   )

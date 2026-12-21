@@ -200,4 +200,110 @@ class LiquidGlassOpticsTest {
         assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = Float.NaN, bevelHeightPx = bevel, refractAmountPx = refract), 1e-6f)
         assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = -2f, bevelHeightPx = bevel, refractAmountPx = 0f), 1e-6f)
     }
+
+    @Test
+    fun textSofteningRoutingTargetsStandardSmallControlsAndExcludesSheetsAndLargePanels() {
+        // Standard small controls (circles, toolbar groups, pills, buttons, compact composer)
+        assertTrue(IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 44f, heightDp = 44f, isSheet = false))
+        assertTrue(IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 96f, heightDp = 44f, isSheet = false))
+        assertTrue(IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 300f, heightDp = 48f, isSheet = false))
+        assertTrue(IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 340f, heightDp = 48f, isSheet = false))
+        assertTrue(IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 240f, heightDp = 64f, isSheet = false))
+        assertTrue(IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 64f, heightDp = 64f, isSheet = false))
+
+        // Sheets & large panels must stay off the small-control pipeline
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 300f, heightDp = 48f, isSheet = true))
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 312f, heightDp = 120f, isSheet = true))
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 320f, heightDp = 148f, isSheet = false))
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 140f, heightDp = 140f, isSheet = false))
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 240f, heightDp = 130f, isSheet = false))
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 100f, heightDp = 80f, isSheet = false))
+
+        // Invalid dimensions
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = 0f, heightDp = 48f, isSheet = false))
+        assertTrue(!IOSLiquidGlass.usesTextSofteningSmallControlPath(widthDp = Float.NaN, heightDp = 48f, isSheet = false))
+    }
+
+    @Test
+    fun textSofteningNonlinearMixMatchesCalibratedFormulaAcrossFrost() {
+        // k = max(0.10, 0.325 - 0.45 * t)
+        assertEquals(0.325f, IOSLiquidGlass.textSofteningKeepFactor(0.00f), 1e-6f)
+        assertEquals(0.2125f, IOSLiquidGlass.textSofteningKeepFactor(0.25f), 1e-6f)
+        assertEquals(0.10f, IOSLiquidGlass.textSofteningKeepFactor(0.50f), 1e-6f)
+        assertEquals(0.10f, IOSLiquidGlass.textSofteningKeepFactor(0.75f), 1e-6f)
+        assertEquals(0.10f, IOSLiquidGlass.textSofteningKeepFactor(1.00f), 1e-6f)
+
+        // At default frost = 0.50, restricted-direction net detail weight (1 - t) * k == 0.05
+        val darkWhiteStroke = IOSLiquidGlass.mixTextSofteningChannel(sharp = 1.0f, wide = 0.0f, dark = true, frost = 0.50f)
+        assertEquals(0.05f, darkWhiteStroke, 1e-6f)
+        val lightBlackStroke = IOSLiquidGlass.mixTextSofteningChannel(sharp = 0.0f, wide = 1.0f, dark = false, frost = 0.50f)
+        assertEquals(0.95f, lightBlackStroke, 1e-6f)
+
+        // Unrestricted direction retains full (1 - t) weight
+        val lightHighlight = IOSLiquidGlass.mixTextSofteningChannel(sharp = 1.0f, wide = 0.2f, dark = false, frost = 0.50f)
+        assertEquals(0.60f, lightHighlight, 1e-6f)
+        val darkShadow = IOSLiquidGlass.mixTextSofteningChannel(sharp = 0.1f, wide = 0.9f, dark = true, frost = 0.50f)
+        assertEquals(0.50f, darkShadow, 1e-6f)
+
+        // Exact identity whenever sharp == wide, and exact convergence to wide at frost = 1.0
+        for (dark in listOf(false, true)) {
+            for (t in listOf(0.0f, 0.25f, 0.50f, 0.75f, 1.0f)) {
+                assertEquals(0.42f, IOSLiquidGlass.mixTextSofteningChannel(0.42f, 0.42f, dark, t), 1e-6f)
+            }
+            assertEquals(0.37f, IOSLiquidGlass.mixTextSofteningChannel(0.95f, 0.37f, dark, 1.0f), 1e-6f)
+            assertEquals(0.37f, IOSLiquidGlass.mixTextSofteningChannel(0.05f, 0.37f, dark, 1.0f), 1e-6f)
+        }
+    }
+
+    @Test
+    fun textSofteningDarkDimAndPyramidWideRadiusMatchCalibratedCurves() {
+        // Dark upperBend dim is zero on [0..0.5] and at 1.0, peaking at 4/255 at 0.75; always 0 in light mode
+        assertEquals(0f, IOSLiquidGlass.smallControlDarkDim(dark = true, frost = 0.0f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.smallControlDarkDim(dark = true, frost = 0.5f), 1e-6f)
+        assertEquals(4f / 255f, IOSLiquidGlass.smallControlDarkDim(dark = true, frost = 0.75f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.smallControlDarkDim(dark = true, frost = 1.0f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.smallControlDarkDim(dark = false, frost = 0.75f), 1e-6f)
+
+        // Exact match to 3x calibration formula: (sigma * density / 8 - 0.25) * 1.73205
+        assertEquals((14.35f * 3f / 8f - 0.25f) * 1.73205f, IOSLiquidGlass.pyramidWideBlurRadiusPx(dark = true, density = 3f), 1e-4f)
+        assertEquals((14.6f * 3f / 8f - 0.25f) * 1.73205f, IOSLiquidGlass.pyramidWideBlurRadiusPx(dark = false, density = 3f), 1e-4f)
+        // Scales smoothly with arbitrary screen densities (1x..3.5x)
+        var prevR = 0f
+        for (d in listOf(1.0f, 1.75f, 2.0f, 2.625f, 3.0f, 3.5f)) {
+            val rDark = IOSLiquidGlass.pyramidWideBlurRadiusPx(dark = true, density = d)
+            val rLight = IOSLiquidGlass.pyramidWideBlurRadiusPx(dark = false, density = d)
+            assertTrue("Radius must increase with density=$d", rDark > prevR && rLight > rDark)
+            prevR = rDark
+        }
+    }
+
+    @Test
+    fun textSofteningPyramidGeometryMaintainsExactPowerOfTwoAlignmentAndBounds() {
+        val cases = listOf(
+            Triple(115.5f, 115.5f, 2.625f), // 44x44dp circle at 420dpi
+            Triple(252.0f, 115.5f, 2.625f), // 96x44dp toolbar group at 420dpi
+            Triple(787.5f, 126.0f, 2.625f), // 300x48dp pill at 420dpi
+            Triple(900.0f, 144.0f, 3.0f),   // 300x48dp pill at 480dpi
+            Triple(28.0f, 28.0f, 1.5f),     // small badge at 240dpi
+        )
+        for ((w, h, d) in cases) {
+            val g = IOSLiquidGlass.computeTextSofteningPyramidGeometry(w, h, d)!!
+            // Exact integer power-of-two pyramid alignment -> zero sub-pixel drift across 1/2 -> 1/4 -> 1/8
+            assertEquals(g.padWide * 2, g.padQuarter)
+            assertEquals(g.padWide * 4, g.padHalf)
+            assertEquals(g.padWide * 8, g.padFull)
+            assertEquals(g.wideW * 2, g.quarterW)
+            assertEquals(g.quarterW * 2, g.halfW)
+            assertEquals(g.wideH * 2, g.quarterH)
+            assertEquals(g.quarterH * 2, g.halfH)
+            // Control + margin sits strictly inside halfLayer and wideLayer
+            assertTrue(g.padWide >= g.wideMargin + 1)
+            assertTrue(g.padWide + g.wideSlotW - g.wideMargin <= g.wideW)
+            assertTrue(g.padWide + g.wideSlotH - g.wideMargin <= g.wideH)
+            // Sharp and wide bands are cleanly separated by gutter and fit in optical atlas
+            assertTrue(g.wideOriginY >= g.hOpt + IOSLiquidGlass.TEXT_SOFTEN_BAND_GUTTER_PX)
+            assertTrue(g.opticalW >= g.wOpt && g.opticalW >= g.wideSlotW)
+            assertEquals(g.wideOriginY + g.wideSlotH, g.opticalH)
+        }
+    }
 }

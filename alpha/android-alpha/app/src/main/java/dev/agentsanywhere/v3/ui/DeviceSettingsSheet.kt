@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -127,6 +128,28 @@ fun DeviceSettingsSheet(
 
         var activeSection by remember(current.deviceId, current.initialSection, rootVisibleSections) {
             mutableStateOf(current.initialSection?.takeIf { it in rootVisibleSections })
+        }
+        var confirmsSignOutDevice by remember(current.deviceId) { mutableStateOf(false) }
+        var signingOutDevice by remember(current.deviceId) { mutableStateOf(false) }
+        val sheetScope = rememberCoroutineScope()
+        val rootDeviceName = state.resolveDeviceName(current.deviceId)
+        val rootCanSignOutDevice = rootLanMeta == null && !rootIsShared
+
+        DisposableEffect(current.deviceId, rootCanSignOutDevice) {
+            val handler: (String) -> Boolean = { tab ->
+                if (tab == "sign_out_device" && rootCanSignOutDevice) {
+                    confirmsSignOutDevice = true
+                    true
+                } else {
+                    false
+                }
+            }
+            state.onDeviceSettingsWebNav = handler
+            onDispose {
+                if (state.onDeviceSettingsWebNav === handler) {
+                    state.onDeviceSettingsWebNav = null
+                }
+            }
         }
 
         LaunchedEffect(current.deviceId) {
@@ -327,6 +350,43 @@ fun DeviceSettingsSheet(
                                 }
                             }
                         }
+
+                        if (!isLan && !isShared) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
+                                        .background(c.sheetCard),
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(54.dp)
+                                            .pressable(Press.Dim, enabled = !signingOutDevice) {
+                                                confirmsSignOutDevice = true
+                                            }
+                                            .padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        UIKitSymbol("LogOut", size = 18.dp, tint = c.red)
+                                        UIKitText(
+                                            if (signingOutDevice) "正在登出…" else "在此设备上登出",
+                                            font = UIKitFonts.body,
+                                            color = c.red,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                UIKitText(
+                                    "将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。",
+                                    font = UIKitFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -409,65 +469,98 @@ fun DeviceSettingsSheet(
                 }
 
                 else -> {
-                    // Owner on-demand headerless WebView for `general` / `lan` / `encryption` / `permissions` (destroyed on sheet close)
-                    val sheetBridge = remember(pageDeviceId) { state.acquireSheetBridge() }
+                    // Owner on-demand headerless WebView for `general` / `lan` / `encryption` / `permissions`
+                    // (deferred until slide-in settles so cold WebView construction never stalls push animation)
+                    val sheetBridge = rememberDeferredSheetBridge(state, pageDeviceId)
                     val dark = LocalDark.current
                     val config = LocalConfiguration.current
                     var lastAppliedPairedRev by remember(pageDeviceId, section) { mutableStateOf(pairedClientsRev) }
 
-                    LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
-                        sheetBridge.setTheme(
-                            dark = dark,
-                            topDp = 0f,
-                            bottomDp = 0f,
-                            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
-                            reduceMotion = false,
-                            highContrast = false,
-                        )
-                        if (sheetBridge.isReady) {
-                            sheetBridge.setSafeTop(0f)
+                    if (sheetBridge == null) {
+                        Box(Modifier.fillMaxSize().background(c.sheetBackgroundOpaque))
+                    } else {
+                        LaunchedEffect(sheetBridge, dark, config.fontScale, sheetBridge.isReady) {
+                            sheetBridge.setTheme(
+                                dark = dark,
+                                topDp = 0f,
+                                bottomDp = 0f,
+                                fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
+                                reduceMotion = false,
+                                highContrast = false,
+                            )
+                            if (sheetBridge.isReady) {
+                                sheetBridge.setSafeTop(0f)
+                            }
                         }
-                    }
-                    // Reload Remote & Encryption sheet when `Device/watch` reports `paired_clients_updated` live.
-                    LaunchedEffect(section, pairedClientsRev) {
-                        if (section == DeviceSettingsSection.ENCRYPTION && pairedClientsRev > lastAppliedPairedRev) {
-                            lastAppliedPairedRev = pairedClientsRev
-                            sheetBridge.load()
+                        // Reload Remote & Encryption sheet when `Device/watch` reports `paired_clients_updated` live.
+                        LaunchedEffect(sheetBridge, section, pairedClientsRev) {
+                            if (section == DeviceSettingsSection.ENCRYPTION && pairedClientsRev > lastAppliedPairedRev) {
+                                lastAppliedPairedRev = pairedClientsRev
+                                sheetBridge.load()
+                            }
                         }
-                    }
-                    LaunchedEffect(
-                        pageDeviceId,
-                        section,
-                        sheetBridge.isReady,
-                        device?.name,
-                        device?.color,
-                        device?.presence,
-                        device?.modeHint,
-                        isPaired,
-                    ) {
-                        sheetBridge.navigate(
-                            BridgeRoute(
-                                kind = "device_settings",
-                                deviceId = pageDeviceId,
-                                tab = section.wire,
-                                encrypted = isEncrypted,
-                                paired = if (isEncrypted) isPaired else null,
-                                userId = state.auth.currentUser?.id,
-                                devices = state.devicesJsonForBridge(),
-                            ),
-                        )
-                    }
+                        LaunchedEffect(
+                            sheetBridge,
+                            pageDeviceId,
+                            section,
+                            sheetBridge.isReady,
+                            device?.name,
+                            device?.color,
+                            device?.presence,
+                            device?.modeHint,
+                            isPaired,
+                        ) {
+                            sheetBridge.navigate(
+                                BridgeRoute(
+                                    kind = "device_settings",
+                                    deviceId = pageDeviceId,
+                                    tab = section.wire,
+                                    encrypted = isEncrypted,
+                                    paired = if (isEncrypted) isPaired else null,
+                                    userId = state.auth.currentUser?.id,
+                                    devices = state.devicesJsonForBridge(),
+                                ),
+                            )
+                        }
 
-                    CompositionLocalProvider(LocalWebBackdrop provides null) {
-                        WebViewHost(
-                            bridge = sheetBridge,
-                            owner = "device_settings:${pageDeviceId}:${section.wire}",
-                            modifier = Modifier.fillMaxSize(),
-                            backdrop = null,
-                        )
+                        CompositionLocalProvider(LocalWebBackdrop provides null) {
+                            WebViewHost(
+                                bridge = sheetBridge,
+                                owner = "device_settings:${pageDeviceId}:${section.wire}",
+                                modifier = Modifier.fillMaxSize(),
+                                backdrop = null,
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (confirmsSignOutDevice && rootCanSignOutDevice) {
+            GlassConfirmDialog(
+                title = "在「$rootDeviceName」上登出？",
+                message = "将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。你的本地项目与历史对话不会受影响。",
+                confirmLabel = "登出",
+                cancelLabel = "取消",
+                destructive = true,
+                busy = signingOutDevice,
+                onDismiss = { if (!signingOutDevice) confirmsSignOutDevice = false },
+                onConfirm = {
+                    if (signingOutDevice) return@GlassConfirmDialog
+                    signingOutDevice = true
+                    val targetDeviceId = current.deviceId
+                    sheetScope.launch {
+                        try {
+                            state.deleteDevice(targetDeviceId)
+                            confirmsSignOutDevice = false
+                        } catch (err: Throwable) {
+                            state.showToast(err.message ?: "登出设备失败，请稍后重试", "danger")
+                        } finally {
+                            signingOutDevice = false
+                        }
+                    }
+                },
+            )
         }
     }
 }

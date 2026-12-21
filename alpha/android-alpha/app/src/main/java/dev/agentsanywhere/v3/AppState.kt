@@ -140,6 +140,10 @@ import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
 import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
 import dev.agentsanywhere.v3.core.sync.ProjectMutationResult
+import dev.agentsanywhere.v3.core.sync.SessionMetaField
+import dev.agentsanywhere.v3.core.sync.SessionMetaMutationCoordinator
+import dev.agentsanywhere.v3.core.sync.SessionMetaMutationResult
+import dev.agentsanywhere.v3.core.sync.SessionTargetKey
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.UsageFreshness
@@ -205,6 +209,9 @@ sealed interface PrimaryDestination {
     data class Drive(val path: String = "/") : PrimaryDestination
     data object Orches : PrimaryDestination
 }
+
+internal fun PrimaryDestination.asSessionTargetKey(): SessionTargetKey? =
+    (this as? PrimaryDestination.Conversation)?.let { SessionTargetKey(it.deviceId, it.sessionId) }
 
 data class PanelSheetState(
     val deviceId: String,
@@ -483,6 +490,16 @@ class AppState(
         isDevicePresent = { devId -> devices.any { it.id == devId } },
         onSnapshotChanged = { snapshot -> projectsByDevice = snapshot },
     )
+    private val sessionMetaMutations = SessionMetaMutationCoordinator(
+        captureLifecycle = { devId -> projectMutations.captureLifecycle(devId) },
+        isLifecycleCurrent = { lifecycle -> projectMutations.isLifecycleCurrent(lifecycle) },
+        getMergeState = { mergeState },
+        setMergeState = { next -> mergeState = next },
+        activeConversationTarget = { destination.asSessionTargetKey() },
+        getActiveSession = { activeSession },
+        setActiveSession = { next -> activeSession = next },
+        onSliceMutated = { devId -> scheduleSlicePersist(devId) },
+    )
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); private set
@@ -513,6 +530,7 @@ class AppState(
     var notifySharedActivity by mutableStateOf(false); private set
     var notificationPrefsSaving by mutableStateOf(false); private set
     var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
+    var onboardingCompleted by mutableStateOf(prefs.getBoolean("onboarding_v3_seen", false)); private set
     var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
     var connectivityEpoch by mutableIntStateOf(0); private set
@@ -553,6 +571,8 @@ class AppState(
     var pendingSettingsSection by mutableStateOf<String?>(null)
     /** Active `SettingsSheet` navigation handler for embedded Model Gateway / Sync PIN routes. */
     var onSettingsWebNav: ((tab: String, path: String?, slotId: String?) -> Boolean)? = null
+    /** Active `DeviceSettingsSheet` navigation handler for embedded General actions (e.g. remote device sign-out). */
+    var onDeviceSettingsWebNav: ((tab: String) -> Boolean)? = null
     var updateSheetOpen by mutableStateOf(false)
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
@@ -725,6 +745,12 @@ class AppState(
         if ((authState as? AuthState.SignedIn)?.serverUrl == serverUrl) {
             serverWebOrigin = probed.webOrigin?.trim()?.takeIf { it.isNotEmpty() }
         }
+    }
+
+    fun completeOnboarding() {
+        if (onboardingCompleted) return
+        onboardingCompleted = true
+        prefs.edit().putBoolean("onboarding_v3_seen", true).apply()
     }
 
     fun resolveHelpCenterUrl(slug: String? = null): String {
@@ -905,6 +931,7 @@ class AppState(
                 sharedDeviceColors = emptyMap()
                 projectsStore.switchAccount(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
                 projectsByDevice = projectsStore.snapshotMap()
+                sessionMetaMutations.resetAll()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 dismissedNormalFallbackIds = emptySet()
@@ -979,6 +1006,7 @@ class AppState(
                 sharedDeviceColors = loadSharedDeviceColors(accountScope)
                 projectsStore.switchAccount(accountScope)
                 projectsByDevice = projectsStore.snapshotMap()
+                sessionMetaMutations.resetAll()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 dismissedNormalFallbackIds = emptySet()
@@ -1046,6 +1074,7 @@ class AppState(
         activeAccountScopeKey = LAN_ONLY_CACHE_SCOPE
         projectsStore.switchAccount(LAN_ONLY_CACHE_SCOPE)
         projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.resetAll()
         accountCacheStore = FileCacheStore(app, LAN_ONLY_CACHE_SCOPE)
         trustStore = TrustStore(secureStore, LAN_ONLY_CACHE_SCOPE)
         cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
@@ -1162,7 +1191,7 @@ class AppState(
             webPool.releaseSheet(hasActiveTerminal = false)
             evaluateBackgroundKeepAlive()
         }
-        if (targetDeviceId != null) {
+        if (targetDeviceId != null && devices.any { it.id == targetDeviceId }) {
             scope.launch { refreshDeviceProjects(targetDeviceId) }
         }
     }
@@ -1440,6 +1469,7 @@ class AppState(
     }
 
     suspend fun enterSignedInWorkspace() {
+        completeOnboarding()
         auth.activateStoredSession()
     }
 
@@ -1536,6 +1566,7 @@ class AppState(
         debugDemoActive = false
         drawerOpen = false
         PushRuntimeBridge.pendingDestinations.clear()
+        completeOnboarding()
         scope.launch {
             auth.clientId?.let { runCatching { pushCoordinator.unregister(it) } }
             auth.signOut()
@@ -1624,6 +1655,7 @@ class AppState(
         val previousHostIds = lanDirectPeers.map { it.peerDeviceId }
         val previousRelayedIds = lanRelayedPeers.map { it.peerDeviceId }
         lanOnlyMode = false
+        completeOnboarding()
         prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, false).apply()
         settingsOpen = false
         deviceSettingsRequest = null
@@ -2397,6 +2429,7 @@ class AppState(
         mergeState = SessionMerge.retainDevices(mergeState, retainedIds)
         projectsStore.retainDevices(currentProjectAccountScope(), retainedIds)
         projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.retainDevices(retainedIds)
         deviceInfoById = deviceInfoById.filterKeys { it in retainedIds }
         sortModeByDevice = sortModeByDevice.filterKeys { it in retainedIds }
         encryptedConnectionErrorByDevice = nextErrMap
@@ -2482,6 +2515,7 @@ class AppState(
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
         projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
         projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.onDeviceRemoved(deviceId)
         sortModeByDevice = sortModeByDevice - deviceId
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
         activatedEncryptedDevices.remove(deviceId)
@@ -2489,13 +2523,15 @@ class AppState(
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
         removeSessionSliceAsync(deviceId)
         if (deviceSettingsRequest?.deviceId == deviceId) {
-            deviceSettingsRequest = null
+            closeDeviceSettingsSheet()
         }
         val conv = destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
             stopConversationWatch(clearState = true)
             destination = PrimaryDestination.NewSession()
-        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
+        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId ||
+            (destination as? PrimaryDestination.NewSession)?.deviceId == deviceId
+        ) {
             destination = PrimaryDestination.NewSession()
         }
     }
@@ -2540,6 +2576,7 @@ class AppState(
             deviceSessionWatchers.remove(id)?.cancel()
             deviceWatchers.remove(id)?.cancel()
             scope.launch { tunnelPool.invalidate(id) }
+            sessionMetaMutations.onDeviceDisconnected(id)
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             deviceInfoById[id]?.let { existing ->
                 deviceInfoById = deviceInfoById + (id to existing.clearError())
@@ -2567,6 +2604,7 @@ class AppState(
             deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - id
             projectsStore.removeDevice(currentProjectAccountScope(), id)
             projectsByDevice = projectsStore.snapshotMap()
+            sessionMetaMutations.onDeviceRemoved(id)
             sortModeByDevice = sortModeByDevice - id
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             mergeState = SessionMerge.removeDevice(mergeState, id)
@@ -2586,6 +2624,7 @@ class AppState(
             deviceSessionWatchers.remove(id)?.cancel()
             deviceWatchers.remove(id)?.cancel()
             scope.launch { tunnelPool.invalidate(id) }
+            sessionMetaMutations.onDeviceDisconnected(id)
             if (hasTrust) {
                 // Anti-downgrade invariant: NEVER silently downgrade a pinned E2EE device to plaintext!
                 dismissedNormalFallbackIds = dismissedNormalFallbackIds - id
@@ -2732,8 +2771,7 @@ class AppState(
                         attempt = 0
                     }
                     observeWatchSessionNotification(deviceId, ev)
-                    val res = SessionMerge.applyWatchEventTracked(mergeState, deviceId, ev)
-                    mergeState = res.state
+                    val res = sessionMetaMutations.applySessionsWatchEvent(deviceId, ev)
                     if (res.changed) {
                         scheduleSlicePersist(deviceId)
                         syncLiveUpdateFromMerged()
@@ -3417,6 +3455,7 @@ class AppState(
                 }
                 if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = false, archived = true)
+                sessionMetaMutations.recordAuthoritativeFieldChange(deviceId, sessionId, SessionMetaField.PINNED)
                 scheduleSlicePersist(deviceId)
                 if (destination == PrimaryDestination.Conversation(deviceId, sessionId)) {
                     destination = PrimaryDestination.NewSession()
@@ -3500,6 +3539,9 @@ class AppState(
                     sortKey = restoredMeta?.sortKey?.takeIf { it.isNotBlank() },
                     updatedAt = restoredMeta?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
                 )
+                if (restoredMeta != null || restorePinned) {
+                    sessionMetaMutations.recordAuthoritativeFieldChange(deviceId, sessionId, SessionMetaField.PINNED)
+                }
                 scheduleSlicePersist(deviceId)
                 val msg = if (hiddenParent != null) {
                     "已恢复对话，并同时恢复所属项目「${hiddenParent.name}」"
@@ -3516,15 +3558,27 @@ class AppState(
     }
 
     fun togglePinSession(deviceId: String, sessionId: String, pinned: Boolean) {
+        val token = sessionMetaMutations.beginMutation(deviceId, sessionId, SessionMetaField.PINNED) ?: return
         scope.launch {
-            try {
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, pinned) }
+            when (
+                val outcome = sessionMetaMutations.completePinMutation(
+                    token = token,
+                    requestedPinned = pinned,
+                    performRpc = {
+                        if (debugDemoActive) {
+                            pinned
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, pinned) }.pinned
+                        }
+                    },
+                )
+            ) {
+                is SessionMetaMutationResult.Committed, is SessionMetaMutationResult.IgnoredStale -> Unit
+                is SessionMetaMutationResult.Failed -> {
+                    if (outcome.isCurrent) {
+                        showToast(outcome.error.message ?: "更新置顶状态失败", "danger")
+                    }
                 }
-                mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = pinned)
-                scheduleSlicePersist(deviceId)
-            } catch (err: Throwable) {
-                showToast(err.message ?: "更新置顶状态失败", "danger")
             }
         }
     }
@@ -3532,18 +3586,27 @@ class AppState(
     fun renameSession(deviceId: String, sessionId: String, newTitle: String) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
+        val token = sessionMetaMutations.beginMutation(deviceId, sessionId, SessionMetaField.TITLE) ?: return
         scope.launch {
-            try {
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.renameSession(sessionId, trimmed) }
+            when (
+                val outcome = sessionMetaMutations.completeRenameMutation(
+                    token = token,
+                    requestedTitle = trimmed,
+                    performRpc = {
+                        if (debugDemoActive) {
+                            trimmed
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.renameSession(sessionId, trimmed) }.title
+                        }
+                    },
+                )
+            ) {
+                is SessionMetaMutationResult.Committed, is SessionMetaMutationResult.IgnoredStale -> Unit
+                is SessionMetaMutationResult.Failed -> {
+                    if (outcome.isCurrent) {
+                        showToast(outcome.error.message ?: "重命名失败", "danger")
+                    }
                 }
-                mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, title = trimmed)
-                if (activeSession?.id == sessionId) {
-                    activeSession = activeSession?.copy(title = trimmed)
-                }
-                scheduleSlicePersist(deviceId)
-            } catch (err: Throwable) {
-                showToast(err.message ?: "重命名失败", "danger")
             }
         }
     }
@@ -3978,20 +4041,21 @@ class AppState(
             slotId = slotId,
             terminalId = terminalId,
         )
-        val sheetBridge = acquireSheetBridge()
-        sheetBridge.navigate(
-            BridgeRoute(
-                kind = "panel",
-                deviceId = conv.deviceId,
-                sessionId = conv.sessionId,
-                tab = tab,
-                path = path,
-                slotId = slotId,
-                terminalId = terminalId,
-                encrypted = tunnelPool.requiresE2ee(conv.deviceId),
-                paired = if (tunnelPool.requiresE2ee(conv.deviceId)) isDevicePaired(conv.deviceId) else null,
-                userId = auth.currentUser?.id,
-            ),
+    }
+
+    fun panelBridgeRoute(panel: PanelSheetState): BridgeRoute {
+        val encrypted = tunnelPool.requiresE2ee(panel.deviceId)
+        return BridgeRoute(
+            kind = "panel",
+            deviceId = panel.deviceId,
+            sessionId = panel.sessionId,
+            tab = panel.tab,
+            path = panel.path,
+            slotId = panel.slotId,
+            terminalId = panel.terminalId,
+            encrypted = encrypted,
+            paired = if (encrypted) isDevicePaired(panel.deviceId) else null,
+            userId = auth.currentUser?.id,
         )
     }
 
@@ -4252,7 +4316,16 @@ class AppState(
                             consecutiveFailures = 0
                             if (activeConversationStale) activeConversationStale = false
 
-                            env.session?.let { activeSession = it }
+                            env.session?.let { incoming ->
+                                val prevActive = activeSession
+                                activeSession = incoming
+                                sessionMetaMutations.recordActiveSessionWatchUpdate(
+                                    deviceId = deviceId,
+                                    previous = prevActive,
+                                    next = incoming,
+                                    isSnapshot = env.type == "snapshot",
+                                )
+                            }
                             env.load?.let { activeLoadState = it }
                             env.queued?.let { activeQueued = it }
                             env.interactions?.let { activeInteractions = it }
@@ -5405,6 +5478,7 @@ class AppState(
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
         projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
         projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.onDeviceRemoved(deviceId)
         sortModeByDevice = sortModeByDevice - deviceId
         subscriptionUsageStore.invalidateDevice(deviceId)
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
@@ -5524,6 +5598,21 @@ class AppState(
         applyDeviceRemoved(deviceId)
         deviceSettingsRequest = null
         showToast("已退出「$name」的共享。", "success")
+    }
+
+    suspend fun deleteDevice(deviceId: String) {
+        if (isLanDirectDevice(deviceId)) {
+            removeLanPeer(deviceId)
+            return
+        }
+        val name = resolveDeviceName(deviceId)
+        val ok = control.deleteDevice(deviceId)
+        if (!ok) {
+            throw IllegalStateException("登出设备失败，请稍后重试")
+        }
+        applyDeviceRemoved(deviceId)
+        closeDeviceSettingsSheet()
+        showToast("已在「$name」上登出。", "success")
     }
 
     /** Scenario 2: Re-opens the explicit downgrade confirmation dialog even if previously dismissed this session. */
@@ -5710,8 +5799,14 @@ class AppState(
             is WebToNativeMessage.NavOpenPanel -> {
                 if (settingsOpen && onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
                     // Handled inside SettingsSheet's native nav stack (Model Gateway editor / Sync PIN).
+                } else if (deviceSettingsRequest != null && onDeviceSettingsWebNav?.invoke(msg.tab) == true) {
+                    // Handled inside DeviceSettingsSheet (remote device sign-out confirmation).
                 } else if (msg.tab == "close") {
-                    closePanelSheet()
+                    if (deviceSettingsRequest != null) {
+                        closeDeviceSettingsSheet()
+                    } else {
+                        closePanelSheet()
+                    }
                 } else {
                     openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
                 }
@@ -5747,6 +5842,14 @@ class AppState(
                 panelSheet = null
                 complexWebSheet = null
                 sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, resolveDeviceName(msg.deviceId))
+            }
+            is WebToNativeMessage.NavExportContext -> {
+                val active = destination as? PrimaryDestination.Conversation
+                if (active != null && active.deviceId == msg.deviceId && active.sessionId == msg.sessionId) {
+                    panelSheet = null
+                    complexWebSheet = null
+                    exportContextOpen = true
+                }
             }
             is WebToNativeMessage.NavOpenRoute -> {
                 when (msg.kind) {
@@ -5798,7 +5901,6 @@ class AppState(
                     title = msg.title ?: msg.kind,
                     route = route,
                 )
-                acquireSheetBridge().navigate(route)
             }
             is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(app, msg.url)
             is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(app, msg.url)
@@ -6530,7 +6632,7 @@ class AppState(
 
     fun applyDebugDemoScreen(screen: String?) {
         if (!BuildConfig.DEBUG || screen.isNullOrBlank()) return
-        if (screen in setOf("signin", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
+        if (screen in setOf("signin", "onboarding", "onboarding_glass", "onboarding_complete", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
             debugDemoActive = true
             lanOnlyMode = false
             controlWatchJob?.cancel()
@@ -6611,6 +6713,7 @@ class AppState(
             ),
         )
         projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.resetAll()
         val demoSessions = listOf(
             MergedSessionSummary(
                 id = "antigravity:s0",
@@ -6849,6 +6952,14 @@ class AppState(
             "settings" -> settingsOpen = true
             "settings_general" -> {
                 debugSettingsInitialPage = "general"
+                settingsOpen = true
+            }
+            "settings_liquid_glass" -> {
+                debugSettingsInitialPage = "liquid_glass"
+                settingsOpen = true
+            }
+            "settings_liquid_glass_more" -> {
+                debugSettingsInitialPage = "liquid_glass_more"
                 settingsOpen = true
             }
             "settings_subagent_detail" -> {

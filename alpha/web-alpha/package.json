@@ -1,6 +1,6 @@
 {
   "name": "@anywhere-labs/web-v3",
-  "version": "3.0.0-beta.12",
+  "version": "3.0.1",
   "description": "Agents Anywhere v3 Web Workbench & Portable Assistant (Pi Lite) built on Next.js App Router + Anywhere UI",
   "type": "module",
   "private": true,
@@ -45,7 +45,7 @@
     "clsx": "^2.1.1",
     "katex": "^0.19.1",
     "lucide-react": "^1.60.0",
-    "meshcall": "^0.5.2",
+    "meshcall": "0.5.2",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
     "quickjs-emscripten-core": "0.32.0",
