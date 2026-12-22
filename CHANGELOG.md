@@ -22,6 +22,7 @@
 - 鸿蒙客户端侧栏、会话标题、新建对话与设备设置/配对页现正确显示设备名称（不再显示设备 ID）；设置里「账号与云端」各项点击可跳转到模型网关、云盘与同步加密页面；同时修复首页输入框左侧「+」点击无反应、弹出输入法后点击「+」时界面闪动，打开 Agent 设置页时顶部标题被遮挡，以及模拟器上开启自研液态玻璃导致闪退的问题。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
 - 鸿蒙客户端登录流程改为在应用内浏览器完成授权与设备码确认，不再跳转到系统浏览器。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
 - 鸿蒙客户端会话页底部留白与 iOS、Android 对齐，最后一条消息与输入框的间距一致；关闭自研液态玻璃时顶部标题栏也会模糊遮住正文，不再透出文字。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
+- 鸿蒙客户端重新打开看过的会话时会先立即显示上次的内容，再在后台刷新，不会再每次都停在「加载中」等待连接返回。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
 
 ## 3.0.1（2026-12-22）
 

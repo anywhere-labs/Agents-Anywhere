@@ -27,6 +27,19 @@ import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
 const LOG_DOMAIN: number = 0xAA03;
 const LOG_TAG: string = "AAWebBridge";
+const AAP_WATCH_FIRST_FRAME_TIMEOUT_MS: number = 30000;
+const AAP_SNAPSHOT_CACHE_SIZE: number = 6;
+const AAP_SNAPSHOT_CACHE_TTL_MS: number = 10 * 60 * 1000;
+
+class CachedAapSnapshot {
+  public readonly snapshot: JsonValue;
+  public readonly updatedAtMs: number;
+
+  public constructor(snapshot: JsonValue, updatedAtMs: number) {
+    this.snapshot = snapshot;
+    this.updatedAtMs = updatedAtMs;
+  }
+}
 
 const EMBED_HOST: string = "appassets.agentsanywhere.local";
 const EMBED_ENTRY_URL: string = "https://" + EMBED_HOST + "/embed.html";
@@ -111,6 +124,12 @@ export class EmbeddedWebController {
   private aapWatchStream: ServerStream<JsonValue> | null = null;
   private aapWatchKey: string = "";
   private aapWatchGen: number = 0;
+  private aapWatchFirstFrame: boolean = false;
+  private aapWatchStartedAtMs: number = 0;
+  private aapWatchWatchdog: number = -1;
+  private aapWatchRetried: boolean = false;
+  private readonly aapSnapshotCache: Map<string, CachedAapSnapshot> = new Map<string, CachedAapSnapshot>();
+  private readonly aapSnapshotCacheKeys: Array<string> = [];
   private lastInsets: BridgeInsets = new BridgeInsets(100, 96, 0, 0);
 
   public onChromeTitle: (title: string, subtitle: string) => void = () => {};
@@ -352,20 +371,90 @@ export class EmbeddedWebController {
   public stopAapWatch(): void {
     this.aapWatchGen += 1;
     this.aapWatchKey = "";
+    this.aapWatchFirstFrame = false;
+    this.clearAapWatchdog();
     if (this.aapWatchStream !== null) {
       this.aapWatchStream.cancel();
       this.aapWatchStream = null;
     }
   }
 
+  private clearAapWatchdog(): void {
+    if (this.aapWatchWatchdog !== -1) {
+      clearTimeout(this.aapWatchWatchdog);
+      this.aapWatchWatchdog = -1;
+    }
+  }
+
+  /** Caches the inner AAP snapshot of a live watch frame so a revisit can paint instantly. */
+  private cacheAapSnapshot(key: string, item: JsonValue): void {
+    const obj: JsonObject | undefined = item.asObject();
+    if (obj === undefined) {
+      return;
+    }
+    if ((obj.get("type")?.asString() ?? "") !== "snapshot") {
+      return;
+    }
+    const snapshot: JsonValue | undefined = obj.get("snapshot");
+    if (snapshot === undefined || snapshot.asObject() === undefined) {
+      return;
+    }
+    if (!this.aapSnapshotCache.has(key)) {
+      if (this.aapSnapshotCacheKeys.length >= AAP_SNAPSHOT_CACHE_SIZE) {
+        const evicted: string | undefined = this.aapSnapshotCacheKeys.shift();
+        if (evicted !== undefined) {
+          this.aapSnapshotCache.delete(evicted);
+        }
+      }
+      this.aapSnapshotCacheKeys.push(key);
+    }
+    this.aapSnapshotCache.set(key, new CachedAapSnapshot(snapshot, Date.now()));
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap snapshot cached %{public}s bytes=%{public}d",
+      key, snapshot.toJsonString().length);
+  }
+
+  /** Replays the last cached snapshot as `aap.cached` (stale) before the live watch refreshes it. */
+  private replayCachedAapSnapshot(deviceId: string, sessionId: string, key: string): void {
+    const cached: CachedAapSnapshot | undefined = this.aapSnapshotCache.get(key);
+    if (cached === undefined) {
+      return;
+    }
+    const ageMs: number = Date.now() - cached.updatedAtMs;
+    if (ageMs > AAP_SNAPSHOT_CACHE_TTL_MS) {
+      this.aapSnapshotCache.delete(key);
+      const idx: number = this.aapSnapshotCacheKeys.indexOf(key);
+      if (idx >= 0) {
+        this.aapSnapshotCacheKeys.splice(idx, 1);
+      }
+      return;
+    }
+    const msg: JsonObject = makeBridgeMessage("aap.cached");
+    msg.set("device_id", JsonValue.fromString(deviceId));
+    msg.set("session_id", JsonValue.fromString(sessionId));
+    msg.set("snapshot", cached.snapshot);
+    msg.set("stale", JsonValue.fromBool(true));
+    this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch cache hit %{public}s age=%{public}dms", key, ageMs);
+  }
+
   public startAapWatch(deviceId: string, sessionId: string): void {
+    this.startAapWatchInternal(deviceId, sessionId, false);
+  }
+
+  private startAapWatchInternal(deviceId: string, sessionId: string, isRetry: boolean): void {
     const key: string = deviceId + ":" + sessionId;
     if (this.aapWatchKey === key && this.aapWatchStream !== null) {
       return;
     }
+    if (!isRetry) {
+      this.aapWatchRetried = false;
+    }
     this.stopAapWatch();
     const watchGen: number = this.aapWatchGen;
     this.aapWatchKey = key;
+    this.aapWatchFirstFrame = false;
+    this.aapWatchStartedAtMs = Date.now();
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch start %{public}s retry=%{public}s", key, String(isRetry));
 
     // In local preview mode, push a deterministic wire-format AAP v1 `WatchEvent` through the exact
     // same `mapAapWatchEventToBridgeMessage` unwrapper used by real tunnels.
@@ -378,6 +467,25 @@ export class EmbeddedWebController {
       }
       return;
     }
+    if (!isRetry) {
+      this.replayCachedAapSnapshot(deviceId, sessionId, key);
+    }
+    this.aapWatchWatchdog = setTimeout(() => {
+      this.aapWatchWatchdog = -1;
+      if (this.aapWatchGen !== watchGen || this.aapWatchKey !== key || this.aapWatchFirstFrame) {
+        return;
+      }
+      const elapsed: number = Date.now() - this.aapWatchStartedAtMs;
+      if (this.aapWatchRetried) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch still silent after retry %{public}dms: %{public}s",
+          elapsed, key);
+        return;
+      }
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch no first frame in %{public}dms, retrying: %{public}s",
+        elapsed, key);
+      this.aapWatchRetried = true;
+      this.startAapWatchInternal(deviceId, sessionId, true);
+    }, AAP_WATCH_FIRST_FRAME_TIMEOUT_MS);
     this.runAapWatch(deviceId, sessionId, key, watchGen);
   }
 
@@ -387,6 +495,7 @@ export class EmbeddedWebController {
       return;
     }
     let localStream: ServerStream<JsonValue> | null = null;
+    let frames: number = 0;
     try {
       const req: JsonValue = buildAapWatchRequest(sessionId);
       const stream: ServerStream<JsonValue> = await store.tunnels.rawServerStream(
@@ -401,14 +510,26 @@ export class EmbeddedWebController {
       }
       localStream = stream;
       this.aapWatchStream = stream;
+      hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch stream open +%{public}dms",
+        Date.now() - this.aapWatchStartedAtMs);
       while (this.aapWatchGen === watchGen && this.aapWatchKey === key) {
         const item: JsonValue | null = await stream.next();
         if (item === null) {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stream ended +%{public}dms frames=%{public}d",
+            Date.now() - this.aapWatchStartedAtMs, frames);
           break;
         }
         if (this.aapWatchGen !== watchGen || this.aapWatchKey !== key) {
           break;
         }
+        frames += 1;
+        if (!this.aapWatchFirstFrame) {
+          this.aapWatchFirstFrame = true;
+          this.clearAapWatchdog();
+          hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch first frame +%{public}dms",
+            Date.now() - this.aapWatchStartedAtMs);
+        }
+        this.cacheAapSnapshot(key, item);
         const msg: JsonValue | null = mapAapWatchEventToBridgeMessage(deviceId, sessionId, item);
         if (msg !== null) {
           this.outbound.enqueue(msg);
@@ -416,7 +537,8 @@ export class EmbeddedWebController {
       }
     } catch (err) {
       if (this.aapWatchGen === watchGen) {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stopped: %{public}s", String(err));
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stopped +%{public}dms frames=%{public}d err=%{public}s",
+          Date.now() - this.aapWatchStartedAtMs, frames, String(err));
       }
     } finally {
       if (localStream !== null && this.aapWatchStream === localStream) {
@@ -432,6 +554,8 @@ export class EmbeddedWebController {
     });
     this.activeStreams.clear();
     this.outbound.reset();
+    this.aapSnapshotCache.clear();
+    this.aapSnapshotCacheKeys.length = 0;
   }
 
   // MARK: - Inbound Bridge Protocol (`aa.native/3`)
