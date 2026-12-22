@@ -4,6 +4,14 @@
 
 ## 未发布
 
+### Web 与 Desktop 界面
+
+- 输入框里在消息中间（空格或换行后）再输入 `/` 也会弹出命令补全，一条消息里可以加入多条 Skill 等命令，与 `@` 提及一样连续使用；`/compact`、`/rename` 等本地操作仍只在消息开头提供。（[#1314](https://github.com/anywhere-labs/Agents-Anywhere/pull/1314)）
+
+### Android
+
+- 输入框里在消息中间（空格或换行后）再输入 `/` 也会弹出命令补全，一条消息里可以加入多条 Skill 等命令。（[#1314](https://github.com/anywhere-labs/Agents-Anywhere/pull/1314)）
+
 ## 3.0.1（2026-12-22）
 
 ### 升级须知
