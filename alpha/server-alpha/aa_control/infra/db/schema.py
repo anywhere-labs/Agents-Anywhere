@@ -380,6 +380,7 @@ assistant_tokens_connections = Table(
     Column("key_prefix", Text, nullable=False),
     Column("refresh_enc", Text),
     Column("tokens_url", Text),
+    Column("client_id", Text),
     Column("model_overrides_json", Text),
     Column("refreshed_at", BigInteger, nullable=False),
     Column("created_at", Text, nullable=False),

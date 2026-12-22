@@ -100,6 +100,7 @@ def _to_assistant_tokens(row: Any) -> AssistantTokensConnectionRow:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         tokens_url=row["tokens_url"],
+        client_id=row["client_id"] if "client_id" in row else None,
         model_overrides_json=row["model_overrides_json"],
     )
 
@@ -646,6 +647,7 @@ class AssistantRepoMixin(RepositoryBase):
         refresh_enc: str | None,
         refreshed_at: int,
         tokens_url: str | None = None,
+        client_id: str | None = None,
     ) -> tuple[AssistantTokensConnectionRow, bool]:
         tbl = schema.assistant_tokens_connections
         now = utc_now_iso()
@@ -660,6 +662,7 @@ class AssistantRepoMixin(RepositoryBase):
                             key_prefix=key_prefix,
                             refresh_enc=refresh_enc,
                             tokens_url=tokens_url,
+                            client_id=client_id,
                             refreshed_at=refreshed_at,
                             created_at=now,
                             updated_at=now,
@@ -683,6 +686,7 @@ class AssistantRepoMixin(RepositoryBase):
         refresh_enc: str | None,
         refreshed_at: int,
         tokens_url: str | None = None,
+        client_id: str | None = None,
     ) -> AssistantTokensConnectionRow:
         tbl = schema.assistant_tokens_connections
         now = utc_now_iso()
@@ -696,6 +700,7 @@ class AssistantRepoMixin(RepositoryBase):
                     key_prefix=key_prefix,
                     refresh_enc=refresh_enc,
                     tokens_url=tokens_url,
+                    client_id=client_id,
                     refreshed_at=refreshed_at,
                     created_at=now,
                     updated_at=now,
@@ -710,6 +715,7 @@ class AssistantRepoMixin(RepositoryBase):
                         key_prefix=key_prefix,
                         refresh_enc=refresh_enc,
                         tokens_url=tokens_url,
+                        client_id=client_id,
                         refreshed_at=refreshed_at,
                         created_at=now,
                         updated_at=now,
@@ -726,6 +732,7 @@ class AssistantRepoMixin(RepositoryBase):
         user_id: str,
         refresh_enc: str | None,
         refreshed_at: int | None = None,
+        client_id: str | None = None,
     ) -> bool:
         tbl = schema.assistant_tokens_connections
         values: dict[str, Any] = {
@@ -734,6 +741,8 @@ class AssistantRepoMixin(RepositoryBase):
         }
         if refreshed_at is not None:
             values["refreshed_at"] = refreshed_at
+        if client_id is not None:
+            values["client_id"] = client_id
         async with self._engine.begin() as conn:
             res = await conn.execute(
                 update(tbl).where(tbl.c.user_id == user_id).values(**values)

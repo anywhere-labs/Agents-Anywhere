@@ -14,6 +14,7 @@ import {
 import { resolveAppChannel, resolveDesktopDeepLinkScheme, type AppChannel } from "@/lib/channel"
 import { sha256HexOfBytes } from "@/lib/crypto/sha256"
 import { sha256Base64Url } from "@/lib/crypto/webcrypto"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import {
   controlFetchUrl,
   desktopBridge,
@@ -266,11 +267,15 @@ export async function startTokensConnect(options: {
   return `${tokensUrl}/oauth/authorize/?${q.toString()}`
 }
 
-/** Open the Tokens Anywhere authorize URL: uses OS browser explicitly on Desktop, top-level navigation on Web. */
+/** Open the Tokens Anywhere authorize URL: OS browser on Desktop, native Safari/Custom Tabs on mobile, top-level navigation on Web. */
 export async function launchTokensAuthorize(url: string): Promise<void> {
   const bridge = desktopBridge()
   if (bridge) {
     await bridge.openExternal(url)
+    return
+  }
+  if (isNativeMobileBridgeActive()) {
+    getMobileBridge().navOpenLink(url)
     return
   }
   window.location.assign(url)
