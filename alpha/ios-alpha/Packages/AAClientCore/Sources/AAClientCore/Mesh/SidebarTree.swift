@@ -435,13 +435,13 @@ public enum SidebarTree {
             if session.pinned { return true }
             let (archivedCwds, allManualCwds) = hiddenSet(for: session.deviceID)
             if archivedCwds.isEmpty { return true }
-            let cacheKey = "\(session.deviceID)\0\(session.cwd)\0\(session.agent)"
+            let cacheKey = "\(session.deviceID)\0\(session.projectCwd)\0\(session.agent)"
             let resolved: String
             if let hit = resolvedCwdCache[cacheKey] {
                 resolved = hit
             } else {
-                resolved = resolveProjectCwd(
-                    session.cwd,
+                resolved = resolveSessionProjectCwd(
+                    session,
                     agent: session.agent,
                     deviceScratchRoot: scratchRootByDevice[session.deviceID],
                     explicitManualCwds: allManualCwds
@@ -465,8 +465,8 @@ public enum SidebarTree {
             deviceScratchRoot: deviceScratchRoot
         )
         guard !archivedByCwd.isEmpty else { return nil }
-        guard let cwd = resolveProjectCwd(
-            session.cwd,
+        guard let cwd = resolveSessionProjectCwd(
+            session,
             agent: session.agent,
             deviceScratchRoot: deviceScratchRoot,
             explicitManualCwds: allManualCwds
@@ -492,8 +492,8 @@ public enum SidebarTree {
 
         for session in sessions where session.deviceID == deviceID {
             if session.hidden { continue }
-            let projectCwd = resolveProjectCwd(
-                session.cwd,
+            let projectCwd = resolveSessionProjectCwd(
+                session,
                 agent: session.agent,
                 deviceScratchRoot: deviceScratchRoot,
                 explicitManualCwds: allManualCwds
@@ -563,6 +563,18 @@ public enum SidebarTree {
             return nil
         }
         return project
+    }
+
+    /// Agent-native project roots are real projects even when they live under an agent scratch directory.
+    public static func resolveSessionProjectCwd(
+        _ session: MergedSessionItem,
+        agent: String? = session.agent,
+        deviceScratchRoot: String? = nil,
+        explicitManualCwds: Set<String> = []
+    ) -> String? {
+        let nativeRoot = session.projectRoot?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !nativeRoot.isEmpty { return projectCwdOf(nativeRoot) }
+        return resolveProjectCwd(session.projectCwd, agent: agent, deviceScratchRoot: deviceScratchRoot, explicitManualCwds: explicitManualCwds)
     }
 
     public static func isActiveWork(_ session: MergedSessionItem) -> Bool {
@@ -700,13 +712,13 @@ public enum SidebarTree {
 
         var resolvedCwdCache: [String: String] = [:]
         func cachedResolveProjectCwd(for session: MergedSessionItem) -> String? {
-            let cacheKey = "\(session.deviceID)\0\(session.cwd)\0\(session.agent)"
+            let cacheKey = "\(session.deviceID)\0\(session.projectCwd)\0\(session.agent)"
             if let hit = resolvedCwdCache[cacheKey] {
                 return hit.isEmpty ? nil : hit
             }
             let explicit = explicitManualByDevice[session.deviceID] ?? []
-            let resolved = resolveProjectCwd(
-                session.cwd,
+            let resolved = resolveSessionProjectCwd(
+                session,
                 agent: session.agent,
                 deviceScratchRoot: scratchRootByDevice[session.deviceID],
                 explicitManualCwds: explicit
@@ -727,7 +739,7 @@ public enum SidebarTree {
                     id: nil,
                     key: key,
                     cwd: projectCwd,
-                    name: formatProjectDisplayName(cwd: projectCwd, customName: nil, homeLabel: homeLabel),
+                    name: formatProjectDisplayName(cwd: projectCwd, customName: session.projectDisplayName, homeLabel: homeLabel),
                     pinned: false,
                     manuallyCreated: false,
                     sortKey: "",

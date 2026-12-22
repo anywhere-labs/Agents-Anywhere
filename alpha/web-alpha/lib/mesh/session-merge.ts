@@ -100,6 +100,8 @@ export function sessionSummaryListEqual(a: SessionSummary, b: SessionSummary): b
     a.agent === b.agent &&
     a.device_id === b.device_id &&
     a.cwd === b.cwd &&
+    (a.project_root ?? "") === (b.project_root ?? "") &&
+    (a.project_name ?? "") === (b.project_name ?? "") &&
     a.state === b.state &&
     a.unread === b.unread &&
     a.pinned === b.pinned &&

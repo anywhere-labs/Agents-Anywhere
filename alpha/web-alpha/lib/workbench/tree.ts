@@ -340,6 +340,17 @@ export function projectCwdOf(cwd: string): string {
   return trimmed.replace(/[\\/]+$/, "")
 }
 
+/** Agent-native project identity for grouping, while `cwd` stays the real execution directory. */
+export function sessionProjectCwd(session: Pick<SessionSummary, "cwd" | "project_root">): string {
+  return projectCwdOf(session.project_root?.trim() || session.cwd)
+}
+
+/** Agent-native project label for grouping, falling back to the directory basename. */
+export function sessionProjectName(session: Pick<SessionSummary, "cwd" | "project_root" | "project_name">): string {
+  const cwd = sessionProjectCwd(session)
+  return session.project_name?.trim() || projectName(cwd)
+}
+
 /** True when `cwd` sits inside an agent git worktree such as `<repo>/.claude/worktrees/<name>`. */
 export function isWorktreePath(cwd: string): boolean {
   const trimmed = cwd.trim()
@@ -416,17 +427,32 @@ export function resolveProjectCwd(
   return project
 }
 
+/** Resolve a session's project identity; agent-native roots are real projects even under scratch dirs. */
+export function resolveSessionProjectCwd(
+  session: Pick<SessionSummary, "cwd" | "project_root" | "agent">,
+  options: {
+    deviceId: string
+    agent?: string
+    tempContext?: TemporarySessionContext
+    explicitManualCwds?: ReadonlySet<string>
+  }
+): string | null {
+  const nativeRoot = session.project_root?.trim()
+  if (nativeRoot) return projectCwdOf(nativeRoot) || null
+  return resolveProjectCwd(session.cwd, options)
+}
+
 /**
  * Whether a conversation is a temporary (scratch) conversation that belongs under Recent instead of Projects:
  * simply `resolveProjectCwd(...) === null`.
  */
 export function isTemporarySession(
-  session: Pick<SessionSummary, "device_id" | "agent" | "cwd">,
+  session: Pick<SessionSummary, "device_id" | "agent" | "cwd" | "project_root">,
   tempContext?: TemporarySessionContext,
   explicitManualCwds?: ReadonlySet<string>
 ): boolean {
   return (
-    resolveProjectCwd(session.cwd, {
+    resolveSessionProjectCwd(session, {
       deviceId: session.device_id,
       agent: session.agent,
       tempContext,
@@ -614,7 +640,7 @@ export function filterVisibleSessions(
     if (s.pinned || localPins?.has(sessionKey(s))) return true
     const { archivedCwds, allManualCwds } = getDeviceHidden(s.device_id)
     if (archivedCwds.size === 0) return true
-    const cwd = resolveProjectCwd(s.cwd, {
+    const cwd = resolveSessionProjectCwd(s, {
       deviceId: s.device_id,
       agent: s.agent,
       tempContext: opts?.tempContext,
@@ -627,13 +653,13 @@ export function filterVisibleSessions(
 /** Find the hidden parent project record for a session, if its canonical project is currently hidden. */
 export function findHiddenParentProject(
   deviceId: string,
-  session: Pick<SessionSummary, "device_id" | "agent" | "cwd">,
+  session: Pick<SessionSummary, "device_id" | "agent" | "cwd" | "project_root">,
   records: readonly ProjectRecordView[] = [],
   tempContext?: TemporarySessionContext
 ): ProjectRecordView | null {
   const { archivedRecordsByCwd, allManualCwds } = collectCanonicalProjectRecords(deviceId, records, tempContext)
   if (archivedRecordsByCwd.size === 0) return null
-  const cwd = resolveProjectCwd(session.cwd, {
+  const cwd = resolveSessionProjectCwd(session, {
     deviceId: session.device_id || deviceId,
     agent: session.agent,
     tempContext,
@@ -682,7 +708,7 @@ export function collectHiddenItemsForDevice(
 
   for (const s of deviceSessions) {
     if (s.hidden) continue
-    const projectCwd = resolveProjectCwd(s.cwd, {
+    const projectCwd = resolveSessionProjectCwd(s, {
       deviceId,
       agent: s.agent,
       tempContext: opts?.tempContext,
@@ -742,11 +768,11 @@ export function buildDeviceTree(sessions: SessionSummary[]): AgentNode[] {
   for (const s of sessions) {
     let projects = agents.get(s.agent)
     if (!projects) agents.set(s.agent, (projects = new Map()))
-    const cwd = projectCwdOf(s.cwd)
+    const cwd = sessionProjectCwd(s)
     const key = `${s.device_id}:${cwd}`
     let project = projects.get(key)
     if (!project) {
-      project = { key, cwd, name: projectName(cwd), sessions: [], updated_at: s.updated_at }
+      project = { key, cwd, name: sessionProjectName(s), sessions: [], updated_at: s.updated_at }
       projects.set(key, project)
     }
     project.sessions.push(s)
@@ -837,14 +863,14 @@ export function buildProjectGroups(
 
   for (const s of sessions) {
     if (isSessionHiddenByMeta(s)) continue
-    const hiddenCheckCwd = resolveProjectCwd(s.cwd, {
+    const hiddenCheckCwd = resolveSessionProjectCwd(s, {
       deviceId: s.device_id || deviceId,
       agent: s.agent,
       tempContext,
       explicitManualCwds: allManualCwds,
     })
     if (hiddenCheckCwd && archivedCwds.has(hiddenCheckCwd)) continue
-    const cwd = resolveProjectCwd(s.cwd, {
+    const cwd = resolveSessionProjectCwd(s, {
       deviceId: s.device_id || deviceId,
       agent: s.agent,
       tempContext,
@@ -857,7 +883,7 @@ export function buildProjectGroups(
       group = {
         key: `${deviceId}:${cwd}`,
         cwd,
-        name: projectName(cwd),
+        name: sessionProjectName(s),
         pinned: false,
         sort_key: "",
         archived: false,
@@ -978,14 +1004,14 @@ export function deviceProjects(
 
   for (const s of sessions) {
     if (isSessionHiddenByMeta(s)) continue
-    const hiddenCheckCwd = resolveProjectCwd(s.cwd, {
+    const hiddenCheckCwd = resolveSessionProjectCwd(s, {
       deviceId: s.device_id || deviceId,
       agent: s.agent,
       tempContext,
       explicitManualCwds: allManualCwds,
     })
     if (hiddenCheckCwd && archivedCwds.has(hiddenCheckCwd)) continue
-    const cwd = resolveProjectCwd(s.cwd, {
+    const cwd = resolveSessionProjectCwd(s, {
       deviceId: s.device_id || deviceId,
       agent: s.agent,
       tempContext,
@@ -998,7 +1024,7 @@ export function deviceProjects(
       if (archivedCwds.has(cwd)) continue
       entry = {
         cwd,
-        name: projectName(cwd),
+        name: sessionProjectName(s),
         pinned: false,
         manuallyCreated: false,
         sort_key: "",
@@ -1313,14 +1339,14 @@ function buildFilteredProjectGroups(args: {
     if (excludedDeviceIds.has(s.device_id)) continue
     const dev = deviceById.get(s.device_id)
     if (!dev) continue
-    const hiddenCheckProject = resolveProjectCwd(s.cwd, {
+    const hiddenCheckProject = resolveSessionProjectCwd(s, {
       deviceId: s.device_id,
       agent: s.agent,
       tempContext,
       explicitManualCwds: allManualByDevice.get(s.device_id),
     })
     if (hiddenCheckProject && archivedKeys.has(`${s.device_id}:${hiddenCheckProject}`)) continue
-    const project = resolveProjectCwd(s.cwd, {
+    const project = resolveSessionProjectCwd(s, {
       deviceId: s.device_id,
       agent: s.agent,
       tempContext,
@@ -1337,7 +1363,7 @@ function buildFilteredProjectGroups(args: {
         deviceOnline: dev.presence === "online",
         key,
         cwd: project,
-        name: projectName(project),
+        name: sessionProjectName(s),
         pinned: false,
         manuallyCreated: false,
         sort_key: "",
@@ -1499,7 +1525,7 @@ export function buildSidebarSections(args: {
   const isHiddenByProject = (s: SessionSummary) => {
     const archivedCwds = archivedByDevice.get(s.device_id)
     if (!archivedCwds || archivedCwds.size === 0) return false
-    const cwd = resolveProjectCwd(s.cwd, {
+    const cwd = resolveSessionProjectCwd(s, {
       deviceId: s.device_id,
       agent: s.agent,
       tempContext: args.tempContext,

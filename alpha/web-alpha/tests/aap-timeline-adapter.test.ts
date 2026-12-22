@@ -266,6 +266,21 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     }
   })
 
+  it("maps agent-native project metadata while preserving the execution cwd", () => {
+    const snap = makeSnapshot()
+    snap.session.cwd = "/home/me/.zcode/workspace/draft-one"
+    snap.session.ext = {
+      "aa/pinned": true,
+      "aa/unread": true,
+      "zcode/projectRoot": "/home/me/.zcode/workspace/b2913dd4-8d63-4407-b61d-49fa5db63e58",
+      "zcode/projectName": "工具汇总",
+    }
+    const summary = mapAapSessionSummary(snap.session, "dev_local")
+    expect(summary.cwd).toBe("/home/me/.zcode/workspace/draft-one")
+    expect(summary.project_root).toBe("/home/me/.zcode/workspace/b2913dd4-8d63-4407-b61d-49fa5db63e58")
+    expect(summary.project_name).toBe("工具汇总")
+  })
+
   it("projects snapshot, incremental item_upsert, queued map, and approval interactions", () => {
     const bridge = createAapSessionBridgeState()
     const store = new TimelineStore()

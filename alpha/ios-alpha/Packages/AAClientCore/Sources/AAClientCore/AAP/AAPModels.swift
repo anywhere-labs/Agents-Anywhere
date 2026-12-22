@@ -288,6 +288,18 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
     public var isUnread: Bool { ext?["aa/unread"]?.boolValue ?? false }
     public var isArchived: Bool { ext?["aa/archived"]?.boolValue ?? false }
     public var isHidden: Bool { ext?["aa/hidden"]?.boolValue ?? false }
+    public var projectRoot: String? {
+        guard let raw = ext?["zcode/projectRoot"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+    public var projectName: String? {
+        guard let raw = ext?["zcode/projectName"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
 
     /// Optional additive attribution / interrupt overlays projected by Connector v3 (>= beta.8).
     /// All stay `nil` when talking to older Connectors (<= beta.7).

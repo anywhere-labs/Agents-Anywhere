@@ -216,6 +216,8 @@ public data class SessionSummary(
     val pinned: Boolean? = null,
     val archived: Boolean? = null,
     val hidden: Boolean? = null,
+    @SerialName("project_root") val projectRoot: String? = null,
+    @SerialName("project_name") val projectName: String? = null,
     @SerialName("updated_at") val updatedAt: String,
 )
 

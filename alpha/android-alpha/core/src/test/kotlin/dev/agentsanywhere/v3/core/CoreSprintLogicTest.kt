@@ -232,6 +232,43 @@ class CoreSprintLogicTest {
     }
 
     @Test
+    fun sidebarTreeGroupsNativeProjectRootsWithoutChangingExecutionCwd() {
+        val root = "/home/zhi/.zcode/workspace/b2913dd4-8d63-4407-b61d-49fa5db63e58"
+        val sessions = listOf(
+            MergedSessionSummary(
+                id = "z1", title = "One", agent = "zcode", deviceId = "d1",
+                cwd = "/home/zhi/.zcode/workspace/draft-one", state = "idle",
+                projectRoot = root, projectName = "工具汇总", updatedAt = "2026-12-20T10:00:00Z",
+            ),
+            MergedSessionSummary(
+                id = "z2", title = "Two", agent = "zcode", deviceId = "d1",
+                cwd = "/home/zhi/.zcode/workspace/draft-two", state = "idle",
+                projectRoot = root, projectName = "工具汇总", updatedAt = "2026-12-20T11:00:00Z",
+            ),
+        )
+        val built = SidebarTree.buildProjects(
+            deviceIds = listOf("d1"),
+            sessions = sessions,
+            projectsByDevice = mapOf(
+                "d1" to listOf(
+                    SidebarProjectInput(
+                        id = "p-tools", cwd = root, name = "工具汇总", pinned = false,
+                        manual = true, updatedAt = "2026-12-20T11:00:00Z",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(1, built.regular.size)
+        assertEquals(root, built.regular.first().cwd)
+        assertEquals("工具汇总", built.regular.first().name)
+        assertEquals(listOf("z2", "z1"), built.regular.first().sessions.map { it.id })
+        assertEquals(
+            listOf("/home/zhi/.zcode/workspace/draft-two", "/home/zhi/.zcode/workspace/draft-one"),
+            built.regular.first().sessions.map { it.cwd },
+        )
+    }
+
+    @Test
     fun sessionMergeWatchEventTrackingAndLiveTunnelProtection() {
         val base = SessionMergeState()
         val snapEvent = AAJson.decodeFromString(

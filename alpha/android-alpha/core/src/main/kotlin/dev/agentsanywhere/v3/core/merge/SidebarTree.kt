@@ -356,12 +356,12 @@ object SidebarTree {
             if (session.pinned) return@filter true
             val (archivedCwds, allManual) = hiddenSet(session.deviceId)
             if (archivedCwds.isEmpty()) return@filter true
-            val memoKey = ResolveCwdKey(session.deviceId, session.cwd, session.agent)
+            val memoKey = ResolveCwdKey(session.deviceId, session.projectCwd, session.agent)
             val cwd = if (resolvedCwdMemo.containsKey(memoKey)) {
                 resolvedCwdMemo[memoKey]
             } else {
-                resolveProjectCwd(
-                    rawCwd = session.cwd,
+                resolveSessionProjectCwd(
+                    session,
                     agent = session.agent,
                     deviceScratchRoot = scratchRootByDevice[session.deviceId],
                     explicitManualCwds = allManual,
@@ -378,8 +378,8 @@ object SidebarTree {
     ): SidebarProjectInput? {
         val (archivedByCwd, allManual) = archivedProjectRecordsByCwd(records, deviceScratchRoot)
         if (archivedByCwd.isEmpty()) return null
-        val cwd = resolveProjectCwd(
-            rawCwd = session.cwd,
+        val cwd = resolveSessionProjectCwd(
+            session,
             agent = session.agent,
             deviceScratchRoot = deviceScratchRoot,
             explicitManualCwds = allManual,
@@ -403,12 +403,12 @@ object SidebarTree {
 
         for (session in sessions) {
             if (session.deviceId != deviceId || session.hidden) continue
-            val memoKey = ResolveCwdKey(deviceId, session.cwd, session.agent)
+            val memoKey = ResolveCwdKey(deviceId, session.projectCwd, session.agent)
             val projectCwd = if (resolvedCwdMemo.containsKey(memoKey)) {
                 resolvedCwdMemo[memoKey]
             } else {
-                resolveProjectCwd(
-                    rawCwd = session.cwd,
+                resolveSessionProjectCwd(
+                    session,
                     agent = session.agent,
                     deviceScratchRoot = deviceScratchRoot,
                     explicitManualCwds = allManual,
@@ -474,6 +474,18 @@ object SidebarTree {
             return null
         }
         return project
+    }
+
+    /** Agent-native project roots are real projects even when they live under an agent scratch directory. */
+    fun resolveSessionProjectCwd(
+        session: MergedSessionSummary,
+        agent: String? = session.agent,
+        deviceScratchRoot: String? = null,
+        explicitManualCwds: Set<String> = emptySet(),
+    ): String? {
+        val nativeRoot = session.projectRoot?.trim().orEmpty()
+        if (nativeRoot.isNotEmpty()) return projectCwdOf(nativeRoot)
+        return resolveProjectCwd(session.cwd, agent, deviceScratchRoot, explicitManualCwds)
     }
 
     fun isActiveWork(session: MergedSessionSummary): Boolean =
@@ -606,11 +618,11 @@ object SidebarTree {
 
         val resolvedSessionCwdMemo = HashMap<ResolveCwdKey, String?>()
         fun resolveMemoizedSessionCwd(session: MergedSessionSummary): String? {
-            val memoKey = ResolveCwdKey(session.deviceId, session.cwd, session.agent)
+            val memoKey = ResolveCwdKey(session.deviceId, session.projectCwd, session.agent)
             if (resolvedSessionCwdMemo.containsKey(memoKey)) return resolvedSessionCwdMemo[memoKey]
             val explicit = explicitManualByDevice[session.deviceId].orEmpty()
-            return resolveProjectCwd(
-                rawCwd = session.cwd,
+            return resolveSessionProjectCwd(
+                session,
                 agent = session.agent,
                 deviceScratchRoot = scratchRootByDevice[session.deviceId],
                 explicitManualCwds = explicit,
@@ -628,7 +640,7 @@ object SidebarTree {
                     id = null,
                     key = key,
                     cwd = projectCwd,
-                    name = formatProjectDisplayName(projectCwd, null, homeLabel),
+                    name = formatProjectDisplayName(projectCwd, session.projectDisplayName, homeLabel),
                     pinned = false,
                     manuallyCreated = false,
                     sortKey = "",

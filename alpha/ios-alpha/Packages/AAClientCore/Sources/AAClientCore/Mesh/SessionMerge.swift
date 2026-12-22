@@ -32,11 +32,22 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var todoTotal: Int?
     public var todoDetail: String?
     public var pendingInteractions: [AAPPendingInteractionSummary]
+    public var projectRoot: String?
+    public var projectName: String?
     public var updatedAt: String
 
     /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
     public var isHiddenByMeta: Bool {
         hidden || archived
+    }
+
+    public var projectCwd: String {
+        SidebarTree.projectCwdOf(projectRoot?.trimmingCharacters(in: .whitespacesAndNewlines).flatMap { $0.isEmpty ? nil : $0 } ?? cwd)
+    }
+
+    public var projectDisplayName: String {
+        let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? SidebarTree.projectName(projectCwd) : name
     }
 
     public var hasBlockingPendingInteraction: Bool {
@@ -66,6 +77,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         case todoTotal = "todo_total"
         case todoDetail = "todo_detail"
         case pendingInteractions = "pending_interactions"
+        case projectRoot = "project_root"
+        case projectName = "project_name"
         case updatedAt = "updated_at"
     }
 
@@ -88,6 +101,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         todoTotal: Int? = nil,
         todoDetail: String? = nil,
         pendingInteractions: [AAPPendingInteractionSummary] = [],
+        projectRoot: String? = nil,
+        projectName: String? = nil,
         updatedAt: String
     ) {
         self.id = id
@@ -108,6 +123,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.todoTotal = todoTotal
         self.todoDetail = todoDetail
         self.pendingInteractions = pendingInteractions
+        self.projectRoot = projectRoot
+        self.projectName = projectName
         self.updatedAt = updatedAt
     }
 
@@ -131,6 +148,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         todoTotal = try c.decodeIfPresent(Int.self, forKey: .todoTotal)
         todoDetail = try c.decodeIfPresent(String.self, forKey: .todoDetail)
         pendingInteractions = try c.decodeIfPresent([AAPPendingInteractionSummary].self, forKey: .pendingInteractions) ?? []
+        projectRoot = try c.decodeIfPresent(String.self, forKey: .projectRoot)
+        projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
@@ -151,6 +170,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             lastActorUserID: nil,
             lastInterruptedAt: nil,
             pendingInteractions: [],
+            projectRoot: summary.projectRoot,
+            projectName: summary.projectName,
             updatedAt: summary.updatedAt
         )
     }
@@ -175,6 +196,8 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             todoTotal: aapSession.todoTotal,
             todoDetail: aapSession.todoDetail,
             pendingInteractions: aapSession.pendingInteractions,
+            projectRoot: aapSession.projectRoot,
+            projectName: aapSession.projectName,
             updatedAt: aapSession.updatedAt
         )
     }

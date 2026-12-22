@@ -385,6 +385,10 @@ export interface SessionSummary {
   agent: string
   device_id: string
   cwd: string
+  /** Agent-native project root used only for sidebar grouping; `cwd` remains the real execution directory. */
+  project_root?: string
+  /** Agent-native project display name, when supplied by the Connector. */
+  project_name?: string
   state: SessionState
   unread: boolean
   pinned: boolean

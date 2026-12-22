@@ -101,6 +101,48 @@ describe("workbench tree (device → agent → project → conversation)", () =>
     expect(tree[0].projects[0].sessions.map((s) => s.id)).toEqual(["c", "b", "a"])
   })
 
+  it("groups agent-native project workspaces without changing their real cwd", () => {
+    const root = "/home/me/.zcode/workspace/b2913dd4-8d63-4407-b61d-49fa5db63e58"
+    const first = {
+      ...session("z1", "zcode", "/home/me/.zcode/workspace/draft-one", "2026-12-20T10:00:00Z"),
+      project_root: root,
+      project_name: "工具汇总",
+    }
+    const second = {
+      ...session("z2", "zcode", "/home/me/.zcode/workspace/draft-two", "2026-12-20T11:00:00Z"),
+      project_root: root,
+      project_name: "工具汇总",
+    }
+    const records = [{
+      id: "p-tools",
+      cwd: root,
+      name: "工具汇总",
+      pinned: false,
+      sort_key: "a0",
+      archived: false,
+      manual: true,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-20T11:00:00Z",
+    }]
+
+    const groups = buildProjectGroups("dev1", [first, second], records)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({ id: "p-tools", cwd: root, name: "工具汇总" })
+    expect(groups[0].sessions.map((s) => s.id)).toEqual(["z2", "z1"])
+    expect(groups[0].sessions.map((s) => s.cwd)).toEqual([
+      "/home/me/.zcode/workspace/draft-two",
+      "/home/me/.zcode/workspace/draft-one",
+    ])
+    expect(buildDeviceTree([first, second])[0].projects[0].name).toBe("工具汇总")
+
+    // Older clients only know cwd + project records; the Connector's display cwd keeps them compatible.
+    const legacyView = [first, second].map((s) => ({ ...s, cwd: root, project_root: undefined, project_name: undefined }))
+    const legacyGroups = buildProjectGroups("dev1", legacyView, records)
+    expect(legacyGroups).toHaveLength(1)
+    expect(legacyGroups[0]).toMatchObject({ id: "p-tools", cwd: root, name: "工具汇总" })
+    expect(legacyGroups[0].sessions.map((s) => s.cwd)).toEqual([root, root])
+  })
+
   it("classifies missing-cwd and missing-path RPC errors without confusing agent_disabled", () => {
     const cwdMissing = new AapClientError("invalid_argument", "Working directory does not exist: /repo/.claude/worktrees/gone", {
       details: { reason: "cwd_not_found", cwd: "/repo/.claude/worktrees/gone" },

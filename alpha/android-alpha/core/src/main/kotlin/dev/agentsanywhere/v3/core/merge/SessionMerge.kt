@@ -49,10 +49,14 @@ data class MergedSessionSummary(
     @SerialName("last_actor_user_id") val lastActorUserId: String? = null,
     @SerialName("last_interrupted_at") val lastInterruptedAt: String? = null,
     @SerialName("pending_interactions") val pendingInteractions: List<AapPendingInteractionSummary> = emptyList(),
+    @SerialName("project_root") val projectRoot: String? = null,
+    @SerialName("project_name") val projectName: String? = null,
     @SerialName("updated_at") val updatedAt: String,
 ) {
     /** True when explicitly hidden by user (`archived`) or internally suppressed (`hidden`). */
     val isHiddenByMeta: Boolean get() = hidden || archived
+    val projectCwd: String get() = SidebarTree.projectCwdOf(projectRoot?.takeIf { it.isNotBlank() } ?: cwd)
+    val projectDisplayName: String get() = projectName?.takeIf { it.isNotBlank() } ?: SidebarTree.projectName(projectCwd)
 }
 
 @Serializable
@@ -154,6 +158,8 @@ object SessionMerge {
             lastActorUserId = session.lastActorUserId,
             lastInterruptedAt = session.lastInterruptedAt,
             pendingInteractions = session.pendingInteractions,
+            projectRoot = session.projectRoot,
+            projectName = session.projectName,
             updatedAt = session.updatedAt,
         )
     }
