@@ -822,6 +822,8 @@ export class DeviceService {
         unarchive: true,
         manual: true,
         insertAt: "start",
+        // Explicit registration (user-created project) is allowed to bring back a previously removed cwd.
+        restoreDismissed: true,
       });
       this.notifyProjectsChanged();
       if (this.onProjectsChanged) {

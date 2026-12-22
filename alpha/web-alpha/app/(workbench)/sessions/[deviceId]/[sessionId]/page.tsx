@@ -538,7 +538,6 @@ export default function SessionWorkspacePage() {
     clientIdentity,
     sessions,
     deviceProjectsMap,
-    ensureDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
     setDeviceSessionHidden,
@@ -1200,7 +1199,6 @@ export default function SessionWorkspacePage() {
           tempContext,
           autoReorderSession,
           autoReorderProject,
-          ensureDeviceProject,
           reorderDeviceProject,
           reorderDeviceSession,
         })
@@ -1220,7 +1218,6 @@ export default function SessionWorkspacePage() {
       deviceProjectsMap,
       deviceSortMode,
       drafts,
-      ensureDeviceProject,
       localPinIds,
       reorderDeviceProject,
       reorderDeviceSession,

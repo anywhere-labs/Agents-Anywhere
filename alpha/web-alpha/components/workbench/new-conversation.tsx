@@ -84,7 +84,6 @@ function NewConversationInner() {
     devices,
     devicesLoaded,
     deviceProjectsMap,
-    ensureDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
     sessions,
@@ -413,7 +412,6 @@ function NewConversationInner() {
         // Connector already inserts newly created sessions at the top of manual mode; only bump the project if enabled.
         autoReorderSession: false,
         autoReorderProject: prefs.autoReorderProjectOnSend !== false,
-        ensureDeviceProject,
         reorderDeviceProject,
         reorderDeviceSession,
       })

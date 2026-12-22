@@ -306,6 +306,32 @@ function assertNoForbiddenSidecarKeys(obj: Record<string, unknown>, pathPrefix =
   }
 }
 
+export interface EnsureProjectForCwdOptions {
+  unarchive?: boolean;
+  manual?: boolean;
+  updatedAt?: string;
+  /**
+   * Where to place a brand-new (or freshly unarchived) project in manual `sort_key` order:
+   * - `"start"`: always at the very top of unpinned projects (default when no historical `updatedAt` is supplied);
+   * - `"chronological"`: natural `updated_at DESC` bracket (default when historical `updatedAt` is supplied);
+   * - `"end"`: explicitly append after the last existing row.
+   */
+  insertAt?: "start" | "chronological" | "end";
+  /** When true, bumps an existing project's `updated_at` if `opts.updatedAt` is newer. */
+  bumpUpdatedAt?: boolean;
+  /**
+   * When true, promotes an existing auto-discovered (`manual = 0`, `pinned = 0`, `archived = 0`)
+   * project to the top of the unpinned manual partition — used when a watch `session_upsert`
+   * raced ahead of `createSession`/`forkSession` for a brand-new project directory.
+   */
+  promoteAutoProject?: boolean;
+  /**
+   * Explicit user re-add: clears a prior removal dismissal so this cwd can be registered (and
+   * auto-discovered) again. Auto-discovery callers must leave this unset.
+   */
+  restoreDismissed?: boolean;
+}
+
 export class StateDb {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
@@ -517,6 +543,11 @@ export class StateDb {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS dismissed_sessions (
         id TEXT PRIMARY KEY,
+        dismissed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS dismissed_project_cwds (
+        cwd TEXT PRIMARY KEY,
         dismissed_at TEXT NOT NULL
       );
 
@@ -1150,28 +1181,10 @@ export class StateDb {
   ensureProjectForCwd(
     cwd: string,
     customName?: string,
-    opts?: {
-      unarchive?: boolean;
-      manual?: boolean;
-      updatedAt?: string;
-      /**
-       * Where to place a brand-new (or freshly unarchived) project in manual `sort_key` order:
-       * - `"start"`: always at the very top of unpinned projects (default when no historical `updatedAt` is supplied);
-       * - `"chronological"`: natural `updated_at DESC` bracket (default when historical `updatedAt` is supplied);
-       * - `"end"`: explicitly append after the last existing row.
-       */
-      insertAt?: "start" | "chronological" | "end";
-      /** When true, bumps an existing project's `updated_at` if `opts.updatedAt` is newer. */
-      bumpUpdatedAt?: boolean;
-      /**
-       * When true, promotes an existing auto-discovered (`manual = 0`, `pinned = 0`, `archived = 0`)
-       * project to the top of the unpinned manual partition — used when a watch `session_upsert`
-       * raced ahead of `createSession`/`forkSession` for a brand-new project directory.
-       */
-      promoteAutoProject?: boolean;
-    },
+    opts?: EnsureProjectForCwdOptions,
   ): ProjectRecord {
     const normalized = normalizeProjectCwd(cwd);
+    if (opts?.restoreDismissed) this.undismissProjectCwd(normalized);
     const existing = this.getProjectByCwd(normalized);
     if (existing) {
       const needsManual = Boolean(opts?.manual) && !existing.manual;
@@ -1239,6 +1252,21 @@ export class StateDb {
       created_at: now,
       updated_at: updatedAt,
     };
+  }
+
+  /**
+   * Auto-discovery entry point used by session persistence and cached-summary upserts.
+   * Returns `null` without creating a row when the user removed this directory earlier, so session
+   * activity never resurrects a deleted project. Explicit re-adds go through `ensureProjectForCwd`
+   * with `restoreDismissed: true`.
+   */
+  ensureAutoProjectForCwd(
+    cwd: string,
+    opts?: Omit<EnsureProjectForCwdOptions, "manual" | "restoreDismissed">,
+  ): ProjectRecord | null {
+    const normalized = normalizeProjectCwd(cwd);
+    if (!this.getProjectByCwd(normalized) && this.isProjectCwdDismissed(normalized)) return null;
+    return this.ensureProjectForCwd(cwd, undefined, opts);
   }
 
   listProjects(opts?: { includeArchived?: boolean; sortMode?: SortMode }): ProjectRecord[] {
@@ -1346,13 +1374,44 @@ export class StateDb {
       prevKey !== null && nextKey !== null && prevKey >= nextKey
         ? midpoint(prevKey, null)
         : midpoint(prevKey, nextKey);
-    this.db.prepare("UPDATE projects SET sort_key = ?, manual = 1 WHERE id = ?").run(sortKey, id);
-    return { ...target, sort_key: sortKey, manual: true };
+    // Reordering is sort-only: it must not promote auto-discovered projects to `manual`.
+    this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?").run(sortKey, id);
+    return { ...target, sort_key: sortKey };
   }
 
   deleteProject(id: string): boolean {
+    const target = this.getProject(id);
+    if (!target) return false;
     const res = this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
-    return Number(res.changes) > 0;
+    if (Number(res.changes) === 0) return false;
+    this.dismissProjectCwd(target.cwd);
+    return true;
+  }
+
+  /**
+   * Remember that the user removed the project at `cwd` so auto-discovery cannot recreate it.
+   * Explicit registration clears this via `ensureProjectForCwd(..., { restoreDismissed: true })`.
+   */
+  dismissProjectCwd(cwd: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO dismissed_project_cwds (cwd, dismissed_at) VALUES (?, ?)
+         ON CONFLICT(cwd) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+      )
+      .run(normalizeProjectCwd(cwd), nowIso());
+  }
+
+  undismissProjectCwd(cwd: string): void {
+    this.db
+      .prepare("DELETE FROM dismissed_project_cwds WHERE cwd = ?")
+      .run(normalizeProjectCwd(cwd));
+  }
+
+  isProjectCwdDismissed(cwd: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM dismissed_project_cwds WHERE cwd = ?")
+      .get(normalizeProjectCwd(cwd)) as SqlRow | undefined;
+    return row !== undefined;
   }
 
   /** Remove auto-discovered (`manual = 0`, `pinned = 0`) project entries whose cwd matches a scratch directory. */

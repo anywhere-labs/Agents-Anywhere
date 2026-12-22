@@ -447,6 +447,73 @@ test("StateDb persists scratchDirs, manual project flags, prunes auto scratch pr
   assert.ok(db.getProject(autoRepo.id));
 });
 
+test("StateDb persists project removal by dismissing the cwd, and explicit re-add restores it", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  const auto = db.ensureProjectForCwd("/tmp/removed-auto");
+  const manual = db.ensureProjectForCwd("/tmp/removed-manual", "Manual", { manual: true });
+  const kept = db.ensureProjectForCwd("/tmp/kept-project");
+  assert.equal(auto.manual, false);
+
+  assert.equal(db.deleteProject(auto.id), true);
+  assert.equal(db.getProject(auto.id), null);
+  assert.equal(db.isProjectCwdDismissed("/tmp/removed-auto"), true);
+
+  // Auto-discovery paths (persistChildSession / persistCachedSummary / createSession) must not recreate it.
+  assert.equal(
+    db.ensureAutoProjectForCwd("/tmp/removed-auto", { updatedAt: "2026-12-20T00:00:00.000Z" }),
+    null,
+  );
+  assert.equal(db.getProjectByCwd("/tmp/removed-auto"), null);
+  assert.equal(db.listProjects().some((p) => p.cwd === "/tmp/removed-auto"), false);
+
+  // Deleting a manual project is sticky as well; other projects are unaffected.
+  assert.equal(db.deleteProject(manual.id), true);
+  assert.equal(db.isProjectCwdDismissed("/tmp/removed-manual"), true);
+  assert.equal(db.ensureAutoProjectForCwd("/tmp/removed-manual"), null);
+  assert.equal(db.ensureAutoProjectForCwd("/tmp/kept-project")?.id, kept.id);
+  assert.equal(db.isProjectCwdDismissed("/tmp/kept-project"), false);
+
+  // Explicit user re-add clears the dismissal and registers the project again.
+  const restored = db.ensureProjectForCwd("/tmp/removed-auto", "Restored", {
+    manual: true,
+    insertAt: "start",
+    restoreDismissed: true,
+  });
+  assert.equal(restored.manual, true);
+  assert.equal(db.isProjectCwdDismissed("/tmp/removed-auto"), false);
+  assert.equal(db.getProjectByCwd("/tmp/removed-auto")?.id, restored.id);
+  assert.equal(db.deleteProject(restored.id), true);
+  assert.equal(db.ensureAutoProjectForCwd("/tmp/removed-auto"), null);
+
+  assert.equal(db.deleteProject("missing-project-id"), false);
+});
+
+test("StateDb reorderProject only updates sort_key and leaves the manual flag untouched", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  const autoA = db.ensureProjectForCwd("/tmp/reorder-auto-a");
+  const autoB = db.ensureProjectForCwd("/tmp/reorder-auto-b");
+  const manualC = db.ensureProjectForCwd("/tmp/reorder-manual-c", "Manual C", { manual: true });
+  assert.equal(autoA.manual, false);
+  assert.equal(autoB.manual, false);
+
+  const moved = db.reorderProject(autoA.id, null, autoB.id);
+  assert.ok(moved);
+  assert.equal(moved.manual, false);
+  assert.equal(db.getProject(autoA.id)?.manual, false);
+
+  // A manual project stays manual when reordered.
+  const movedManual = db.reorderProject(manualC.id, null, autoA.id);
+  assert.ok(movedManual);
+  assert.equal(movedManual.manual, true);
+  assert.equal(db.getProject(manualC.id)?.manual, true);
+});
+
 test("StateDb inserts new sessions at start in manual mode, normalizes empty/older updated_at, and breaks timestamp ties by id ASC", (t) => {
   const dir = makeTempDir(t);
   const db = new StateDb(dir);
