@@ -326,6 +326,9 @@ describe("notifications core logic & settings", () => {
 
   it("ships a valid zero-fetch-hijack Service Worker handling push, foreground suppression, and click navigation", async () => {
     const swSource = fs.readFileSync(path.join(ROOT, "public/sw.js"), "utf8")
+    expect(swSource).toContain("zcode: {")
+    expect(swSource).toContain("M3 5H10V8H3Z")
+    expect(swSource).toContain('if (id.startsWith("zcode") || id === "z-code")')
     const listeners = new Map<string, (event: unknown) => void>()
     const showNotification = vi.fn(async () => undefined)
     const openWindow = vi.fn(async () => undefined)
@@ -452,6 +455,16 @@ describe("notifications core logic & settings", () => {
     expect(agySvg).toBeTruthy()
     expect(agySvg).toContain(DEVICE_COLOR_HEX.crimson!)
     expect(agySvg).toContain('viewBox="0 0 308 308"')
+
+    const zcodeSvg = buildNotificationIconSvg({
+      agent: "zcode-cli",
+      deviceId: "dev_linux",
+      deviceColor: "blue",
+    })
+    expect(zcodeSvg).toContain('viewBox="0 0 24 24"')
+    expect(zcodeSvg).toContain("M3 5H10V8H3Z")
+    expect(zcodeSvg).toContain("M10 5H14L8 19H4Z")
+    expect(zcodeSvg).toContain("M14 19H21V22H14Z")
 
     const orchesSvg = buildNotificationIconSvg({ isOrches: true })
     expect(orchesSvg).toBeTruthy()

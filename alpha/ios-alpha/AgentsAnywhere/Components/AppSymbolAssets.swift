@@ -178,5 +178,6 @@ enum AppSymbolAssets {
         "vibe": "aa-AgentVibe",
         "vtcode": "aa-AgentVtcode",
         "workbuddy": "aa-AgentWorkbuddy",
+        "zcode": "aa-AgentZCode",
     ]
 }

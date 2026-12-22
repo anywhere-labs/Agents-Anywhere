@@ -355,6 +355,7 @@ test("AGENT_CATALOG defines verified CLI login commands for every built-in CLI a
   const expected: Record<string, readonly string[] | undefined> = {
     claude: ["auth", "login"],
     codex: ["login"],
+    zcode: undefined,
     antigravity: ["login"],
     dsh: undefined,
     workbuddy: undefined,
