@@ -67,6 +67,7 @@ import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { ConfigOption, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { slashMenuRequestState } from "@/lib/workbench/slash-command-catalog"
 import {
   appendPromptToSegments,
   compileComposerPrompt,
@@ -226,8 +227,11 @@ export const Composer = memo(function Composer({
   commands?: ComposerCommand[]
   /** True while slash commands are being fetched on demand. */
   commandsLoading?: boolean
-  /** Triggered when the user opens "/" or submits a "/..." line so commands can load lazily on demand. */
-  onRequestCommands?: () => Promise<readonly ComposerCommand[] | void> | void
+  /**
+   * Triggered when the user opens "/" or submits a "/..." line so commands can load lazily on demand.
+   * `revalidate` asks the page to bypass its cached command list; it is only set when the menu opens.
+   */
+  onRequestCommands?: (options?: { revalidate?: boolean }) => Promise<readonly ComposerCommand[] | void> | void
   canAttachImage?: boolean
   canAttachFile?: boolean
   canQueue?: boolean
@@ -271,6 +275,7 @@ export const Composer = memo(function Composer({
   const [menuClosed, setMenuClosed] = useState(false)
   // "+ → Commands" opens the "/" menu over whatever is typed (the text then becomes the command's argument).
   const [menuForced, setMenuForced] = useState(false)
+  const slashMenuActiveRef = useRef(false)
   // `@` resource mention picker state.
   const [atTrigger, setAtTrigger] = useState<ActiveAtTrigger | null>(null)
   const atTriggerRef = useRef<ActiveAtTrigger | null>(null)
@@ -448,10 +453,12 @@ export const Composer = memo(function Composer({
 
   useEffect(() => {
     if (!onRequestCommands) return
-    if (token !== null || menuForced) {
-      void onRequestCommands()
-    }
-  }, [menuForced, onRequestCommands, token])
+    const next = slashMenuRequestState(slashMenuActiveRef.current, { menuClosed, token, menuForced })
+    slashMenuActiveRef.current = next.active
+    if (!next.active) return
+    // Revalidate once when the menu opens; typing to filter the list reuses the in-memory result.
+    void onRequestCommands(next.revalidate ? { revalidate: true } : undefined)
+  }, [menuClosed, menuForced, onRequestCommands, token])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -889,7 +896,7 @@ export const Composer = memo(function Composer({
                       {(commands.length > 0 || Boolean(onRequestCommands)) && (
                         <DropdownMenuItem
                           onClick={() => {
-                            void onRequestCommands?.()
+                            void onRequestCommands?.({ revalidate: true })
                             atTriggerRef.current = null
                             setAtTrigger(null)
                             setMentionSelectedKey(null)

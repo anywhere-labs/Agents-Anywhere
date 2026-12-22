@@ -88,6 +88,14 @@ import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { invalidateDeviceImages, loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { withPicks } from "@/lib/workbench/prepared-agent"
+import {
+  beginSlashCommandLoad,
+  failSlashCommandLoad,
+  finishSlashCommandLoad,
+  selectSlashCommands,
+  shouldFetchSlashCommands,
+  type SlashCommandCatalog,
+} from "@/lib/workbench/slash-command-catalog"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { resolveOpenTarget } from "@/lib/file-refs"
@@ -2445,13 +2453,14 @@ export default function SessionWorkspacePage() {
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
-  // session open stays lean; commands load once when the user opens "/" or submits a "/..." invocation.
+  // session open stays lean; commands load when the user opens "/" and are revalidated on each menu open so
+  // backend command changes (`available_commands_update`, installed skills) do not stay hidden behind the cache.
   const commandsCacheKey = `${deviceId}:${sessionId}`
-  const [lazyCommandsState, setLazyCommandsState] = useState<{
-    key: string
-    status: "idle" | "loading" | "loaded" | "error"
-    commands: CommandDescriptor[]
-  }>({ key: "", status: "idle", commands: [] })
+  const [lazyCommandsState, setLazyCommandsState] = useState<SlashCommandCatalog<CommandDescriptorView>>({
+    key: "",
+    status: "idle",
+    commands: [],
+  })
   const commandsInflightRef = useRef<{ key: string; promise: Promise<CommandDescriptor[]> } | null>(null)
 
   const buildComposerCommands = useCallback(
@@ -2507,11 +2516,10 @@ export default function SessionWorkspacePage() {
   )
 
   const activeLazyCommands = lazyCommandsState.key === commandsCacheKey ? lazyCommandsState : null
-  const effectiveRawCommands = useMemo<readonly CommandDescriptorView[]>(() => {
-    if (session?.commands?.length) return session.commands
-    if (activeLazyCommands?.commands.length) return activeLazyCommands.commands
-    return []
-  }, [activeLazyCommands?.commands, session?.commands])
+  const effectiveRawCommands = useMemo<readonly CommandDescriptorView[]>(
+    () => selectSlashCommands({ sessionCommands: session?.commands ?? [], catalog: activeLazyCommands }),
+    [activeLazyCommands, session?.commands]
+  )
 
   const commands = useMemo<ComposerCommand[]>(
     () => buildComposerCommands(effectiveRawCommands),
@@ -2520,38 +2528,35 @@ export default function SessionWorkspacePage() {
 
   const commandsLoading = activeLazyCommands?.status === "loading"
 
-  const requestCommands = useCallback(async (): Promise<ComposerCommand[]> => {
-    if (session?.commands?.length) {
-      return buildComposerCommands(session.commands)
-    }
-    if (activeLazyCommands?.status === "loaded" && activeLazyCommands.commands.length > 0) {
-      return buildComposerCommands(activeLazyCommands.commands)
+  const requestCommands = useCallback(async (options?: { revalidate?: boolean }): Promise<ComposerCommand[]> => {
+    const revalidate = options?.revalidate === true
+    if (
+      !shouldFetchSlashCommands(activeLazyCommands, {
+        hasSessionCommands: Boolean(session?.commands?.length),
+        revalidate,
+      })
+    ) {
+      return buildComposerCommands(
+        selectSlashCommands({ sessionCommands: session?.commands ?? [], catalog: activeLazyCommands })
+      )
     }
     if (!tunnelManager || !tunnelDevice) {
-      return buildComposerCommands([])
+      return buildComposerCommands(session?.commands ?? [])
     }
     const inflight = commandsInflightRef.current
     if (inflight && inflight.key === commandsCacheKey) {
       const raw = await inflight.promise
       return buildComposerCommands(raw)
     }
-    setLazyCommandsState((prev) => ({
-      key: commandsCacheKey,
-      status: "loading",
-      commands: prev.key === commandsCacheKey ? prev.commands : [],
-    }))
+    setLazyCommandsState((prev) => beginSlashCommandLoad(prev, commandsCacheKey))
     const promise = tunnelManager
       .getSessionCommands(tunnelDevice, sessionId)
       .then((loaded) => {
-        setLazyCommandsState({ key: commandsCacheKey, status: "loaded", commands: loaded })
+        setLazyCommandsState(finishSlashCommandLoad(commandsCacheKey, loaded))
         return loaded
       })
       .catch(() => {
-        setLazyCommandsState((prev) => ({
-          key: commandsCacheKey,
-          status: "error",
-          commands: prev.key === commandsCacheKey ? prev.commands : [],
-        }))
+        setLazyCommandsState((prev) => failSlashCommandLoad(prev, commandsCacheKey))
         return [] as CommandDescriptor[]
       })
       .finally(() => {
