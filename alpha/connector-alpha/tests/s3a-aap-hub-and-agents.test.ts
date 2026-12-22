@@ -1970,6 +1970,19 @@ test("hub & AgentsService: scratch_dirs defaults/override/validation, no-project
   assert.equal(upd.settings.scratch_dirs.length, 1);
   assert.equal(h.stateDb.getProject(autoProject.id), null, "updating scratch_dirs prunes matching auto projects");
 
+  // 3b. One agent's scratch_dirs must not prune an auto project that belongs to another agent's sessions
+  const sharedCwd = path.join(customDir, "other-agent-project");
+  const sharedProject = h.stateDb.ensureProjectForCwd(sharedCwd);
+  h.stateDb.upsertSessionMeta({
+    id: "claude:shared-1",
+    nativeSessionId: "shared-1",
+    agentId: "claude",
+    cwd: sharedCwd,
+    title: "Claude Real Project",
+  });
+  h.hub.pruneAutoScratchProjects();
+  assert.ok(h.stateDb.getProject(sharedProject.id), "claude project inside codex scratch_dirs must be kept");
+
   // 4. Rejecting overly broad root or home directory
   await expectCode(
     clientMesh.unary("aa.v3.Agents", "update_settings", { agent_id: "codex", scratch_dirs: ["~"] }, { instance: INSTANCE }),
