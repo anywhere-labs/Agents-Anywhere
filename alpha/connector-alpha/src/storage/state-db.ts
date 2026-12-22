@@ -1176,16 +1176,22 @@ export class StateDb {
     if (existing) {
       const needsManual = Boolean(opts?.manual) && !existing.manual;
       const needsUnarchive = Boolean(opts?.unarchive) && existing.archived;
+      const incomingName = customName?.trim();
+      const shouldAdoptName = Boolean(
+        incomingName && !existing.manual && !existing.pinned && existing.name !== incomingName,
+      );
       const incomingUpdatedAt = opts?.updatedAt?.trim();
       const shouldBumpTime = Boolean(opts?.bumpUpdatedAt && incomingUpdatedAt && incomingUpdatedAt > existing.updated_at);
       const shouldPromoteAuto = Boolean(
         opts?.promoteAutoProject && !existing.manual && !existing.pinned && !existing.archived,
       );
-      if (needsManual || needsUnarchive) {
+      if (needsManual || needsUnarchive || shouldAdoptName) {
         const updated = this.updateProject(existing.id, {
           ...(needsUnarchive ? { archived: false } : {}),
           ...(needsManual ? { manual: true } : {}),
-          ...(customName?.trim() ? { name: customName.trim() } : {}),
+          ...(incomingName
+            ? { name: incomingName, ...(shouldAdoptName && !needsManual ? { manual: false } : {}) }
+            : {}),
           ...(shouldBumpTime && incomingUpdatedAt ? { updatedAt: incomingUpdatedAt } : {}),
         });
         if (updated) return updated;

@@ -1671,6 +1671,14 @@ export class MultiAgentAapHub implements AapHandler {
     const floor = this.sessionFreshnessFloor.get(composite);
     const s = this.normalizeSessionTimestamps(raw, floor);
     const cwd = canonicalizePath(s.cwd ?? this.defaultCwd());
+    const rawProjectRoot = s.ext?.["zcode/projectRoot"];
+    const projectRoot =
+      typeof rawProjectRoot === "string" && rawProjectRoot.trim() ? canonicalizePath(rawProjectRoot) : null;
+    const rawProjectName = s.ext?.["zcode/projectName"];
+    const projectName = projectRoot && typeof rawProjectName === "string" ? rawProjectName : undefined;
+    const projectCwd = projectRoot ?? this.resolveProjectCwd(agentId, cwd);
+    const existingProject = projectRoot ? this.stateDb.getProjectByCwd(projectRoot) : null;
+    const needsProjectMetadata = Boolean(projectRoot && (!existingProject || !existingProject.manual));
     const existing = this.stateDb.getSessionMeta(composite);
     const forkedFrom = s.forked_from ? this.composite(agentId, s.forked_from.session_id) : null;
     const sameShape =
@@ -1679,7 +1687,8 @@ export class MultiAgentAapHub implements AapHandler {
       existing.cwd === cwd &&
       existing.updated_at === s.updated_at &&
       existing.created_at <= s.updated_at &&
-      (existing.forked_from ?? null) === forkedFrom;
+      (existing.forked_from ?? null) === forkedFrom &&
+      !needsProjectMetadata;
     if (!sameShape || opts?.insertAt === "start" || opts?.promoteAutoProject) {
       this.stateDb.upsertSessionMeta({
         id: composite,
@@ -1693,14 +1702,14 @@ export class MultiAgentAapHub implements AapHandler {
         ...(forkedFrom ? { forkedFrom } : {}),
         ...(opts?.insertAt ? { insertAt: opts.insertAt } : {}),
       });
-      const projectCwd = this.resolveProjectCwd(agentId, cwd);
       if (projectCwd) {
         const prevProject = this.stateDb.getProjectByCwd(projectCwd);
         const shouldInsertTop = opts?.insertAt === "start" || this.pendingNewProjectCwds.has(projectCwd);
-        const ensured = this.stateDb.ensureProjectForCwd(projectCwd, undefined, {
+        const ensured = this.stateDb.ensureProjectForCwd(projectCwd, projectName, {
           updatedAt: s.updated_at,
           insertAt: shouldInsertTop ? "start" : "chronological",
           bumpUpdatedAt: true,
+          ...(projectRoot ? { manual: true } : {}),
           ...(opts?.promoteAutoProject ? { promoteAutoProject: true } : {}),
         });
         if (!prevProject || prevProject.sort_key !== ensured.sort_key) {
