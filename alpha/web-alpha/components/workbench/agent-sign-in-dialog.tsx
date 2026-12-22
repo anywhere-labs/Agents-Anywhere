@@ -22,6 +22,7 @@ import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import type { FormField } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, SignInResult } from "@/lib/mesh/device-tunnel"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { applyProfileToDeviceAgent } from "@/lib/providers/gateway"
 import {
@@ -212,6 +213,8 @@ function SignInBody({
     const bridge = getDesktopBridge()
     if (bridge) {
       void bridge.openExternal(url).catch((err) => toast.error(inspectRpcError(err).message))
+    } else if (isNativeMobileBridgeActive()) {
+      getMobileBridge().navOpenLink(url)
     } else {
       window.open(url, "_blank", "noopener,noreferrer")
     }

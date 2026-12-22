@@ -6,6 +6,12 @@
 
 Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **v3**）。工作设备上的 **Connector v3**（`anywhere-cli` / Desktop 内嵌主机）连接并驱动 19 款内置编码 Agent（含原生 AAP 与 ACP v1/v2）及自定义 Agent；**Server v3** 负责账号/OIDC、设备路由发票、云盘、分享、端口预览与移动端推送/灵动岛；**Desktop / Web / iOS / Android** 客户端支持云端访问（标准保护或端到端加密）以及同一 Wi-Fi / Tailscale 下的 **本地直连（LAN Mode + 严格单跳中转）**。
 
+## 默认工作区规则：Alpha-First 开发工作流（强制）
+
+- **日常一切开发操作一律基于 `alpha/` 进行**：除用户明确要求对 Stable 线上热修，或改动仅存在于根目录的共享脚本、仓库级文档与发版元数据外，所有新功能开发、Bug 修复、架构重构、契约调整、测试与本地验证都**必须直接在 `alpha/` 对应子目录内完成**（`alpha/connector-alpha/`、`alpha/server-alpha/`、`alpha/web-alpha/`、`alpha/desktop-alpha/`、`alpha/ios-alpha/`、`alpha/android-alpha/`、`alpha/orches-cli-alpha/`、`alpha/codex-bridge-alpha/`、`alpha/contracts/`），禁止绕过 `alpha/` 直接编辑根目录 Stable 代码。
+- **仅在发布或合并回 Stable 之前才同步到 `alpha/` 外**：改动先在 `alpha/` 中开发、提交并跑通 `.github/workflows/alpha-ci.yml`；只有在准备发版或用户明确指示合并回 Stable 时，才使用 `node scripts/alpha-sync.mjs promote` 三方同步到根目录 Stable，并执行 `node scripts/alpha-sync.mjs check` 守卫通道身份零泄漏（禁止手动跨目录复制文件）。
+- 完整 Alpha 通道隔离规格、身份文件清单与本地并存命令见 [alpha/AGENTS.md](alpha/AGENTS.md)。
+
 ## 目录地图
 
 | 目录 | 内容 | 技术栈 |
@@ -66,7 +72,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 - **契约优先**：修改服务方法、HTTP API 或跨端共享规则时，先更新源码服务定义或 `contracts/aa-v3/`，再执行代码生成与契约同步并提交全部生成物。
 - **能力驱动**：各 Agent 支持的功能不同，客户端应当根据 Agent 声明的有效能力显示或隐藏功能，不要按 Agent 名称写死判断。
 - **多端同步**：影响多端的功能（如设置项、审批、通知、本地直连）通常需同步 Web、Desktop、iOS 与 Android；如仅改动部分端，须在 PR 中明确列出未跟进的端。
-- **Alpha 隔离区与非成员 PR 门禁**：非仓库成员的社区 PR 受 [`.github/workflows/alpha-pr-gate.yml`](.github/workflows/alpha-pr-gate.yml) 约束，仅允许修改 `alpha/**`（详见 [alpha/AGENTS.md](alpha/AGENTS.md)）；在 `alpha/` 中验证通过的改动由维护者使用 `node scripts/alpha-sync.mjs promote` 三方合入 Stable，并始终保持通道身份配置仅留在各端单一身份文件中（由 `node scripts/alpha-sync.mjs check` 守护）。
+- **Alpha-First 隔离区与非成员 PR 门禁**：日常开发默认在 `alpha/**` 内完成（详见上文「Alpha-First 开发工作流」与 [alpha/AGENTS.md](alpha/AGENTS.md)），非仓库成员的社区 PR 同时受 [`.github/workflows/alpha-pr-gate.yml`](.github/workflows/alpha-pr-gate.yml) 约束仅允许修改 `alpha/**`；仅在发版或合并回 Stable 之前，由维护者使用 `node scripts/alpha-sync.mjs promote` 将已验证的改动三方合入 Stable，并始终保持通道身份配置仅留在各端单一身份文件中（由 `node scripts/alpha-sync.mjs check` 守护）。
 
 ### v3 向后兼容与演进红线（强约束）
 

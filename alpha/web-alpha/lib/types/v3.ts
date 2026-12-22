@@ -1750,3 +1750,20 @@ export interface AssistantTokensBalanceView {
   billing_url?: string | null
   reason?: string | null
 }
+
+export interface AssistantTokensDeviceStartView {
+  tokens_url: string
+  client_id: string
+  device_code: string
+  user_code: string
+  verification_uri: string
+  verification_uri_complete: string
+  expires_in: number
+  interval: number
+}
+
+export interface AssistantTokensDevicePollView {
+  status: "pending" | "approved" | "denied" | "expired"
+  interval?: number | null
+  tokens?: AssistantTokensView | null
+}
