@@ -40,7 +40,7 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { DirectoryOptions, FolderPickerDialog } from "@/components/workbench/folder-picker"
-import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon, LocalDeviceBadge } from "@/components/workbench/device-status"
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
@@ -616,6 +616,7 @@ function NewConversationInner() {
                         <span className="flex min-w-0 flex-1 items-center gap-1.5">
                           <span className="min-w-0 truncate">{d.name}</span>
                           <DeviceProblemIcon device={d} withTooltip={false} />
+                          <LocalDeviceBadge device={d} />
                         </span>
                         <span className="text-xs text-muted-foreground">
                           {d.presence === "online" ? t("devices.online") : t("devices.offline")}

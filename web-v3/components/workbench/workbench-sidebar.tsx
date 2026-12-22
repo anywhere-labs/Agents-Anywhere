@@ -119,7 +119,7 @@ import {
 } from "@/components/desktop/desktop-update-provider"
 import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { DeviceProblemIcon, DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon, LocalDeviceBadge, resolveDeviceColor } from "@/components/workbench/device-status"
 import { LocalPathDropdownActions } from "@/components/workbench/local-file-actions"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
@@ -1920,6 +1920,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               <span className="min-w-0 truncate">{dev.name || t("desktop.thisComputer")}</span>
               <DeviceProblemIcon device={dev} />
+              <LocalDeviceBadge device={dev} />
             </span>
             {(drillIn || isolated) && (
               <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden" />
@@ -2514,6 +2515,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="min-w-0 truncate font-medium">{dev.name || t("desktop.thisComputer")}</span>
                       <DeviceProblemIcon device={dev} />
+                      <LocalDeviceBadge device={dev} />
                     </span>
                     <span className="truncate text-xs font-normal text-muted-foreground">{subtitle}</span>
                   </span>
