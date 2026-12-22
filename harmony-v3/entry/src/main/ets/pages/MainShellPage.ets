@@ -149,7 +149,7 @@ export struct MainShellPage {
       this.webBridge.sendTheme(
         store.isDarkEffective(),
         store.locale,
-        new BridgeInsets(this.topInsetVp + 56, this.bottomInsetVp + 82, 0, 0),
+        new BridgeInsets(this.topInsetVp + 56, this.bottomInsetVp + 60, 0, 0),
       );
       this.webBridge.sendRoute(store.destination);
       LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
@@ -507,7 +507,7 @@ export struct MainShellPage {
           bridge: this.webBridge,
           isDark: this.isDark(),
           topInsetVp: this.topInsetVp + 56,
-          bottomInsetVp: this.currentDestination().kind === "chat" ? this.bottomInsetVp + 82 : this.bottomInsetVp + 16,
+          bottomInsetVp: this.currentDestination().kind === "chat" ? this.bottomInsetVp + 60 : this.bottomInsetVp + 16,
           destinationKey: this.currentDestination().key(),
         })
           .visibility(this.currentDestination().kind === "newSession" ? Visibility.Hidden : Visibility.Visible)

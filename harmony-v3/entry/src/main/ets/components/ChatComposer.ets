@@ -90,7 +90,7 @@ export struct ChatComposer {
   }
 
   private bottomPad(): number {
-    return this.keyboardVp > 0 ? this.keyboardVp + 10 : Math.max(12, this.bottomInsetVp);
+    return this.keyboardVp > 0 ? this.keyboardVp + 10 : Math.max(12, this.bottomInsetVp) + 12;
   }
 
   private bottomLayerId(): string {
