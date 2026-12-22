@@ -1539,6 +1539,37 @@ class DeleteAssistantTokensResponse(BaseModel):
     removed: bool
 
 
+class StartAssistantTokensDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tokens_url: str | None = Field(default=None, max_length=256)
+
+
+class AssistantTokensDeviceStartView(BaseModel):
+    tokens_url: str
+    client_id: str
+    device_code: str
+    user_code: str
+    verification_uri: str
+    verification_uri_complete: str
+    expires_in: int
+    interval: int
+
+
+class PollAssistantTokensDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tokens_url: str = Field(min_length=1, max_length=256)
+    device_code: str = Field(min_length=8, max_length=512)
+    interval: int | None = Field(default=None, ge=1, le=120)
+
+
+class AssistantTokensDevicePollView(BaseModel):
+    status: Literal["pending", "approved", "denied", "expired"]
+    interval: int | None = None
+    tokens: AssistantTokensView | None = None
+
+
 # ---------------------------------------------------------------------------
 # Admin console management, analytics & announcements models
 # ---------------------------------------------------------------------------
