@@ -807,6 +807,7 @@ export const enV3 = {
   "assistant.tokensDeviceCopied": "Code copied",
   "assistant.tokensDeviceExpired": "Authorization timed out. Please try again.",
   "assistant.tokensDeviceDenied": "Authorization cancelled.",
+  "assistant.tokensDeviceServerUpgradeRequired": "This server doesn't support connecting Tokens Anywhere on mobile yet. Update the server, or connect from Desktop or Web.",
   "assistant.tokensModelCount": "{count} models",
   "assistant.tokensModelCountEnabled": "{enabled} / {total} models",
   "assistant.tokensModelsFilterPlaceholder": "Filter models…",
