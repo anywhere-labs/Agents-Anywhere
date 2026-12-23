@@ -61,6 +61,7 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.semantics.Role
@@ -154,6 +155,7 @@ private class GlassNode(
     BackdropDrawObserver {
 
     private var registeredSurface: BackdropSurface? = null
+    private var regionHandle: BackdropRegionHandle? = null
     private var nodeCoords: LayoutCoordinates? = null
     private var posInStage: Offset = Offset.Zero
 
@@ -211,17 +213,44 @@ private class GlassNode(
         if (isAttached) invalidateDraw()
     }
 
+    override fun onStageCoordsChanged() {
+        if (isAttached) syncStagePosition()
+    }
+
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         nodeCoords = if (coordinates.isAttached) coordinates else null
         syncStagePosition()
     }
 
-    private fun syncStagePosition() {
+    private fun wantsLiveNow(): Boolean {
+        if (style == GlassStyle.Prominent || style == GlassStyle.Subtle || fillOverride != null) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        if (currentValueOf(LocalGlassMode) != GlassMode.Blur) return false
+        if (style == GlassStyle.Sheet && !currentValueOf(LocalGlassSheetEnabled)) return false
+        return currentValueOf(LocalGlassStageEnv) != null
+    }
+
+    private fun ensureSurfaceBinding(surface: BackdropSurface) {
+        if (registeredSurface === surface && regionHandle != null) return
+        regionHandle?.release()
+        registeredSurface?.removeObserver(this)
+        registeredSurface = surface
+        surface.addObserver(this)
+        regionHandle = surface.regions.register()
+    }
+
+    private fun syncStagePosition(explicitDensity: Float? = null) {
         val coords = nodeCoords ?: return
-        val stageCoords = currentValueOf(LocalGlassStageEnv)?.surface?.stageCoords ?: return
+        if (!wantsLiveNow()) {
+            regionHandle?.deactivate()
+            return
+        }
+        val surface = currentValueOf(LocalGlassStageEnv)?.surface ?: return
+        ensureSurfaceBinding(surface)
+        val stageCoords = surface.stageCoords ?: return
         if (!coords.isAttached || !stageCoords.isAttached) return
         // Map the control's center (fixed point of center-pivoted press scaling) into stage space
-        // and recover the unscaled top-left layout origin -> 0 opticalLayer re-records during press!
+        // and recover the unscaled top-left layout origin -> 0 opticalLayer re-records & 0 region churn during press!
         val w = coords.size.width.toFloat()
         val h = coords.size.height.toFloat()
         val centerInStage = stageCoords.localPositionOf(coords, Offset(w * 0.5f, h * 0.5f))
@@ -230,9 +259,20 @@ private class GlassNode(
             posInStage = next
             invalidateDraw()
         }
+        val d = explicitDensity ?: requireDensity().density
+        regionHandle?.update(
+            active = w > 1f && h > 1f,
+            leftPx = posInStage.x,
+            topPx = posInStage.y,
+            rightPx = posInStage.x + w,
+            bottomPx = posInStage.y + h,
+            padPx = IOSLiquidGlass.TEXT_SOFTEN_PYRAMID_PAD_DP * d,
+        )
     }
 
     private fun releaseLiveLayer() {
+        regionHandle?.release()
+        regionHandle = null
         registeredSurface?.removeObserver(this)
         registeredSurface = null
         opticalLayer?.let { layer ->
@@ -346,12 +386,16 @@ private class GlassNode(
         pressPos: Offset,
     ) {
         val surface = stageEnv.surface
-        if (registeredSurface !== surface) {
-            registeredSurface?.removeObserver(this@GlassNode)
-            registeredSurface = surface
-            surface.addObserver(this@GlassNode)
-        }
-        syncStagePosition()
+        ensureSurfaceBinding(surface)
+        syncStagePosition(explicitDensity = density)
+        regionHandle?.update(
+            active = true,
+            leftPx = posInStage.x,
+            topPx = posInStage.y,
+            rightPx = posInStage.x + size.width,
+            bottomPx = posInStage.y + size.height,
+            padPx = IOSLiquidGlass.TEXT_SOFTEN_PYRAMID_PAD_DP * density,
+        )
 
         val surfaceState = currentValueOf(LocalSurfaceState)
         val graphicsContext = requireGraphicsContext()
@@ -363,12 +407,24 @@ private class GlassNode(
             layoutDirection = layoutDirection,
             graphicsContext = graphicsContext,
         )
-        val halfLayer = stageEnv.pyramid.halfLayer
-        val wideLayer = stageEnv.pyramid.wideLayer
-        if (!pyramidReady || halfLayer == null || wideLayer == null) {
+        val band = if (pyramidReady) {
+            stageEnv.pyramid.findBandFor(
+                posInStage.x,
+                posInStage.y,
+                posInStage.x + size.width,
+                posInStage.y + size.height,
+            )
+        } else {
+            null
+        }
+        val halfLayer = band?.halfLayer
+        val wideLayer = band?.wideLayer
+        if (!pyramidReady || band == null || halfLayer == null || wideLayer == null) {
             drawStatic(c, dark, frost, GlassMode.Blur, isSheet, press, pressPos)
             return
         }
+        val bandOriginX = band.rect.originX
+        val bandOriginY = band.rect.originY
 
         val shadow = IOSLiquidGlass.outerShadow(dark = dark, isSheet = isSheet)
         // Opaque alpha=1.0 fused glass surface covers its own interior completely -> punchOutInterior = false (0 Stencil!).
@@ -396,10 +452,11 @@ private class GlassNode(
             val edgeRev = if (edgeActive) activeEdge.revision else 0L
             val edgeAlpha = if (edgeActive) activeEdge.visibilityAlpha else 0f
 
-            val surfaceIdentity = System.identityHashCode(surface)
+            val surfaceIdentity = System.identityHashCode(surface) xor (System.identityHashCode(band) * 31)
+            val bandGen = band.resourceGeneration
             val needReRecord = BackdropDirtyTracker.shouldReRecordControl(
                 last = controlSnapshot,
-                pyramidVersion = stageEnv.pyramid.version,
+                pyramidVersion = band.version,
                 posInStage = posInStage,
                 widthPx = size.width,
                 heightPx = size.height,
@@ -413,6 +470,9 @@ private class GlassNode(
                 frozen = surfaceState.isFrozen,
                 layoutDirection = layoutDirection,
                 surfaceIdentity = surfaceIdentity,
+                bandGeneration = bandGen,
+                bandOriginX = bandOriginX,
+                bandOriginY = bandOriginY,
             )
 
             // Keep default Auto compositingStrategy: `opt` already has `FUSED_GLASS_AGSL` RenderEffect,
@@ -453,12 +513,14 @@ private class GlassNode(
                     val atlas = plan.atlas
                     val cx = posInStage.x
                     val cy = posInStage.y
+                    val relX = cx - bandOriginX
+                    val relY = cy - bandOriginY
                     val stageBg = surface.backgroundColor
                     opt.record(IntSize(atlas.opticalW, atlas.opticalH)) {
-                        // Top slot [0..wOpt, 0..hOpt): bilinearly upsampled 1/2 -> 1.0 detail from shared pyramid
+                        // Top slot [0..wOpt, 0..hOpt): bilinearly upsampled 1/2 -> 1.0 detail from band-scoped pyramid
                         clipRect(0f, 0f, atlas.wOpt.toFloat(), atlas.hOpt.toFloat()) {
                             drawRect(stageBg, Offset.Zero, Size(atlas.wOpt.toFloat(), atlas.hOpt.toFloat()))
-                            translate(-cx, -cy) {
+                            translate(-relX, -relY) {
                                 scale(2f, 2f, pivot = Offset.Zero) {
                                     drawLayer(halfLayer)
                                 }
@@ -494,12 +556,12 @@ private class GlassNode(
                             }
                         }
 
-                        // Bottom slot: 1:1 crop from shared 1/8 wide-blur pyramid
+                        // Bottom slot: 1:1 crop from band-scoped 1/8 wide-blur pyramid
                         val wideTop = atlas.wideOriginY.toFloat()
                         val wideM = atlas.wideMargin.toFloat()
                         clipRect(0f, wideTop, atlas.wideSlotW.toFloat(), wideTop + atlas.wideSlotH.toFloat()) {
                             drawRect(stageBg, Offset(0f, wideTop), Size(atlas.wideSlotW.toFloat(), atlas.wideSlotH.toFloat()))
-                            translate(wideM - cx * 0.125f, wideTop + wideM - cy * 0.125f) {
+                            translate(wideM - relX * 0.125f, wideTop + wideM - relY * 0.125f) {
                                 drawLayer(wideLayer)
                             }
                             if (edgeActive) {
@@ -522,7 +584,7 @@ private class GlassNode(
                     }
 
                     controlSnapshot = BackdropDirtyTracker.ControlSnapshot(
-                        pyramidVersion = stageEnv.pyramid.version,
+                        pyramidVersion = band.version,
                         posX = cx,
                         posY = cy,
                         widthPx = size.width,
@@ -534,6 +596,9 @@ private class GlassNode(
                         density = density,
                         isSheet = isSheet,
                         surfaceIdentity = surfaceIdentity,
+                        bandGeneration = bandGen,
+                        bandOriginX = bandOriginX,
+                        bandOriginY = bandOriginY,
                         edgeRevision = edgeRev,
                         edgeAlpha = edgeAlpha,
                     )
@@ -558,10 +623,12 @@ private class GlassNode(
                 }
             }
         } else {
-            // API 31-32 lightweight fallback: blit shared 1/8 wideLayer + calibrated veil + subtle rim (0 RuntimeShader)
+            // API 31-32 lightweight fallback: blit band-scoped 1/8 wideLayer + calibrated veil + subtle rim (0 RuntimeShader)
             val veil = if (dark) Color(0xFF141416).copy(alpha = 0.36f + 0.32f * frost) else Color.White.copy(alpha = 0.48f + 0.30f * frost)
+            val relX = posInStage.x - bandOriginX
+            val relY = posInStage.y - bandOriginY
             clipPath(outlinePath) {
-                translate(-posInStage.x, -posInStage.y) {
+                translate(-relX, -relY) {
                     scale(8f, 8f, pivot = Offset.Zero) {
                         drawLayer(wideLayer)
                     }

@@ -2,6 +2,7 @@ package dev.anywherelabs.uikit.sample
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,10 @@ import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalGlassSheetEnabled
+import dev.anywherelabs.uikit.LocalSurfaceState
+import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.SurfacePhase
+import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitSymbol
@@ -69,6 +74,77 @@ internal fun GlassBenchScreen(
     animate: Boolean,
     shiftPx: Float,
 ) {
+    // Regression harnesses for on-demand band capture edge cases:
+    // - "probe_pair": static split Red/Green backdrop; tap toggles a left-side sibling glass circle
+    //   and verifies the stationary right-side circle stays Green (band origin invalidation).
+    // - "probe_frozen_pair": same split backdrop, enters SurfacePhase.Transitioning on step 1, mounts
+    //   the left sibling mid-transition on step 2, and returns Active on step 3 (verifies frozen
+    //   region expansion & band-origin alignment).
+    // - "probe_soft": single SoftEdge toggling alpha 1 -> 0 -> 1 across Red -> Green backdrop flip,
+    //   verifying zero-consumer recovery never samples released textures (no black strip).
+    if (mode == "probe_pair" || mode == "probe_frozen_pair" || mode == "probe_soft") {
+        var step by remember { mutableStateOf(0) }
+        val soft = mode == "probe_soft"
+        val frozenProbe = mode == "probe_frozen_pair"
+        val probeSurface = remember { SurfaceState() }
+        CompositionLocalProvider(
+            LocalSurfaceState provides probeSurface,
+            LocalGlassMode provides GlassMode.Blur,
+            LocalGlassFrost provides frost.coerceIn(0f, 1f),
+        ) {
+            GlassStage(
+                modifier = Modifier.clickable {
+                    step++
+                    if (frozenProbe) {
+                        probeSurface.ownPhase = if (step in 1..2) SurfacePhase.Transitioning else SurfacePhase.Active
+                    }
+                },
+                backdrop = BackdropPolicy.Live,
+                topEdge = if (soft) {
+                    SoftEdgeConfig(
+                        explicitHeight = 135.dp,
+                        visibilityAlpha = { if (step % 3 == 1) 0f else 1f },
+                    )
+                } else {
+                    null
+                },
+                floatingOverlay = {
+                    if (!soft) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(15.dp)
+                                .size(85.dp)
+                                .graphicsLayer()
+                                .glass(CircleShape),
+                        )
+                        val showLeft = if (frozenProbe) step >= 2 else (step % 2 == 1)
+                        if (showLeft) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(15.dp)
+                                    .size(85.dp)
+                                    .graphicsLayer()
+                                    .glass(CircleShape),
+                            )
+                        }
+                    }
+                },
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    if (soft) {
+                        drawRect(if ((step / 3 + if (step % 3 == 0) 0 else 1) % 2 == 0) Color.Red else Color.Green)
+                    } else {
+                        drawRect(Color.Green)
+                        drawRect(Color.Red, size = Size(size.width / 2f, size.height))
+                    }
+                }
+            }
+        }
+        return
+    }
+
     var animPx by remember { mutableFloatStateOf(shiftPx) }
     val pressAnim = remember { mutableFloatStateOf(if (pressed) 1f else 0f) }
 
@@ -119,6 +195,7 @@ internal fun GlassBenchScreen(
                 when (mode) {
                     "plate" -> BenchCalibrationPlate(dark = dark, pressProvider = { pressAnim.floatValue })
                     "press_budget" -> BenchPressBudgetStage(dark = dark, pressProvider = { pressAnim.floatValue })
+                    "empty_live" -> BenchEmptyLiveStage()
                     else -> BenchStressSurfaceGrid(
                         dark = dark,
                         pressProvider = { pressAnim.floatValue },
@@ -199,13 +276,43 @@ private fun BenchPipelineMetricsReadout() {
     }
     val base = baseline
     val text = if (base == null) {
-        "Settling metrics baseline…"
+        "Settling metrics baseline…\n "
     } else {
         val dPyr = current.pyramidRebuilds - base.pyramidRebuilds
         val dOpt = current.opticalLayerReRecords - base.opticalLayerReRecords
-        "Pyramid=${current.pyramidRebuilds} (+$dPyr) · Optical=${current.opticalLayerReRecords} (+$dOpt)"
+        "Pyramid=${current.pyramidRebuilds} (+$dPyr) · Optical=${current.opticalLayerReRecords} (+$dOpt)\n" +
+            "Bands=${current.activePyramidBands} · Coverage=${current.pyramidCoveragePercent}% · Skips=${current.stageCaptureSkips}"
     }
     UIKitText(text, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
+}
+
+@Composable
+private fun BenchEmptyLiveStage() {
+    val c = UIKit.colors
+    // Live GlassStage with ONLY Prominent (0-FBO) controls -> automatic zero-consumer bypass!
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlassButton(
+            title = "Prominent Only (0 Live Consumers)",
+            prominent = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {},
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(16.dp))
+                .background(c.sheetCard)
+                .padding(14.dp),
+        ) {
+            BenchPipelineMetricsReadout()
+        }
+    }
 }
 
 @Composable

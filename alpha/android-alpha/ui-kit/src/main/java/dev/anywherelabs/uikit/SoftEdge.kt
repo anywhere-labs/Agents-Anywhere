@@ -31,6 +31,7 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Dp
@@ -57,6 +58,9 @@ internal object IOSSoftEdge {
     const val CORE_SIGMA_DP: Float = 2.5f
     const val HALO_SIGMA_DP: Float = 30.0f
     const val HALO_RESIDUAL_SIGMA_DP: Float = 26.2f // sqrt(30^2 - 14.5^2) on top of wideLayer's 14.5dp blur
+    // Context margin around a SoftEdge strip in the shared band pyramid, covering the full 13-tap
+    // outer Halo ring (r2 = 1.75 * spread <= 61dp across 1x..4x densities) with zero border bleed.
+    const val BAND_PAD_DP: Float = 64.0f
     const val CORE_MAX_ALPHA: Float = 1.00f
     const val HALO_MAX_ALPHA_LIGHT: Float = 0.66f
     const val HALO_MAX_ALPHA_DARK: Float = 0.52f
@@ -369,6 +373,7 @@ private class StageSoftEdgeNode(
     BackdropDrawObserver {
 
     private var registeredSurface: BackdropSurface? = null
+    private var regionHandle: BackdropRegionHandle? = null
     private var nodeCoords: LayoutCoordinates? = null
     private var posInStage: Offset = Offset.Zero
 
@@ -381,7 +386,11 @@ private class StageSoftEdgeNode(
     private var coreMaskShader: RuntimeShader? = null
     private var haloMaskShader: RuntimeShader? = null
 
-    private var recordedPyramidVersion: Long = -1L
+    private var recordedBand: PyramidBand? = null
+    private var recordedBandGeneration: Long = -1L
+    private var recordedBandVersion: Long = -1L
+    private var recordedBandOriginX: Int = 0
+    private var recordedBandOriginY: Int = 0
     private var recordedW: Float = 0f
     private var recordedH: Float = 0f
     private var recordedSafePx: Float = -1f
@@ -417,11 +426,20 @@ private class StageSoftEdgeNode(
         dark = newDark
         scrimBrush = newScrim
         visibilityAlpha = newVisAlpha
-        if (changed) invalidateDraw()
+        if (changed) {
+            // Proactively sync active region during composition update (before Layer 0 draw) so a
+            // SoftEdge recovering from alpha=0 -> 1 wakes BackdropCaptureNode on the very same frame.
+            if (isAttached) syncStagePosition()
+            invalidateDraw()
+        }
     }
 
     override fun onBackdropInvalidated() {
         if (isAttached) invalidateDraw()
+    }
+
+    override fun onStageCoordsChanged() {
+        if (isAttached) syncStagePosition()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -429,18 +447,43 @@ private class StageSoftEdgeNode(
         syncStagePosition()
     }
 
-    private fun syncStagePosition() {
+    private fun ensureSurfaceBinding(surface: BackdropSurface) {
+        if (registeredSurface === surface && regionHandle != null) return
+        regionHandle?.release()
+        registeredSurface?.removeObserver(this)
+        registeredSurface = surface
+        surface.addObserver(this)
+        regionHandle = surface.regions.register()
+    }
+
+    private fun syncStagePosition(explicitAlpha: Float? = null, explicitDensity: Float? = null) {
         val coords = nodeCoords ?: return
-        val stageCoords = currentValueOf(LocalGlassStageEnv)?.surface?.stageCoords ?: return
+        val surface = currentValueOf(LocalGlassStageEnv)?.surface ?: return
+        ensureSurfaceBinding(surface)
+        val stageCoords = surface.stageCoords ?: return
         if (!coords.isAttached || !stageCoords.isAttached) return
         val next = stageCoords.localPositionOf(coords, Offset.Zero)
         if (abs(next.x - posInStage.x) >= 0.5f || abs(next.y - posInStage.y) >= 0.5f) {
             posInStage = next
             invalidateDraw()
         }
+        val w = coords.size.width.toFloat()
+        val h = coords.size.height.toFloat()
+        val alpha = (explicitAlpha ?: visibilityAlpha?.invoke() ?: 1f).coerceIn(0f, 1f)
+        val d = explicitDensity ?: requireDensity().density
+        regionHandle?.update(
+            active = alpha > 0.001f && w > 1f && h > 1f,
+            leftPx = posInStage.x,
+            topPx = posInStage.y,
+            rightPx = posInStage.x + w,
+            bottomPx = posInStage.y + h,
+            padPx = IOSSoftEdge.BAND_PAD_DP * d,
+        )
     }
 
     override fun onDetach() {
+        regionHandle?.release()
+        regionHandle = null
         registeredSurface?.removeObserver(this)
         registeredSurface = null
         edgeBand?.clear()
@@ -449,24 +492,31 @@ private class StageSoftEdgeNode(
         haloLayer?.let { ctx.releaseGraphicsLayer(it) }; haloLayer = null
         legacyCoreSrc?.let { ctx.releaseGraphicsLayer(it) }; legacyCoreSrc = null
         legacyHaloSrc?.let { ctx.releaseGraphicsLayer(it) }; legacyHaloSrc = null
-        recordedPyramidVersion = -1L
+        recordedBand = null
+        recordedBandGeneration = -1L
+        recordedBandVersion = -1L
     }
 
     override fun ContentDrawScope.draw() {
         val alpha = (visibilityAlpha?.invoke() ?: 1f).coerceIn(0f, 1f)
         if (alpha <= 0.001f || size.width <= 1f || size.height <= 1f) {
+            regionHandle?.deactivate()
             edgeBand?.clear()
             return
         }
 
         val stageEnv = currentValueOf(LocalGlassStageEnv) ?: return
         val surface = stageEnv.surface
-        if (registeredSurface !== surface) {
-            registeredSurface?.removeObserver(this@StageSoftEdgeNode)
-            registeredSurface = surface
-            surface.addObserver(this@StageSoftEdgeNode)
-        }
-        syncStagePosition()
+        ensureSurfaceBinding(surface)
+        syncStagePosition(explicitAlpha = alpha, explicitDensity = density)
+        regionHandle?.update(
+            active = true,
+            leftPx = posInStage.x,
+            topPx = posInStage.y,
+            rightPx = posInStage.x + size.width,
+            bottomPx = posInStage.y + size.height,
+            padPx = IOSSoftEdge.BAND_PAD_DP * density,
+        )
 
         val surfaceState = currentValueOf(LocalSurfaceState)
         val graphicsContext = requireGraphicsContext()
@@ -478,16 +528,34 @@ private class StageSoftEdgeNode(
             layoutDirection = layoutDirection,
             graphicsContext = graphicsContext,
         )
-        val quarterSrc = stageEnv.pyramid.quarterLayer
-        val wideSrc = stageEnv.pyramid.wideLayer
-        if (!pyramidReady || quarterSrc == null || wideSrc == null) {
+        val band = if (pyramidReady) {
+            stageEnv.pyramid.findBandFor(
+                posInStage.x,
+                posInStage.y,
+                posInStage.x + size.width,
+                posInStage.y + size.height,
+            )
+        } else {
+            null
+        }
+        val quarterSrc = band?.quarterLayer
+        val wideSrc = band?.wideLayer
+        if (!pyramidReady || band == null || quarterSrc == null || wideSrc == null) {
             drawRect(brush = scrimBrush, alpha = alpha)
             return
         }
 
+        val bandOriginX = band.rect.originX
+        val bandOriginY = band.rect.originY
+        val bandGen = band.resourceGeneration
         val safePx = safeInset.toPx().coerceIn(0f, size.height * 0.85f)
+        // Resource generation MUST match even while frozen so a SoftEdge recovering after a
+        // zero-consumer release never draws stale layers referencing destroyed GPU textures.
         val hasCache = coreLayer != null && haloLayer != null &&
-            recordedPyramidVersion >= 0L &&
+            band.isReady &&
+            recordedBand === band &&
+            recordedBandGeneration == bandGen &&
+            recordedBandVersion > 0L &&
             abs(recordedW - size.width) < 0.5f &&
             abs(recordedH - size.height) < 0.5f
         val paramsChanged = !hasCache ||
@@ -495,11 +563,18 @@ private class StageSoftEdgeNode(
             recordedDark != dark ||
             recordedFromBottom != fromBottom ||
             abs(recordedDensity - density) >= 0.001f
-        val needReRecord = if (hasCache && surfaceState.isFrozen) {
+        val needReRecord = if (
+            hasCache &&
+            surfaceState.isFrozen &&
+            recordedBandOriginX == bandOriginX &&
+            recordedBandOriginY == bandOriginY
+        ) {
             false
         } else {
             paramsChanged ||
-                recordedPyramidVersion != stageEnv.pyramid.version ||
+                recordedBandVersion != band.version ||
+                recordedBandOriginX != bandOriginX ||
+                recordedBandOriginY != bandOriginY ||
                 abs(recordedPosX - posInStage.x) >= 0.5f ||
                 abs(recordedPosY - posInStage.y) >= 0.5f
         }
@@ -581,9 +656,11 @@ private class StageSoftEdgeNode(
                     halo.renderEffect = PlatformRenderEffect.createRuntimeShaderEffect(hShader, "content").asComposeRenderEffect()
                 }
 
-                // 1:1 texel slice from shared pyramid (0 full-screen re-captures, 0 Offscreen saveLayers!)
-                val srcXQuarter = -posInStage.x * IOSSoftEdge.CORE_SCALE
-                val srcYQuarter = corePadTop - posInStage.y * IOSSoftEdge.CORE_SCALE
+                // 1:1 texel slice from band-scoped shared pyramid (0 full-screen re-captures, 0 Offscreen saveLayers!)
+                val relX = posInStage.x - bandOriginX
+                val relY = posInStage.y - bandOriginY
+                val srcXQuarter = -relX * IOSSoftEdge.CORE_SCALE
+                val srcYQuarter = corePadTop - relY * IOSSoftEdge.CORE_SCALE
                 core.record(IntSize(coreEdgeW, coreTotalH)) {
                     drawRect(surface.backgroundColor)
                     translate(srcXQuarter, srcYQuarter) {
@@ -591,8 +668,8 @@ private class StageSoftEdgeNode(
                     }
                 }
 
-                val srcXWide = -posInStage.x * IOSSoftEdge.HALO_SCALE
-                val srcYWide = haloPadTop - posInStage.y * IOSSoftEdge.HALO_SCALE
+                val srcXWide = -relX * IOSSoftEdge.HALO_SCALE
+                val srcYWide = haloPadTop - relY * IOSSoftEdge.HALO_SCALE
                 halo.record(IntSize(haloEdgeW, haloTotalH)) {
                     drawRect(surface.backgroundColor)
                     translate(srcXWide, srcYWide) {
@@ -620,9 +697,11 @@ private class StageSoftEdgeNode(
                         ),
                     )
                 }
+                val relX = posInStage.x - bandOriginX
+                val relY = posInStage.y - bandOriginY
                 cSrc.record(IntSize(coreEdgeW, coreTotalH)) {
                     drawRect(surface.backgroundColor)
-                    translate(-posInStage.x * IOSSoftEdge.CORE_SCALE, corePadTop - posInStage.y * IOSSoftEdge.CORE_SCALE) {
+                    translate(-relX * IOSSoftEdge.CORE_SCALE, corePadTop - relY * IOSSoftEdge.CORE_SCALE) {
                         drawLayer(quarterSrc)
                     }
                 }
@@ -632,7 +711,7 @@ private class StageSoftEdgeNode(
                 }
                 hSrc.record(IntSize(haloEdgeW, haloTotalH)) {
                     drawRect(surface.backgroundColor)
-                    translate(-posInStage.x * IOSSoftEdge.HALO_SCALE, haloPadTop - posInStage.y * IOSSoftEdge.HALO_SCALE) {
+                    translate(-relX * IOSSoftEdge.HALO_SCALE, haloPadTop - relY * IOSSoftEdge.HALO_SCALE) {
                         drawLayer(wideSrc)
                     }
                 }
@@ -644,7 +723,11 @@ private class StageSoftEdgeNode(
                 cachedHaloPadTopQuarterPx = 0f
             }
 
-            recordedPyramidVersion = stageEnv.pyramid.version
+            recordedBand = band
+            recordedBandGeneration = bandGen
+            recordedBandVersion = band.version
+            recordedBandOriginX = bandOriginX
+            recordedBandOriginY = bandOriginY
             recordedW = size.width
             recordedH = size.height
             recordedSafePx = safePx

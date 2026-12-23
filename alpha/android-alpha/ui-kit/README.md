@@ -14,11 +14,14 @@ iOS 26 UIKit / SwiftUI 语义与场景中心液态玻璃（Liquid Glass）视觉
    - `SurfacePhase`：`Active(0)` / `Transitioning(1)` / `Occluded(2)` / `Hidden(3)`，父子按最高优先级自动合并；
    - `UIKitRoot` 统一托管 `UIKitTheme`、`SheetPortalHost`、`ModalPortalHost`、`GlobalOverlayCoordinator` 与按需根层 backdrop（仅 `sheetGlass == true` 且浮层可见时分配，默认 0 FBO）；
    - `AdaptiveSplitShell`、`ModalSheet`、`NavigationStack` 自动传播 `SurfaceState`，`UIKitSpinner` / `GlassProgressBar` / `GlassStage` 自动响应，`WebViewHost` 订阅 `isOccludedOrHidden` 自动暂停/恢复后台渲染。
-2. **场景级唯一宿主 `GlassStage` + 共享模糊金字塔**：
-   - 每个 `GlassStage(backdrop = BackdropPolicy.Live)` 仅维护 **1 份**原生 `GraphicsLayer` 共享金字塔（`1/2 → 1/4 → 1/8` 模糊）与单调 `contentVersion`；
-   - `TopEdge` / `BottomEdge` 在 API 33+ 上直接从共享 `1/4`（Core，单 Pass 9-tap AGSL 高斯）与 `1/8`（Halo，单 Pass 13-tap 扩散恢复 30dp 宽柔化）裁切渲染，按 `Core → Halo → Scrim` 合成（0 `createBlurEffect`、0 `Offscreen saveLayer`、0 重复全屏录屏）；
+2. **场景级唯一宿主 `GlassStage` + 按需条带共享模糊金字塔**：
+   - 每个 `GlassStage(backdrop = BackdropPolicy.Live)` 内部通过 `BackdropRegionRegistry` + `BackdropRegionPlanner` 自动收集当前活跃的 Live 玻璃控件与柔边区域（业务零配置），按 64px 粗网格量化并聚类为 **0～2 条不重叠的 8px 对齐金字塔条带**（`1/2 → 1/4 → 1/8` 模糊）：
+     - **0 活跃消费者**（例如只有 `Prominent`/`Subtle` 按钮、或柔边 `alpha == 0`）：自动跳过 `contentLayer` 录制与金字塔分配（**0 录制、0 FBO、0 模糊**）；
+     - **稀疏上下分布**（如对话页顶底栏、侧边栏）：自动切为顶带 + 底带，直接跳过中间 55%～95% 无玻璃区域（实测对话页降采样金字塔处理区域覆盖率 `39%`，侧边栏静止仅 `5%`；底层 `contentLayer` 仍以整屏 DisplayList 记录，供各条带按需裁切降采样），并在消费者失活时立即裁剪释放闲置条带；
+     - **密集铺满场景**（如 14 块玻璃压测页，合并面积 `≥ 78%`）：自动合并为 1 份全屏金字塔，绝不漏采或穿帮；
+   - `TopEdge` / `BottomEdge` 在 API 33+ 上直接从所属条带的 `1/4`（Core，单 Pass 9-tap AGSL 高斯）与 `1/8`（Halo，单 Pass 13-tap 扩散恢复 30dp 宽柔化）裁切渲染，按 `Core → Halo → Scrim` 合成（0 `createBlurEffect`、0 `Offscreen saveLayer`、0 重复全屏录屏）；
    - `topBar` / `bottomBar` / `floatingOverlay` 在物理树上严格位于 `content` 录屏层之外，从结构上根绝 `RenderNode` 循环采样；
-   - 子控件通过中心点反推未缩放相对 `GlassStage` 局部坐标 `posInStage`，整页平移与中心按压缩放（`Press.Scale` / `liquidScale`）均 0 失效。
+   - 子控件通过中心点反推未缩放相对 `GlassStage` 局部坐标 `posInStage`，整页平移与中心按压缩放（`Press.Scale` / `liquidScale`）均 0 区域抖动、0 失效。
 3. **统一 `Modifier.Node` 玻璃引擎（2 条路径 + 单 Pass 融合）**：
    - **Live 路径（API 33+）**：单控件仅 1 个 `opticalLayer` + 单 Pass `FUSED_GLASS_AGSL`（SDF/梯度只算 1 遍，同时完成边缘折射、通道非线性文字柔化、色调、浅色内斜角、`1.0×` 极坐标高光细边与 SDF 边缘抗锯齿）；按压采用 `GlassPressController` + 前景 Draw 阶段绘制，实机长按与连续按压均保持 **0 Recomposition、0 金字塔重录、0 `opticalLayer` 重录**。
    - **0-FBO Static / Prominent / Subtle / 降级路径**：零离屏 `GraphicsLayer`、零 Stencil 挖空（`punchOutInterior = false`）；`GlassStyle.Subtle` 取代旧 `OnGlass` 二次录屏套娃。
@@ -79,9 +82,15 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 # 编译库、跑纯 JVM 单测、编译零 AA 独立示例 APK 与主应用
 ./gradlew :core:test :ui-kit:assembleDebug :ui-kit:testDebugUnitTest :ui-kit-sample:assembleDebug :app:testDebugUnitTest :app:assembleDebug
 
-# 可选：在独立示例中启动液态玻璃压力 / 按压预算校准场景（零 AA 依赖）
+# 可选：在独立示例中启动液态玻璃压力 / 按压预算 / 零消费者直通 / 条带缓存回归场景（零 AA 依赖）
 adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
   --es mode stress --es theme dark --ef frost 0.5 --ez animate true
 adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
   --es mode press_budget --es theme dark --ef frost 0.5 --ez animate true
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode empty_live --es theme dark --ef frost 0.5 --ez animate true
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode probe_pair --es theme dark --ef frost 0.5
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode probe_soft --es theme dark --ef frost 0.5
 ```
