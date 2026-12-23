@@ -28,8 +28,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,7 +73,41 @@ import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.isolatedRubberBandOverscroll
 import dev.anywherelabs.uikit.pressable
 import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+/**
+ * Process-wide cache for the two procedural 720×428 showcase bitmaps so entering/re-entering
+ * `设置 › 通用 › 液态玻璃` or Onboarding never paints CPU gradients on the UI thread.
+ */
+internal object LiquidGlassArtworkCache {
+    @Volatile
+    var dusk: ImageBitmap? = null
+        private set
+
+    @Volatile
+    var morning: ImageBitmap? = null
+        private set
+
+    private val lock = Any()
+
+    fun getOrRenderDusk(): ImageBitmap = dusk ?: synchronized(lock) {
+        dusk ?: renderDuskCoastBitmap().also { dusk = it }
+    }
+
+    fun getOrRenderMorning(): ImageBitmap = morning ?: synchronized(lock) {
+        morning ?: renderMorningMistBitmap().also { morning = it }
+    }
+
+    suspend fun warmUp() {
+        if (dusk != null && morning != null) return
+        withContext(Dispatchers.Default) {
+            getOrRenderDusk()
+            getOrRenderMorning()
+        }
+    }
+}
 
 /**
  * Full-bleed Liquid Glass showcase stage shared by Onboarding and `设置 › 通用 › 液态玻璃`:
@@ -95,8 +131,15 @@ fun LiquidGlassShowcaseStage(
     val density = LocalDensity.current
     val effectiveOn = glass.supported && glass.enabled && (!glass.powerSave || glass.ignorePowerSaver)
     val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
-    val duskImage = remember { renderDuskCoastBitmap() }
-    val morningImage = remember { renderMorningMistBitmap() }
+    var duskImage by remember { mutableStateOf(LiquidGlassArtworkCache.dusk) }
+    var morningImage by remember { mutableStateOf(LiquidGlassArtworkCache.morning) }
+    LaunchedEffect(Unit) {
+        if (duskImage == null || morningImage == null) {
+            LiquidGlassArtworkCache.warmUp()
+            duskImage = LiquidGlassArtworkCache.dusk
+            morningImage = LiquidGlassArtworkCache.morning
+        }
+    }
     val listState = rememberLazyListState()
     val previewBackdrop = rememberLayerBackdrop()
     val activeBackdrop = if (effectiveOn) previewBackdrop else null
@@ -108,13 +151,13 @@ fun LiquidGlassShowcaseStage(
     var bottomStackHeightPx by remember { mutableIntStateOf(0) }
 
     val topChromeHeightDp = with(density) {
-        if (topChromeHeightPx > 0) topChromeHeightPx.toDp() else 120.dp
+        if (topChromeHeightPx > 0) topChromeHeightPx.toDp() else 62.dp
     }
     val bottomPanelHeightDp = with(density) {
-        if (bottomPanelHeightPx > 0) bottomPanelHeightPx.toDp() else 180.dp
+        if (bottomPanelHeightPx > 0) bottomPanelHeightPx.toDp() else 220.dp
     }
     val bottomStackHeightDp = with(density) {
-        if (bottomStackHeightPx > 0) bottomStackHeightPx.toDp() else 244.dp
+        if (bottomStackHeightPx > 0) bottomStackHeightPx.toDp() else 280.dp
     }
 
     CompositionLocalProvider(
@@ -166,16 +209,28 @@ fun LiquidGlassShowcaseStage(
                     }
 
                     item(key = "dusk_image") {
-                        Image(
-                            bitmap = duskImage,
-                            contentDescription = "暮色海岸光影预览图",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .widthIn(max = 460.dp)
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9.5f)
-                                .clip(continuousRect(20.dp)),
-                        )
+                        val bmp = duskImage
+                        val frameMod = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9.5f)
+                            .clip(continuousRect(20.dp))
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "暮色海岸光影预览图",
+                                contentScale = ContentScale.Crop,
+                                modifier = frameMod,
+                            )
+                        } else {
+                            Box(
+                                frameMod.background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF0E1D3B), Color(0xFF5A5284), Color(0xFF1B2848)),
+                                    ),
+                                ),
+                            )
+                        }
                     }
 
                     item(key = "middle_text") {
@@ -197,16 +252,28 @@ fun LiquidGlassShowcaseStage(
                     }
 
                     item(key = "morning_image") {
-                        Image(
-                            bitmap = morningImage,
-                            contentDescription = "晨雾海湾光影预览图",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .widthIn(max = 460.dp)
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9.5f)
-                                .clip(continuousRect(20.dp)),
-                        )
+                        val bmp = morningImage
+                        val frameMod = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9.5f)
+                            .clip(continuousRect(20.dp))
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "晨雾海湾光影预览图",
+                                contentScale = ContentScale.Crop,
+                                modifier = frameMod,
+                            )
+                        } else {
+                            Box(
+                                frameMod.background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF6BA6D6), Color(0xFFCDE7F0), Color(0xFF396C82)),
+                                    ),
+                                ),
+                            )
+                        }
                     }
 
                     item(key = "closing_text") {
@@ -229,6 +296,7 @@ fun LiquidGlassShowcaseStage(
                         safeInset = topEdgeSafeInset,
                         compositeBackdrop = topBarBackdrop,
                         tintColor = c.background,
+                        visibilityAlpha = { if (topChromeHeightPx > 0) 1f else 0f },
                     )
                     // Gentle readability gradient behind multi-line top headers so light/dark subtitles stay legible over any photo
                     Box(
@@ -265,6 +333,7 @@ fun LiquidGlassShowcaseStage(
                             safeInset = bottomEdgeSafeInset,
                             compositeBackdrop = bottomBarBackdrop,
                             tintColor = c.background,
+                            visibilityAlpha = { if (bottomPanelHeightPx > 0) 1f else 0f },
                         )
                         // Gentle legibility fade strictly across the bottom control zone so slider labels stay crisp
                         Box(

@@ -866,6 +866,7 @@ class NativeWebViewBridge(
     }
 
     private var readyTimeoutRunnable: Runnable? = null
+    private var renderingPaused: Boolean = false
 
     fun load() {
         val view = webView ?: return
@@ -877,6 +878,8 @@ class NativeWebViewBridge(
         deliveryGate.resetEpoch()
         readyTimeoutRunnable?.let { main.removeCallbacks(it) }
         readyTimeoutRunnable = null
+        renderingPaused = false
+        view.onResume()
         phase = Phase.Loading
         chromeModalOpen = false
         applyScrollDecision(scrollVisibility.resetToBottom())
@@ -896,12 +899,34 @@ class NativeWebViewBridge(
             Phase.Loading -> armReadyTimeout()
             is Phase.Failed -> load()
         }
+        renderingPaused = false
         view.onResume()
     }
 
     /** Called by [WebViewHost] when the active host leaves composition so no gesture lock lingers. */
     fun onHostDetached() {
         resetHorizontalGestureLock()
+        if (renderingPaused) {
+            renderingPaused = false
+            webView?.onResume()
+        }
+    }
+
+    /**
+     * Pauses/resumes per-instance Chromium rendering (`WebView.onPause` / `onResume`, never the
+     * process-global `pauseTimers`) while an opaque modal overlay covers this WebView. Prevents
+     * active CSS/streaming animations in the background conversation thread from pumping 60/120fps
+     * `layerBackdrop` re-records and RenderThread functor stalls into foreground sheet transitions.
+     * Never pauses before [isReady] so initial page load cannot time out.
+     */
+    fun setRenderingPaused(paused: Boolean) {
+        runOnMainSyncOrPost {
+            val effective = paused && isReady
+            if (renderingPaused == effective) return@runOnMainSyncOrPost
+            renderingPaused = effective
+            val view = webView ?: return@runOnMainSyncOrPost
+            if (effective) view.onPause() else view.onResume()
+        }
     }
 
     private fun armReadyTimeout() {

@@ -1,5 +1,10 @@
 package dev.anywherelabs.uikit
 
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -144,5 +149,52 @@ class NavigationStackStateTest {
         assertEquals("sign_in", stack.current)
         assertFalse(stack.lastTransitionForward)
         assertEquals(signInLayer, stack.visualLayer)
+    }
+
+    @Test
+    fun navStackScalarHelpersMatchComputeAcrossAllDirectionsAndThemes() {
+        val widthPx = 1080f
+        val samples = listOf(-0.1f, 0f, 0.0005f, 0.001f, 0.15f, 0.5f, 0.92f, 0.998f, 0.9995f, 1f, 1.1f)
+        for (dir in NavSlideDirection.entries) {
+            for (dark in listOf(false, true)) {
+                for (p in samples) {
+                    val expected = NavStackTransitionMath.compute(p, dir, widthPx, dark)
+                    assertEquals(expected.topTranslationXPx, NavStackTransitionMath.topTranslationXPx(p, dir, widthPx), 0.0001f)
+                    assertEquals(expected.underTranslationXPx, NavStackTransitionMath.underTranslationXPx(p, dir, widthPx), 0.0001f)
+                    assertEquals(expected.underScrimAlpha, NavStackTransitionMath.underScrimAlpha(p, dir, dark), 0.0001f)
+                    assertEquals(expected.edgeShadowAlpha, NavStackTransitionMath.edgeShadowAlpha(p), 0.0001f)
+                }
+            }
+        }
+        assertEquals(0.001f, NavStackTransitionMath.SPRING_VISIBILITY_THRESHOLD, 0.00001f)
+    }
+
+    @Test
+    fun transitionMotionStateAwaitSettledWaitsForParentAndChild() = runBlocking {
+        // Already idle returns immediately without suspending.
+        val idle = TransitionMotionState(initialAnimating = false)
+        idle.awaitSettled()
+        assertFalse(idle.animating)
+
+        // Chained parent + child waits until BOTH settle.
+        val parent = TransitionMotionState(initialAnimating = true)
+        val child = TransitionMotionState(initialAnimating = true, parent = parent)
+        val waiter = async(Dispatchers.Default) {
+            child.awaitSettled()
+            true
+        }
+
+        delay(25L)
+        assertFalse("Should still wait while both parent and child animate", waiter.isCompleted)
+
+        child.ownAnimating = false
+        Snapshot.sendApplyNotifications()
+        delay(25L)
+        assertFalse("Should still wait while parent animates", waiter.isCompleted)
+
+        parent.ownAnimating = false
+        Snapshot.sendApplyNotifications()
+        assertTrue(waiter.await())
+        assertFalse(child.animating)
     }
 }

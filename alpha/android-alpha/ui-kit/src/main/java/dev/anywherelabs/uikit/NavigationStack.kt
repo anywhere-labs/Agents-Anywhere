@@ -1,5 +1,7 @@
 package dev.anywherelabs.uikit
 
+import android.os.Build
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -38,6 +41,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 
@@ -162,38 +166,52 @@ internal object NavStackTransitionMath {
     const val PARALLAX_FRACTION: Float = 0.30f
     const val MAX_SCRIM_ALPHA_LIGHT: Float = 0.12f
     const val MAX_SCRIM_ALPHA_DARK: Float = 0.24f
+    /** ~1px cutoff on 1080p screens (matching `Sidebar` drill-down) to avoid 35ms of sub-half-pixel creeping. */
+    const val SPRING_VISIBILITY_THRESHOLD: Float = 0.001f
+
+    fun topTranslationXPx(progress: Float, direction: NavSlideDirection, widthPx: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        val w = widthPx.coerceAtLeast(0f)
+        return when (direction) {
+            NavSlideDirection.PUSH -> w * (1f - p)
+            NavSlideDirection.POP -> w * p
+        }
+    }
+
+    fun underTranslationXPx(progress: Float, direction: NavSlideDirection, widthPx: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        val w = widthPx.coerceAtLeast(0f)
+        return when (direction) {
+            NavSlideDirection.PUSH -> -w * PARALLAX_FRACTION * p
+            NavSlideDirection.POP -> -w * PARALLAX_FRACTION * (1f - p)
+        }
+    }
+
+    fun underScrimAlpha(progress: Float, direction: NavSlideDirection, dark: Boolean): Float {
+        val p = progress.coerceIn(0f, 1f)
+        val maxScrim = if (dark) MAX_SCRIM_ALPHA_DARK else MAX_SCRIM_ALPHA_LIGHT
+        return when (direction) {
+            NavSlideDirection.PUSH -> maxScrim * p
+            NavSlideDirection.POP -> maxScrim * (1f - p)
+        }
+    }
+
+    fun edgeShadowAlpha(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return if (p > 0.001f && p < 0.999f) ((1f - p) / 0.15f).coerceIn(0f, 1f) else 0f
+    }
 
     fun compute(
         progress: Float,
         direction: NavSlideDirection,
         widthPx: Float,
         dark: Boolean,
-    ): NavSlideGeometry {
-        val p = progress.coerceIn(0f, 1f)
-        val w = widthPx.coerceAtLeast(0f)
-        val maxScrim = if (dark) MAX_SCRIM_ALPHA_DARK else MAX_SCRIM_ALPHA_LIGHT
-        val edgeVisible = p > 0.001f && p < 0.999f
-        return when (direction) {
-            NavSlideDirection.PUSH -> {
-                val edgeAlpha = if (edgeVisible) ((1f - p) / 0.15f).coerceIn(0f, 1f) else 0f
-                NavSlideGeometry(
-                    topTranslationXPx = w * (1f - p),
-                    underTranslationXPx = -w * PARALLAX_FRACTION * p,
-                    underScrimAlpha = maxScrim * p,
-                    edgeShadowAlpha = edgeAlpha,
-                )
-            }
-            NavSlideDirection.POP -> {
-                val edgeAlpha = if (edgeVisible) ((1f - p) / 0.15f).coerceIn(0f, 1f) else 0f
-                NavSlideGeometry(
-                    topTranslationXPx = w * p,
-                    underTranslationXPx = -w * PARALLAX_FRACTION * (1f - p),
-                    underScrimAlpha = maxScrim * (1f - p),
-                    edgeShadowAlpha = edgeAlpha,
-                )
-            }
-        }
-    }
+    ): NavSlideGeometry = NavSlideGeometry(
+        topTranslationXPx = topTranslationXPx(progress, direction, widthPx),
+        underTranslationXPx = underTranslationXPx(progress, direction, widthPx),
+        underScrimAlpha = underScrimAlpha(progress, direction, dark),
+        edgeShadowAlpha = edgeShadowAlpha(progress),
+    )
 
     fun directionFor(fromDepth: Int, toDepth: Int): NavSlideDirection =
         if (toDepth >= fromDepth) NavSlideDirection.PUSH else NavSlideDirection.POP
@@ -415,18 +433,19 @@ private fun <T> NavStackSurface(
         iosSpring<Float>(
             response = UIKitMotion.navPushSpring.response,
             dampingRatio = UIKitMotion.navPushSpring.dampingRatio,
-            visibilityThreshold = 0.0005f,
+            visibilityThreshold = NavStackTransitionMath.SPRING_VISIBILITY_THRESHOLD,
         )
     }
     val popSpring = remember {
         iosSpring<Float>(
             response = UIKitMotion.navPopSpring.response,
             dampingRatio = UIKitMotion.navPopSpring.dampingRatio,
-            visibilityThreshold = 0.0005f,
+            visibilityThreshold = NavStackTransitionMath.SPRING_VISIBILITY_THRESHOLD,
         )
     }
     val reducedFadeSpec = remember { UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs) }
 
+    val hostView = LocalView.current
     val parentFreeze = LocalBackdropFreeze.current
     val parentMotion = LocalTransitionMotion.current
     val navFreeze = remember { BackdropFreezeState() }
@@ -438,12 +457,28 @@ private fun <T> NavStackSurface(
     // Read ONLY inside GPU `graphicsLayer` lambdas (0 recompositions/frame during push/pop).
     val slideProgress = remember { Animatable(0f) }
 
-    // Synchronously flag transition-in-progress BEFORE child `LaunchedEffect`s execute on Frame 0 so
-    // heavy leaf hosts (e.g. WebViews) reliably defer cold init until the slide-in spring settles.
+    // Synchronously raise `ownAnimating = true` BEFORE child `LaunchedEffect`s execute on Frame 0 so
+    // heavy leaf hosts (WebViews, async loaders, live blur stages) defer work until the slide settles.
+    // Clearing `ownAnimating = false` stays exclusively in the staggered settle sequence below so
+    // outgoing-page disposal and heavy unfreeze never collide on the same UI frame.
     val navAnimatingNow = activeTransition != null || targetKey != settledKey
     SideEffect {
-        if (navMotion.ownAnimating != navAnimatingNow) {
-            navMotion.ownAnimating = navAnimatingNow
+        if (navAnimatingNow && !navMotion.ownAnimating) {
+            navMotion.ownAnimating = true
+        }
+    }
+
+    // Keep Android 15+ LTPO displays at high refresh rate across the low-velocity final frames of the
+    // critically-damped iOS spring so Adaptive Refresh Rate never drops 120Hz -> 60Hz mid-deceleration.
+    val keepHighRefresh = activeTransition != null && !reducedMotion
+    DisposableEffect(hostView, keepHighRefresh) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && keepHighRefresh) {
+            hostView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && keepHighRefresh) {
+                hostView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+            }
         }
     }
 
@@ -521,8 +556,16 @@ private fun <T> NavStackSurface(
             slideProgress.animateTo(1f, spec)
         }
 
+        // Staggered 3-frame settle to eliminate end-of-slide frame spikes (especially on Liquid Glass
+        // & WebView pages):
+        //   Frame N  : land cleanly at `progress = 1f` (`x = 0`) with 0 teardown/unfreeze work.
+        //   Frame N+1: dispose the offscreen outgoing page while the visible page is already stationary.
+        //   Frame N+2: unfreeze `navMotion` / `navFreeze` (blur re-record, spinners, WebViews, data commits).
+        slideProgress.snapTo(1f)
+        withFrameNanos { }
         settledKey = targetKey
         activeTransition = null
+        withFrameNanos { }
         navMotion.ownAnimating = false
     }
 
@@ -588,16 +631,11 @@ private fun <T> NavStackSurface(
                                         translationX = 0f
                                         alpha = if (slot.isOutgoing) 1f - p else p
                                     } else {
-                                        val geom = NavStackTransitionMath.compute(
-                                            progress = slideProgress.value,
-                                            direction = tr.direction,
-                                            widthPx = widthPx,
-                                            dark = dark,
-                                        )
+                                        val p = slideProgress.value
                                         translationX = if (slot.role == NavSlotRole.TOP) {
-                                            geom.topTranslationXPx
+                                            NavStackTransitionMath.topTranslationXPx(p, tr.direction, widthPx)
                                         } else {
-                                            geom.underTranslationXPx
+                                            NavStackTransitionMath.underTranslationXPx(p, tr.direction, widthPx)
                                         }
                                         alpha = 1f
                                     }
@@ -617,13 +655,11 @@ private fun <T> NavStackSurface(
                                     Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            val geom = NavStackTransitionMath.compute(
+                                            alpha = NavStackTransitionMath.underScrimAlpha(
                                                 progress = slideProgress.value,
                                                 direction = tr.direction,
-                                                widthPx = widthPx,
                                                 dark = dark,
                                             )
-                                            alpha = geom.underScrimAlpha
                                         }
                                         .background(Color.Black),
                                 )
@@ -656,14 +692,13 @@ private fun <T> NavStackSurface(
                             .fillMaxHeight()
                             .zIndex(1f)
                             .graphicsLayer {
-                                val geom = NavStackTransitionMath.compute(
-                                    progress = slideProgress.value,
+                                val p = slideProgress.value
+                                translationX = NavStackTransitionMath.topTranslationXPx(
+                                    progress = p,
                                     direction = trForShadow.direction,
                                     widthPx = widthPx,
-                                    dark = dark,
-                                )
-                                translationX = geom.topTranslationXPx - edgeShadowWidthPx
-                                alpha = geom.edgeShadowAlpha
+                                ) - edgeShadowWidthPx
+                                alpha = NavStackTransitionMath.edgeShadowAlpha(p)
                             }
                             .background(edgeShadowBrush),
                     )
