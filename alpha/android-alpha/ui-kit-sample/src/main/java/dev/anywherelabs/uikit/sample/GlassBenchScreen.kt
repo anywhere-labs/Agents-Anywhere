@@ -42,7 +42,10 @@ import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalGlassSheetEnabled
+import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.SurfacePhase
+import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitSymbol
@@ -74,17 +77,28 @@ internal fun GlassBenchScreen(
     // Regression harnesses for on-demand band capture edge cases:
     // - "probe_pair": static split Red/Green backdrop; tap toggles a left-side sibling glass circle
     //   and verifies the stationary right-side circle stays Green (band origin invalidation).
+    // - "probe_frozen_pair": same split backdrop, enters SurfacePhase.Transitioning on step 1, mounts
+    //   the left sibling mid-transition on step 2, and returns Active on step 3 (verifies frozen
+    //   region expansion & band-origin alignment).
     // - "probe_soft": single SoftEdge toggling alpha 1 -> 0 -> 1 across Red -> Green backdrop flip,
     //   verifying zero-consumer recovery never samples released textures (no black strip).
-    if (mode == "probe_pair" || mode == "probe_soft") {
+    if (mode == "probe_pair" || mode == "probe_frozen_pair" || mode == "probe_soft") {
         var step by remember { mutableStateOf(0) }
         val soft = mode == "probe_soft"
+        val frozenProbe = mode == "probe_frozen_pair"
+        val probeSurface = remember { SurfaceState() }
         CompositionLocalProvider(
+            LocalSurfaceState provides probeSurface,
             LocalGlassMode provides GlassMode.Blur,
             LocalGlassFrost provides frost.coerceIn(0f, 1f),
         ) {
             GlassStage(
-                modifier = Modifier.clickable { step++ },
+                modifier = Modifier.clickable {
+                    step++
+                    if (frozenProbe) {
+                        probeSurface.ownPhase = if (step in 1..2) SurfacePhase.Transitioning else SurfacePhase.Active
+                    }
+                },
                 backdrop = BackdropPolicy.Live,
                 topEdge = if (soft) {
                     SoftEdgeConfig(
@@ -104,7 +118,8 @@ internal fun GlassBenchScreen(
                                 .graphicsLayer()
                                 .glass(CircleShape),
                         )
-                        if (step % 2 == 1) {
+                        val showLeft = if (frozenProbe) step >= 2 else (step % 2 == 1)
+                        if (showLeft) {
                             Box(
                                 Modifier
                                     .align(Alignment.CenterStart)

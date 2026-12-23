@@ -636,4 +636,103 @@ class BackdropPyramidTest {
             ),
         )
     }
+
+    @Test
+    fun frozenSurfaceStillUpdatesOnRegionVersionOrBandOriginShift() {
+        val pyrSnap = BackdropDirtyTracker.PyramidSnapshot(
+            version = 1L,
+            regionVersion = 2L,
+            stageW = 1080,
+            stageH = 2424,
+            dark = true,
+            density = 2.625f,
+        )
+        // Frozen + contentVersion tick with SAME regionVersion -> stays frozen (0 rebuilds)
+        assertFalse(
+            BackdropDirtyTracker.shouldRebuildPyramid(
+                last = pyrSnap,
+                contentVersion = 9L,
+                stageW = 1080,
+                stageH = 2424,
+                dark = true,
+                density = 2.625f,
+                frozen = true,
+                regionVersion = 2L,
+            ),
+        )
+        // Frozen + NEW control mounts (regionVersion 2 -> 3) -> MUST allow band layout update!
+        assertTrue(
+            BackdropDirtyTracker.shouldRebuildPyramid(
+                last = pyrSnap,
+                contentVersion = 1L,
+                stageW = 1080,
+                stageH = 2424,
+                dark = true,
+                density = 2.625f,
+                frozen = true,
+                regionVersion = 3L,
+            ),
+        )
+
+        val ctrlSnap = BackdropDirtyTracker.ControlSnapshot(
+            pyramidVersion = 1L,
+            posX = 820f,
+            posY = 1100f,
+            widthPx = 220f,
+            heightPx = 220f,
+            shape = CircleShape,
+            dark = true,
+            frost = 0.5f,
+            density = 2.625f,
+            isSheet = false,
+            surfaceIdentity = 7,
+            bandGeneration = 1L,
+            bandOriginX = 640,
+            bandOriginY = 960,
+        )
+        // Frozen + same bandOrigin -> stays cached
+        assertFalse(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = ctrlSnap,
+                pyramidVersion = 2L,
+                posInStage = Offset(820f, 1100f),
+                widthPx = 220f,
+                heightPx = 220f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = true,
+                surfaceIdentity = 7,
+                bandGeneration = 1L,
+                bandOriginX = 640,
+                bandOriginY = 960,
+            ),
+        )
+        // Frozen + bandOrigin shifted from 640 -> 0 -> MUST re-record so stationary control stays aligned!
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = ctrlSnap,
+                pyramidVersion = 2L,
+                posInStage = Offset(820f, 1100f),
+                widthPx = 220f,
+                heightPx = 220f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = true,
+                surfaceIdentity = 7,
+                bandGeneration = 1L,
+                bandOriginX = 0,
+                bandOriginY = 960,
+            ),
+        )
+    }
 }

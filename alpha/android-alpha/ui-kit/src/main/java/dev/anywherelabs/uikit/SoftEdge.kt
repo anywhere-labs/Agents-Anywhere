@@ -563,7 +563,12 @@ private class StageSoftEdgeNode(
             recordedDark != dark ||
             recordedFromBottom != fromBottom ||
             abs(recordedDensity - density) >= 0.001f
-        val needReRecord = if (hasCache && surfaceState.isFrozen) {
+        val needReRecord = if (
+            hasCache &&
+            surfaceState.isFrozen &&
+            recordedBandOriginX == bandOriginX &&
+            recordedBandOriginY == bandOriginY
+        ) {
             false
         } else {
             paramsChanged ||

@@ -550,7 +550,9 @@ internal object BackdropDirtyTracker {
     ): Boolean {
         if (stageW <= 0 || stageH <= 0) return false
         val hasValidCache = last.version >= 0L && last.stageW == stageW && last.stageH == stageH
-        if (hasValidCache && frozen) return false
+        // Freeze content redraws during transitions, while still allowing band geometry changes
+        // (regionVersion) so a control mounted mid-transition never samples outside existing bands.
+        if (hasValidCache && frozen && last.regionVersion == regionVersion) return false
         if (hasValidCache &&
             last.version == contentVersion &&
             last.regionVersion == regionVersion &&
@@ -594,7 +596,9 @@ internal object BackdropDirtyTracker {
             geometryMatches &&
             last.surfaceIdentity == surfaceIdentity &&
             last.bandGeneration == bandGeneration
-        if (hasValidCache && frozen) return false
+        // Even while frozen, a band-origin shift MUST re-record so stationary controls stay aligned
+        // with the merged/resized shared band texture.
+        if (hasValidCache && frozen && last.bandOriginX == bandOriginX && last.bandOriginY == bandOriginY) return false
         if (hasValidCache &&
             last.pyramidVersion == pyramidVersion &&
             last.bandOriginX == bandOriginX &&
@@ -1151,6 +1155,16 @@ internal class SharedBackdropPyramid {
             release()
             return false
         }
+        // When frozen and regionVersion bumped only from sub-grid movement (quantized bands unchanged),
+        // avoid rebuilding anything during the transition.
+        if (surfaceState.isFrozen &&
+            hasValidContent &&
+            activeBands.size == targetRects.size &&
+            activeBands.indices.all { activeBands[it].rect == targetRects[it] }
+        ) {
+            snapshot = snapshot.copy(regionVersion = regVer)
+            return true
+        }
 
         // Preserve slot affinity by matching identical band rects first so adding/removing a
         // secondary band (e.g. Sidebar TopEdge activating on scroll) never swaps or resizes the
@@ -1244,17 +1258,15 @@ internal class SharedBackdropPyramid {
         return true
     }
 
-    /** Returns the active [PyramidBand] containing the consumer's stage-local rectangle. */
+    /** Returns the active [PyramidBand] covering the consumer's stage-local rect, or `null` if uncovered. */
     fun findBandFor(leftPx: Float, topPx: Float, rightPx: Float, bottomPx: Float): PyramidBand? {
         if (activeBands.isEmpty()) return null
-        if (activeBands.size == 1) return activeBands[0]
         for (b in activeBands) {
             if (b.rect.containsRegion(leftPx, topPx, rightPx, bottomPx)) return b
         }
-        var best = activeBands[0]
-        var bestOverlap = best.rect.overlapAreaPx(leftPx, topPx, rightPx, bottomPx)
-        for (i in 1 until activeBands.size) {
-            val candidate = activeBands[i]
+        var best: PyramidBand? = null
+        var bestOverlap = 0f
+        for (candidate in activeBands) {
             val ov = candidate.rect.overlapAreaPx(leftPx, topPx, rightPx, bottomPx)
             if (ov > bestOverlap) {
                 best = candidate
