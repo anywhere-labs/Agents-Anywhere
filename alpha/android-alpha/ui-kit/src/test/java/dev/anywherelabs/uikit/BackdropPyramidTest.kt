@@ -213,4 +213,122 @@ class BackdropPyramidTest {
         assertEquals(atlas.wideOriginY + atlas.wideSlotH, atlas.opticalH)
         assertTrue(atlas.opticalW >= atlas.wOpt && atlas.opticalW >= atlas.wideSlotW)
     }
+
+    @Test
+    fun unscaledOriginFromCenterIsInvariantUnderPressScaleAndTracksRealMoves() {
+        // Control at (100, 400) with unscaled size 240x54 has center (220, 427).
+        // Under any center-pivoted press scale (0.96x .. 1.08x), the center stays (220, 427)
+        // and unscaledOriginFromCenter returns the exact same (100, 400) -> 0 opticalLayer re-records!
+        val resting = BackdropDirtyTracker.unscaledOriginFromCenter(
+            centerInStage = Offset(220f, 427f),
+            widthPx = 240f,
+            heightPx = 54f,
+        )
+        assertEquals(100f, resting.x, 1e-4f)
+        assertEquals(400f, resting.y, 1e-4f)
+
+        val snap = BackdropDirtyTracker.ControlSnapshot(
+            pyramidVersion = 1L,
+            posX = resting.x,
+            posY = resting.y,
+            widthPx = 240f,
+            heightPx = 54f,
+            shape = CircleShape,
+            layoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+            dark = true,
+            frost = 0.5f,
+            density = 2.625f,
+            isSheet = false,
+            surfaceIdentity = 42,
+            edgeRevision = 0L,
+            edgeAlpha = 0f,
+        )
+        // Same center -> 0 re-records
+        assertFalse(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 1L,
+                posInStage = resting,
+                widthPx = 240f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+                layoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+                surfaceIdentity = 42,
+            ),
+        )
+
+        // Real layout / IME shift moves center by +0, -180px -> MUST re-record
+        val imeShifted = BackdropDirtyTracker.unscaledOriginFromCenter(
+            centerInStage = Offset(220f, 247f),
+            widthPx = 240f,
+            heightPx = 54f,
+        )
+        assertEquals(220f, imeShifted.y, 1e-4f)
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 1L,
+                posInStage = imeShifted,
+                widthPx = 240f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+                layoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+                surfaceIdentity = 42,
+            ),
+        )
+
+        // Layout direction flip (LTR -> RTL) or stage surface swap MUST invalidate cache
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 1L,
+                posInStage = resting,
+                widthPx = 240f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+                layoutDirection = androidx.compose.ui.unit.LayoutDirection.Rtl,
+                surfaceIdentity = 42,
+            ),
+        )
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 1L,
+                posInStage = resting,
+                widthPx = 240f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+                layoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+                surfaceIdentity = 99,
+            ),
+        )
+    }
 }

@@ -138,6 +138,48 @@ internal data class SidebarBackDecision(
     val showExitHint: Boolean,
 )
 
+internal data class SidebarSurfacePhases(
+    val sidebarPhase: SurfacePhase,
+    val contentPhase: SurfacePhase,
+)
+
+/**
+ * Pure JVM-testable lifecycle transition rules for [AdaptiveSplitShell]'s sidebar and content
+ * [SurfaceState]s across compact slide-over drawer and expanded split-pane layouts.
+ */
+internal object SidebarSurfacePhasePolicy {
+    fun resolveCompactDrawerPhases(
+        open: Boolean,
+        dragging: Boolean,
+        progress: Float,
+    ): SidebarSurfacePhases {
+        val visible = open || dragging || progress > 0.001f
+        val sliding = dragging || (progress > 0.001f && progress < 0.999f)
+        val sidebarPhase = when {
+            !visible -> SurfacePhase.Hidden
+            sliding || progress <= 0.98f -> SurfacePhase.Transitioning
+            else -> SurfacePhase.Active
+        }
+        val contentPhase = if (sliding) SurfacePhase.Transitioning else SurfacePhase.Active
+        return SidebarSurfacePhases(sidebarPhase = sidebarPhase, contentPhase = contentPhase)
+    }
+
+    fun resolveSplitPhases(
+        open: Boolean,
+        progress: Float,
+    ): SidebarSurfacePhases {
+        val visible = open || progress > 0.002f
+        val sliding = progress > 0.002f && progress < 0.998f
+        val sidebarPhase = when {
+            !visible -> SurfacePhase.Hidden
+            sliding || progress <= 0.998f -> SurfacePhase.Transitioning
+            else -> SurfacePhase.Active
+        }
+        val contentPhase = if (sliding) SurfacePhase.Transitioning else SurfacePhase.Active
+        return SidebarSurfacePhases(sidebarPhase = sidebarPhase, contentPhase = contentPhase)
+    }
+}
+
 internal fun isSidebarExitArmed(nowMs: Long, exitArmedUntilMs: Long): Boolean =
     exitArmedUntilMs > 0L && nowMs < exitArmedUntilMs
 
@@ -379,18 +421,18 @@ fun AdaptiveSplitShell(
             }
             val sidebarWidth = 312.dp
             val sidebarWidthPx = with(density) { sidebarWidth.toPx() }
+            val currentSplitSidebarOpen by rememberUpdatedState(splitSidebarOpen)
             val showSplitSidebar by remember {
-                derivedStateOf { splitSidebarOpen || splitProgress.value > 0.002f }
+                derivedStateOf { currentSplitSidebarOpen || splitProgress.value > 0.002f }
             }
             LaunchedEffect(splitSidebarSurface, splitContentSurface) {
-                snapshotFlow { splitProgress.value }.collect { p ->
-                    val sliding = p > 0.002f && p < 0.998f
-                    splitSidebarSurface.ownPhase = when {
-                        p <= 0.002f -> SurfacePhase.Hidden
-                        sliding -> SurfacePhase.Transitioning
-                        else -> SurfacePhase.Active
-                    }
-                    splitContentSurface.ownPhase = if (sliding) SurfacePhase.Transitioning else SurfacePhase.Active
+                snapshotFlow { Pair(currentSplitSidebarOpen, splitProgress.value) }.collect { (isOpen, p) ->
+                    val phases = SidebarSurfacePhasePolicy.resolveSplitPhases(
+                        open = isOpen,
+                        progress = p,
+                    )
+                    splitSidebarSurface.ownPhase = phases.sidebarPhase
+                    splitContentSurface.ownPhase = phases.contentPhase
                 }
             }
 
@@ -535,19 +577,20 @@ fun AdaptiveSplitShell(
         val shadowMaxCornerDp = maxOf(screenCornerRadii.topStart, screenCornerRadii.bottomStart)
 
         // Discrete visibility state — ZERO per-frame recompositions during drag or spring settle!
+        // Always read `currentOpen` (from `rememberUpdatedState`) rather than the initial `open` param
+        // so closing a drawer that started open deterministically transitions to `SurfacePhase.Hidden`.
         val drawerVisible by remember {
-            derivedStateOf { open || dragging || progress.value > 0.001f }
+            derivedStateOf { currentOpen || dragging || progress.value > 0.001f }
         }
         LaunchedEffect(sidebarSurfaceState, contentSurfaceState) {
-            snapshotFlow { Triple(open, dragging, progress.value) }.collect { (isOpen, isDragging, p) ->
-                val visible = isOpen || isDragging || p > 0.001f
-                val sliding = isDragging || (p > 0.001f && p < 0.999f)
-                sidebarSurfaceState.ownPhase = when {
-                    !visible -> SurfacePhase.Hidden
-                    sliding || p <= 0.98f -> SurfacePhase.Transitioning
-                    else -> SurfacePhase.Active
-                }
-                contentSurfaceState.ownPhase = if (sliding) SurfacePhase.Transitioning else SurfacePhase.Active
+            snapshotFlow { Triple(currentOpen, dragging, progress.value) }.collect { (isOpen, isDragging, p) ->
+                val phases = SidebarSurfacePhasePolicy.resolveCompactDrawerPhases(
+                    open = isOpen,
+                    dragging = isDragging,
+                    progress = p,
+                )
+                sidebarSurfaceState.ownPhase = phases.sidebarPhase
+                contentSurfaceState.ownPhase = phases.contentPhase
             }
         }
 

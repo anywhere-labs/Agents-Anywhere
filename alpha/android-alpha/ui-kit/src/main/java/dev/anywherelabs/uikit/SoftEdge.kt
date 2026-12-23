@@ -49,12 +49,14 @@ import kotlin.math.cos
 internal object IOSSoftEdge {
     const val SKIRT_DP: Float = 40f
     // Sample Core from SharedBackdropPyramid.quarterLayer (1/4x) with single-pass 9-tap AGSL Gaussian
-    // and Halo from SharedBackdropPyramid.wideLayer (1/8x, already pre-blurred ~14.5dp):
+    // and Halo from SharedBackdropPyramid.wideLayer (1/8x, pre-blurred ~14.5dp) with single-pass 13-tap
+    // isotropic diffusion (residual sigma = sqrt(30^2 - 14.5^2) = 26.2dp -> full 30dp wide haze):
     // ZERO Skia createBlurEffect scratch RenderTargets across all TopEdge / BottomEdge strips!
     const val CORE_SCALE: Float = 0.25f
     const val HALO_SCALE: Float = 0.125f
     const val CORE_SIGMA_DP: Float = 2.5f
     const val HALO_SIGMA_DP: Float = 30.0f
+    const val HALO_RESIDUAL_SIGMA_DP: Float = 26.2f // sqrt(30^2 - 14.5^2) on top of wideLayer's 14.5dp blur
     const val CORE_MAX_ALPHA: Float = 1.00f
     const val HALO_MAX_ALPHA_LIGHT: Float = 0.66f
     const val HALO_MAX_ALPHA_DARK: Float = 0.52f
@@ -516,8 +518,12 @@ private class StageSoftEdgeNode(
             }
 
             val coreBlurR = IOSSoftEdge.sigmaToSkiaRadiusPx(IOSSoftEdge.CORE_SIGMA_DP, density, IOSSoftEdge.CORE_SCALE)
+            val haloBlurR = IOSSoftEdge.sigmaToSkiaRadiusPx(IOSSoftEdge.HALO_RESIDUAL_SIGMA_DP, density, IOSSoftEdge.HALO_SCALE)
             val coreStepPx = (IOSSoftEdge.CORE_SIGMA_DP * density * IOSSoftEdge.CORE_SCALE * 0.85f).coerceIn(1.0f, 3.0f)
+            // 13-tap kernel has std_x = 0.786 * spread -> spread = sigma2Texels / 0.786 = 1.272 * sigma2Texels
+            val haloSpreadPx = (IOSSoftEdge.HALO_RESIDUAL_SIGMA_DP * density * IOSSoftEdge.HALO_SCALE * 1.272f).coerceIn(2.0f, 16.0f)
             val corePadPx = ceil((coreStepPx * 2f).toDouble()).toInt().coerceAtLeast(3)
+            val haloPadPx = ceil((haloSpreadPx * 1.75f).toDouble()).toInt().coerceAtLeast(6)
 
             val coreEdgeW = ceil((size.width * IOSSoftEdge.CORE_SCALE).toDouble()).toInt().coerceAtLeast(1)
             val coreEdgeH = ceil((size.height * IOSSoftEdge.CORE_SCALE).toDouble()).toInt().coerceAtLeast(1)
@@ -526,11 +532,13 @@ private class StageSoftEdgeNode(
 
             val corePadTop = if (fromBottom) corePadPx else 0
             val corePadBottom = if (fromBottom) 0 else corePadPx
-            // `wideSrc` is already blurred across the full stage -> zero padding & zero extra blur pass!
+            val haloPadTop = if (fromBottom) haloPadPx else 0
+            val haloPadBottom = if (fromBottom) 0 else haloPadPx
             cachedCorePadTopHalfPx = corePadTop.toFloat()
-            cachedHaloPadTopQuarterPx = 0f
+            cachedHaloPadTopQuarterPx = haloPadTop.toFloat()
 
             val coreTotalH = coreEdgeH + corePadTop + corePadBottom
+            val haloTotalH = haloEdgeH + haloPadTop + haloPadBottom
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 if (paramsChanged) {
@@ -553,15 +561,23 @@ private class StageSoftEdgeNode(
                     )
                     core.renderEffect = PlatformRenderEffect.createRuntimeShaderEffect(cShader, "content").asComposeRenderEffect()
 
-                    val hShader = haloMaskShader ?: IOSLiquidGlass.newSoftEdgeMaskShader().also { haloMaskShader = it }
-                    hShader.setFloatUniform("layoutParams", 0f, if (fromBottom) 1f else 0f)
+                    // Single-pass 13-tap isotropic diffusion + cosine mask on 1/8x wideLayer:
+                    // restores full calibrated 30dp wide haze with ZERO createBlurEffect calls!
+                    val hShader = haloMaskShader ?: IOSLiquidGlass.newSoftEdgeHaloBlurMaskShader().also { haloMaskShader = it }
+                    hShader.setFloatUniform(
+                        "layoutParams",
+                        haloPadTop.toFloat(),
+                        if (fromBottom) 1f else 0f,
+                        haloSpreadPx,
+                        (haloEdgeW - 1).coerceAtLeast(0).toFloat(),
+                    )
                     hShader.setFloatUniform(
                         "curveParams",
                         haloEdgeH.toFloat(),
                         safePx * IOSSoftEdge.HALO_SCALE,
                         if (dark) IOSSoftEdge.HALO_MAX_ALPHA_DARK else IOSSoftEdge.HALO_MAX_ALPHA_LIGHT,
+                        (haloTotalH - 1).coerceAtLeast(0).toFloat(),
                     )
-                    // Zero createBlurEffect for Halo: wideSrc is already Gaussian-blurred (~14.5dp)!
                     halo.renderEffect = PlatformRenderEffect.createRuntimeShaderEffect(hShader, "content").asComposeRenderEffect()
                 }
 
@@ -576,8 +592,8 @@ private class StageSoftEdgeNode(
                 }
 
                 val srcXWide = -posInStage.x * IOSSoftEdge.HALO_SCALE
-                val srcYWide = -posInStage.y * IOSSoftEdge.HALO_SCALE
-                halo.record(IntSize(haloEdgeW, haloEdgeH)) {
+                val srcYWide = haloPadTop - posInStage.y * IOSSoftEdge.HALO_SCALE
+                halo.record(IntSize(haloEdgeW, haloTotalH)) {
                     drawRect(surface.backgroundColor)
                     translate(srcXWide, srcYWide) {
                         drawLayer(wideSrc)
@@ -585,8 +601,10 @@ private class StageSoftEdgeNode(
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val cSrc = legacyCoreSrc ?: graphicsContext.createGraphicsLayer().also { legacyCoreSrc = it }
+                val hSrc = legacyHaloSrc ?: graphicsContext.createGraphicsLayer().also { legacyHaloSrc = it }
                 if (paramsChanged) {
                     cSrc.renderEffect = PlatformRenderEffect.createBlurEffect(coreBlurR, coreBlurR, PlatformShader.TileMode.CLAMP).asComposeRenderEffect()
+                    hSrc.renderEffect = PlatformRenderEffect.createBlurEffect(haloBlurR, haloBlurR, PlatformShader.TileMode.CLAMP).asComposeRenderEffect()
                     core.compositingStrategy = CompositingStrategy.Offscreen
                     halo.compositingStrategy = CompositingStrategy.Offscreen
                     val safeFrac = (safePx / size.height.coerceAtLeast(1f)).coerceIn(0f, 0.85f)
@@ -612,11 +630,14 @@ private class StageSoftEdgeNode(
                     translate(0f, -corePadTop.toFloat()) { drawLayer(cSrc) }
                     legacyCoreMaskBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
                 }
-                halo.record(IntSize(haloEdgeW, haloEdgeH)) {
+                hSrc.record(IntSize(haloEdgeW, haloTotalH)) {
                     drawRect(surface.backgroundColor)
-                    translate(-posInStage.x * IOSSoftEdge.HALO_SCALE, -posInStage.y * IOSSoftEdge.HALO_SCALE) {
+                    translate(-posInStage.x * IOSSoftEdge.HALO_SCALE, haloPadTop - posInStage.y * IOSSoftEdge.HALO_SCALE) {
                         drawLayer(wideSrc)
                     }
+                }
+                halo.record(IntSize(haloEdgeW, haloEdgeH)) {
+                    translate(0f, -haloPadTop.toFloat()) { drawLayer(hSrc) }
                     legacyHaloMaskBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
                 }
                 cachedCorePadTopHalfPx = 0f
@@ -637,19 +658,21 @@ private class StageSoftEdgeNode(
 
         val core = coreLayer
         val halo = haloLayer
-        if (halo != null) {
-            halo.alpha = alpha
-            translate(0f, -cachedHaloPadTopQuarterPx / IOSSoftEdge.HALO_SCALE) {
-                scale(1f / IOSSoftEdge.HALO_SCALE, 1f / IOSSoftEdge.HALO_SCALE, pivot = Offset.Zero) {
-                    drawLayer(halo)
-                }
-            }
-        }
+        // Calibrated iOS 27 SoftEdge composite order: Core (maxAlpha = 1.0) -> Halo (30dp wide haze) -> Scrim.
+        // Drawing Halo above Core ensures the 30dp wide blur softens text strokes across the outer plateau.
         if (core != null) {
             core.alpha = alpha
             translate(0f, -cachedCorePadTopHalfPx / IOSSoftEdge.CORE_SCALE) {
                 scale(1f / IOSSoftEdge.CORE_SCALE, 1f / IOSSoftEdge.CORE_SCALE, pivot = Offset.Zero) {
                     drawLayer(core)
+                }
+            }
+        }
+        if (halo != null) {
+            halo.alpha = alpha
+            translate(0f, -cachedHaloPadTopQuarterPx / IOSSoftEdge.HALO_SCALE) {
+                scale(1f / IOSSoftEdge.HALO_SCALE, 1f / IOSSoftEdge.HALO_SCALE, pivot = Offset.Zero) {
+                    drawLayer(halo)
                 }
             }
         }

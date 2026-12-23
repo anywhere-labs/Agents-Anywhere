@@ -54,6 +54,28 @@ val LocalBackdropInvalidator = staticCompositionLocalOf<BackdropInvalidator?> { 
 val LocalGlassStageBarInsets = compositionLocalOf { PaddingValues(0.dp) }
 
 /**
+ * Read-only snapshot of `:ui-kit` v2 Liquid Glass pipeline counters for profiling & debug harnesses.
+ */
+data class GlassRenderMetricsSnapshot(
+    val pyramidRebuilds: Long,
+    val opticalLayerReRecords: Long,
+    val softEdgeReRecords: Long,
+    val glassNodeDraws: Long,
+)
+
+/**
+ * Read-only access to `:ui-kit` v2 pipeline counters (mutation remains strictly `internal`).
+ */
+object GlassRenderMetrics {
+    fun snapshot(): GlassRenderMetricsSnapshot = GlassRenderMetricsSnapshot(
+        pyramidRebuilds = GlassPipelineMetrics.pyramidRebuilds.get(),
+        opticalLayerReRecords = GlassPipelineMetrics.opticalLayerReRecords.get(),
+        softEdgeReRecords = GlassPipelineMetrics.softEdgeReRecords.get(),
+        glassNodeDraws = GlassPipelineMetrics.glassNodeDraws.get(),
+    )
+}
+
+/**
  * Lightweight counters for unit tests and AVD profiling verifying zero pyramid/opticalLayer
  * re-records during continuous press animations or whole-stage translations.
  */
@@ -92,13 +114,27 @@ internal object BackdropDirtyTracker {
         val widthPx: Float = 0f,
         val heightPx: Float = 0f,
         val shape: Shape? = null,
+        val layoutDirection: LayoutDirection = LayoutDirection.Ltr,
         val dark: Boolean = false,
         val frost: Float = Float.NaN,
         val density: Float = 0f,
         val isSheet: Boolean = false,
+        val surfaceIdentity: Int = 0,
         val edgeRevision: Long = 0L,
         val edgeAlpha: Float = 0f,
     )
+
+    /**
+     * Derives the unscaled top-left stage coordinate from a control's center in stage space.
+     * Center-pivoted GPU press scaling (`TransformOrigin.Center`) leaves [centerInStage] invariant,
+     * keeping `posInStage` strictly constant during button press/release (0 opticalLayer re-records),
+     * while tracking every real layout move, scroll, IME shift, or size change.
+     */
+    fun unscaledOriginFromCenter(
+        centerInStage: Offset,
+        widthPx: Float,
+        heightPx: Float,
+    ): Offset = Offset(centerInStage.x - widthPx * 0.5f, centerInStage.y - heightPx * 0.5f)
 
     fun shouldRebuildPyramid(
         last: PyramidSnapshot,
@@ -136,13 +172,16 @@ internal object BackdropDirtyTracker {
         edgeRevision: Long,
         edgeAlpha: Float,
         frozen: Boolean,
+        layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+        surfaceIdentity: Int = 0,
     ): Boolean {
         if (widthPx <= 1f || heightPx <= 1f) return false
         val geometryMatches = abs(last.widthPx - widthPx) < 0.5f &&
             abs(last.heightPx - heightPx) < 0.5f &&
             last.shape == shape &&
+            last.layoutDirection == layoutDirection &&
             abs(last.density - density) < 0.001f
-        val hasValidCache = last.pyramidVersion >= 0L && geometryMatches
+        val hasValidCache = last.pyramidVersion >= 0L && geometryMatches && last.surfaceIdentity == surfaceIdentity
         if (hasValidCache && frozen) return false
         if (hasValidCache &&
             last.pyramidVersion == pyramidVersion &&

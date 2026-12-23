@@ -182,6 +182,7 @@ private class GlassNode(
     }
     private var cachedOutlineW = -1f
     private var cachedOutlineH = -1f
+    private var cachedOutlineDensity = -1f
     private var cachedOutlineShape: Shape? = null
     private var cachedOutlineDir: LayoutDirection? = null
     private var cachedOutlinePath: Path? = null
@@ -219,7 +220,12 @@ private class GlassNode(
         val coords = nodeCoords ?: return
         val stageCoords = currentValueOf(LocalGlassStageEnv)?.surface?.stageCoords ?: return
         if (!coords.isAttached || !stageCoords.isAttached) return
-        val next = stageCoords.localPositionOf(coords, Offset.Zero)
+        // Map the control's center (fixed point of center-pivoted press scaling) into stage space
+        // and recover the unscaled top-left layout origin -> 0 opticalLayer re-records during press!
+        val w = coords.size.width.toFloat()
+        val h = coords.size.height.toFloat()
+        val centerInStage = stageCoords.localPositionOf(coords, Offset(w * 0.5f, h * 0.5f))
+        val next = BackdropDirtyTracker.unscaledOriginFromCenter(centerInStage, w, h)
         if (abs(next.x - posInStage.x) >= 0.5f || abs(next.y - posInStage.y) >= 0.5f) {
             posInStage = next
             invalidateDraw()
@@ -247,6 +253,7 @@ private class GlassNode(
         if (existing != null &&
             abs(cachedOutlineW - size.width) < 0.25f &&
             abs(cachedOutlineH - size.height) < 0.25f &&
+            abs(cachedOutlineDensity - density.density) < 0.001f &&
             cachedOutlineShape == shape &&
             cachedOutlineDir == layoutDirection
         ) {
@@ -255,6 +262,7 @@ private class GlassNode(
         val built = Path().apply { addOutline(shape.createOutline(size, layoutDirection, density)) }
         cachedOutlineW = size.width
         cachedOutlineH = size.height
+        cachedOutlineDensity = density.density
         cachedOutlineShape = shape
         cachedOutlineDir = layoutDirection
         cachedOutlinePath = built
@@ -388,6 +396,7 @@ private class GlassNode(
             val edgeRev = if (edgeActive) activeEdge.revision else 0L
             val edgeAlpha = if (edgeActive) activeEdge.visibilityAlpha else 0f
 
+            val surfaceIdentity = System.identityHashCode(surface)
             val needReRecord = BackdropDirtyTracker.shouldReRecordControl(
                 last = controlSnapshot,
                 pyramidVersion = stageEnv.pyramid.version,
@@ -402,6 +411,8 @@ private class GlassNode(
                 edgeRevision = edgeRev,
                 edgeAlpha = edgeAlpha,
                 frozen = surfaceState.isFrozen,
+                layoutDirection = layoutDirection,
+                surfaceIdentity = surfaceIdentity,
             )
 
             // Keep default Auto compositingStrategy: `opt` already has `FUSED_GLASS_AGSL` RenderEffect,
@@ -413,6 +424,7 @@ private class GlassNode(
                     abs(controlSnapshot.widthPx - size.width) >= 0.5f ||
                     abs(controlSnapshot.heightPx - size.height) >= 0.5f ||
                     controlSnapshot.shape != shape ||
+                    controlSnapshot.layoutDirection != layoutDirection ||
                     controlSnapshot.dark != dark ||
                     abs(controlSnapshot.frost - frost) >= 0.001f ||
                     abs(controlSnapshot.density - density) >= 0.001f ||
@@ -457,17 +469,19 @@ private class GlassNode(
                                 val ew = activeEdge.edgeWidthPx
                                 val eh = activeEdge.edgeHeightPx
                                 if (dx < atlas.wOpt && dx + ew > 0f && dy < atlas.hOpt && dy + eh > 0f) {
-                                    activeEdge.haloLayer?.let { halo ->
-                                        translate(dx, dy - activeEdge.haloPadTopQuarterPx / IOSSoftEdge.HALO_SCALE) {
-                                            scale(1f / IOSSoftEdge.HALO_SCALE, 1f / IOSSoftEdge.HALO_SCALE, pivot = Offset.Zero) {
-                                                drawLayer(halo)
-                                            }
-                                        }
-                                    }
+                                    // Match calibrated iOS 27 SoftEdge composite order: Core -> Halo -> Scrim
+                                    // so the 30dp wide Halo haze sits above Core (maxAlpha = 1.0) instead of being occluded.
                                     activeEdge.coreLayer?.let { core ->
                                         translate(dx, dy - activeEdge.corePadTopHalfPx / IOSSoftEdge.CORE_SCALE) {
                                             scale(1f / IOSSoftEdge.CORE_SCALE, 1f / IOSSoftEdge.CORE_SCALE, pivot = Offset.Zero) {
                                                 drawLayer(core)
+                                            }
+                                        }
+                                    }
+                                    activeEdge.haloLayer?.let { halo ->
+                                        translate(dx, dy - activeEdge.haloPadTopQuarterPx / IOSSoftEdge.HALO_SCALE) {
+                                            scale(1f / IOSSoftEdge.HALO_SCALE, 1f / IOSSoftEdge.HALO_SCALE, pivot = Offset.Zero) {
+                                                drawLayer(halo)
                                             }
                                         }
                                     }
@@ -514,10 +528,12 @@ private class GlassNode(
                         widthPx = size.width,
                         heightPx = size.height,
                         shape = shape,
+                        layoutDirection = layoutDirection,
                         dark = dark,
                         frost = frost,
                         density = density,
                         isSheet = isSheet,
+                        surfaceIdentity = surfaceIdentity,
                         edgeRevision = edgeRev,
                         edgeAlpha = edgeAlpha,
                     )

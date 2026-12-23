@@ -16,11 +16,11 @@ iOS 26 UIKit / SwiftUI 语义与场景中心液态玻璃（Liquid Glass）视觉
    - `AdaptiveSplitShell`、`ModalSheet`、`NavigationStack` 自动传播 `SurfaceState`，`UIKitSpinner` / `GlassProgressBar` / `GlassStage` 自动响应，`WebViewHost` 订阅 `isOccludedOrHidden` 自动暂停/恢复后台渲染。
 2. **场景级唯一宿主 `GlassStage` + 共享模糊金字塔**：
    - 每个 `GlassStage(backdrop = BackdropPolicy.Live)` 仅维护 **1 份**原生 `GraphicsLayer` 共享金字塔（`1/2 → 1/4 → 1/8` 模糊）与单调 `contentVersion`；
-   - `TopEdge` / `BottomEdge` 直接从共享 `1/2` & `1/4` 裁切并用单层链式 AGSL 掩码渲染（0 `Offscreen saveLayer`、0 重复全屏录屏）；
+   - `TopEdge` / `BottomEdge` 在 API 33+ 上直接从共享 `1/4`（Core，单 Pass 9-tap AGSL 高斯）与 `1/8`（Halo，单 Pass 13-tap 扩散恢复 30dp 宽柔化）裁切渲染，按 `Core → Halo → Scrim` 合成（0 `createBlurEffect`、0 `Offscreen saveLayer`、0 重复全屏录屏）；
    - `topBar` / `bottomBar` / `floatingOverlay` 在物理树上严格位于 `content` 录屏层之外，从结构上根绝 `RenderNode` 循环采样；
-   - 子控件使用相对 `GlassStage` 的局部坐标 `posInStage`，整页平移（抽屉/导航推入/弹窗滑动）0 失效。
+   - 子控件通过中心点反推未缩放相对 `GlassStage` 局部坐标 `posInStage`，整页平移与中心按压缩放（`Press.Scale` / `liquidScale`）均 0 失效。
 3. **统一 `Modifier.Node` 玻璃引擎（2 条路径 + 单 Pass 融合）**：
-   - **Live 路径（API 33+）**：单控件仅 1 个 `opticalLayer` + 单 Pass `FUSED_GLASS_AGSL`（SDF/梯度只算 1 遍，同时完成边缘折射、通道非线性文字柔化、色调、浅色内斜角与 `1.0×` 极坐标高光细边）；按压采用 `GlassPressController` + 前景 Draw 阶段绘制，**0 Recomposition、0 金字塔重录、0 `opticalLayer` 重录**。
+   - **Live 路径（API 33+）**：单控件仅 1 个 `opticalLayer` + 单 Pass `FUSED_GLASS_AGSL`（SDF/梯度只算 1 遍，同时完成边缘折射、通道非线性文字柔化、色调、浅色内斜角、`1.0×` 极坐标高光细边与 SDF 边缘抗锯齿）；按压采用 `GlassPressController` + 前景 Draw 阶段绘制，实机长按与连续按压均保持 **0 Recomposition、0 金字塔重录、0 `opticalLayer` 重录**。
    - **0-FBO Static / Prominent / Subtle / 降级路径**：零离屏 `GraphicsLayer`、零 Stencil 挖空（`punchOutInterior = false`）；`GlassStyle.Subtle` 取代旧 `OnGlass` 二次录屏套娃。
 
 ## 快速接入

@@ -96,4 +96,56 @@ class SurfaceStateTest {
         assertTrue(waiter.await())
         assertTrue(child.isActive)
     }
+
+    @Test
+    fun compactDrawerSurfacePhaseReliablyReachesHiddenAfterInitialOpenCloseAndInterruptedReversals() {
+        // Initial open -> settled Active
+        val initialOpen = SidebarSurfacePhasePolicy.resolveCompactDrawerPhases(
+            open = true,
+            dragging = false,
+            progress = 1f,
+        )
+        assertEquals(SurfacePhase.Active, initialOpen.sidebarPhase)
+        assertEquals(SurfacePhase.Active, initialOpen.contentPhase)
+
+        // Closing animation mid-flight -> both Transitioning
+        val closingMid = SidebarSurfacePhasePolicy.resolveCompactDrawerPhases(
+            open = false,
+            dragging = false,
+            progress = 0.45f,
+        )
+        assertEquals(SurfacePhase.Transitioning, closingMid.sidebarPhase)
+        assertEquals(SurfacePhase.Transitioning, closingMid.contentPhase)
+
+        // Settled closed -> sidebar MUST become Hidden (releases pyramid VRAM) and content Active
+        val closed = SidebarSurfacePhasePolicy.resolveCompactDrawerPhases(
+            open = false,
+            dragging = false,
+            progress = 0f,
+        )
+        assertEquals(SurfacePhase.Hidden, closed.sidebarPhase)
+        assertEquals(SurfacePhase.Active, closed.contentPhase)
+
+        // Interrupted rapid reversal while closing (re-open from progress = 0.3) -> Transitioning, then Active at 1f
+        val reversed = SidebarSurfacePhasePolicy.resolveCompactDrawerPhases(
+            open = true,
+            dragging = true,
+            progress = 0.3f,
+        )
+        assertEquals(SurfacePhase.Transitioning, reversed.sidebarPhase)
+        assertEquals(SurfacePhase.Transitioning, reversed.contentPhase)
+
+        // Split-pane sidebar mirrors Hidden -> Transitioning -> Active -> Hidden cleanly
+        val splitHidden = SidebarSurfacePhasePolicy.resolveSplitPhases(open = false, progress = 0f)
+        assertEquals(SurfacePhase.Hidden, splitHidden.sidebarPhase)
+        assertEquals(SurfacePhase.Active, splitHidden.contentPhase)
+
+        val splitOpening = SidebarSurfacePhasePolicy.resolveSplitPhases(open = true, progress = 0.5f)
+        assertEquals(SurfacePhase.Transitioning, splitOpening.sidebarPhase)
+        assertEquals(SurfacePhase.Transitioning, splitOpening.contentPhase)
+
+        val splitOpen = SidebarSurfacePhasePolicy.resolveSplitPhases(open = true, progress = 1f)
+        assertEquals(SurfacePhase.Active, splitOpen.sidebarPhase)
+        assertEquals(SurfacePhase.Active, splitOpen.contentPhase)
+    }
 }

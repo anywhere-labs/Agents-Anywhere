@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -34,6 +35,7 @@ import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassRenderMetrics
 import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.LocalGlassFrost
@@ -162,6 +164,7 @@ private fun BenchPressBudgetStage(dark: Boolean, pressProvider: () -> Float) {
                 color = c.secondaryLabel,
                 mono = true,
             )
+            BenchPipelineMetricsReadout()
         }
         Box(
             Modifier
@@ -177,6 +180,32 @@ private fun BenchPressBudgetStage(dark: Boolean, pressProvider: () -> Float) {
             onClick = {},
         )
     }
+}
+
+@Composable
+private fun BenchPipelineMetricsReadout() {
+    val c = UIKit.colors
+    var baseline by remember { mutableStateOf<dev.anywherelabs.uikit.GlassRenderMetricsSnapshot?>(null) }
+    var current by remember { mutableStateOf(GlassRenderMetrics.snapshot()) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(500L)
+        val base = GlassRenderMetrics.snapshot()
+        baseline = base
+        current = base
+        while (true) {
+            kotlinx.coroutines.delay(400L)
+            current = GlassRenderMetrics.snapshot()
+        }
+    }
+    val base = baseline
+    val text = if (base == null) {
+        "Settling metrics baseline…"
+    } else {
+        val dPyr = current.pyramidRebuilds - base.pyramidRebuilds
+        val dOpt = current.opticalLayerReRecords - base.opticalLayerReRecords
+        "Pyramid=${current.pyramidRebuilds} (+$dPyr) · Optical=${current.opticalLayerReRecords} (+$dOpt)"
+    }
+    UIKitText(text, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
 }
 
 @Composable

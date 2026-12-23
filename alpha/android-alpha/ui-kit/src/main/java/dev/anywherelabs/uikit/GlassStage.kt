@@ -120,6 +120,9 @@ fun GlassStage(
 
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    // Clear stale measured heights immediately if a caller dynamically removes topBar/bottomBar.
+    if (topBar == null && topBarHeightPx != 0) topBarHeightPx = 0
+    if (bottomBar == null && bottomBarHeightPx != 0) bottomBarHeightPx = 0
     val topBarHeightDp = with(density) { topBarHeightPx.toDp() }
     val bottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
     val innerPadding = remember(topBarHeightDp, bottomBarHeightDp) {

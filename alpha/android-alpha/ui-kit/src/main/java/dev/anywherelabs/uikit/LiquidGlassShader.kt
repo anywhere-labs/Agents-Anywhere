@@ -536,6 +536,9 @@ object IOSLiquidGlass {
     internal fun newSoftEdgeCoreBlurMaskShader(): RuntimeShader = RuntimeShader(SOFT_EDGE_CORE_BLUR_MASK_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    internal fun newSoftEdgeHaloBlurMaskShader(): RuntimeShader = RuntimeShader(SOFT_EDGE_HALO_BLUR_MASK_AGSL)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     internal fun newSwitchLensShader(): RuntimeShader = RuntimeShader(SWITCH_LENS_AGSL)
 
     /** Pre-warms active v2 Skia SkSL shaders on a background daemon thread at app launch (API 33+). */
@@ -550,6 +553,7 @@ object IOSLiquidGlass {
                     RuntimeShader(RIM_HAIR_AGSL)
                     RuntimeShader(SOFT_EDGE_MASK_AGSL)
                     RuntimeShader(SOFT_EDGE_CORE_BLUR_MASK_AGSL)
+                    RuntimeShader(SOFT_EDGE_HALO_BLUR_MASK_AGSL)
                     RuntimeShader(SWITCH_LENS_AGSL)
                 }
             },
@@ -977,6 +981,49 @@ half4 main(float2 coord) {
     acc += content.eval(clamp(coord + float2(-s,  s), float2(0.0), hi)) * half(0.0625);
     acc += content.eval(clamp(coord + float2( s, -s), float2(0.0), hi)) * half(0.0625);
     acc += content.eval(clamp(coord + float2(-s, -s), float2(0.0), hi)) * half(0.0625);
+    return acc * half(w);
+}
+"""
+
+    // Single-pass 13-tap isotropic Gaussian diffusion + cosine progressive mask on SoftEdge Halo strip
+    // (samples SharedBackdropPyramid.wideLayer @ 1/8x, already pre-blurred at ~14.5dp, adding exact
+    // residual sigma = sqrt(30^2 - 14.5^2) = 26.2dp to restore calibrated iOS 27.2 30dp wide haze with
+    // ZERO Skia createBlurEffect scratch FBOs!).
+    private const val SOFT_EDGE_HALO_BLUR_MASK_AGSL = """
+uniform shader content;
+uniform float4 layoutParams; // (padTopPx, fromBottom, spreadPx, maxX)
+uniform float4 curveParams;  // (edgeHeightPx, safePx, maxAlpha, maxY)
+
+half4 main(float2 coord) {
+    float localY = coord.y - layoutParams.x;
+    float h = max(curveParams.x, 1.0);
+    if (localY < 0.0 || localY > h) {
+        return half4(0.0);
+    }
+    float distFromOuter = (layoutParams.y > 0.5) ? (h - localY) : localY;
+    float safePx = clamp(curveParams.y, 0.0, h * 0.85);
+    float span = max(h - safePx, 1.0);
+    float u = clamp((distFromOuter - safePx) / span, 0.0, 1.0);
+    float w = (0.5 + 0.5 * cos(3.14159265 * u)) * curveParams.z;
+
+    float s = layoutParams.z;
+    float r1 = 0.90 * s;
+    float r2 = 1.75 * s;
+    float2 hi = float2(layoutParams.w, curveParams.w);
+
+    half4 acc = content.eval(clamp(coord, float2(0.0), hi)) * half(0.16);
+    acc += content.eval(clamp(coord + float2( r1, 0.0), float2(0.0), hi)) * half(0.11);
+    acc += content.eval(clamp(coord + float2(-r1, 0.0), float2(0.0), hi)) * half(0.11);
+    acc += content.eval(clamp(coord + float2(0.0,  r1), float2(0.0), hi)) * half(0.11);
+    acc += content.eval(clamp(coord + float2(0.0, -r1), float2(0.0), hi)) * half(0.11);
+    acc += content.eval(clamp(coord + float2( r1,  r1), float2(0.0), hi)) * half(0.06);
+    acc += content.eval(clamp(coord + float2(-r1,  r1), float2(0.0), hi)) * half(0.06);
+    acc += content.eval(clamp(coord + float2( r1, -r1), float2(0.0), hi)) * half(0.06);
+    acc += content.eval(clamp(coord + float2(-r1, -r1), float2(0.0), hi)) * half(0.06);
+    acc += content.eval(clamp(coord + float2( r2, 0.0), float2(0.0), hi)) * half(0.04);
+    acc += content.eval(clamp(coord + float2(-r2, 0.0), float2(0.0), hi)) * half(0.04);
+    acc += content.eval(clamp(coord + float2(0.0,  r2), float2(0.0), hi)) * half(0.04);
+    acc += content.eval(clamp(coord + float2(0.0, -r2), float2(0.0), hi)) * half(0.04);
     return acc * half(w);
 }
 """

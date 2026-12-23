@@ -151,6 +151,9 @@ fun UIKitRoot(
     val workspaceSurface = remember { SurfaceState(SurfacePhase.Active) }
     val overlaySurface = remember { SurfaceState(SurfacePhase.Active) }
     val rootStageEnv = remember { GlassStageEnvironment() }
+    DisposableEffect(rootStageEnv) {
+        onDispose { rootStageEnv.resetCacheState() }
+    }
 
     LaunchedEffect(coordinator, workspaceSurface) {
         snapshotFlow { coordinator.occludingCount > 0 }.collect { occluded ->
