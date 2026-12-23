@@ -428,6 +428,7 @@ internal class BackdropRegionRegistry(
     private val onActivationNeeded: () -> Unit,
     private val onRegionDeactivated: () -> Unit,
     private val onBecameEmpty: () -> Unit,
+    private val onRegionsMutated: () -> Unit = {},
 ) {
     private val handles = LinkedHashSet<BackdropRegionHandle>()
     var regionVersion: Long = 0L
@@ -456,6 +457,7 @@ internal class BackdropRegionRegistry(
             } else {
                 onRegionDeactivated()
             }
+            onRegionsMutated()
         }
     }
 
@@ -468,6 +470,7 @@ internal class BackdropRegionRegistry(
         } else {
             onRegionDeactivated()
         }
+        onRegionsMutated()
     }
 
     fun computeBands(stageW: Int, stageH: Int): List<PyramidBandRect> {
@@ -516,6 +519,7 @@ internal object BackdropDirtyTracker {
         val density: Float = 0f,
         val isSheet: Boolean = false,
         val surfaceIdentity: Int = 0,
+        val bandGeneration: Long = 0L,
         val bandOriginX: Int = 0,
         val bandOriginY: Int = 0,
         val edgeRevision: Long = 0L,
@@ -574,6 +578,7 @@ internal object BackdropDirtyTracker {
         frozen: Boolean,
         layoutDirection: LayoutDirection = LayoutDirection.Ltr,
         surfaceIdentity: Int = 0,
+        bandGeneration: Long = 0L,
         bandOriginX: Int = 0,
         bandOriginY: Int = 0,
     ): Boolean {
@@ -583,7 +588,12 @@ internal object BackdropDirtyTracker {
             last.shape == shape &&
             last.layoutDirection == layoutDirection &&
             abs(last.density - density) < 0.001f
-        val hasValidCache = last.pyramidVersion >= 0L && geometryMatches && last.surfaceIdentity == surfaceIdentity
+        // Resource generation & surface identity MUST always match even while frozen so a control
+        // never draws an opticalLayer referencing released/reallocated GPU GraphicsLayers.
+        val hasValidCache = last.pyramidVersion >= 0L &&
+            geometryMatches &&
+            last.surfaceIdentity == surfaceIdentity &&
+            last.bandGeneration == bandGeneration
         if (hasValidCache && frozen) return false
         if (hasValidCache &&
             last.pyramidVersion == pyramidVersion &&
@@ -660,6 +670,12 @@ internal class BackdropSurface : BackdropInvalidator {
     internal var captureNode: BackdropCaptureNode? = null
     internal var onRegionsCleared: (() -> Unit)? = null
     internal var onRegionDeactivated: (() -> Unit)? = null
+    private var lastPlannedBands: List<PyramidBandRect> = emptyList()
+    private var bandNotifyScheduled = false
+    private val bandNotifyCallback = Choreographer.FrameCallback {
+        bandNotifyScheduled = false
+        notifyObservers()
+    }
 
     val regions: BackdropRegionRegistry = BackdropRegionRegistry(
         onActivationNeeded = {
@@ -671,10 +687,41 @@ internal class BackdropSurface : BackdropInvalidator {
             onRegionDeactivated?.invoke()
         },
         onBecameEmpty = {
+            lastPlannedBands = emptyList()
             onRegionsCleared?.invoke()
             captureNode?.invalidateIfAttached()
         },
+        onRegionsMutated = {
+            if (widthPx > 0 && heightPx > 0) {
+                val nextBands = regions.computeBands(widthPx, heightPx)
+                if (nextBands != lastPlannedBands) {
+                    val hadBands = lastPlannedBands.isNotEmpty()
+                    lastPlannedBands = nextBands
+                    // Whenever the quantized band layout changes (e.g. a sibling glass mounts/unmounts
+                    // and shifts a shared band's origin), immediately invalidate all attached observers
+                    // so stationary siblings re-sample against the new band origin on this very frame.
+                    if (hadBands) {
+                        notifyObservers()
+                    }
+                }
+            }
+        },
     )
+
+    internal fun syncCommittedBands(bands: List<PyramidBandRect>) {
+        lastPlannedBands = bands
+    }
+
+    internal fun scheduleObserversInvalidation() {
+        if (observers.isEmpty() || bandNotifyScheduled) return
+        bandNotifyScheduled = true
+        runCatching {
+            Choreographer.getInstance().postFrameCallback(bandNotifyCallback)
+        }.onFailure {
+            bandNotifyScheduled = false
+            notifyObservers()
+        }
+    }
 
     private val observers = LinkedHashSet<BackdropDrawObserver>()
     private var frameNotifyScheduled = false
@@ -725,7 +772,10 @@ internal class BackdropSurface : BackdropInvalidator {
 
     fun clearTransientState() {
         frameNotifyScheduled = false
+        bandNotifyScheduled = false
+        lastPlannedBands = emptyList()
         runCatching { Choreographer.getInstance().removeFrameCallback(frameCallback) }
+        runCatching { Choreographer.getInstance().removeFrameCallback(bandNotifyCallback) }
         stageCoords = null
         widthPx = 0
         heightPx = 0
@@ -891,7 +941,20 @@ internal class PyramidBand {
         private set
     var wideLayer: GraphicsLayer? = null
         private set
-    var version: Long = -1L
+
+    /**
+     * Strictly monotonic across the entire lifetime of this [PyramidBand] — NEVER reset by [release]
+     * so reallocated GPU layers after a zero-consumer cycle can never collide with stale consumer caches.
+     */
+    var version: Long = 0L
+        private set
+
+    /**
+     * Strictly monotonic resource allocation generation, incremented whenever underlying GPU
+     * [GraphicsLayer]s are allocated or released. Checked unconditionally (even while frozen) so no
+     * control or SoftEdge ever draws a cached layer referencing released textures.
+     */
+    var resourceGeneration: Long = 0L
         private set
 
     private var ownerContext: GraphicsContext? = null
@@ -901,7 +964,7 @@ internal class PyramidBand {
     private var lastBlurRadiusPx: Float = -1f
 
     val isReady: Boolean
-        get() = halfLayer != null && quarterLayer != null && wideLayer != null && version >= 0L
+        get() = halfLayer != null && quarterLayer != null && wideLayer != null && version > 0L
 
     /**
      * Re-records this band ONLY if its rect, [BackdropSurface.contentVersion], theme, or density
@@ -937,22 +1000,29 @@ internal class PyramidBand {
         // half (1/2) -> quarter (1/4) -> wide (1/8 + blur) ONCE per dirty `contentVersion`, and all
         // SoftEdge / Glass controls sample those cached textures without replaying `contentLayer` or
         // re-running BlurEffect per widget!
+        var allocatedFreshLayers = false
         val half = halfLayer ?: graphicsContext.createGraphicsLayer().also {
             it.compositingStrategy = CompositingStrategy.Offscreen
             halfLayer = it
+            allocatedFreshLayers = true
         }
         val quarter = quarterLayer ?: graphicsContext.createGraphicsLayer().also {
             it.compositingStrategy = CompositingStrategy.Offscreen
             quarterLayer = it
+            allocatedFreshLayers = true
         }
         val wide = wideLayer ?: graphicsContext.createGraphicsLayer().also {
             it.compositingStrategy = CompositingStrategy.Offscreen
             wideLayer = it
+            allocatedFreshLayers = true
+        }
+        if (allocatedFreshLayers) {
+            resourceGeneration++
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val blurRadius = IOSLiquidGlass.pyramidWideBlurRadiusPx(dark = dark, density = densityVal)
-            if (abs(blurRadius - lastBlurRadiusPx) > 0.02f) {
+            if (allocatedFreshLayers || abs(blurRadius - lastBlurRadiusPx) > 0.02f) {
                 wide.renderEffect = PlatformRenderEffect.createBlurEffect(
                     blurRadius,
                     blurRadius,
@@ -993,6 +1063,7 @@ internal class PyramidBand {
     }
 
     fun release() {
+        val hadLayers = halfLayer != null || quarterLayer != null || wideLayer != null
         val ctx = ownerContext
         if (ctx != null) {
             halfLayer?.let { ctx.releaseGraphicsLayer(it) }
@@ -1004,7 +1075,11 @@ internal class PyramidBand {
         wideLayer = null
         ownerContext = null
         rect = PyramidBandRect(0, 0, 0, 0)
-        version = -1L
+        // Never reset `version` or `resourceGeneration` — bump `resourceGeneration` on release so any
+        // cached consumer immediately sees its referenced textures are invalid.
+        if (hadLayers) {
+            resourceGeneration++
+        }
         lastContentVersion = -1L
         lastDark = false
         lastDensity = 0f
@@ -1063,6 +1138,13 @@ internal class SharedBackdropPyramid {
         if (!needRebuild && hasValidContent) {
             return true
         }
+
+        val prevHadBands = activeBands.isNotEmpty()
+        val prevBandRect0 = activeBands.getOrNull(0)?.rect
+        val prevBandRect1 = activeBands.getOrNull(1)?.rect
+        val prevBandCount = activeBands.size
+        val prevSlotA = if (slotA.isReady) slotA.rect else null
+        val prevSlotB = if (slotB.isReady) slotB.rect else null
 
         val targetRects = surface.regions.computeBands(stageW, stageH)
         if (targetRects.isEmpty()) {
@@ -1127,6 +1209,7 @@ internal class SharedBackdropPyramid {
             GlassPipelineMetrics.stageStats.remove(key)
             return false
         }
+        surface.syncCommittedBands(targetRects)
         GlassPipelineMetrics.stageStats[key] = GlassPipelineMetrics.StagePyramidStats(
             bandCount = activeBands.size,
             capturedAreaPx = capturedArea,
@@ -1143,6 +1226,20 @@ internal class SharedBackdropPyramid {
         )
         if (anyRebuilt) {
             GlassPipelineMetrics.pyramidRebuilds.incrementAndGet()
+        }
+        // Safety net for draw-phase region activations/merges (e.g. a second sibling mounts or
+        // a ScrollAware SoftEdge activates mid-draw and shifts an existing band's origin):
+        // schedule a single coalesced observer invalidation so every stationary sibling re-samples
+        // against the new band coordinates.
+        val layoutChanged = prevHadBands && (
+            prevBandCount != activeBands.size ||
+                prevBandRect0 != activeBands.getOrNull(0)?.rect ||
+                prevBandRect1 != activeBands.getOrNull(1)?.rect ||
+                prevSlotA != (if (slotA.isReady) slotA.rect else null) ||
+                prevSlotB != (if (slotB.isReady) slotB.rect else null)
+            )
+        if (layoutChanged) {
+            surface.scheduleObserversInvalidation()
         }
         return true
     }

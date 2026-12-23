@@ -453,6 +453,7 @@ private class GlassNode(
             val edgeAlpha = if (edgeActive) activeEdge.visibilityAlpha else 0f
 
             val surfaceIdentity = System.identityHashCode(surface) xor (System.identityHashCode(band) * 31)
+            val bandGen = band.resourceGeneration
             val needReRecord = BackdropDirtyTracker.shouldReRecordControl(
                 last = controlSnapshot,
                 pyramidVersion = band.version,
@@ -469,6 +470,7 @@ private class GlassNode(
                 frozen = surfaceState.isFrozen,
                 layoutDirection = layoutDirection,
                 surfaceIdentity = surfaceIdentity,
+                bandGeneration = bandGen,
                 bandOriginX = bandOriginX,
                 bandOriginY = bandOriginY,
             )
@@ -594,6 +596,7 @@ private class GlassNode(
                         density = density,
                         isSheet = isSheet,
                         surfaceIdentity = surfaceIdentity,
+                        bandGeneration = bandGen,
                         bandOriginX = bandOriginX,
                         bandOriginY = bandOriginY,
                         edgeRevision = edgeRev,

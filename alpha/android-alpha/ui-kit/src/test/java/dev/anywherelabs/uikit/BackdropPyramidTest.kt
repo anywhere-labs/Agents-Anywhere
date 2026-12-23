@@ -524,4 +524,116 @@ class BackdropPyramidTest {
             ),
         )
     }
+
+    @Test
+    fun siblingBandMergeAndSplitNotifiesStationaryObserversAndSkipsUnchangedQuantizedGrid() {
+        val surface = BackdropSurface().apply {
+            widthPx = 1080
+            heightPx = 2424
+        }
+        var observerInvalidations = 0
+        surface.addObserver(
+            object : BackdropDrawObserver {
+                override fun onBackdropInvalidated() {
+                    observerInvalidations++
+                }
+            },
+        )
+
+        // Step 0: Right-side glass button registers alone -> establishes right-half band
+        val rightHandle = surface.regions.register()
+        rightHandle.update(true, 810f, 1100f, 1030f, 1320f, 115f)
+        val initialBands = surface.regions.computeBands(1080, 2424)
+        assertEquals(1, initialBands.size)
+        assertTrue("Right-only band should start well right of x=0", initialBands[0].originX > 500)
+        surface.syncCommittedBands(initialBands)
+        assertEquals("Initial registration before committed bands should not spuriously re-invalidate", 0, observerInvalidations)
+
+        // Sub-grid jitter that stays inside the exact same 64px quantized band -> 0 observer invalidations
+        rightHandle.update(true, 812f, 1102f, 1032f, 1322f, 115f)
+        assertEquals(0, observerInvalidations)
+
+        // Step 1: Left-side sibling mounts -> band merges to full width (originX shifts to 0) -> MUST notify Right!
+        val leftHandle = surface.regions.register()
+        leftHandle.update(true, 40f, 1100f, 260f, 1320f, 115f)
+        assertEquals(1, observerInvalidations)
+        val mergedBands = surface.regions.computeBands(1080, 2424)
+        assertEquals(1, mergedBands.size)
+        assertEquals(0, mergedBands[0].originX)
+
+        // Step 2: Left-side sibling unmounts -> band shrinks back to right half -> MUST notify Right again!
+        leftHandle.release()
+        assertEquals(2, observerInvalidations)
+        val restoredBands = surface.regions.computeBands(1080, 2424)
+        assertEquals(initialBands, restoredBands)
+    }
+
+    @Test
+    fun resourceGenerationMismatchForcesReRecordEvenWhileFrozen() {
+        val snap = BackdropDirtyTracker.ControlSnapshot(
+            pyramidVersion = 1L,
+            posX = 48f,
+            posY = 120f,
+            widthPx = 200f,
+            heightPx = 54f,
+            shape = CircleShape,
+            dark = true,
+            frost = 0.5f,
+            density = 2.625f,
+            isSheet = false,
+            surfaceIdentity = 7,
+            bandGeneration = 1L,
+            bandOriginX = 0,
+            bandOriginY = 0,
+            edgeRevision = 0L,
+            edgeAlpha = 0f,
+        )
+
+        // Same generation while frozen -> safely reuses cached opticalLayer
+        assertFalse(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 2L,
+                posInStage = Offset(48f, 120f),
+                widthPx = 200f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = true,
+                surfaceIdentity = 7,
+                bandGeneration = 1L,
+                bandOriginX = 0,
+                bandOriginY = 0,
+            ),
+        )
+
+        // After zero-consumer release & reallocation, bandGeneration incremented (1 -> 3):
+        // MUST re-record even when frozen and even if version/coords appear identical!
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 1L,
+                posInStage = Offset(48f, 120f),
+                widthPx = 200f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = true,
+                surfaceIdentity = 7,
+                bandGeneration = 3L,
+                bandOriginX = 0,
+                bandOriginY = 0,
+            ),
+        )
+    }
 }

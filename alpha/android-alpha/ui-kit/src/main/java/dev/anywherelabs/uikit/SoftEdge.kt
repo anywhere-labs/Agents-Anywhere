@@ -387,6 +387,7 @@ private class StageSoftEdgeNode(
     private var haloMaskShader: RuntimeShader? = null
 
     private var recordedBand: PyramidBand? = null
+    private var recordedBandGeneration: Long = -1L
     private var recordedBandVersion: Long = -1L
     private var recordedBandOriginX: Int = 0
     private var recordedBandOriginY: Int = 0
@@ -425,7 +426,12 @@ private class StageSoftEdgeNode(
         dark = newDark
         scrimBrush = newScrim
         visibilityAlpha = newVisAlpha
-        if (changed) invalidateDraw()
+        if (changed) {
+            // Proactively sync active region during composition update (before Layer 0 draw) so a
+            // SoftEdge recovering from alpha=0 -> 1 wakes BackdropCaptureNode on the very same frame.
+            if (isAttached) syncStagePosition()
+            invalidateDraw()
+        }
     }
 
     override fun onBackdropInvalidated() {
@@ -487,6 +493,7 @@ private class StageSoftEdgeNode(
         legacyCoreSrc?.let { ctx.releaseGraphicsLayer(it) }; legacyCoreSrc = null
         legacyHaloSrc?.let { ctx.releaseGraphicsLayer(it) }; legacyHaloSrc = null
         recordedBand = null
+        recordedBandGeneration = -1L
         recordedBandVersion = -1L
     }
 
@@ -540,10 +547,15 @@ private class StageSoftEdgeNode(
 
         val bandOriginX = band.rect.originX
         val bandOriginY = band.rect.originY
+        val bandGen = band.resourceGeneration
         val safePx = safeInset.toPx().coerceIn(0f, size.height * 0.85f)
+        // Resource generation MUST match even while frozen so a SoftEdge recovering after a
+        // zero-consumer release never draws stale layers referencing destroyed GPU textures.
         val hasCache = coreLayer != null && haloLayer != null &&
+            band.isReady &&
             recordedBand === band &&
-            recordedBandVersion >= 0L &&
+            recordedBandGeneration == bandGen &&
+            recordedBandVersion > 0L &&
             abs(recordedW - size.width) < 0.5f &&
             abs(recordedH - size.height) < 0.5f
         val paramsChanged = !hasCache ||
@@ -707,6 +719,7 @@ private class StageSoftEdgeNode(
             }
 
             recordedBand = band
+            recordedBandGeneration = bandGen
             recordedBandVersion = band.version
             recordedBandOriginX = bandOriginX
             recordedBandOriginY = bandOriginY
