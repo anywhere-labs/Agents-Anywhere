@@ -1412,7 +1412,7 @@ private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
                 GroupedDivider(indent = 18.dp)
                 GroupedToggleRow(
                     title = "弹窗与菜单使用玻璃",
-                    subtitle = "关闭后弹窗与菜单改用实色表面，更省电",
+                    subtitle = "开启后实时模糊弹窗与菜单背景，关闭更流畅省电",
                     checked = glass.sheetGlass,
                     enabled = true,
                     onCheckedChange = {
