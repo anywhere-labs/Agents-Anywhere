@@ -119,6 +119,7 @@ internal fun GlassBenchScreen(
                 when (mode) {
                     "plate" -> BenchCalibrationPlate(dark = dark, pressProvider = { pressAnim.floatValue })
                     "press_budget" -> BenchPressBudgetStage(dark = dark, pressProvider = { pressAnim.floatValue })
+                    "empty_live" -> BenchEmptyLiveStage()
                     else -> BenchStressSurfaceGrid(
                         dark = dark,
                         pressProvider = { pressAnim.floatValue },
@@ -199,13 +200,43 @@ private fun BenchPipelineMetricsReadout() {
     }
     val base = baseline
     val text = if (base == null) {
-        "Settling metrics baseline…"
+        "Settling metrics baseline…\n "
     } else {
         val dPyr = current.pyramidRebuilds - base.pyramidRebuilds
         val dOpt = current.opticalLayerReRecords - base.opticalLayerReRecords
-        "Pyramid=${current.pyramidRebuilds} (+$dPyr) · Optical=${current.opticalLayerReRecords} (+$dOpt)"
+        "Pyramid=${current.pyramidRebuilds} (+$dPyr) · Optical=${current.opticalLayerReRecords} (+$dOpt)\n" +
+            "Bands=${current.activePyramidBands} · Coverage=${current.pyramidCoveragePercent}% · Skips=${current.stageCaptureSkips}"
     }
     UIKitText(text, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
+}
+
+@Composable
+private fun BenchEmptyLiveStage() {
+    val c = UIKit.colors
+    // Live GlassStage with ONLY Prominent (0-FBO) controls -> automatic zero-consumer bypass!
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlassButton(
+            title = "Prominent Only (0 Live Consumers)",
+            prominent = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {},
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(continuousRect(16.dp))
+                .background(c.sheetCard)
+                .padding(14.dp),
+        ) {
+            BenchPipelineMetricsReadout()
+        }
+    }
 }
 
 @Composable

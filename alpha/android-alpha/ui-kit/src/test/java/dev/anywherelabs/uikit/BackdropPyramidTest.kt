@@ -331,4 +331,197 @@ class BackdropPyramidTest {
             ),
         )
     }
+
+    @Test
+    fun regionPlannerReturnsEmptyWhenNoLiveConsumersExist() {
+        assertTrue(BackdropRegionPlanner.planBands(emptyList(), 1080, 2424).isEmpty())
+        assertTrue(
+            BackdropRegionPlanner.planBands(
+                listOf(BackdropRegionRect(10f, 10f, 10f, 100f, 44f)), // degenerate zero-width
+                1080,
+                2424,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun regionPlannerSplitsConversationTopAndBottomIntoTwoCompactEightPxAlignedBands() {
+        val d = 2.625f
+        val stageW = 1080
+        val stageH = 2424
+        val topEdge = BackdropRegionRect(0f, 0f, stageW.toFloat(), 370f, IOSSoftEdge.BAND_PAD_DP * d)
+        val topBtn = BackdropRegionRect(42f, 136f, 158f, 252f, IOSLiquidGlass.TEXT_SOFTEN_PYRAMID_PAD_DP * d)
+        val bottomEdge = BackdropRegionRect(0f, 2130f, stageW.toFloat(), stageH.toFloat(), IOSSoftEdge.BAND_PAD_DP * d)
+        val composer = BackdropRegionRect(42f, 2190f, stageW - 42f, 2340f, IOSLiquidGlass.TEXT_SOFTEN_PYRAMID_PAD_DP * d)
+
+        val regions = listOf(topEdge, topBtn, bottomEdge, composer)
+        val bands = BackdropRegionPlanner.planBands(regions, stageW, stageH)
+
+        assertEquals("ConversationScreen should split into 2 disjoint bands (Top + Bottom)", 2, bands.size)
+        val topBand = bands[0]
+        val bottomBand = bands[1]
+        assertTrue("Bands must be disjoint vertically", topBand.bottomPx <= bottomBand.originY)
+
+        // Every coordinate and dimension must be an exact multiple of 8px for integer 1/2, 1/4, 1/8 alignment
+        for (b in bands) {
+            assertEquals(0, b.originX % 8)
+            assertEquals(0, b.originY % 8)
+            assertEquals(0, b.widthPx % 8)
+            assertEquals(0, b.heightPx % 8)
+            assertEquals(b.wideW * 4, b.halfW)
+            assertEquals(b.wideH * 4, b.halfH)
+        }
+
+        // Every region (including full blur padding!) must be 100% contained in one band
+        for (r in regions) {
+            val l = (r.leftPx - r.padPx).coerceAtLeast(0f)
+            val t = (r.topPx - r.padPx).coerceAtLeast(0f)
+            val ri = (r.rightPx + r.padPx).coerceAtMost(stageW.toFloat())
+            val b = (r.bottomPx + r.padPx).coerceAtMost(stageH.toFloat())
+            assertTrue(
+                "Region $r with padding must be fully contained in a band",
+                bands.any { it.containsRegion(l, t, ri, b) },
+            )
+        }
+
+        // Combined area must save > 50% of full-screen pyramid pixels!
+        val stageArea = stageW.toLong() * stageH.toLong()
+        val coveredArea = topBand.areaPx + bottomBand.areaPx
+        val coverageRatio = coveredArea.toFloat() / stageArea.toFloat()
+        assertTrue("Expected <50% coverage on ConversationScreen, got ${(coverageRatio * 100).toInt()}%", coverageRatio < 0.50f)
+    }
+
+    @Test
+    fun regionPlannerTightlyBoundsSingleSidebarBottomBarAndCollapsesDenseStressGrid() {
+        val d = 2.625f
+        val stageW = 1080
+        val stageH = 2424
+
+        // Sidebar at scrollY=0: TopEdge inactive, only bottom floating capsule active
+        val sidebarBottom = listOf(
+            BackdropRegionRect(42f, 2210f, 800f, 2340f, IOSLiquidGlass.TEXT_SOFTEN_PYRAMID_PAD_DP * d),
+        )
+        val sidebarBands = BackdropRegionPlanner.planBands(sidebarBottom, stageW, stageH)
+        assertEquals(1, sidebarBands.size)
+        val sidebarCoverage = sidebarBands[0].areaPx.toFloat() / (stageW.toLong() * stageH.toLong())
+        assertTrue("Sidebar at rest should capture <20% of screen, got ${(sidebarCoverage * 100).toInt()}%", sidebarCoverage < 0.20f)
+
+        // Dense stress screen: 14 widgets distributed top-to-bottom -> collapses cleanly to 1 full-stage band
+        val stressRegions = (0 until 10).map { i ->
+            val y = 80f + i * 220f
+            BackdropRegionRect(40f, y, stageW - 40f, y + 140f, IOSLiquidGlass.TEXT_SOFTEN_PYRAMID_PAD_DP * d)
+        }
+        val stressBands = BackdropRegionPlanner.planBands(stressRegions, stageW, stageH)
+        assertEquals(1, stressBands.size)
+        assertEquals(0, stressBands[0].originX)
+        assertEquals(0, stressBands[0].originY)
+        assertEquals(stageW, stressBands[0].widthPx)
+        assertEquals(stageH, stressBands[0].heightPx)
+    }
+
+    @Test
+    fun regionRegistryTracksActivationEmptyBypassAndIgnoresIdenticalUpdates() {
+        var activations = 0
+        var deactivations = 0
+        var empties = 0
+        val registry = BackdropRegionRegistry(
+            onActivationNeeded = { activations++ },
+            onRegionDeactivated = { deactivations++ },
+            onBecameEmpty = { empties++ },
+        )
+        assertFalse(registry.hasActiveRegions)
+
+        val h1 = registry.register()
+        val h2 = registry.register()
+        assertFalse(registry.hasActiveRegions)
+
+        // Activate h1 -> triggers activation callback once
+        assertTrue(h1.update(true, 0f, 0f, 1080f, 360f, 168f))
+        assertTrue(registry.hasActiveRegions)
+        assertEquals(1, activations)
+        val verAfterH1 = registry.regionVersion
+
+        // Identical unscaled press update -> strict no-op (0 version bumps, 0 callbacks)
+        assertFalse(h1.update(true, 0.2f, 0.1f, 1080.1f, 360.2f, 168f))
+        assertEquals(verAfterH1, registry.regionVersion)
+
+        // Activate h2 -> 2 disjoint bands
+        assertTrue(h2.update(true, 0f, 2100f, 1080f, 2424f, 168f))
+        assertEquals(2, registry.computeBands(1080, 2424).size)
+
+        // Deactivate h1 while h2 remains active -> fires onRegionDeactivated (prunes band 1 immediately!)
+        assertTrue(h1.deactivate())
+        assertEquals(1, deactivations)
+        assertEquals(0, empties)
+        assertTrue(registry.hasActiveRegions)
+        assertEquals(1, registry.computeBands(1080, 2424).size)
+
+        // Release last active handle h2 -> fires onBecameEmpty (releases whole pyramid!)
+        h2.release()
+        assertFalse(registry.hasActiveRegions)
+        assertEquals(1, empties)
+        assertTrue(registry.computeBands(1080, 2424).isEmpty())
+    }
+
+    @Test
+    fun controlSnapshotInvalidatesWhenBandOriginShifts() {
+        val snap = BackdropDirtyTracker.ControlSnapshot(
+            pyramidVersion = 3L,
+            posX = 48f,
+            posY = 2200f,
+            widthPx = 200f,
+            heightPx = 54f,
+            shape = CircleShape,
+            dark = true,
+            frost = 0.5f,
+            density = 2.625f,
+            isSheet = false,
+            surfaceIdentity = 7,
+            bandOriginX = 0,
+            bandOriginY = 1984,
+            edgeRevision = 0L,
+            edgeAlpha = 0f,
+        )
+        assertFalse(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 3L,
+                posInStage = Offset(48f, 2200f),
+                widthPx = 200f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+                surfaceIdentity = 7,
+                bandOriginX = 0,
+                bandOriginY = 1984,
+            ),
+        )
+        // Band origin shifts upward (e.g. IME keyboard moved bottom band) -> MUST re-record
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 3L,
+                posInStage = Offset(48f, 2200f),
+                widthPx = 200f,
+                heightPx = 54f,
+                shape = CircleShape,
+                dark = true,
+                frost = 0.5f,
+                density = 2.625f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+                surfaceIdentity = 7,
+                bandOriginX = 0,
+                bandOriginY = 1280,
+            ),
+        )
+    }
 }

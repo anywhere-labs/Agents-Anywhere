@@ -1,6 +1,6 @@
 # Agents Anywhere v3 Android (`android-v3`) — Agent Guidelines
 
-`android-v3/` 是原生 Kotlin + Jetpack Compose（Kyant Backdrop Liquid Glass 材质）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）、零业务依赖的 iOS 26 语义液态玻璃组件与布局模板库 `:ui-kit`（`ui-kit/`，`dev.anywherelabs.uikit`）与 Compose 原生业务外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
+`android-v3/` 是原生 Kotlin + Jetpack Compose（自研 `:ui-kit` v2 场景中心液态玻璃管线，零 `kyant:backdrop` 依赖）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）、零业务依赖的 iOS 26 语义液态玻璃组件与布局模板库 `:ui-kit`（`ui-kit/`，`dev.anywherelabs.uikit`，详见 [ui-kit/README.md](ui-kit/README.md)）、零 AA 依赖的独立校验示例 `:ui-kit-sample`（`ui-kit-sample/`）与 Compose 原生业务外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
 
 ## 目录职责地图
 
@@ -12,7 +12,8 @@
 | `core/.../{bridge,push,cache,update}/` | `aa.native/3` 协议（`NativeBridgeProtocol`）、`BridgeTransportDispatcher`、发送跟底控制器、通知与 15s 手动打断抑制策略、`LocalCache` 与版本更新检查。 |
 | `app/.../{App,AppState,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush）。 |
 | `app/.../bridge/` | `NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
-| `app/.../{design,ui,platform,push,data}/` | Kyant Liquid Glass 材质/Token/图标、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
+| `ui-kit/` | 零业务依赖的 `:ui-kit` v2 框架（`UIKitRoot` + `SurfaceState`、`GlassStage` + 按需条带金字塔、`Modifier.Node` 单 Pass 玻璃与柔边、`ModalSheet`、`NavigationStack`、`AdaptiveSplitShell` 等）。 |
+| `app/.../{design,ui,platform,push,data}/` | AA 品牌主题注入（`AATheme` / 图标 / Token）、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
 
 ## 好例子与反例（先看邻居再动手）
 
