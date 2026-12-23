@@ -34,7 +34,7 @@ fun SessionDetailsSheet(
     onCopy: (label: String, value: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val haptics = LocalHapticFeedback.current
 
         SheetHeader(title = "对话详情") { onDismiss() }

@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.ui
 
 import android.content.Context
 import android.graphics.Canvas
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Arrangement
@@ -34,9 +35,10 @@ import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.anywherelabs.uikit.BackdropInvalidator
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassStyle
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.LocalBackdropInvalidator
 import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalModalInputBlocked
 import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
@@ -52,6 +54,28 @@ import kotlinx.coroutines.flow.collectLatest
 private class WebViewContainerFrameLayout(context: Context) : FrameLayout(context) {
     var installedImeCallback: WindowInsetsAnimationCompat.Callback? = null
     var backdropInvalidator: BackdropInvalidator? = null
+    private var modalInputBlocked = false
+    private var savedDescendantFocusability: Int = descendantFocusability
+    private var savedImportantForAccessibility: Int = importantForAccessibility
+
+    fun setModalInputBlocked(blocked: Boolean) {
+        if (modalInputBlocked == blocked) return
+        modalInputBlocked = blocked
+        if (blocked) {
+            savedDescendantFocusability = descendantFocusability
+            savedImportantForAccessibility = importantForAccessibility
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.hasFocus()) child.clearFocus()
+            }
+            if (hasFocus()) clearFocus()
+        } else {
+            descendantFocusability = savedDescendantFocusability
+            importantForAccessibility = savedImportantForAccessibility
+        }
+    }
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
@@ -105,6 +129,7 @@ fun WebViewHost(
 ) {
     val backdropInvalidator = LocalBackdropInvalidator.current
     val surfaceState = LocalSurfaceState.current
+    val modalInputBlocked = LocalModalInputBlocked.current
     val dark = LocalDark.current
     val fontScale = LocalConfiguration.current.fontScale
     val latestDark by rememberUpdatedState(dark)
@@ -168,6 +193,7 @@ fun WebViewHost(
             modifier = androidViewModifier,
             update = { frame ->
                 frame.backdropInvalidator = backdropInvalidator
+                frame.setModalInputBlocked(modalInputBlocked)
                 bridge.setSuppressWebViewImeInsets(suppressWebViewImeInsets)
                 // Only reinstall `WindowInsetsAnimationCompat.Callback` when the callback instance
                 // actually changes; re-calling `setWindowInsetsAnimationCallback` on recomposition
@@ -217,7 +243,7 @@ fun WebViewHost(
                             color = UIKit.colors.secondaryLabel,
                             align = TextAlign.Center,
                         )
-                        GlassButton("重试", style = GlassStyle.Subtle, onClick = { bridge.load() })
+                        GlassButton("重试", style = GlassButtonStyle.Subtle) { bridge.load() }
                     }
                 }
             }

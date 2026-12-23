@@ -93,7 +93,7 @@ fun GlassImageViewer(
     UIKitTheme(dark = true) {
         RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = false)
         BackHandler { onDismiss() }
-        val viewerSurface = remember { SurfaceState(SurfacePhase.Active) }
+        val viewerSurface = remember { MutableSurfaceState(SurfacePhase.Active) }
         val density = LocalDensity.current
         val scope = rememberCoroutineScope()
         var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -108,6 +108,7 @@ fun GlassImageViewer(
             fadeDistancePx = fadeDistancePx,
         )
 
+        ModalFocusLayer {
         CompositionLocalProvider(LocalSurfaceState provides viewerSurface) {
             GlassStage(
                 modifier = Modifier.onSizeChanged { containerSize = it },
@@ -122,7 +123,7 @@ fun GlassImageViewer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        GlassCircleButton(symbol = "X", label = strings.close, onClick = onDismiss)
+                        GlassIconButton(symbol = "X", label = strings.close, onClick = onDismiss)
                         UIKitText(
                             title,
                             font = UIKitFonts.subheadline,
@@ -133,7 +134,7 @@ fun GlassImageViewer(
                             modifier = Modifier.weight(1f),
                         )
                         if (onShare != null) {
-                            GlassCircleButton(
+                            GlassIconButton(
                                 symbol = "square.and.arrow.up",
                                 label = strings.shareOrSave,
                                 enabled = shareEnabled,
@@ -230,6 +231,7 @@ fun GlassImageViewer(
                     }
                 }
             }
+        }
         }
     }
 }

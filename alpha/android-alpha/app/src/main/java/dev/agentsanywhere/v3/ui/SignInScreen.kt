@@ -71,20 +71,23 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassButtonStyle
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassSettings
-import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.SheetInlineRootHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.SheetSubpageHeader
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.anywherelabs.uikit.style
 import dev.anywherelabs.uikit.GlassTextField
 import dev.anywherelabs.uikit.GroupedSection
@@ -240,10 +243,9 @@ fun SignInScreen(
                         GlassButton(
                             title = "扫码登录",
                             symbol = "ScanQrCode",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { activeSheet = ActiveSignInSheet.Qr() },
-                        )
+                        ) { activeSheet = ActiveSignInSheet.Qr() }
                         GlassButton(
                             title = "手动登录",
                             symbol = "Link",
@@ -333,12 +335,15 @@ private fun ManualLoginSheet(
     }
 
     // 1:1 iOS `SignInView.swift`: Chooser starts compact (`[.medium, .large]`), pushed steps expand to full-height only.
+    val manualSheetState = rememberSheetState(
+        detents = if (step == ManualStep.Chooser) setOf(SheetDetent.Medium, SheetDetent.Large) else setOf(SheetDetent.Large),
+        initialDetent = if (step == ManualStep.Chooser) SheetDetent.Medium else SheetDetent.Large,
+    )
     ModalSheet(
         visible = visible,
         onDismiss = handleManualDismiss,
-        allowsLarge = true,
-        allowsMedium = step == ManualStep.Chooser,
-        initialLarge = step != ManualStep.Chooser,
+        state = manualSheetState,
+        presentation = SheetPresentation.Form,
     ) {
         val c = UIKit.colors
         val haptics = LocalHapticFeedback.current
@@ -468,11 +473,10 @@ private fun ManualLoginSheet(
                             GlassButton(
                                 title = if (busy) "正在连接 Anywhere Cloud…" else "连接 Anywhere Cloud",
                                 symbol = "Cloud",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { scope.launch { probeAndRoute(anywhereCloudUrl) } },
-                            )
+                            ) { scope.launch { probeAndRoute(anywhereCloudUrl) } }
                             GlassButton(
                                 title = "连接自托管服务器",
                                 symbol = "Server",
@@ -511,11 +515,10 @@ private fun ManualLoginSheet(
                             GlassButton(
                                 title = if (busy) "正在检测服务器…" else "继续",
                                 symbol = "ArrowRight",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 enabled = !busy && serverInput.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { scope.launch { probeAndRoute(serverInput) } },
-                            )
+                            ) { scope.launch { probeAndRoute(serverInput) } }
                         }
                     }
 
@@ -577,26 +580,25 @@ private fun ManualLoginSheet(
                             error?.let { UIKitText(it, font = UIKitFonts.footnote, color = c.red) }
                             GlassButton(
                                 title = if (busy) "正在登录…" else "登录",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 enabled = !busy && email.isNotBlank() && password.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    busy = true; error = null
-                                    scope.launch {
-                                        try {
-                                            state.signInLocal(cur.serverUrl, email.trim(), password)
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onDismiss()
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (err: Throwable) {
-                                            error = err.message ?: "登录失败，请检查邮箱或密码。"
-                                        } finally {
-                                            busy = false
-                                        }
+                            ) {
+                                busy = true; error = null
+                                scope.launch {
+                                    try {
+                                        state.signInLocal(cur.serverUrl, email.trim(), password)
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onDismiss()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (err: Throwable) {
+                                        error = err.message ?: "登录失败，请检查邮箱或密码。"
+                                    } finally {
+                                        busy = false
                                     }
-                                },
-                            )
+                                }
+                            }
                         }
                     }
 
@@ -632,13 +634,12 @@ private fun ManualLoginSheet(
                             GlassButton(
                                 title = "打开浏览器继续登录",
                                 symbol = "Globe",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val target = cur.started.verificationUriComplete.ifBlank { cur.started.verificationUri }
-                                    browserSheetUrl = target
-                                },
-                            )
+                            ) {
+                                val target = cur.started.verificationUriComplete.ifBlank { cur.started.verificationUri }
+                                browserSheetUrl = target
+                            }
 
                             if (error == null) {
                                 Row(
@@ -713,8 +714,8 @@ private fun InAppAuthBrowserSheet(
     ModalSheet(
         visible = url != null,
         onDismiss = onDismiss,
-        allowsLarge = true,
-        initialLarge = true,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
     ) {
         val initialUrl = url ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
@@ -747,15 +748,14 @@ private fun InAppAuthBrowserSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                GlassCircleButton(
+                GlassIconButton(
                     symbol = "X",
                     label = "关闭浏览器",
                     iconSize = UIKitMetrics.sheetCloseIcon,
-                    onClick = {
-                        notifyDismissing?.invoke()
-                        onDismiss()
-                    },
-                )
+                ) {
+                    notifyDismissing?.invoke()
+                    onDismiss()
+                }
                 Row(
                     Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
@@ -766,11 +766,11 @@ private fun InAppAuthBrowserSheet(
                     }
                     UIKitText(hostLabel, font = UIKitFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
                 }
-                GlassToolbarGroup { interaction ->
-                    GlassToolbarAction("RefreshCw", "刷新页面", interaction, iconSize = 18.dp) {
+                GlassToolbarGroup {
+                    Action("RefreshCw", "刷新页面", iconSize = 18.dp) {
                         webViewRef?.reload()
                     }
-                    GlassToolbarAction("ExternalLink", "在外部浏览器打开", interaction, iconSize = 18.dp) {
+                    Action("ExternalLink", "在外部浏览器打开", iconSize = 18.dp) {
                         CustomTabsLauncher.open(context, currentUrl, darkTheme = dark)
                     }
                 }
@@ -857,7 +857,12 @@ fun PrivacyPolicySheet(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
+    ModalSheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
+    ) {
         SheetHeader(title = "隐私政策") { onDismiss() }
         InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 14.dp) {
             PrivacySection(

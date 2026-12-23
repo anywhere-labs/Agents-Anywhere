@@ -47,24 +47,28 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.anywherelabs.uikit.ActionFlowLayout
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import dev.anywherelabs.uikit.AdaptiveSplitShell
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.EdgeActivation
 import dev.anywherelabs.uikit.GlassBadgePill
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassButtonRole
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.GlassConfig
 import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassProgressBar
 import dev.anywherelabs.uikit.GlassSearchField
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassSlider
-import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GlassTextField
 import dev.anywherelabs.uikit.GlassToastData
 import dev.anywherelabs.uikit.GlassToastHost
-import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.GroupedActionRow
 import dev.anywherelabs.uikit.GroupedCheckRow
@@ -76,16 +80,21 @@ import dev.anywherelabs.uikit.GroupedValueRow
 import dev.anywherelabs.uikit.IOSLiquidGlass
 import dev.anywherelabs.uikit.InMemoryGlassConfigStore
 import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.LaunchedWhenActive
 import dev.anywherelabs.uikit.LocalSidebarSurface
+import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.MenuHost
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
 import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.NavigationPage
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetInlineRootHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
 import dev.anywherelabs.uikit.SheetNavigationStack
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.SheetSubpageHeader
-import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.SoftEdge
 import dev.anywherelabs.uikit.SymbolResolver
 import dev.anywherelabs.uikit.ToastTone
 import dev.anywherelabs.uikit.UIKit
@@ -103,6 +112,7 @@ import dev.anywherelabs.uikit.UiFontFamilyResolver
 import dev.anywherelabs.uikit.imeAwareBottomPadding
 import dev.anywherelabs.uikit.localizedFrostDescription
 import dev.anywherelabs.uikit.rememberNavigationStack
+import dev.anywherelabs.uikit.rememberSheetState
 import kotlin.math.roundToInt
 
 /**
@@ -363,65 +373,54 @@ private fun SampleShell(
                 }
             },
         ) { isSplit ->
-            val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-            GlassStage(
+            val mainScrollState = androidx.compose.foundation.rememberScrollState()
+            NavigationPage(
+                title = if (customHostBrand) "Custom Host" else "UIKit Sample",
                 backdrop = BackdropPolicy.Live,
                 background = c.background,
-                topEdge = SoftEdgeConfig(safeInset = 44.dp, explicitHeight = 104.dp),
-                topBar = {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (!isSplit || !splitSidebarOpen) {
-                            GlassCircleButton(
-                                symbol = "ChevronRight",
-                                label = "Sidebar",
-                                onClick = {
-                                    if (isSplit) splitSidebarOpen = true else drawerOpen = true
-                                },
-                            )
+                topEdge = SoftEdge.Custom(activation = EdgeActivation.OnScroll.from(mainScrollState)),
+                leading = if (!isSplit || !splitSidebarOpen) {
+                    {
+                        GlassIconButton(
+                            symbol = "ChevronRight",
+                            label = "Sidebar",
+                        ) {
+                            if (isSplit) splitSidebarOpen = true else drawerOpen = true
                         }
-                        UIKitText(
-                            if (customHostBrand) "Custom Host" else "UIKit Sample",
-                            font = UIKitFonts.headline,
-                            color = c.label,
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlassCircleButton(
-                            symbol = if (customHostBrand) "BrandStar" else "ChevronDown",
-                            label = "Menu",
-                            modifier = Modifier.onGloballyPositioned { menuAnchor = it.boundsInRoot() },
-                            onClick = {
-                                menuRequest = MenuRequest(
-                                    items = listOf(
-                                        MenuItem("Open Sheet", symbol = "ChevronRight") { sheetVisible = true },
-                                        MenuItem("Toggle Dark Mode", symbol = "Check") { onDarkChange(!dark) },
-                                        MenuItem("Show Destructive Alert", symbol = "ShieldAlert", destructive = true, divider = true) {
-                                            confirmVisible = true
-                                        },
-                                    ),
-                                    anchor = menuAnchor,
-                                    alignEnd = true,
-                                )
-                            },
+                    }
+                } else {
+                    null
+                },
+                trailing = {
+                    GlassIconButton(
+                        symbol = if (customHostBrand) "BrandStar" else "ChevronDown",
+                        label = "Menu",
+                        modifier = Modifier.onGloballyPositioned { menuAnchor = it.boundsInRoot() },
+                    ) {
+                        menuRequest = MenuRequest(
+                            items = listOf(
+                                MenuItem("Open Sheet", symbol = "ChevronRight") { sheetVisible = true },
+                                MenuItem("Toggle Dark Mode", symbol = "Check") { onDarkChange(!dark) },
+                                MenuItem("Show Destructive Alert", symbol = "ShieldAlert", destructive = true, divider = true) {
+                                    confirmVisible = true
+                                },
+                            ),
+                            anchor = menuAnchor,
+                            alignEnd = true,
                         )
                     }
                 },
-            ) {
+            ) { insets ->
                 InsetGroupedList(
                     modifier = Modifier
                         .fillMaxSize()
                         .imeAwareBottomPadding(),
+                    scrollState = mainScrollState,
                     contentPadding = PaddingValues(
                         start = UIKitMetrics.sheetContentPadding,
                         end = UIKitMetrics.sheetContentPadding,
-                        top = statusTopDp + 68.dp,
-                        bottom = 28.dp,
+                        top = insets.topContentInset + 10.dp,
+                        bottom = insets.bottomContentInset + 28.dp,
                     ),
                 ) {
                             Row(
@@ -547,23 +546,21 @@ private fun SampleShell(
                                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        GlassCircleButton(
+                                        GlassIconButton(
                                             symbol = "Check",
                                             label = "64dp Circle",
                                             size = 64.dp,
                                             iconSize = 24.dp,
-                                            onClick = {},
-                                        )
-                                        GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction("BackChevron", "Back", interaction) {}
-                                            GlassToolbarAction("Share", "Share", interaction) {}
+                                        ) {}
+                                        GlassToolbarGroup {
+                                            Action("BackChevron", "Back") {}
+                                            Action("Share", "Share") {}
                                         }
                                         GlassButton(
                                             title = "Prominent",
-                                            prominent = true,
+                                            style = GlassButtonStyle.Prominent,
                                             height = 48.dp,
-                                            onClick = {},
-                                        )
+                                        ) {}
                                     }
                                 }
                             }
@@ -589,11 +586,12 @@ private fun SampleShell(
             }
         }
 
-        // Modal sheet with multi-page NavigationStack + ActionFlowLayout
+        // Modal sheet with multi-page NavigationStack + ActionFlowLayout + LaunchedWhenActive / commitWhenActive
         ModalSheet(
             visible = sheetVisible,
             onDismiss = { sheetVisible = false },
-            initialLarge = true,
+            state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+            presentation = SheetPresentation.Page,
         ) {
             val stack = rememberNavigationStack(SampleSheetPage.Root)
             LaunchedEffect(sheetVisible) {
@@ -636,10 +634,18 @@ private fun SampleShell(
                         }
                     }
                     SampleSheetPage.Detail -> {
+                        val detailSurface = LocalSurfaceState.current
+                        var loadedSummary by remember { mutableStateOf("Waiting for settle…") }
+                        LaunchedWhenActive {
+                            val fetched = "Active · depth ${stack.depth}"
+                            detailSurface.commitWhenActive { loadedSummary = fetched }
+                        }
                         SheetSubpageHeader(title = "Detail Page", onBack = { stack.pop() })
                         InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f)) {
                             GroupedSection(header = "Subpage") {
                                 GroupedValueRow("Stack Depth", "${stack.depth}", tabularNums = true)
+                                GroupedDivider(indent = 18.dp)
+                                GroupedValueRow("Lifecycle", loadedSummary)
                                 GroupedDivider(indent = 18.dp)
                                 GroupedNavigationRow(
                                     title = "Continue to Action Flow",
@@ -672,18 +678,16 @@ private fun SampleShell(
                             actions = {
                                 GlassButton(
                                     title = "Confirm & Close",
-                                    prominent = true,
+                                    style = GlassButtonStyle.Prominent,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        sheetVisible = false
-                                        toast = GlassToastData("Confirmed from ActionFlowLayout", ToastTone.Success)
-                                    },
-                                )
+                                ) {
+                                    sheetVisible = false
+                                    toast = GlassToastData("Confirmed from ActionFlowLayout", ToastTone.Success)
+                                }
                                 GlassButton(
                                     title = "Pop to Root",
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = { stack.popToRoot() },
-                                )
+                                ) { stack.popToRoot() }
                             },
                         )
                     }
@@ -691,15 +695,18 @@ private fun SampleShell(
             }
         }
 
-        // Phone floating `.medium` <-> `.large` detent sheet for verifying 8dp 3-side margin,
-        // uniform GPU scaling, concentric 38dp top / bezel-hugging bottom corners, and drag continuity.
+        // Phone floating `.medium` <-> `.large` detent sheet with programmatic SheetState control
+        val mediumSheetState = rememberSheetState(
+            detents = setOf(SheetDetent.Medium, SheetDetent.Large),
+            initialDetent = SheetDetent.Medium,
+        )
+        val sheetScope = rememberCoroutineScope()
         ModalSheet(
             visible = mediumSheetVisible,
             onDismiss = { mediumSheetVisible = false },
-            allowsLarge = true,
-            allowsMedium = true,
-            initialLarge = false,
-            onDetentChanged = { mediumSheetIsLarge = it },
+            state = mediumSheetState,
+            presentation = SheetPresentation.Automatic,
+            onDetentChanged = { mediumSheetIsLarge = (it == SheetDetent.Large) },
         ) {
             val stack = rememberNavigationStack(SampleSheetPage.Root)
             LaunchedEffect(mediumSheetVisible, initialOpen) {
@@ -719,9 +726,17 @@ private fun SampleShell(
                         InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f)) {
                             GroupedSection(
                                 header = "iOS 27.2 Detent Geometry",
-                                footer = "Drag the grabber or list upward to morph smoothly from 8dp floating card to 100% full height, and drag back down to detach.",
+                                footer = "Drag the grabber or list upward to morph smoothly from 8dp floating card to 100% full height, or trigger programmatically via SheetState.",
                             ) {
                                 GroupedValueRow("Detent", if (mediumSheetIsLarge) "Large · 100%" else "Medium · 8dp inset")
+                                GroupedDivider(indent = 18.dp)
+                                GroupedActionRow(
+                                    title = if (mediumSheetIsLarge) "Collapse to Medium" else "Expand to Large",
+                                ) {
+                                    sheetScope.launch {
+                                        if (mediumSheetIsLarge) mediumSheetState.collapseToMedium() else mediumSheetState.expand()
+                                    }
+                                }
                                 GroupedDivider(indent = 18.dp)
                                 GroupedNavigationRow(
                                     title = "Push Subpage ([<] & [×])",

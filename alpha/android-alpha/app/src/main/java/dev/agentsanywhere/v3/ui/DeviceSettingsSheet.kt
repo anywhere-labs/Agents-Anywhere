@@ -64,15 +64,21 @@ import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonRole
+import dev.anywherelabs.uikit.GlassButtonStyle
+import dev.anywherelabs.uikit.LaunchedWhenActive
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.SheetSubpageHeader
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.anywherelabs.uikit.style
 import dev.anywherelabs.uikit.GlassConfirmDialog
 import dev.anywherelabs.uikit.GroupedDivider
@@ -104,8 +110,8 @@ fun DeviceSettingsSheet(
             state.closeDeviceSettingsSheet()
             state.refreshNow()
         },
-        allowsLarge = true,
-        initialLarge = true,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
     ) {
         val current = request ?: return@ModalSheet
         val c = UIKit.colors
@@ -153,10 +159,8 @@ fun DeviceSettingsSheet(
             }
         }
 
-        val sheetSurface = LocalSurfaceState.current
-        LaunchedEffect(current.deviceId, sheetSurface) {
+        LaunchedWhenActive(current.deviceId) {
             if (rootDevice != null && state.isDeviceAccessible(rootDevice)) {
-                sheetSurface.awaitActive()
                 state.refreshDeviceProjects(current.deviceId)
             }
         }
@@ -897,26 +901,24 @@ private fun CollaboratorEncryptionSection(
                 GlassButton(
                     title = "核对 8 位安全码并连接",
                     symbol = "ShieldCheck",
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        state.closeDeviceSettingsSheet()
-                        state.sasPairingSheet = SasPairingUiState.Ready(deviceId, deviceName)
-                    },
-                )
+                ) {
+                    state.closeDeviceSettingsSheet()
+                    state.sasPairingSheet = SasPairingUiState.Ready(deviceId, deviceName)
+                }
             }
             if (isPaired) {
                 GlassButton(
                     title = "解除本机信任并取消配对",
                     symbol = "Unlink",
-                    destructive = true,
+                    role = GlassButtonRole.Destructive,
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { state.requestUnpairDeviceConfirm(deviceId) },
-                )
+                ) { state.requestUnpairDeviceConfirm(deviceId) }
             }
         }
     }
@@ -974,16 +976,22 @@ private fun OwnerSharingSection(
             try {
                 val res = state.listDeviceShares(deviceId)
                 if (!silent) {
-                    surfaceState.awaitActive()
+                    surfaceState.commitWhenActive {
+                        shares = res.shares
+                        invites = res.invites
+                        loaded = true
+                    }
+                } else {
+                    shares = res.shares
+                    invites = res.invites
+                    loaded = true
                 }
-                shares = res.shares
-                invites = res.invites
-                loaded = true
             } catch (err: Throwable) {
                 if (err is CancellationException) throw err
                 if (!silent) {
-                    surfaceState.awaitActive()
-                    errorMsg = formatShareError(err, "无法加载共享成员列表。")
+                    surfaceState.commitWhenActive {
+                        errorMsg = formatShareError(err, "无法加载共享成员列表。")
+                    }
                 }
             } finally {
                 if (!silent) {
@@ -1130,15 +1138,14 @@ private fun OwnerSharingSection(
                             GlassButton(
                                 title = "生成分享链接",
                                 symbol = "Link",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 height = 36.dp,
                                 font = UIKitFonts.footnote,
-                                onClick = {
-                                    expiryHours = 168
-                                    createdShareUrl = null
-                                    createModalOpen = true
-                                },
-                            )
+                            ) {
+                                expiryHours = 168
+                                createdShareUrl = null
+                                createModalOpen = true
+                            }
                         }
                         UIKitText(
                             "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
@@ -1484,8 +1491,8 @@ private fun CreateShareLinkSheet(
     ModalSheet(
         visible = visible,
         onDismiss = onDismiss,
-        allowsMedium = true,
-        allowsLarge = false,
+        state = rememberSheetState(detents = setOf(SheetDetent.Medium)),
+        presentation = SheetPresentation.Form,
         dismissible = !creating,
     ) {
         val c = UIKit.colors
@@ -1551,7 +1558,7 @@ private fun CreateShareLinkSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(
                         title = "完成",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismiss,
@@ -1596,7 +1603,7 @@ private fun CreateShareLinkSheet(
                     GlassButton(
                         title = if (creating) "正在生成…" else "生成链接",
                         symbol = "Link",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         loading = creating,
                         enabled = !creating,
                         height = UIKitMetrics.glassButtonHeight,
@@ -1948,13 +1955,12 @@ private fun LanRelayedConnectionSection(
                 GlassButton(
                     title = "前往「${entry.relayHostName}」的本地直连设置",
                     symbol = "Wifi",
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     height = 46.dp,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
-                    },
-                )
+                ) {
+                    state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
+                }
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -2072,13 +2078,12 @@ private fun LanRelayedGeneralSection(
             GlassButton(
                 title = "前往「${entry.relayHostName}」的本地直连设置",
                 symbol = "Wifi",
-                prominent = true,
+                style = GlassButtonStyle.Prominent,
                 height = UIKitMetrics.glassButtonHeight,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
-                },
-            )
+            ) {
+                state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
+            }
         }
 
         Spacer(Modifier.height(16.dp))
@@ -2152,24 +2157,23 @@ private fun LanDirectGeneralSection(
                     if (canSaveName || saving) {
                         GlassButton(
                             title = if (saving) "保存中" else "保存",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             height = 40.dp,
                             font = UIKitFonts.subheadline,
                             enabled = canSaveName,
-                            onClick = {
-                                saving = true
-                                scope.launch {
-                                    try {
-                                        state.updateDeviceAppearance(deviceId, name = nameInput.trim())
-                                        state.showToast("已更新设备名称", "success")
-                                    } catch (err: Throwable) {
-                                        state.showToast(err.message ?: "更新设备名称失败", "danger")
-                                    } finally {
-                                        saving = false
-                                    }
+                        ) {
+                            saving = true
+                            scope.launch {
+                                try {
+                                    state.updateDeviceAppearance(deviceId, name = nameInput.trim())
+                                    state.showToast("已更新设备名称", "success")
+                                } catch (err: Throwable) {
+                                    state.showToast(err.message ?: "更新设备名称失败", "danger")
+                                } finally {
+                                    saving = false
                                 }
-                            },
-                        )
+                            }
+                        }
                     }
                 }
 
@@ -2250,11 +2254,10 @@ private fun LanDirectGeneralSection(
             GlassButton(
                 title = "断开连接",
                 symbol = "WifiOff",
-                destructive = true,
+                role = GlassButtonRole.Destructive,
                 height = UIKitMetrics.glassButtonHeight,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { disconnectConfirmOpen = true },
-            )
+            ) { disconnectConfirmOpen = true }
             UIKitText(
                 "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
                 font = UIKitFonts.footnote,

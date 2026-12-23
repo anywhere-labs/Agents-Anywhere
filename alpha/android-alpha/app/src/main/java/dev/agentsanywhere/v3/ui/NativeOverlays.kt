@@ -84,12 +84,14 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.anywherelabs.uikit.GlassCapsule
-import dev.anywherelabs.uikit.GlassCircleButton
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetPresentation
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.glass
@@ -195,7 +197,12 @@ fun NativeOverlaysHost(state: AppState) {
 
 @Composable
 private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
-    ModalSheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
+    ModalSheet(
+        visible = sheet != null,
+        onDismiss = { state.closeComplexWebSheet() },
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
+    ) {
         val current = sheet ?: return@ModalSheet
         val sheetBridge = rememberDeferredSheetBridge(state, current.kind)
         val dark = LocalDark.current
@@ -330,7 +337,12 @@ private fun NativeMenuSheet(
         return
     }
 
-    ModalSheet(visible = true, onDismiss = { onResolve(null) }, allowsLarge = false) {
+    ModalSheet(
+        visible = true,
+        onDismiss = { onResolve(null) },
+        state = rememberSheetState(detents = setOf(SheetDetent.Medium)),
+        presentation = SheetPresentation.Form,
+    ) {
         SheetHeader(title = ov.title ?: "操作") { onResolve(null) }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

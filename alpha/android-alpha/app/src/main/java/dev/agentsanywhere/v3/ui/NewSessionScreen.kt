@@ -80,11 +80,14 @@ import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassButtonStyle
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedSection
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.claimTouches
@@ -92,6 +95,7 @@ import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.iosSpring
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -615,11 +619,10 @@ fun NewSessionScreen(
                                         GlassButton(
                                             title = "连接局域网电脑",
                                             symbol = "Wifi",
-                                            prominent = true,
+                                            style = GlassButtonStyle.Prominent,
                                             height = 38.dp,
                                             font = UIKitFonts.footnote,
-                                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
-                                        )
+                                        ) { state.openAddLanDeviceSheet(fromSignIn = true) }
                                     }
                                     GlassButton(
                                         title = "刷新设备",
@@ -669,13 +672,12 @@ fun NewSessionScreen(
                                 GlassButton(
                                     title = "配对 ${selectedDeviceName ?: dev.id}",
                                     symbol = "ShieldCheck",
-                                    prominent = true,
+                                    style = GlassButtonStyle.Prominent,
                                     height = 38.dp,
                                     font = UIKitFonts.footnote,
-                                    onClick = {
-                                        state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
-                                    },
-                                )
+                                ) {
+                                    state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
+                                }
                             }
                             offlineNotice -> {
                                 UIKitText("这台设备离线，需要在线才能开始对话。", font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
@@ -886,7 +888,7 @@ private fun NewSessionTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.toolbarTitleGap),
     ) {
-        GlassCircleButton(
+        GlassIconButton(
             symbol = "TextAlignStart",
             label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
             onClick = onOpenDrawer,
@@ -982,7 +984,7 @@ private fun NewSessionDeviceSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         val online = devices.filter { it.presence == "online" }
         val offline = devices.filter { it.presence != "online" }
@@ -1109,7 +1111,7 @@ private fun NewSessionAgentSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         SheetHeader(title = "选择 Agent") { onDismiss() }
 
@@ -1176,7 +1178,7 @@ private fun NewSessionDirectorySheet(
     onCustomPath: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         SheetHeader(title = "选择工作目录") { onDismiss() }
 
@@ -1298,7 +1300,12 @@ private fun DeviceDirectoryBrowserSheet(
     onSelectPath: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
+    ModalSheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
+    ) {
         val c = UIKit.colors
         val scope = rememberCoroutineScope()
         var currentPath by remember(visible, deviceId, initialPath) { mutableStateOf(initialPath.ifBlank { "~" }) }
@@ -1463,12 +1470,11 @@ private fun DeviceDirectoryBrowserSheet(
                             } else {
                                 GlassButton(
                                     title = "创建",
-                                    prominent = true,
+                                    style = GlassButtonStyle.Prominent,
                                     enabled = newFolderName.isNotBlank(),
                                     height = 34.dp,
                                     font = UIKitFonts.footnote,
-                                    onClick = { submitCreateFolder() },
-                                )
+                                ) { submitCreateFolder() }
                             }
                         }
                         if (createError != null) {
@@ -1531,11 +1537,10 @@ private fun DeviceDirectoryBrowserSheet(
             GlassButton(
                 title = "选择此目录",
                 symbol = "Check",
-                prominent = true,
+                style = GlassButtonStyle.Prominent,
                 enabled = !loading && !creatingFolder && !atDrivesRoot,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
-                onClick = { onSelectPath(resolvedPath) },
-            )
+            ) { onSelectPath(resolvedPath) }
         }
     }
 }

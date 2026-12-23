@@ -4,12 +4,15 @@ import android.graphics.RenderEffect as PlatformRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader as PlatformShader
 import android.os.Build
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -97,6 +100,104 @@ internal object IOSSoftEdge {
     fun sigmaToSkiaRadiusPx(sigmaDp: Float, density: Float, bufferScale: Float): Float {
         val scaledSigmaPx = sigmaDp * density * bufferScale
         return ((scaledSigmaPx - 0.25f * bufferScale) * 1.73205f).coerceAtLeast(0.5f)
+    }
+}
+
+/**
+ * Mutually exclusive height specification for [SoftEdge.Custom]:
+ * callers can never pass both an extension skirt and a fixed height at the same time.
+ */
+@Immutable
+sealed interface EdgeSpan {
+    /** Automatically measures the adjacent `topBar` / `bottomBar` and appends [extension] skirt (default `40.dp`). */
+    @Immutable
+    data class BarPlusExtension(val extension: Dp = IOSSoftEdge.SKIRT_DP.dp) : EdgeSpan
+
+    /** Uses a fixed total blur height independent of bar measurement (e.g. Sidebar's clearance above Row 1). */
+    @Immutable
+    data class Fixed(val height: Dp) : EdgeSpan
+}
+
+/**
+ * Lazy Draw-phase activation policy for [SoftEdge.Custom]:
+ * evaluated strictly during drawing (zero recompositions per scroll pixel).
+ */
+@Immutable
+sealed interface EdgeActivation {
+    /** Always visible at full configured intensity. */
+    data object Always : EdgeActivation
+
+    /** Fades smoothly `0 -> 1` across the first [distance] of scroll offset. */
+    @Immutable
+    data class OnScroll(
+        val scrollOffsetPx: () -> Float,
+        val distance: Dp = 12.dp,
+    ) : EdgeActivation {
+        companion object {
+            fun from(state: ScrollState, distance: Dp = 12.dp): OnScroll =
+                OnScroll(scrollOffsetPx = { state.value.toFloat() }, distance = distance)
+
+            fun from(state: LazyListState, distance: Dp = 12.dp): OnScroll =
+                OnScroll(
+                    scrollOffsetPx = {
+                        if (state.firstVisibleItemIndex > 0) Float.MAX_VALUE
+                        else state.firstVisibleItemScrollOffset.toFloat()
+                    },
+                    distance = distance,
+                )
+        }
+    }
+
+    /** Custom Draw-phase progress lambda (`0f..1f`). */
+    @Immutable
+    data class Custom(val progress: () -> Float) : EdgeActivation
+}
+
+/**
+ * Declarative iOS 27 `.scrollEdgeEffectStyle(.soft)` edge configuration for [GlassStage] & [NavigationPage].
+ * Separates geometry ([EdgeSpan]), intensity, and lazy scroll activation ([EdgeActivation]) while
+ * reusing the single-pass `Core -> Halo -> Scrim` shared-pyramid pipeline.
+ */
+@Immutable
+sealed interface SoftEdge {
+    /** Tracks measured bar height + 40dp skirt with system safe inset and Always activation. */
+    data object Automatic : SoftEdge
+
+    /** No soft edge blur or scrim. */
+    data object Disabled : SoftEdge
+
+    /** Customizable soft edge with mutually exclusive [span] and Draw-phase [activation]. */
+    @Immutable
+    data class Custom(
+        val span: EdgeSpan = EdgeSpan.BarPlusExtension(),
+        val safeInset: Dp? = null,
+        val intensity: Float = 1f,
+        val tintColor: Color? = null,
+        val activation: EdgeActivation = EdgeActivation.Always,
+    ) : SoftEdge
+}
+
+internal object SoftEdgeActivationMath {
+    fun evaluate(activation: EdgeActivation, density: Float, intensity: Float): Float {
+        val clampedIntensity = if (intensity.isFinite()) intensity.coerceIn(0f, 1f) else 1f
+        if (clampedIntensity <= 0.001f) return 0f
+        val raw = when (activation) {
+            EdgeActivation.Always -> 1f
+            is EdgeActivation.OnScroll -> {
+                val offset = activation.scrollOffsetPx()
+                if (!offset.isFinite() || offset <= 0f) {
+                    0f
+                } else {
+                    val rampPx = (activation.distance.value * density.coerceAtLeast(1f)).coerceAtLeast(1f)
+                    (offset / rampPx).coerceIn(0f, 1f)
+                }
+            }
+            is EdgeActivation.Custom -> {
+                val p = activation.progress()
+                if (p.isFinite()) p.coerceIn(0f, 1f) else 0f
+            }
+        }
+        return (raw * clampedIntensity).coerceIn(0f, 1f)
     }
 }
 

@@ -85,9 +85,9 @@ import dev.agentsanywhere.v3.design.AgentIcon
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.BottomSafeAreaPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.EdgeSpan
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassStage
-import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
@@ -96,8 +96,9 @@ import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
 import dev.anywherelabs.uikit.ModalSheet
 import dev.anywherelabs.uikit.Press
-import dev.anywherelabs.uikit.SheetHeader
-import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.SheetDetent
+import dev.anywherelabs.uikit.SheetPresentation
+import dev.anywherelabs.uikit.SoftEdge
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitMetrics
@@ -111,6 +112,7 @@ import dev.anywherelabs.uikit.imeAwareBottomPadding
 import dev.anywherelabs.uikit.iosSpring
 import dev.anywherelabs.uikit.pressable
 import dev.anywherelabs.uikit.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
@@ -601,9 +603,9 @@ fun ConversationScreen(
     GlassStage(
         backdrop = BackdropPolicy.Live,
         background = c.background,
-        topEdge = SoftEdgeConfig(
+        topEdge = SoftEdge.Custom(
+            span = EdgeSpan.Fixed(headerHeight + UIKitMetrics.topEdgeBelowHeader),
             safeInset = statusTop,
-            explicitHeight = headerHeight + UIKitMetrics.topEdgeBelowHeader,
             tintColor = c.background,
         ),
         topBar = {
@@ -618,7 +620,7 @@ fun ConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.toolbarTitleGap),
                         ) {
-                            GlassCircleButton(
+                            GlassIconButton(
                                 symbol = "TextAlignStart",
                                 label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
                                 onClick = onOpenDrawer,
@@ -673,90 +675,86 @@ fun ConversationScreen(
                                 }
                             }
                             // 1:1 iOS `EmbeddedWebPageViewController`: [PanelBottom (工作区面板) | Ellipsis (对话菜单)]
-                            GlassToolbarGroup { interaction ->
-                                GlassToolbarAction(
+                            GlassToolbarGroup {
+                                Action(
                                     symbol = "PanelBottom",
                                     label = "工作区面板",
-                                    interaction = interaction,
                                     iconSize = 19.dp,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.openPanelSheet(tab = "restore")
-                                    },
-                                )
-                                GlassToolbarAction(
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.openPanelSheet(tab = "restore")
+                                }
+                                Action(
                                     symbol = "Ellipsis",
                                     label = "对话菜单",
-                                    interaction = interaction,
                                     iconSize = 20.dp,
                                     modifier = Modifier.onGloballyPositioned { moreBtnAnchor = it.boundsInRoot() },
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.activeMenu = MenuRequest(
-                                            anchor = moreBtnAnchor,
-                                            alignEnd = true,
-                                            items = listOf(
-                                                MenuItem("重命名", "Pencil", enabled = canRename) {
-                                                    state.openRenameConversationPrompt(deviceId, sessionId, title)
-                                                },
-                                                MenuItem(if (isPinned) "取消置顶" else "置顶", if (isPinned) "PinOff" else "Pin") {
-                                                    state.togglePinSession(deviceId, sessionId, !isPinned)
-                                                },
-                                                MenuItem(
-                                                    if (isLivePinned) "取消固定实时通知" else "固定到实时通知",
-                                                    if (isLivePinned) "BellOff" else "Bell",
-                                                ) {
-                                                    state.togglePinLiveUpdate(deviceId, sessionId)
-                                                },
-                                                MenuItem("分叉", "GitFork", enabled = canFork) {
-                                                    state.forkActiveSession()
-                                                },
-                                                MenuItem(
-                                                    if (canCompact) "压缩上下文" else "此 Agent 不支持压缩上下文",
-                                                    "Shrink",
-                                                    enabled = canCompact,
-                                                ) {
-                                                    state.compactActiveContext()
-                                                },
-                                                MenuItem(
-                                                    if (isRunning) "停止会话后可重载" else "重载",
-                                                    "RefreshCw",
-                                                    enabled = canReload,
-                                                ) {
-                                                    state.reloadActiveSession()
-                                                },
-                                                MenuItem("详情", "Info", divider = true) {
-                                                    state.sessionDetailsOpen = true
-                                                },
-                                                MenuItem("复制对话 ID", "Copy") {
-                                                    state.copyToClipboard(sessionId)
-                                                    state.showToast("已复制对话 ID", "success")
-                                                },
-                                                MenuItem("导出上下文", "FileOutput") {
-                                                    state.exportContextOpen = true
-                                                },
-                                                MenuItem("导出已加载的消息 (JSON)", "Download") {
-                                                    state.exportLoadedMessagesJson()
-                                                },
-                                                MenuItem("打开设备", "Laptop") {
-                                                    state.openDevice(deviceId)
-                                                },
-                                                MenuItem(
-                                                    if (isHidden) "恢复显示" else "隐藏对话",
-                                                    if (isHidden) "Eye" else "EyeOff",
-                                                    divider = true,
-                                                    enabled = canHide,
-                                                ) {
-                                                    if (isHidden) {
-                                                        state.restoreSession(deviceId, sessionId, restorePinned = isPinned)
-                                                    } else {
-                                                        state.hideSession(deviceId, sessionId)
-                                                    }
-                                                },
-                                            ),
-                                        )
-                                    },
-                                )
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.activeMenu = MenuRequest(
+                                        anchor = moreBtnAnchor,
+                                        alignEnd = true,
+                                        items = listOf(
+                                            MenuItem("重命名", "Pencil", enabled = canRename) {
+                                                state.openRenameConversationPrompt(deviceId, sessionId, title)
+                                            },
+                                            MenuItem(if (isPinned) "取消置顶" else "置顶", if (isPinned) "PinOff" else "Pin") {
+                                                state.togglePinSession(deviceId, sessionId, !isPinned)
+                                            },
+                                            MenuItem(
+                                                if (isLivePinned) "取消固定实时通知" else "固定到实时通知",
+                                                if (isLivePinned) "BellOff" else "Bell",
+                                            ) {
+                                                state.togglePinLiveUpdate(deviceId, sessionId)
+                                            },
+                                            MenuItem("分叉", "GitFork", enabled = canFork) {
+                                                state.forkActiveSession()
+                                            },
+                                            MenuItem(
+                                                if (canCompact) "压缩上下文" else "此 Agent 不支持压缩上下文",
+                                                "Shrink",
+                                                enabled = canCompact,
+                                            ) {
+                                                state.compactActiveContext()
+                                            },
+                                            MenuItem(
+                                                if (isRunning) "停止会话后可重载" else "重载",
+                                                "RefreshCw",
+                                                enabled = canReload,
+                                            ) {
+                                                state.reloadActiveSession()
+                                            },
+                                            MenuItem("详情", "Info", divider = true) {
+                                                state.sessionDetailsOpen = true
+                                            },
+                                            MenuItem("复制对话 ID", "Copy") {
+                                                state.copyToClipboard(sessionId)
+                                                state.showToast("已复制对话 ID", "success")
+                                            },
+                                            MenuItem("导出上下文", "FileOutput") {
+                                                state.exportContextOpen = true
+                                            },
+                                            MenuItem("导出已加载的消息 (JSON)", "Download") {
+                                                state.exportLoadedMessagesJson()
+                                            },
+                                            MenuItem("打开设备", "Laptop") {
+                                                state.openDevice(deviceId)
+                                            },
+                                            MenuItem(
+                                                if (isHidden) "恢复显示" else "隐藏对话",
+                                                if (isHidden) "Eye" else "EyeOff",
+                                                divider = true,
+                                                enabled = canHide,
+                                            ) {
+                                                if (isHidden) {
+                                                    state.restoreSession(deviceId, sessionId, restorePinned = isPinned)
+                                                } else {
+                                                    state.hideSession(deviceId, sessionId)
+                                                }
+                                            },
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1125,16 +1123,18 @@ fun ConversationPanelSheet(
     panel: PanelSheetState?,
 ) {
     val visible = panel != null
+    val panelSheetState = rememberSheetState(
+        detents = setOf(SheetDetent.Medium, SheetDetent.Large),
+        initialDetent = if (state.panelSheetPrefersLarge) SheetDetent.Large else SheetDetent.Medium,
+    )
     ModalSheet(
         visible = visible,
         onDismiss = { state.closePanelSheet() },
-        allowsLarge = true,
-        allowsMedium = true,
-        tabletWide = true,
+        state = panelSheetState,
+        presentation = SheetPresentation.Page,
         opaqueCanvas = true,
-        showGrabberHeader = false,
-        initialLarge = state.panelSheetPrefersLarge,
-        onDetentChanged = { state.updatePanelSheetPrefersLarge(it) },
+        showGrabber = false,
+        onDetentChanged = { detent -> state.updatePanelSheetPrefersLarge(detent == SheetDetent.Large) },
     ) {
         val current = panel ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
@@ -1240,12 +1240,12 @@ fun ConversationPanelSheet(
                     }
                     .claimTouches(),
             ) {
-                GlassToolbarGroup { interaction ->
-                    GlassToolbarAction("Plus", "新建标签页", interaction) {
+                GlassToolbarGroup {
+                    Action("Plus", "新建标签页") {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         sheetBridge?.triggerAction("panel.new_tab")
                     }
-                    GlassToolbarAction("xmark", "关闭面板", interaction) {
+                    Action("xmark", "关闭面板") {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         notifyDismissing?.invoke()
                         state.closePanelSheet()

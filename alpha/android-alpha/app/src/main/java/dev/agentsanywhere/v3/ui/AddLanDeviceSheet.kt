@@ -82,15 +82,20 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonRole
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.GlassCapsule
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetInlineRootHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.SheetSubpageHeader
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.anywherelabs.uikit.style
 import dev.agentsanywhere.v3.platform.LanNsdDiscovery
 import dev.anywherelabs.uikit.NavigationStackState
@@ -173,9 +178,8 @@ fun AddLanDeviceSheet(
     ModalSheet(
         visible = visible,
         onDismiss = onDismiss,
-        allowsLarge = true,
-        allowsMedium = false,
-        initialLarge = true,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
         dismissible = !isConnectedPhase,
     ) {
         val c = UIKit.colors
@@ -752,7 +756,7 @@ private fun LanNearbyRootContent(
                     }
                     GlassButton(
                         title = "进入",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         height = 34.dp,
                         font = UIKitFonts.footnote,
                         onClick = onQuickEnterExisting,
@@ -943,7 +947,7 @@ private fun LanNearbyRootContent(
                 GlassButton(
                     title = "扫码添加设备",
                     symbol = "ScanQrCode",
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenScanner,
                 )
@@ -1043,7 +1047,7 @@ private fun LanScannerSubpageContent(
                         Spacer(Modifier.height(2.dp))
                         GlassButton(
                             title = "授权使用相机",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             height = UIKitMetrics.glassButtonHeight,
                             onClick = onRequestCamera,
                         )
@@ -1201,7 +1205,7 @@ private fun LanManualSubpageContent(
             GlassButton(
                 title = "连接并核对安全码",
                 symbol = "ArrowRight",
-                prominent = true,
+                style = GlassButtonStyle.Prominent,
                 enabled = canConnect,
                 modifier = Modifier.fillMaxWidth().alpha(if (canConnect) 1f else 0.45f),
                 onClick = onSubmitManual,
@@ -1356,13 +1360,11 @@ private fun LanConfirmUriSubpageContent(
                 GlassButton(
                     title = "连接这台电脑",
                     symbol = "Wifi",
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { onConfirmConnect(displayName) },
-                )
+                ) { onConfirmConnect(displayName) }
                 GlassButton(
                     title = "取消",
-                    prominent = false,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onCancel,
                 )
@@ -1551,13 +1553,12 @@ private fun LanPairingSubpageContent(
                             GlassButton(
                                 title = "安全码一致，允许连接",
                                 symbol = "ShieldCheck",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { onConfirmSas(phase) },
-                            )
+                            ) { onConfirmSas(phase) }
                             GlassButton(
                                 title = "不一致，拒绝",
-                                destructive = true,
+                                role = GlassButtonRole.Destructive,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onRejectSas,
                             )
@@ -1606,10 +1607,9 @@ private fun LanPairingSubpageContent(
                     GlassButton(
                         title = if (phase.blocked) "我知道了" else "返回重试",
                         symbol = if (phase.blocked) null else "RefreshCw",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { onRetryFailed(phase.blocked) },
-                    )
+                    ) { onRetryFailed(phase.blocked) }
                 }
             }
         }

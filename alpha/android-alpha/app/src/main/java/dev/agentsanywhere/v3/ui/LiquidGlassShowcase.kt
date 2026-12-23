@@ -52,7 +52,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.EdgeSpan
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassSlider
@@ -63,7 +64,7 @@ import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalGlassSoftEdge
 import dev.anywherelabs.uikit.LocalGlassStageBarInsets
 import dev.anywherelabs.uikit.Press
-import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.SoftEdge
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitSymbol
@@ -150,14 +151,14 @@ fun LiquidGlassShowcaseStage(
             modifier = modifier,
             backdrop = if (effectiveOn) BackdropPolicy.Live else BackdropPolicy.Static,
             background = c.background,
-            topEdge = SoftEdgeConfig(
+            topEdge = SoftEdge.Custom(
+                span = EdgeSpan.BarPlusExtension(34.dp),
                 safeInset = topEdgeSafeInset,
-                skirtDp = 34.dp,
                 tintColor = c.background,
             ),
-            bottomEdge = SoftEdgeConfig(
+            bottomEdge = SoftEdge.Custom(
+                span = EdgeSpan.BarPlusExtension(44.dp),
                 safeInset = bottomEdgeSafeInset,
-                skirtDp = 44.dp,
                 tintColor = c.background,
             ),
             topBar = {
@@ -349,7 +350,7 @@ private fun LiquidGlassComposerRow(modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        GlassCircleButton(
+        GlassIconButton(
             symbol = "Plus",
             label = "添加附件",
             size = 46.dp,

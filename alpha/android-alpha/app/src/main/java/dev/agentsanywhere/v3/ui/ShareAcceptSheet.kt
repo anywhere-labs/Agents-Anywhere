@@ -42,8 +42,11 @@ import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassBadgePill
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.AlertButtonRole
 import dev.anywherelabs.uikit.GlassAlertActionButton
@@ -51,6 +54,7 @@ import dev.anywherelabs.uikit.GlassAlertDialog
 import dev.anywherelabs.uikit.GlassAlertTextField
 import dev.anywherelabs.uikit.GlassConfirmDialog
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import kotlinx.coroutines.launch
 
 private sealed interface ShareAcceptUiState {
@@ -74,8 +78,8 @@ fun ShareAcceptSheet(
     ModalSheet(
         visible = token != null,
         onDismiss = { state.dismissShareAcceptSheet() },
-        allowsLarge = true,
-        initialLarge = true,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
     ) {
         val currentToken = token ?: return@ModalSheet
         val c = UIKit.colors
@@ -242,35 +246,34 @@ fun ShareAcceptSheet(
                                 p.alreadyAccepted -> "打开设备"
                                 else -> "接受共享"
                             },
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             loading = accepting,
                             enabled = !accepting,
                             height = 48.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                if (p.alreadyAccepted) {
-                                    state.dismissShareAcceptSheet()
-                                    state.openDevice(p.deviceId)
-                                    return@GlassButton
+                        ) {
+                            if (p.alreadyAccepted) {
+                                state.dismissShareAcceptSheet()
+                                state.openDevice(p.deviceId)
+                                return@GlassButton
+                            }
+                            accepting = true
+                            scope.launch {
+                                try {
+                                    val resp = state.acceptShareInvite(cur.token)
+                                    uiState = ShareAcceptUiState.Accepted(
+                                        deviceId = resp.device.id,
+                                        deviceName = resp.device.name.ifBlank { p.deviceName },
+                                        requiresHostPairing = resp.requiresHostPairing,
+                                    )
+                                } catch (err: Throwable) {
+                                    val (msg, allowSwitch) = mapShareInviteError(err)
+                                    uiState = ShareAcceptUiState.Invalid(msg, allowAccountSwitch = allowSwitch)
+                                } finally {
+                                    accepting = false
                                 }
-                                accepting = true
-                                scope.launch {
-                                    try {
-                                        val resp = state.acceptShareInvite(cur.token)
-                                        uiState = ShareAcceptUiState.Accepted(
-                                            deviceId = resp.device.id,
-                                            deviceName = resp.device.name.ifBlank { p.deviceName },
-                                            requiresHostPairing = resp.requiresHostPairing,
-                                        )
-                                    } catch (err: Throwable) {
-                                        val (msg, allowSwitch) = mapShareInviteError(err)
-                                        uiState = ShareAcceptUiState.Invalid(msg, allowAccountSwitch = allowSwitch)
-                                    } finally {
-                                        accepting = false
-                                    }
-                                }
-                            },
-                        )
+                            }
+                        }
                         GlassButton(
                             title = "暂不加入",
                             enabled = !accepting,
@@ -313,19 +316,18 @@ fun ShareAcceptSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
                             title = if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) "打开设备并配对" else "打开设备",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             height = 48.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                state.dismissShareAcceptSheet()
-                                if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) {
-                                    state.openDevice(cur.deviceId)
-                                    state.sasPairingSheet = SasPairingUiState.Ready(cur.deviceId, cur.deviceName)
-                                } else {
-                                    state.openDevice(cur.deviceId)
-                                }
-                            },
-                        )
+                        ) {
+                            state.dismissShareAcceptSheet()
+                            if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) {
+                                state.openDevice(cur.deviceId)
+                                state.sasPairingSheet = SasPairingUiState.Ready(cur.deviceId, cur.deviceName)
+                            } else {
+                                state.openDevice(cur.deviceId)
+                            }
+                        }
                         GlassButton(
                             title = "返回工作台",
                             height = 44.dp,
@@ -359,11 +361,10 @@ fun ShareAcceptSheet(
                         if (cur.allowAccountSwitch) {
                             GlassButton(
                                 title = "切换账号",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 height = 48.dp,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { confirmAccountSwitchToken = currentToken },
-                            )
+                            ) { confirmAccountSwitchToken = currentToken }
                         }
                         GlassButton(
                             title = "关闭",

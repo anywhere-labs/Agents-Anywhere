@@ -34,7 +34,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.EdgeActivation
+import dev.anywherelabs.uikit.EdgeSpan
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassRenderMetrics
 import dev.anywherelabs.uikit.GlassStage
@@ -43,9 +46,9 @@ import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalGlassSheetEnabled
 import dev.anywherelabs.uikit.LocalSurfaceState
-import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.MutableSurfaceState
+import dev.anywherelabs.uikit.SoftEdge
 import dev.anywherelabs.uikit.SurfacePhase
-import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitSymbol
@@ -86,7 +89,7 @@ internal fun GlassBenchScreen(
         var step by remember { mutableStateOf(0) }
         val soft = mode == "probe_soft"
         val frozenProbe = mode == "probe_frozen_pair"
-        val probeSurface = remember { SurfaceState() }
+        val probeSurface = remember { MutableSurfaceState() }
         CompositionLocalProvider(
             LocalSurfaceState provides probeSurface,
             LocalGlassMode provides GlassMode.Blur,
@@ -101,12 +104,12 @@ internal fun GlassBenchScreen(
                 },
                 backdrop = BackdropPolicy.Live,
                 topEdge = if (soft) {
-                    SoftEdgeConfig(
-                        explicitHeight = 135.dp,
-                        visibilityAlpha = { if (step % 3 == 1) 0f else 1f },
+                    SoftEdge.Custom(
+                        span = EdgeSpan.Fixed(135.dp),
+                        activation = EdgeActivation.Custom { if (step % 3 == 1) 0f else 1f },
                     )
                 } else {
-                    null
+                    SoftEdge.Disabled
                 },
                 floatingOverlay = {
                     if (!soft) {
@@ -299,7 +302,7 @@ private fun BenchEmptyLiveStage() {
     ) {
         GlassButton(
             title = "Prominent Only (0 Live Consumers)",
-            prominent = true,
+            style = GlassButtonStyle.Prominent,
             modifier = Modifier.fillMaxWidth(),
             onClick = {},
         )

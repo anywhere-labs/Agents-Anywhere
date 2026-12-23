@@ -974,7 +974,7 @@ fun MentionPickerSheet(
     onPick: (ComposerMention) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         var searchField by remember(visible) { mutableStateOf(TextFieldValue("")) }
         var committedSearch by remember(visible) { mutableStateOf("") }

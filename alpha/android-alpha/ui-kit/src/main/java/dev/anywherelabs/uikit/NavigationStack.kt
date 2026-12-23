@@ -391,7 +391,7 @@ private fun <T> SheetNavigationStackInternal(
                                 .size(48.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            GlassCircleButton(
+                            GlassIconButton(
                                 symbol = "X",
                                 label = LocalUIKitStrings.current.close,
                                 iconSize = UIKitMetrics.sheetCloseIcon,
@@ -442,9 +442,9 @@ private fun <T> NavStackSurface(
 
     val hostView = LocalView.current
     val parentSurface = LocalSurfaceState.current
-    val navSurface = remember(parentSurface) { SurfaceState(parent = parentSurface) }
+    val navSurface = remember(parentSurface) { MutableSurfaceState(parent = parentSurface) }
     val outgoingSurface = remember(parentSurface) {
-        SurfaceState(initialOwnPhase = SurfacePhase.Transitioning, parent = parentSurface)
+        MutableSurfaceState(initialOwnPhase = SurfacePhase.Transitioning, parent = parentSurface)
     }
 
     val targetKey = remember(layer, currentPage) { layer to currentPage }

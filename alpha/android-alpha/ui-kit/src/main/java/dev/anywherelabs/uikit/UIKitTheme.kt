@@ -396,9 +396,10 @@ fun Modifier.pressable(
     onPressPositionChange: ((Offset) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier {
+    val interactive = enabled && !LocalModalInputBlocked.current
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
-    val activePressed = (immediateDown || interactionPressed) && enabled
+    val activePressed = (immediateDown || interactionPressed) && interactive
     val target = if (activePressed) 1f else 0f
     val spec = when {
         feedback == Press.Scale -> UIKitMotion.liquidPress
@@ -408,7 +409,7 @@ fun Modifier.pressable(
     val pState = animateFloatAsState(target, spec, label = "press")
     return this
         .observeImmediatePress(
-            enabled = enabled && feedback != Press.None,
+            enabled = interactive && feedback != Press.None,
             onPositionChange = onPressPositionChange,
         ) { down ->
             immediateDown = down
@@ -422,7 +423,7 @@ fun Modifier.pressable(
                 Press.None -> {}
             }
         }
-        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClickLabel = label, onClick = onClick)
+        .clickable(interactionSource = interaction, indication = null, enabled = interactive, role = role, onClickLabel = label, onClick = onClick)
 }
 
 /**

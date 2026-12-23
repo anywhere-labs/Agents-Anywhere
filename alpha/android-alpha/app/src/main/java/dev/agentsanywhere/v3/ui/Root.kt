@@ -50,17 +50,14 @@ import dev.agentsanywhere.v3.design.AARoot
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.anywherelabs.uikit.AdaptiveSplitShell
 import dev.anywherelabs.uikit.ContinuousCapsule
-import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
-import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.MenuHost
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.MutableSurfaceState
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SurfacePhase
-import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitMetrics
@@ -167,7 +164,7 @@ fun Root(
                             state.shareAcceptToken != null
                     val workspaceSurface = remember(rootSurface) {
                         val initiallyOccluded = Snapshot.withoutReadObservation { isWorkspaceOccludedNow() }
-                        SurfaceState(
+                        MutableSurfaceState(
                             initialOwnPhase = if (initiallyOccluded) SurfacePhase.Occluded else SurfacePhase.Active,
                             parent = rootSurface,
                         )
@@ -445,17 +442,16 @@ fun Root(
                                     topBanner = deviceTopBanner,
                                     trailingToolbar = {
                                         // 1:1 iOS Device page top-right bar: [+ 新对话 | 设备设置]
-                                        GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction(
+                                        GlassToolbarGroup {
+                                            Action(
                                                 symbol = "Plus",
                                                 label = "新对话",
-                                                interaction = interaction,
                                                 iconSize = 20.dp,
                                                 enabled = canCreateSession,
                                             ) {
                                                 state.openNewConversation(deviceId = dest.deviceId)
                                             }
-                                            GlassToolbarAction("Settings2", "设备设置", interaction, iconSize = 19.dp) {
+                                            Action("Settings2", "设备设置", iconSize = 19.dp) {
                                                 state.deviceSettingsRequest = DeviceSettingsRequest(dest.deviceId, null)
                                             }
                                         }
@@ -477,20 +473,18 @@ fun Root(
                                     onOpenDrawer = toggleSidebar,
                                     trailingToolbar = {
                                         // 1:1 iOS Drive top-right bar: [新建文件夹 | 上传菜单]
-                                        GlassToolbarGroup { interaction ->
-                                            GlassToolbarAction(
+                                        GlassToolbarGroup {
+                                            Action(
                                                 symbol = "FolderPlus",
                                                 label = "新建文件夹",
-                                                interaction = interaction,
                                                 iconSize = 19.dp,
                                                 enabled = newFolderEnabled,
                                             ) {
                                                 app.webPool.main.triggerAction("drive.new_folder")
                                             }
-                                            GlassToolbarAction(
+                                            Action(
                                                 symbol = "Upload",
                                                 label = "上传",
-                                                interaction = interaction,
                                                 iconSize = 19.dp,
                                                 enabled = uploadEnabled,
                                                 modifier = Modifier.onGloballyPositioned { uploadAnchor = it.boundsInRoot() },

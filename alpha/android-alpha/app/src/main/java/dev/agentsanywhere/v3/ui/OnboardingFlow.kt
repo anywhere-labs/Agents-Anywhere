@@ -25,7 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassButtonStyle
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.UIKit
@@ -97,7 +98,7 @@ internal fun OnboardingWelcomePage(
 
         GlassButton(
             title = "开始使用",
-            prominent = true,
+            style = GlassButtonStyle.Prominent,
             modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
             onClick = onContinue,
         )
@@ -175,7 +176,7 @@ internal fun OnboardingLiquidGlassPage(
                 )
                 GlassButton(
                     title = "继续",
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onContinue,
                 )
@@ -260,7 +261,7 @@ internal fun OnboardingCompletePage(
 
         GlassButton(
             title = "连接你的电脑",
-            prominent = true,
+            style = GlassButtonStyle.Prominent,
             modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
             onClick = onConnect,
         )
@@ -283,7 +284,7 @@ private fun OnboardingTopBar(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         if (canGoBack) {
-            GlassCircleButton(
+            GlassIconButton(
                 symbol = "BackChevron",
                 label = "返回上一步",
                 size = 40.dp,
