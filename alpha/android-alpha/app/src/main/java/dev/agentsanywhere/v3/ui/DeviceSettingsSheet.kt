@@ -65,6 +65,7 @@ import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalTransitionMotion
 import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
@@ -80,6 +81,7 @@ import dev.anywherelabs.uikit.GroupedSection
 import dev.anywherelabs.uikit.GroupedValueRow
 import dev.anywherelabs.uikit.InsetGroupedList
 import dev.anywherelabs.uikit.SheetNavigationStack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -152,8 +154,10 @@ fun DeviceSettingsSheet(
             }
         }
 
-        LaunchedEffect(current.deviceId) {
+        val sheetMotion = LocalTransitionMotion.current
+        LaunchedEffect(current.deviceId, sheetMotion) {
             if (rootDevice != null && state.isDeviceAccessible(rootDevice)) {
+                sheetMotion?.awaitSettled()
                 state.refreshDeviceProjects(current.deviceId)
             }
         }
@@ -963,6 +967,8 @@ private fun OwnerSharingSection(
             err.message?.takeIf { it.isNotBlank() } ?: fallback
         }
 
+    val transitionMotion = LocalTransitionMotion.current
+
     fun reload(silent: Boolean = false) {
         scope.launch {
             if (!silent) {
@@ -971,11 +977,16 @@ private fun OwnerSharingSection(
             }
             try {
                 val res = state.listDeviceShares(deviceId)
+                if (!silent) {
+                    transitionMotion?.awaitSettled()
+                }
                 shares = res.shares
                 invites = res.invites
                 loaded = true
             } catch (err: Throwable) {
+                if (err is CancellationException) throw err
                 if (!silent) {
+                    transitionMotion?.awaitSettled()
                     errorMsg = formatShareError(err, "无法加载共享成员列表。")
                 }
             } finally {

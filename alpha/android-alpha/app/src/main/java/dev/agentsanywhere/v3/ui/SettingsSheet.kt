@@ -86,6 +86,7 @@ import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
+import dev.anywherelabs.uikit.LocalTransitionMotion
 import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
@@ -803,12 +804,15 @@ private fun SettingsAccountPage(
 ) {
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
+    val transitionMotion = LocalTransitionMotion.current
     var refreshing by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
 
-    // Match iOS `AccountSettingsSheet`: refresh upstream OIDC profile/avatar whenever Account opens.
-    LaunchedEffect(signedIn?.user?.id) {
+    // Match iOS `AccountSettingsSheet`: refresh upstream OIDC profile/avatar whenever Account opens,
+    // waiting until the push spring settles so network commits never interrupt tail frames.
+    LaunchedEffect(signedIn?.user?.id, transitionMotion) {
         if (signedIn != null) {
+            transitionMotion?.awaitSettled()
             state.syncAccountProfile(force = true)
         }
     }
@@ -984,6 +988,7 @@ private fun SettingsDrivePage(
     onOpenDrive: () -> Unit,
 ) {
     val c = UIKit.colors
+    val transitionMotion = LocalTransitionMotion.current
     var quota by remember { mutableStateOf(initialQuota) }
     var loading by remember { mutableStateOf(initialQuota == null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -991,12 +996,12 @@ private fun SettingsDrivePage(
     LaunchedEffect(Unit) {
         if (quota == null) {
             loading = true
-            runCatching { state.fetchDriveQuota() }
+            val res = runCatching { state.fetchDriveQuota() }
+            res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            transitionMotion?.awaitSettled()
+            res
                 .onSuccess { quota = it; error = null }
-                .onFailure {
-                    if (it is CancellationException) throw it
-                    error = it.message ?: "无法获取云盘配额"
-                }
+                .onFailure { error = it.message ?: "无法获取云盘配额" }
             loading = false
         }
     }
@@ -1056,18 +1061,19 @@ private fun SettingsDrivePage(
 private fun SettingsAuthorizedAppsPage(state: AppState) {
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
+    val transitionMotion = LocalTransitionMotion.current
     var grants by remember { mutableStateOf<List<McpGrantItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         loading = true
-        runCatching { state.listMcpGrants() }
+        val res = runCatching { state.listMcpGrants() }
+        res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        transitionMotion?.awaitSettled()
+        res
             .onSuccess { grants = it; error = null }
-            .onFailure {
-                if (it is CancellationException) throw it
-                error = it.message ?: "无法读取授权应用"
-            }
+            .onFailure { error = it.message ?: "无法读取授权应用" }
         loading = false
     }
 
@@ -1192,7 +1198,15 @@ private fun SettingsGeneralPage(
         else -> "详细"
     }
     val haptics = LocalHapticFeedback.current
+    val transitionMotion = LocalTransitionMotion.current
     val sendRunningLabel = if (state.sendWhileRunning == "steer") "插话引导" else "排队发送"
+
+    // Pre-warm the Liquid Glass showcase backdrops off the UI thread once `通用` settles so the
+    // first tap into `液态玻璃` enters with both bitmaps ready in RAM.
+    LaunchedEffect(transitionMotion) {
+        transitionMotion?.awaitSettled()
+        LiquidGlassArtworkCache.warmUp()
+    }
 
     Column(
         Modifier
@@ -1398,7 +1412,7 @@ private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
                 GroupedDivider(indent = 18.dp)
                 GroupedToggleRow(
                     title = "弹窗与菜单使用玻璃",
-                    subtitle = "关闭后弹窗与菜单改用实色表面，更省电",
+                    subtitle = "开启后实时模糊弹窗与菜单背景，关闭更流畅省电",
                     checked = glass.sheetGlass,
                     enabled = true,
                     onCheckedChange = {

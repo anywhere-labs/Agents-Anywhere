@@ -13,26 +13,54 @@ import org.junit.Test
  */
 class AAGlassConfigStoreTest {
     @Test
-    fun `fresh preferences load exact legacy defaults`() {
+    fun `fresh preferences load defaults with sheet glass disabled`() {
         val prefs = FakeSharedPreferences()
         val loaded = AAGlassConfigStore(prefs).load()
         assertEquals("aa.glass", AAGlassConfigStore.PREFS_NAME)
         assertTrue(loaded.enabled)
         assertFalse(loaded.ignorePowerSaver)
         assertEquals(0.5f, loaded.frost, 1e-5f)
-        assertTrue(loaded.sheetGlass)
+        assertFalse(loaded.sheetGlass)
         assertTrue(loaded.softEdge)
         assertTrue(loaded.overscrollBounce)
     }
 
     @Test
-    fun `existing aa glass values are preserved on upgrade`() {
+    fun `legacy upgrade migrates unmigrated sheet glass true to false once while preserving other settings`() {
+        val prefs = FakeSharedPreferences(
+            mutableMapOf(
+                "enabled" to true,
+                "ignorePowerSaver" to true,
+                "frost" to 0.78f,
+                "sheetGlass" to true,
+                "softEdge" to false,
+            ),
+        )
+        val store = AAGlassConfigStore(prefs)
+        val loaded = store.load()
+        assertTrue(loaded.enabled)
+        assertTrue(loaded.ignorePowerSaver)
+        assertEquals(0.78f, loaded.frost, 1e-5f)
+        assertFalse(loaded.sheetGlass)
+        assertFalse(loaded.softEdge)
+        assertTrue(loaded.overscrollBounce)
+        assertEquals(false, prefs.data[AAGlassConfigStore.KEY_SHEET_GLASS])
+        assertEquals(true, prefs.data[AAGlassConfigStore.KEY_SHEET_GLASS_DEFAULT_OFF_MIGRATED])
+
+        // Re-enabling manually after migration persists across subsequent loads.
+        store.save(loaded.copy(sheetGlass = true))
+        assertTrue(store.load().sheetGlass)
+    }
+
+    @Test
+    fun `existing aa glass values with migration marker preserve explicit opt-in`() {
         val prefs = FakeSharedPreferences(
             mutableMapOf(
                 "enabled" to false,
                 "ignorePowerSaver" to true,
                 "frost" to 0.78f,
-                "sheetGlass" to false,
+                "sheetGlass" to true,
+                "sheetGlassDefaultOffV1" to true,
                 "softEdge" to false,
             ),
         )
@@ -40,7 +68,7 @@ class AAGlassConfigStoreTest {
         assertFalse(loaded.enabled)
         assertTrue(loaded.ignorePowerSaver)
         assertEquals(0.78f, loaded.frost, 1e-5f)
-        assertFalse(loaded.sheetGlass)
+        assertTrue(loaded.sheetGlass)
         assertFalse(loaded.softEdge)
         assertTrue(loaded.overscrollBounce)
     }
@@ -58,14 +86,14 @@ class AAGlassConfigStoreTest {
     }
 
     @Test
-    fun `save writes exact legacy keys and round trips cleanly`() {
+    fun `save writes exact legacy keys plus migration marker and round trips cleanly`() {
         val prefs = FakeSharedPreferences()
         val store = AAGlassConfigStore(prefs)
         val updated = GlassConfig(
             enabled = true,
             ignorePowerSaver = true,
             frost = 0.25f,
-            sheetGlass = false,
+            sheetGlass = true,
             softEdge = true,
             overscrollBounce = false,
         )
@@ -74,7 +102,8 @@ class AAGlassConfigStoreTest {
         assertEquals(true, prefs.data["enabled"])
         assertEquals(true, prefs.data["ignorePowerSaver"])
         assertEquals(0.25f, prefs.data["frost"] as Float, 1e-5f)
-        assertEquals(false, prefs.data["sheetGlass"])
+        assertEquals(true, prefs.data["sheetGlass"])
+        assertEquals(true, prefs.data[AAGlassConfigStore.KEY_SHEET_GLASS_DEFAULT_OFF_MIGRATED])
         assertEquals(true, prefs.data["softEdge"])
         assertEquals(false, prefs.data["overscrollBounce"])
         assertEquals(updated, store.load())

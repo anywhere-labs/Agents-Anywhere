@@ -46,6 +46,7 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
@@ -83,6 +84,7 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.vibrancy
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 
 /**
@@ -168,6 +170,16 @@ class TransitionMotionState(
 ) {
     var ownAnimating by mutableStateOf(initialAnimating)
     val animating: Boolean get() = ownAnimating || (parent?.animating == true)
+
+    /**
+     * Suspends until this transition (and any enclosing parent transition such as `ModalSheet` +
+     * `SheetNavigationStack`) settles. Call after launching async network/RPC work in parallel so
+     * Compose state writes never trigger mid-slide recompositions during the final spring frames.
+     */
+    suspend fun awaitSettled() {
+        if (!animating) return
+        snapshotFlow { !animating }.first { it }
+    }
 }
 
 val LocalTransitionMotion = staticCompositionLocalOf<TransitionMotionState?> { null }
@@ -701,8 +713,13 @@ private fun Modifier.downsampledLiquidGlass(
         )
         .onGloballyPositioned { coords ->
             coordsHolder[0] = coords
-            val pos = coords.positionInRoot()
-            if (positionInRoot != pos) positionInRoot = pos
+            // Mirror `SoftEdge.kt`: skip per-frame Snapshot State invalidations while an enclosing
+            // sheet, drawer, or navigation stack is mid-slide (`freeze?.frozen == true`) so glass
+            // controls reuse their frozen VRAM pyramid at 0 GPU cost per translation frame.
+            if (freeze?.frozen != true || !cache.hasRecorded) {
+                val pos = coords.positionInRoot()
+                if (positionInRoot != pos) positionInRoot = pos
+            }
             if (!coordsReady) coordsReady = true
         }
         .drawBehind {

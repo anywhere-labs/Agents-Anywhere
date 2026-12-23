@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -100,9 +101,12 @@ import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalOverlayCount
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalWebBackdrop
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
 import dev.anywherelabs.uikit.Press
@@ -600,6 +604,35 @@ fun ConversationScreen(
 
     LaunchedEffect(blockingInteraction != null) {
         if (blockingInteraction != null) isTodoExpanded = false
+    }
+
+    // Pause per-instance Chromium rendering on `MainWV` while covered by a modal sheet/alert/menu
+    // so live streaming/CSS animations in the background conversation never stall foreground sheet
+    // transitions or burn 60/120fps `layerBackdrop` GPU passes behind an opaque overlay.
+    val overlayCount = LocalOverlayCount.current
+    val latestDark by rememberUpdatedState(dark)
+    val latestFontScale by rememberUpdatedState(config.fontScale)
+    LaunchedEffect(bridge, overlayCount) {
+        snapshotFlow {
+            Triple(
+                (overlayCount?.value ?: 0) > 0 && bridge.isReady,
+                latestDark,
+                latestFontScale,
+            )
+        }.collectLatest { (shouldPause, _, _) ->
+            if (!shouldPause) {
+                bridge.setRenderingPaused(false)
+            } else {
+                // Let initial snapshot/backdrop capture or live theme/font updates finish painting
+                // into Chromium's surface before pausing background rendering underneath the modal.
+                bridge.setRenderingPaused(false)
+                delay(150L)
+                bridge.setRenderingPaused(true)
+            }
+        }
+    }
+    DisposableEffect(bridge) {
+        onDispose { bridge.setRenderingPaused(false) }
     }
 
     CompositionLocalProvider(LocalWebBackdrop provides backdrop) {

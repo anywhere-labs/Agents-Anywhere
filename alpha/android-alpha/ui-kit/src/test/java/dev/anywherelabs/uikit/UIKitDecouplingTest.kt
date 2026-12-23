@@ -25,12 +25,13 @@ class UIKitDecouplingTest {
     fun `InMemoryGlassConfigStore saves and reloads normalized config`() {
         val store = InMemoryGlassConfigStore()
         assertEquals(GlassConfig(), store.load())
+        assertEquals(false, store.load().sheetGlass)
 
-        store.save(GlassConfig(enabled = false, frost = 1.5f, sheetGlass = false, softEdge = false))
+        store.save(GlassConfig(enabled = false, frost = 1.5f, sheetGlass = true, softEdge = false))
         val loaded = store.load()
         assertEquals(false, loaded.enabled)
         assertEquals(1f, loaded.frost, 1e-5f)
-        assertEquals(false, loaded.sheetGlass)
+        assertEquals(true, loaded.sheetGlass)
         assertEquals(false, loaded.softEdge)
     }
 
