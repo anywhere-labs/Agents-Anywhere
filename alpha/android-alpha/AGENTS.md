@@ -12,7 +12,7 @@
 | `core/.../{bridge,push,cache,update}/` | `aa.native/3` 协议（`NativeBridgeProtocol`）、`BridgeTransportDispatcher`、发送跟底控制器、通知与 15s 手动打断抑制策略、`LocalCache` 与版本更新检查。 |
 | `app/.../{App,AppState,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush）。 |
 | `app/.../bridge/` | `NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
-| `ui-kit/` | 零业务依赖的 `:ui-kit` v2 框架（`UIKitRoot` + `SurfaceState`、`GlassStage` + 按需条带金字塔、`Modifier.Node` 单 Pass 玻璃与柔边、`ModalSheet`、`NavigationStack`、`AdaptiveSplitShell` 等）。 |
+| `ui-kit/` | 零业务依赖的 `:ui-kit` 三层框架（Layer 1 `UIKitRoot` / `NavigationPage` / `ModalSheet` / `NavigationStack` / `AdaptiveSplitShell`；Layer 2 `GlassButton` / `GlassIconButton` / `GlassToolbarGroup` 等；Layer 3 `GlassStage` + 自动按需条带金字塔 + `SoftEdge` + 只读 `SurfaceState`；完整配套文档见 [ui-kit/README.md](ui-kit/README.md) 与 `ui-kit/docs/`）。 |
 | `app/.../{design,ui,platform,push,data}/` | AA 品牌主题注入（`AATheme` / 图标 / Token）、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
 
 ## 好例子与反例（先看邻居再动手）

@@ -47,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -98,6 +99,167 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Allowed vertical resting stops for a phone [ModalSheet].
+ * Modeled as a `sealed interface` so future custom height/fraction/content detents can be added
+ * without breaking existing callers.
+ */
+@Immutable
+sealed interface SheetDetent {
+    /** Standard half-height detached floating card on portrait phones (~52% height, 8dp 3-side margin). */
+    data object Medium : SheetDetent
+
+    /** Full-height sheet reaching `statusBar + 14dp` with flush edges. */
+    data object Large : SheetDetent
+}
+
+/**
+ * Device-adaptive presentation style for [ModalSheet], completely orthogonal to [SheetState.detents].
+ */
+enum class SheetPresentation {
+    /** Window-geometry adaptive: phone `< 600dp` -> BottomSheet, `600..839dp` -> compact Form card, `>= 840dp` -> wide Page card. */
+    Automatic,
+
+    /** Centered compact modal card on tablets (`<= 660×740dp`); bottom sheet on compact phones. */
+    Form,
+
+    /** Centered wide workspace/settings modal card on tablets (`<= 980×920dp`); bottom sheet on compact phones. */
+    Page,
+
+    /** Always bottom-attached sheet even on large tablets / foldables. */
+    BottomSheet,
+}
+
+internal enum class ResolvedSheetPresentation {
+    BottomSheet,
+    TabletForm,
+    TabletPage,
+}
+
+/** Pure JVM-testable presentation policy (decoupled from detents). */
+internal object SheetPresentationPolicy {
+    const val TABLET_MIN_WIDTH_DP: Float = 600f
+    const val WIDE_PAGE_MIN_WIDTH_DP: Float = 840f
+
+    fun resolve(
+        presentation: SheetPresentation,
+        maxWidthDp: Float,
+    ): ResolvedSheetPresentation {
+        if (presentation == SheetPresentation.BottomSheet || maxWidthDp < TABLET_MIN_WIDTH_DP) {
+            return ResolvedSheetPresentation.BottomSheet
+        }
+        return when (presentation) {
+            SheetPresentation.Form -> ResolvedSheetPresentation.TabletForm
+            SheetPresentation.Page -> ResolvedSheetPresentation.TabletPage
+            SheetPresentation.Automatic -> if (maxWidthDp >= WIDE_PAGE_MIN_WIDTH_DP) {
+                ResolvedSheetPresentation.TabletPage
+            } else {
+                ResolvedSheetPresentation.TabletForm
+            }
+            SheetPresentation.BottomSheet -> ResolvedSheetPresentation.BottomSheet
+        }
+    }
+
+    fun defaultInitialDetent(detents: Set<SheetDetent>): SheetDetent {
+        require(detents.isNotEmpty()) { "ModalSheet requires at least one SheetDetent in `detents`." }
+        return if (SheetDetent.Medium in detents) SheetDetent.Medium else detents.first()
+    }
+}
+
+/**
+ * State holder for [ModalSheet] exposing current/target detents, animation state, and programmatic
+ * detent transitions (`animateTo`, `expand`, `collapseToMedium`).
+ */
+@Stable
+interface SheetState {
+    val detents: Set<SheetDetent>
+    val initialDetent: SheetDetent
+    val currentDetent: SheetDetent
+    val targetDetent: SheetDetent
+    val isAnimating: Boolean
+
+    suspend fun animateTo(detent: SheetDetent)
+    suspend fun expand()
+    suspend fun collapseToMedium()
+}
+
+@Stable
+internal class SheetStateImpl(
+    override val detents: Set<SheetDetent>,
+    initialDetent: SheetDetent,
+) : SheetState {
+    init {
+        require(detents.isNotEmpty()) { "SheetState requires at least one SheetDetent in `detents`." }
+        require(initialDetent in detents) {
+            "SheetState initialDetent ($initialDetent) must be contained in detents ($detents)."
+        }
+    }
+
+    override var initialDetent: SheetDetent by mutableStateOf(initialDetent)
+        internal set
+    override var currentDetent: SheetDetent by mutableStateOf(initialDetent)
+        internal set
+    override var targetDetent: SheetDetent by mutableStateOf(initialDetent)
+        internal set
+    override var isAnimating: Boolean by mutableStateOf(false)
+        internal set
+
+    internal var animateToHandler: (suspend (SheetDetent) -> Unit)? = null
+
+    override suspend fun animateTo(detent: SheetDetent) {
+        require(detent in detents) {
+            "Cannot animate SheetState to $detent because it is not in detents ($detents)."
+        }
+        targetDetent = detent
+        val handler = animateToHandler
+        if (handler != null) {
+            handler(detent)
+        } else {
+            currentDetent = detent
+        }
+    }
+
+    override suspend fun expand() {
+        if (SheetDetent.Large in detents) {
+            animateTo(SheetDetent.Large)
+        }
+    }
+
+    override suspend fun collapseToMedium() {
+        if (SheetDetent.Medium in detents) {
+            animateTo(SheetDetent.Medium)
+        }
+    }
+
+    internal fun syncSettled(detent: SheetDetent) {
+        currentDetent = detent
+        targetDetent = detent
+        isAnimating = false
+    }
+}
+
+/**
+ * Remembers a validated [SheetState] for [ModalSheet].
+ * Checks non-empty [detents] before resolving [initialDetent] and guarantees [initialDetent] ∈ [detents].
+ */
+@Composable
+fun rememberSheetState(
+    detents: Set<SheetDetent> = setOf(SheetDetent.Medium, SheetDetent.Large),
+    initialDetent: SheetDetent = SheetPresentationPolicy.defaultInitialDetent(detents),
+): SheetState {
+    require(detents.isNotEmpty()) { "rememberSheetState requires non-empty detents." }
+    require(initialDetent in detents) {
+        "rememberSheetState initialDetent ($initialDetent) must be in detents ($detents)."
+    }
+    val state = remember(detents) {
+        SheetStateImpl(detents = detents, initialDetent = initialDetent)
+    }
+    SideEffect {
+        state.initialDetent = initialDetent
+    }
+    return state
+}
 
 /** Pure, unit-testable detent & dismissal decision rules shared by tablet and phone [ModalSheetOverlay]. */
 internal object SheetDismissPolicy {
@@ -359,24 +521,20 @@ internal class SheetPortalEntry(
     val id: Long,
     visible: Boolean,
     onDismiss: () -> Unit,
-    allowsLarge: Boolean,
-    allowsMedium: Boolean,
+    state: SheetState,
+    presentation: SheetPresentation,
     opaqueCanvas: Boolean,
-    showGrabberHeader: Boolean,
-    initialLarge: Boolean,
-    tabletWide: Boolean,
+    showGrabber: Boolean,
     dismissible: Boolean,
-    onDetentChanged: ((Boolean) -> Unit)?,
+    onDetentChanged: ((SheetDetent) -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var visible by mutableStateOf(visible)
     var onDismiss by mutableStateOf(onDismiss)
-    var allowsLarge by mutableStateOf(allowsLarge)
-    var allowsMedium by mutableStateOf(allowsMedium)
+    var state by mutableStateOf(state)
+    var presentation by mutableStateOf(presentation)
     var opaqueCanvas by mutableStateOf(opaqueCanvas)
-    var showGrabberHeader by mutableStateOf(showGrabberHeader)
-    var initialLarge by mutableStateOf(initialLarge)
-    var tabletWide by mutableStateOf(tabletWide)
+    var showGrabber by mutableStateOf(showGrabber)
     var dismissible by mutableStateOf(dismissible)
     var onDetentChanged by mutableStateOf(onDetentChanged)
     var content by mutableStateOf(content)
@@ -479,12 +637,10 @@ fun SheetPortalHost(portal: SheetPortalState) {
                 ModalSheetOverlay(
                     visible = entry.visible,
                     onDismiss = entry.onDismiss,
-                    allowsLarge = entry.allowsLarge,
-                    allowsMedium = entry.allowsMedium,
+                    state = entry.state,
+                    presentation = entry.presentation,
                     opaqueCanvas = entry.opaqueCanvas,
-                    showGrabberHeader = entry.showGrabberHeader,
-                    initialLarge = entry.initialLarge,
-                    tabletWide = entry.tabletWide,
+                    showGrabber = entry.showGrabber,
                     dismissible = entry.dismissible,
                     onDetentChanged = entry.onDetentChanged,
                     onHidden = { portal.remove(entry.id) },
@@ -496,24 +652,22 @@ fun SheetPortalHost(portal: SheetPortalState) {
 }
 
 /**
- * An iOS 26 style sheet matching `AppSheetPresentation.swift`: pure monochrome canvas (`#000000` / `#FFFFFF`),
- * crisp rim separation, grabber on compact screens, centered floating page/form modal card on tablets (`>= 600dp`),
- * exact `.expanded` (`allowsMedium = false`, never shrinks to half-screen) vs `.compact` (`[.medium, .large]`)
- * detents, drag down from grabber/title/scrolled-to-top content (never intercepting header `[<]`/`[×]` buttons),
- * and Back to close. Automatically portals to [LocalSheetPortal] when provided.
+ * Layer-1 iOS 26 style sheet matching `AppSheetPresentation.swift`:
+ * - Decouples allowed height stops ([SheetState.detents]), initial/programmatic detent ([SheetState]),
+ *   and window-adaptive device presentation ([SheetPresentation]).
+ * - Automatically portals to [UIKitRoot]'s [SheetPortalHost], isolates keyboard/TalkBack focus to
+ *   the top-most modal layer, and freezes underlying workspace rendering cleanly.
  */
 @Composable
 fun ModalSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
-    allowsLarge: Boolean = true,
+    state: SheetState = rememberSheetState(),
+    presentation: SheetPresentation = SheetPresentation.Automatic,
     opaqueCanvas: Boolean = false,
-    showGrabberHeader: Boolean = true,
-    initialLarge: Boolean = false,
-    allowsMedium: Boolean = !initialLarge,
-    tabletWide: Boolean = !allowsMedium,
+    showGrabber: Boolean = true,
     dismissible: Boolean = true,
-    onDetentChanged: ((Boolean) -> Unit)? = null,
+    onDetentChanged: ((SheetDetent) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val portal = LocalSheetPortal.current
@@ -523,12 +677,10 @@ fun ModalSheet(
                 id = portal.nextEntryId(),
                 visible = visible,
                 onDismiss = onDismiss,
-                allowsLarge = allowsLarge,
-                allowsMedium = allowsMedium,
+                state = state,
+                presentation = presentation,
                 opaqueCanvas = opaqueCanvas,
-                showGrabberHeader = showGrabberHeader,
-                initialLarge = initialLarge,
-                tabletWide = tabletWide,
+                showGrabber = showGrabber,
                 dismissible = dismissible,
                 onDetentChanged = onDetentChanged,
                 content = content,
@@ -538,12 +690,10 @@ fun ModalSheet(
             if (visible || portal.contains(entry.id)) {
                 entry.visible = visible
                 entry.onDismiss = onDismiss
-                entry.allowsLarge = allowsLarge
-                entry.allowsMedium = allowsMedium
+                entry.state = state
+                entry.presentation = presentation
                 entry.opaqueCanvas = opaqueCanvas
-                entry.showGrabberHeader = showGrabberHeader
-                entry.initialLarge = initialLarge
-                entry.tabletWide = tabletWide
+                entry.showGrabber = showGrabber
                 entry.dismissible = dismissible
                 entry.onDetentChanged = onDetentChanged
                 entry.content = content
@@ -558,12 +708,10 @@ fun ModalSheet(
     ModalSheetOverlay(
         visible = visible,
         onDismiss = onDismiss,
-        allowsLarge = allowsLarge,
-        allowsMedium = allowsMedium,
+        state = state,
+        presentation = presentation,
         opaqueCanvas = opaqueCanvas,
-        showGrabberHeader = showGrabberHeader,
-        initialLarge = initialLarge,
-        tabletWide = tabletWide,
+        showGrabber = showGrabber,
         dismissible = dismissible,
         onDetentChanged = onDetentChanged,
         onHidden = {},
@@ -575,17 +723,20 @@ fun ModalSheet(
 private fun ModalSheetOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
-    allowsLarge: Boolean,
-    allowsMedium: Boolean,
+    state: SheetState,
+    presentation: SheetPresentation,
     opaqueCanvas: Boolean,
-    showGrabberHeader: Boolean,
-    initialLarge: Boolean,
-    tabletWide: Boolean,
+    showGrabber: Boolean,
     dismissible: Boolean,
-    onDetentChanged: ((Boolean) -> Unit)?,
+    onDetentChanged: ((SheetDetent) -> Unit)?,
     onHidden: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val sheetStateImpl = state as? SheetStateImpl
+    val allowsLarge = SheetDetent.Large in state.detents
+    val allowsMedium = SheetDetent.Medium in state.detents
+    val initialLarge = state.initialDetent == SheetDetent.Large
+
     var shown by remember { mutableStateOf(false) }
     val latestOnHidden by rememberUpdatedState(onHidden)
     if (visible) shown = true
@@ -596,12 +747,14 @@ private fun ModalSheetOverlay(
     }
     if (!shown) return
     RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = false)
+    ModalFocusLayer(active = visible) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val c = UIKit.colors
         val dark = LocalDark.current
         val rimColor = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-        val isTabletCard = maxWidth >= 600.dp
+        val resolvedPresentation = SheetPresentationPolicy.resolve(presentation, maxWidth.value)
+        val isTabletCard = resolvedPresentation != ResolvedSheetPresentation.BottomSheet
         val isLandscapeCompact = maxHeight < 500.dp
         val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
         val navBottomDp = rememberRestingBottomSafeInset()
@@ -611,7 +764,7 @@ private fun ModalSheetOverlay(
         val reducedFadeSpec = UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs)
 
         val latestDismissible by rememberUpdatedState(dismissible)
-        // 1:1 iPadOS `UIModalPresentationPageSheet` (`AppSheetPresentation.swift` on tablets):
+        // 1:1 iPadOS `UIModalPresentationPageSheet` / `FormSheet`:
         // centered floating rounded card that SLIDES UP FROM THE BOTTOM (and dismisses back down
         // off the bottom — including interactive swipe-down from header or scrolled-to-top content).
         if (isTabletCard) {
@@ -624,11 +777,11 @@ private fun ModalSheetOverlay(
                     isTabletCard = true,
                 )
             }
-            val isWideSheet = tabletWide || !allowsMedium
+            val isWideSheet = resolvedPresentation == ResolvedSheetPresentation.TabletPage
             val safeW = (maxWidth - 64.dp).coerceAtLeast(360.dp)
             val safeH = (maxHeight - statusTopDp - navBottomDp - 32.dp).coerceAtLeast(360.dp)
-            // Generous tablet presentation: wide workspace/settings sheets scale up to 980dp × 920dp
-            // (~76% × 92% on a 1280×800dp landscape tablet); compact forms/pickers cap at 660dp × 740dp.
+            // Generous tablet presentation: wide Page sheets scale up to 980dp × 920dp;
+            // compact Form sheets cap at 660dp × 740dp.
             val cardWidth = if (isWideSheet) safeW.coerceAtMost(980.dp) else safeW.coerceAtMost(660.dp)
             val cardHeight = if (isWideSheet) safeH.coerceAtMost(920.dp) else (safeH * 0.88f).coerceAtMost(740.dp)
             val cardHeightPx = with(density) { cardHeight.toPx() }.coerceAtLeast(1f)
@@ -644,7 +797,7 @@ private fun ModalSheetOverlay(
             var dismissing by remember { mutableStateOf(false) }
             val tabletMotion = remember { SheetMotionFlags(wasVisible = visible) }
             val tabletSurfaceState = remember {
-                SurfaceState(
+                MutableSurfaceState(
                     initialOwnPhase = if (!reducedMotion && visible) SurfacePhase.Transitioning else SurfacePhase.Active,
                     parent = null,
                 )
@@ -921,7 +1074,7 @@ private fun ModalSheetOverlay(
         var phoneDismissing by remember { mutableStateOf(false) }
         val phoneMotion = remember { SheetMotionFlags(wasVisible = visible) }
         val phoneSurfaceState = remember {
-            SurfaceState(
+            MutableSurfaceState(
                 initialOwnPhase = if (!reducedMotion && visible) SurfacePhase.Transitioning else SurfacePhase.Active,
                 parent = null,
             )
@@ -944,8 +1097,9 @@ private fun ModalSheetOverlay(
         val scope = rememberCoroutineScope()
 
         fun syncPhoneSurface() {
-            val transitioning = phoneMotion.entryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
+            val transitioning = phoneMotion.entryAnimating || phoneDismissing || phoneMotion.settling || abs(dragDeltaH) > 0.5f
             phoneSurfaceState.ownPhase = if (transitioning) SurfacePhase.Transitioning else SurfacePhase.Active
+            sheetStateImpl?.isAnimating = transitioning
         }
 
         fun cancelPhoneSettle() {
@@ -967,9 +1121,43 @@ private fun ModalSheetOverlay(
 
         BackHandler(enabled = phoneShouldBeOpen) { if (latestDismissible) requestPhoneDismiss() }
 
+        DisposableEffect(sheetStateImpl, medium, large, effectiveAllowsMedium, allowsLarge) {
+            if (sheetStateImpl != null) {
+                sheetStateImpl.animateToHandler = { requested ->
+                    val targetPx = if (requested == SheetDetent.Large || !effectiveAllowsMedium) large else medium
+                    if (latestPhoneOpen) {
+                        cancelPhoneSettle()
+                        phoneMotion.settling = true
+                        sheetStateImpl.targetDetent = requested
+                        syncPhoneSurface()
+                        try {
+                            val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                            height.snapTo(startH)
+                            dragDeltaH = 0f
+                            height.animateTo(targetPx, presentSpec)
+                            sheetStateImpl.syncSettled(requested)
+                            latestOnDetentChanged?.invoke(requested)
+                        } finally {
+                            phoneMotion.settling = false
+                            syncPhoneSurface()
+                        }
+                    } else {
+                        sheetStateImpl.syncSettled(requested)
+                    }
+                }
+            }
+            onDispose {
+                if (sheetStateImpl != null) {
+                    sheetStateImpl.animateToHandler = null
+                }
+            }
+        }
+
         LaunchedEffect(phoneShouldBeOpen, effectiveAllowsMedium) {
             cancelPhoneSettle()
             if (phoneShouldBeOpen) {
+                val openDetent = if (initialLarge || !effectiveAllowsMedium) SheetDetent.Large else SheetDetent.Medium
+                sheetStateImpl?.targetDetent = openDetent
                 phoneMotion.pendingExitVelocity = 0f
                 phoneMotion.entryAnimating = true
                 syncPhoneSurface()
@@ -993,6 +1181,7 @@ private fun ModalSheetOverlay(
                         height.animateTo(targetOpenHeight, presentSpec)
                         activeDetentFloor = minOpenHeight
                     }
+                    sheetStateImpl?.syncSettled(openDetent)
                 } finally {
                     phoneMotion.entryAnimating = false
                     syncPhoneSurface()
@@ -1054,14 +1243,21 @@ private fun ModalSheetOverlay(
                 phoneMotion.settleJob = scope.launch {
                     try {
                         if (!latestPhoneOpen) return@launch
+                        val resolvedDetent = if (abs(target - large) < abs(target - medium) || !effectiveAllowsMedium) {
+                            SheetDetent.Large
+                        } else {
+                            SheetDetent.Medium
+                        }
+                        sheetStateImpl?.targetDetent = resolvedDetent
                         if (effectiveAllowsMedium && allowsLarge) {
-                            latestOnDetentChanged?.invoke(abs(target - large) < abs(target - medium))
+                            latestOnDetentChanged?.invoke(resolvedDetent)
                         }
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
                         syncPhoneSurface()
                         height.animateTo(target, presentSpec, -velocity)
+                        sheetStateImpl?.syncSettled(resolvedDetent)
                     } finally {
                         phoneMotion.settling = false
                         syncPhoneSurface()
@@ -1250,12 +1446,15 @@ private fun ModalSheetOverlay(
                     phoneMotion.settleJob = scope.launch {
                         try {
                             if (!latestPhoneOpen) return@launch
-                            latestOnDetentChanged?.invoke(true)
+                            sheetStateImpl?.targetDetent = SheetDetent.Large
+                            latestOnDetentChanged?.invoke(SheetDetent.Large)
                             height.snapTo(curH)
                             dragDeltaH = 0f
                             height.animateTo(large, presentSpec)
+                            sheetStateImpl?.syncSettled(SheetDetent.Large)
                         } finally {
                             phoneMotion.settling = false
+                            syncPhoneSurface()
                         }
                     }
                 }
@@ -1363,7 +1562,7 @@ private fun ModalSheetOverlay(
                 // press animations and never lose clicks to slight vertical finger jitter.
                 // Drag-to-dismiss lives cleanly on the centered top grabber strip, header center title bar, and
                 // scrolled-to-top `.nestedScroll(nested)`.
-                if (showGrabberHeader) {
+                if (showGrabber) {
                     Column(
                         Modifier
                             .fillMaxSize()
@@ -1451,6 +1650,7 @@ private fun ModalSheetOverlay(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1486,9 +1686,9 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
                     .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                GlassCircleButton(
-                    "BackChevron",
-                    strings.back,
+                GlassIconButton(
+                    symbol = "BackChevron",
+                    label = strings.back,
                     iconSize = UIKitMetrics.sheetBackIcon,
                     onClick = onLeading,
                 )
@@ -1502,9 +1702,9 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
                     .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                GlassCircleButton(
-                    "X",
-                    strings.close,
+                GlassIconButton(
+                    symbol = "X",
+                    label = strings.close,
                     iconSize = UIKitMetrics.sheetCloseIcon,
                     onClick = {
                         notifyDismissing?.invoke()
@@ -1548,7 +1748,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
                         .size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlassCircleButton(
+                    GlassIconButton(
                         symbol = "X",
                         label = strings.close,
                         iconSize = UIKitMetrics.sheetCloseIcon,
@@ -1624,7 +1824,7 @@ fun SheetSubpageHeader(
                 .size(48.dp),
             contentAlignment = Alignment.Center,
         ) {
-            GlassCircleButton(
+            GlassIconButton(
                 symbol = "BackChevron",
                 label = strings.back,
                 iconSize = UIKitMetrics.sheetBackIcon,

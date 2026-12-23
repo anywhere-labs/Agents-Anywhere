@@ -1,5 +1,6 @@
 package dev.anywherelabs.uikit
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun InsetGroupedList(
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
     contentPadding: PaddingValues = PaddingValues(
         start = UIKitMetrics.sheetContentPadding,
         end = UIKitMetrics.sheetContentPadding,
@@ -43,7 +45,7 @@ fun InsetGroupedList(
     Column(
         modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(sectionSpacing),
         content = content,

@@ -89,16 +89,19 @@ import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.EdgeActivation
+import dev.anywherelabs.uikit.EdgeSpan
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.MutableSurfaceState
 import dev.anywherelabs.uikit.Press
-import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.SoftEdge
 import dev.anywherelabs.uikit.SurfacePhase
-import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitMetrics
@@ -193,7 +196,7 @@ fun Sidebar(state: AppState) {
         isElevatedGrey = false,
     )
     val parentSurface = LocalSurfaceState.current
-    val sidebarSurface = remember(parentSurface) { SurfaceState(parent = parentSurface) }
+    val sidebarSurface = remember(parentSurface) { MutableSurfaceState(parent = parentSurface) }
     val homeListState = rememberLazyListState()
     val drillListState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -495,11 +498,11 @@ fun Sidebar(state: AppState) {
         GlassStage(
             backdrop = BackdropPolicy.Live,
             background = surface.background,
-            topEdge = SoftEdgeConfig(
+            topEdge = SoftEdge.Custom(
+                span = EdgeSpan.Fixed(topSoftEdgeHeight),
                 safeInset = topSoftEdgePlateau,
-                explicitHeight = topSoftEdgeHeight,
                 tintColor = surface.background,
-                visibilityAlpha = topEdgeAlphaProvider,
+                activation = EdgeActivation.Custom(topEdgeAlphaProvider),
             ),
             topBar = {
                 Box(
@@ -526,13 +529,12 @@ fun Sidebar(state: AppState) {
                     GlassButton(
                         title = "新对话",
                         symbol = "SquarePen",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         height = 48.dp,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.openNewConversation(deviceId = drillDeviceId)
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.openNewConversation(deviceId = drillDeviceId)
+                    }
                     Spacer(Modifier.weight(1f))
                     Box(
                         Modifier

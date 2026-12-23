@@ -62,7 +62,7 @@ fun GlassAlertDialog(
     ModalPortal {
         RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = true)
         BackHandler(enabled = dismissEnabled) { onDismiss() }
-        val alertSurface = remember { SurfaceState(SurfacePhase.Active) }
+        val alertSurface = remember { MutableSurfaceState(SurfacePhase.Active) }
         val dark = LocalDark.current
         val enterProgress = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
@@ -72,35 +72,37 @@ fun GlassAlertDialog(
         val veilAlpha = (if (dark) 0.32f else 0.14f) * p.coerceIn(0f, 1f)
         val alertShape = continuousRect(28.dp)
 
-        CompositionLocalProvider(LocalSurfaceState provides alertSurface) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = veilAlpha))
-                    .clickable(remember { MutableInteractionSource() }, null) {
-                        if (dismissEnabled) onDismiss()
-                    }
-                    .windowInsetsPadding(WindowInsets.ime)
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
+        ModalFocusLayer {
+            CompositionLocalProvider(LocalSurfaceState provides alertSurface) {
+                Box(
                     Modifier
-                        .widthIn(max = maxWidth)
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            val s = 0.94f + 0.06f * p
-                            scaleX = s
-                            scaleY = s
-                            alpha = p.coerceIn(0f, 1f)
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = veilAlpha))
+                        .clickable(remember { MutableInteractionSource() }, null) {
+                            if (dismissEnabled) onDismiss()
                         }
-                        .glass(alertShape, GlassStyle.Sheet)
-                        .clip(alertShape)
-                        .clickable(remember { MutableInteractionSource() }, null) {}
-                        .padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    content = content,
-                )
+                        .windowInsetsPadding(WindowInsets.ime)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        Modifier
+                            .widthIn(max = maxWidth)
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val s = 0.94f + 0.06f * p
+                                scaleX = s
+                                scaleY = s
+                                alpha = p.coerceIn(0f, 1f)
+                            }
+                            .glass(alertShape, GlassStyle.Sheet)
+                            .clip(alertShape)
+                            .clickable(remember { MutableInteractionSource() }, null) {}
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        content = content,
+                    )
+                }
             }
         }
     }

@@ -107,8 +107,8 @@ class NavigationStackStateTest {
 
     @Test
     fun surfaceStatePropagatesParentAndChildTransitioningPhases() {
-        val sheetSurface = SurfaceState(initialOwnPhase = SurfacePhase.Transitioning)
-        val stackSurface = SurfaceState(initialOwnPhase = SurfacePhase.Active, parent = sheetSurface)
+        val sheetSurface = MutableSurfaceState(initialOwnPhase = SurfacePhase.Transitioning)
+        val stackSurface = MutableSurfaceState(initialOwnPhase = SurfacePhase.Active, parent = sheetSurface)
 
         assertTrue(stackSurface.isTransitioning)
         sheetSurface.ownPhase = SurfacePhase.Active
@@ -172,13 +172,13 @@ class NavigationStackStateTest {
     @Test
     fun surfaceStateAwaitActiveWaitsForParentAndChild() = runBlocking {
         // Already active returns immediately without suspending.
-        val idle = SurfaceState(initialOwnPhase = SurfacePhase.Active)
+        val idle = MutableSurfaceState(initialOwnPhase = SurfacePhase.Active)
         idle.awaitActive()
         assertTrue(idle.isActive)
 
         // Chained parent + child waits until BOTH settle.
-        val parent = SurfaceState(initialOwnPhase = SurfacePhase.Transitioning)
-        val child = SurfaceState(initialOwnPhase = SurfacePhase.Transitioning, parent = parent)
+        val parent = MutableSurfaceState(initialOwnPhase = SurfacePhase.Transitioning)
+        val child = MutableSurfaceState(initialOwnPhase = SurfacePhase.Transitioning, parent = parent)
         val waiter = async(Dispatchers.Default) {
             child.awaitActive()
             true

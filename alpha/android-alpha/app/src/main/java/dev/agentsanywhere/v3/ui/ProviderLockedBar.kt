@@ -26,7 +26,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.core.aap.AapProviderLock
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassStyle
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
 import dev.anywherelabs.uikit.UIKit
@@ -125,26 +125,25 @@ fun ProviderLockedBar(
                             enabled = enabled && !continuing,
                             font = UIKitFonts.footnote,
                             height = 36.dp,
-                            style = GlassStyle.Subtle,
+                            style = GlassButtonStyle.Subtle,
                             modifier = Modifier.onGloballyPositioned { pickerAnchor = it.boundsInRoot() },
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenMenu(
-                                    MenuRequest(
-                                        anchor = pickerAnchor,
-                                        alignEnd = true,
-                                        items = lock.availableProviders.map { option ->
-                                            val suffix = if (option.id == lock.activeProvider) "（当前激活）" else ""
-                                            MenuItem(
-                                                title = "${option.name}$suffix",
-                                                symbol = if (option.id == selectedOption.id) "Check" else null,
-                                                action = { pickedId = option.id },
-                                            )
-                                        },
-                                    ),
-                                )
-                            },
-                        )
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMenu(
+                                MenuRequest(
+                                    anchor = pickerAnchor,
+                                    alignEnd = true,
+                                    items = lock.availableProviders.map { option ->
+                                        val suffix = if (option.id == lock.activeProvider) "（当前激活）" else ""
+                                        MenuItem(
+                                            title = "${option.name}$suffix",
+                                            symbol = if (option.id == selectedOption.id) "Check" else null,
+                                            action = { pickedId = option.id },
+                                        )
+                                    },
+                                ),
+                            )
+                        }
                     }
 
                     GlassButton(
@@ -154,16 +153,15 @@ fun ProviderLockedBar(
                             else -> "继续对话"
                         },
                         symbol = if (continuing) null else "ArrowRight",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         loading = continuing,
                         enabled = enabled && !continuing,
                         font = UIKitFonts.footnote,
                         height = 36.dp,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onContinue(selectedOption.id, selectedOption.name)
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onContinue(selectedOption.id, selectedOption.name)
+                    }
                 }
             }
         }

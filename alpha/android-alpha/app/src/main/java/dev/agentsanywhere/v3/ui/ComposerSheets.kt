@@ -215,7 +215,7 @@ fun ModelAndThinkingSheet(
         else -> "选项"
     }
 
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
@@ -1147,7 +1147,7 @@ fun DeviceFilePickerSheet(
     onPickFile: (path: String, filename: String, sizeBytes: Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         val dark = LocalDark.current
         val haptics = LocalHapticFeedback.current
@@ -1372,7 +1372,7 @@ fun DraftAttachmentPreviewSheet(
     onDismiss: () -> Unit,
 ) {
     val att = attachment
-    ModalSheet(visible = att != null, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = att != null, onDismiss = onDismiss) {
         if (att == null) return@ModalSheet
         val c = UIKit.colors
         val dark = LocalDark.current

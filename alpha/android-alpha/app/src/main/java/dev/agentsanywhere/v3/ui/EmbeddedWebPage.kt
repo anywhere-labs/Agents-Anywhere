@@ -7,15 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,29 +29,28 @@ import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.design.AABrandMetrics
 import dev.anywherelabs.uikit.BackdropPolicy
-import dev.anywherelabs.uikit.GlassCircleButton
-import dev.anywherelabs.uikit.GlassStage
-import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.NavigationPage
+import dev.anywherelabs.uikit.SoftEdge
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
-import dev.anywherelabs.uikit.UIKitMetrics
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.imeAwareBottomPadding
-import dev.anywherelabs.uikit.rememberRestingBottomSafeInset
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 
 /**
- * Layer-3 Generic Embedded WebView Page + Native Liquid Glass TopBar built on [GlassStage].
+ * Layer-3 Generic Embedded WebView Page + Native Liquid Glass TopBar built on [NavigationPage].
  * Mirrors iOS `EmbeddedWebPageViewController`:
  * - Used by Device Detail (`/embed` kind=`device`) and Cloud Drive (`/embed` kind=`drive`).
  * - Top navigation bar, status dot/green lock, and top-right actions (`chrome.actions`) are 100%
  *   native Jetpack Compose Liquid Glass; WebView content scrolls cleanly beneath the frosted top edge.
+ * - Shares measured [dev.anywherelabs.uikit.NavigationInsets] directly with the WebView bridge once
+ *   `insets.measured` is `true`, eliminating hand-calculated `statusTop + toolbarHeight + 12.dp` math.
  * - Handles inner WebView back stack via `bridge.canGoBack` + Android system Back gesture.
  */
 @Composable
@@ -80,36 +74,11 @@ fun EmbeddedWebPage(
     val density = LocalDensity.current
     val bridge = state.webPool.main
 
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val restingBottomSafe = rememberRestingBottomSafeInset()
     val hasTerminalBar = ownerKey.startsWith("device:") && state.mainHasActiveTerminals
     val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
-    val headerHeight = statusTop + UIKitMetrics.toolbarHeight + 12.dp
-    val hasTopBanner = topBanner != null
-    val contentTopInset = headerHeight + if (hasTopBanner) 46.dp else 0.dp
 
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-    }
-    LaunchedEffect(dark, contentTopInset, restingBottomSafe, hasTerminalBar, config.fontScale, reduceMotion, bridge.isReady) {
-        snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
-            val bottomDp = if (hasTerminalBar) {
-                barH.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
-            } else {
-                restingBottomSafe.value
-            }
-            bridge.setTheme(
-                dark = dark,
-                topDp = contentTopInset.value,
-                bottomDp = bottomDp,
-                fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
-                reduceMotion = reduceMotion,
-                highContrast = false,
-            )
-            if (bridge.isReady) {
-                bridge.setSafeTop(statusTop.value)
-            }
-        }
     }
 
     // Consume system Back when embedded page has inner history (e.g. Drive subfolder)
@@ -120,104 +89,83 @@ fun EmbeddedWebPage(
     val title = bridge.barTitle?.takeIf { it.isNotBlank() } ?: defaultTitle
     val subtitle = bridge.barSubtitle?.takeIf { it.isNotBlank() } ?: defaultSubtitle
     val actions = bridge.barActions
+    val showChrome = !bridge.chromeModalOpen
 
-    GlassStage(
+    NavigationPage(
         backdrop = BackdropPolicy.Live,
         background = c.background,
-        topEdge = if (!bridge.chromeModalOpen) {
-            SoftEdgeConfig(
-                safeInset = statusTop,
-                explicitHeight = headerHeight + UIKitMetrics.topEdgeBelowHeader,
-                tintColor = c.background,
-            )
-        } else {
-            null
+        showTopBar = showChrome,
+        topEdge = if (showChrome) SoftEdge.Automatic else SoftEdge.Disabled,
+        leading = {
+            if (bridge.canGoBack) {
+                GlassIconButton(
+                    symbol = "ChevronLeft",
+                    label = "返回",
+                    onClick = { bridge.triggerAction("nav.back") },
+                )
+            } else {
+                GlassIconButton(
+                    symbol = "TextAlignStart",
+                    label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                    onClick = onOpenDrawer,
+                )
+            }
         },
-        topBar = if (!bridge.chromeModalOpen) {
+        titleContent = if (showTitle) {
             {
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp)
-                            .claimTouches(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.toolbarTitleGap),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (bridge.canGoBack) {
-                            GlassCircleButton(
-                                symbol = "ChevronLeft",
-                                label = "返回",
-                                onClick = { bridge.triggerAction("nav.back") },
-                            )
-                        } else {
-                            GlassCircleButton(
-                                symbol = "TextAlignStart",
-                                label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
-                                onClick = onOpenDrawer,
-                            )
+                        if (deviceDotColor != null) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
                         }
-
-                        if (showTitle) {
-                            Column(Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (deviceDotColor != null) {
-                                        Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
-                                    }
-                                    UIKitText(title, font = UIKitFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                                    if (showGreenLock) {
-                                        UIKitSymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
-                                    }
-                                }
-                                if (!subtitle.isNullOrBlank()) {
-                                    UIKitText(subtitle, font = UIKitFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
-                                }
-                            }
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-
-                        if (trailingToolbar != null) {
-                            trailingToolbar()
-                        } else if (actions.size == 1) {
-                            val act = actions[0]
-                            GlassCircleButton(
-                                symbol = act.symbol,
-                                label = act.label,
-                                onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
-                            )
-                        } else if (actions.size > 1) {
-                            GlassToolbarGroup { interaction ->
-                                for (act in actions.take(3)) {
-                                    GlassToolbarAction(
-                                        symbol = act.symbol,
-                                        label = act.label,
-                                        interaction = interaction,
-                                        enabled = act.disabled != true,
-                                        onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
-                                    )
-                                }
-                            }
+                        UIKitText(
+                            title,
+                            font = UIKitFonts.headline,
+                            color = c.label,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (showGreenLock) {
+                            UIKitSymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
                         }
                     }
-                    if (topBanner != null) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(top = 6.dp, start = 18.dp, end = 18.dp),
-                        ) {
-                            topBanner()
-                        }
+                    if (!subtitle.isNullOrBlank()) {
+                        UIKitText(subtitle, font = UIKitFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                     }
                 }
             }
         } else {
             null
         },
+        trailing = {
+            if (trailingToolbar != null) {
+                trailingToolbar()
+            } else if (actions.size == 1) {
+                val act = actions[0]
+                GlassIconButton(
+                    symbol = act.symbol,
+                    label = act.label,
+                    enabled = act.disabled != true,
+                    onClick = { if (act.disabled != true) bridge.triggerAction(act.id) },
+                )
+            } else if (actions.size > 1) {
+                GlassToolbarGroup {
+                    for (act in actions.take(3)) {
+                        Action(
+                            symbol = act.symbol,
+                            label = act.label,
+                            enabled = act.disabled != true,
+                        ) {
+                            if (act.disabled != true) bridge.triggerAction(act.id)
+                        }
+                    }
+                }
+            }
+        },
+        banner = topBanner,
         floatingOverlay = if (hasTerminalBar) {
             {
                 Box(
@@ -244,7 +192,29 @@ fun EmbeddedWebPage(
         } else {
             null
         },
-    ) {
+    ) { insets ->
+        LaunchedEffect(dark, insets, hasTerminalBar, config.fontScale, reduceMotion, bridge.isReady) {
+            if (!insets.measured) return@LaunchedEffect
+            snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
+                val bottomDp = if (hasTerminalBar) {
+                    barH.takeIf { it > 0f } ?: (insets.safeBottom.value + 54f)
+                } else {
+                    insets.bottomContentInset.value
+                }
+                bridge.setTheme(
+                    dark = dark,
+                    topDp = insets.topContentInset.value,
+                    bottomDp = bottomDp,
+                    fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
+                    reduceMotion = reduceMotion,
+                    highContrast = false,
+                )
+                if (bridge.isReady) {
+                    bridge.setSafeTop(insets.safeTop.value)
+                }
+            }
+        }
+
         WebViewHost(
             bridge = bridge,
             owner = ownerKey,

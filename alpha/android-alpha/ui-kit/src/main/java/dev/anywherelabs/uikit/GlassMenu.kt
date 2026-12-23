@@ -168,6 +168,7 @@ fun MenuHost(
     val menu = current ?: return
     RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = true)
     BackHandler { onDismiss() }
+    ModalFocusLayer {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val dark = LocalDark.current
@@ -268,5 +269,6 @@ fun MenuHost(
                 }
             }
         }
+    }
     }
 }

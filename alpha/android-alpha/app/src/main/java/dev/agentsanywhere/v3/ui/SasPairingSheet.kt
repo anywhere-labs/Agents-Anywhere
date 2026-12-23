@@ -36,6 +36,8 @@ import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonRole
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.continuousRect
@@ -49,7 +51,7 @@ import dev.anywherelabs.uikit.pressable
  */
 @Composable
 fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
-    ModalSheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }, allowsLarge = true) {
+    ModalSheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }) {
         val current = pairing ?: return@ModalSheet
         val c = UIKit.colors
 
@@ -117,10 +119,9 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                     GlassButton(
                         title = "发起配对请求",
                         symbol = "KeyRound",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
-                    )
+                    ) { state.startSasPairing(current.deviceId, current.deviceName) }
                 }
 
                 is SasPairingUiState.WaitingAllow -> {
@@ -238,19 +239,17 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                 GlassButton(
                                     title = "安全码一致，允许连接",
                                     symbol = "ShieldCheck",
-                                    prominent = true,
+                                    style = GlassButtonStyle.Prominent,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = { state.confirmSasCodeMatch() },
-                                )
+                                ) { state.confirmSasCodeMatch() }
                                 GlassButton(
                                     title = "不一致，拒绝",
-                                    destructive = true,
+                                    role = GlassButtonRole.Destructive,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        state.dismissSasPairing()
-                                        state.showToast("已拒绝此次配对连接", "info")
-                                    },
-                                )
+                                ) {
+                                    state.dismissSasPairing()
+                                    state.showToast("已拒绝此次配对连接", "info")
+                                }
                             }
                         }
                     }
@@ -272,14 +271,13 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         GlassButton(
                             title = "进入设备",
                             symbol = "ArrowRight",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val devId = current.deviceId
-                                state.dismissSasPairing()
-                                state.openDevice(devId)
-                            },
-                        )
+                        ) {
+                            val devId = current.deviceId
+                            state.dismissSasPairing()
+                            state.openDevice(devId)
+                        }
                     }
                 }
 
@@ -298,10 +296,9 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         GlassButton(
                             title = "重新发起配对",
                             symbol = "RefreshCw",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
-                        )
+                        ) { state.startSasPairing(current.deviceId, current.deviceName) }
                     }
                 }
             }

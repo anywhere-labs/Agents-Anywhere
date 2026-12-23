@@ -403,12 +403,12 @@ fun AdaptiveSplitShell(
             }
             val splitProgress = remember { Animatable(if (splitSidebarOpen) 1f else 0f) }
             val splitSidebarSurface = remember(parentSurface) {
-                SurfaceState(
+                MutableSurfaceState(
                     initialOwnPhase = if (splitSidebarOpen) SurfacePhase.Active else SurfacePhase.Hidden,
                     parent = parentSurface,
                 )
             }
-            val splitContentSurface = remember(parentSurface) { SurfaceState(parent = parentSurface) }
+            val splitContentSurface = remember(parentSurface) { MutableSurfaceState(parent = parentSurface) }
             LaunchedEffect(splitSidebarOpen) {
                 val target = if (splitSidebarOpen) 1f else 0f
                 if (abs(splitProgress.value - target) <= 0.001f) return@LaunchedEffect
@@ -553,12 +553,12 @@ fun AdaptiveSplitShell(
         var animJob by remember { mutableStateOf<Job?>(null) }
         var gestureSettlingTarget by remember { mutableStateOf<Boolean?>(null) }
         val sidebarSurfaceState = remember(parentSurface) {
-            SurfaceState(
+            MutableSurfaceState(
                 initialOwnPhase = if (open) SurfacePhase.Active else SurfacePhase.Hidden,
                 parent = parentSurface,
             )
         }
-        val contentSurfaceState = remember(parentSurface) { SurfaceState(parent = parentSurface) }
+        val contentSurfaceState = remember(parentSurface) { MutableSurfaceState(parent = parentSurface) }
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
         val currentOpen by rememberUpdatedState(open)

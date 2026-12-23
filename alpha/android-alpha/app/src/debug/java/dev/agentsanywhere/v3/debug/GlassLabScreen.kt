@@ -48,13 +48,12 @@ import dev.agentsanywhere.v3.design.AATheme
 import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassButtonStyle
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassSlider
 import dev.anywherelabs.uikit.GlassStage
-import dev.anywherelabs.uikit.GlassStyle
-import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
@@ -189,8 +188,8 @@ private fun Plate1bGlass() {
                 Modifier.fillMaxWidth().padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                GlassButton(title = "Cancel", style = GlassStyle.Subtle, modifier = Modifier.weight(1f), onClick = {})
-                GlassButton(title = "Allow", prominent = true, modifier = Modifier.weight(1f), onClick = {})
+                GlassButton(title = "Cancel", style = GlassButtonStyle.Subtle, modifier = Modifier.weight(1f), onClick = {})
+                GlassButton(title = "Allow", style = GlassButtonStyle.Prominent, modifier = Modifier.weight(1f), onClick = {})
             }
         }
         GlassButton(
@@ -455,8 +454,8 @@ private fun Plate5Glass() {
         UIKitText("swiftc -sdk iphonesimulator GlassProbeApp.swift", font = UIKitFonts.footnote, color = c.secondaryLabel, mono = true, maxLines = 1)
         Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlassButton(title = "Deny", style = GlassStyle.Subtle, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
-            GlassButton(title = "Allow", prominent = true, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
+            GlassButton(title = "Deny", style = GlassButtonStyle.Subtle, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
+            GlassButton(title = "Allow", style = GlassButtonStyle.Prominent, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
         }
     }
     Box(Modifier.offset(224.dp, 508.dp).size(48.dp).glass(CircleShape), contentAlignment = Alignment.Center) {
@@ -531,24 +530,19 @@ private fun TextScrollAcceptanceStage(initialDark: Boolean, initialFrost: Float)
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassCircleButton(
+                        GlassIconButton(
                             symbol = "Sparkles",
                             label = "切换玻璃开关",
-                            onClick = { glassEnabled = !glassEnabled },
-                        )
-                        GlassToolbarGroup { interaction ->
-                            GlassToolbarAction(
+                        ) { glassEnabled = !glassEnabled }
+                        GlassToolbarGroup {
+                            Action(
                                 symbol = if (dark) "Sun" else "Moon",
                                 label = if (dark) "浅色模式" else "深色模式",
-                                interaction = interaction,
-                                onClick = { dark = !dark },
-                            )
-                            GlassToolbarAction(
+                            ) { dark = !dark }
+                            Action(
                                 symbol = "RotateCcw",
                                 label = "恢复 50%",
-                                interaction = interaction,
-                                onClick = { frost = GlassSettings.DEFAULT_FROST },
-                            )
+                            ) { frost = GlassSettings.DEFAULT_FROST }
                         }
                     }
                 },
@@ -570,13 +564,12 @@ private fun TextScrollAcceptanceStage(initialDark: Boolean, initialFrost: Float)
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassCircleButton(
+                        GlassIconButton(
                             symbol = "Plus",
                             label = "添加",
                             size = 48.dp,
                             iconSize = 20.dp,
-                            onClick = {},
-                        )
+                        ) {}
                         GlassButton(
                             title = "整理项目说明 · 液态玻璃",
                             height = 48.dp,

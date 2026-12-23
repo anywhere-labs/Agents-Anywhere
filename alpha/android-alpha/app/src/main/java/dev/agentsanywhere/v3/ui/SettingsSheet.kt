@@ -83,12 +83,18 @@ import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonRole
+import dev.anywherelabs.uikit.GlassButtonStyle
+import dev.anywherelabs.uikit.GlassIconButton
 import dev.anywherelabs.uikit.GlassSettings
+import dev.anywherelabs.uikit.LaunchedWhenActive
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.SheetSubpageHeader
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
@@ -104,6 +110,7 @@ import dev.anywherelabs.uikit.InsetGroupedList
 import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.anywherelabs.uikit.localizedFrostDescription
 import dev.anywherelabs.uikit.rememberNavigationStack
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -212,8 +219,8 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
     ModalSheet(
         visible = visible,
         onDismiss = { state.settingsOpen = false },
-        allowsLarge = true,
-        initialLarge = true,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
     ) {
         val c = UIKit.colors
         val signedIn = state.authState as? AuthState.SignedIn
@@ -357,20 +364,22 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                         if (act.id == "profile.save") {
                             GlassButton(
                                 title = act.label,
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 enabled = act.disabled != true,
                                 font = UIKitFonts.subheadline,
                                 height = UIKitMetrics.toolbarButtonDiameter,
-                                onClick = { bridge.triggerAction(act.id) },
-                            )
+                            ) {
+                                bridge.triggerAction(act.id)
+                            }
                         } else {
-                            GlassButton(
-                                title = null,
+                            GlassIconButton(
                                 symbol = act.symbol,
+                                label = act.label.ifBlank { "操作" },
+                                size = UIKitMetrics.toolbarButtonDiameter,
                                 enabled = act.disabled != true,
-                                height = UIKitMetrics.toolbarButtonDiameter,
-                                onClick = { bridge.triggerAction(act.id) },
-                            )
+                            ) {
+                                bridge.triggerAction(act.id)
+                            }
                         }
                     }
                 }
@@ -688,25 +697,24 @@ private fun SettingsRootPage(
                         GlassButton(
                             title = "设备设置",
                             symbol = "Settings2",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             enabled = primaryHost != null,
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val target = primaryHost ?: return@GlassButton
-                                state.settingsOpen = false
-                                state.openDeviceSettings(target.peerDeviceId, null)
-                            },
-                        )
+                        ) {
+                            val target = primaryHost ?: return@GlassButton
+                            state.settingsOpen = false
+                            state.openDeviceSettings(target.peerDeviceId, null)
+                        }
                         GlassButton(
                             title = "断开连接",
                             symbol = "WifiOff",
-                            prominent = false,
-                            destructive = true,
+                            role = GlassButtonRole.Destructive,
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { confirmLanDisconnect = true },
-                        )
+                        ) {
+                            confirmLanDisconnect = true
+                        }
                     }
                 }
                 if (confirmLanDisconnect) {
@@ -803,15 +811,13 @@ private fun SettingsAccountPage(
 ) {
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
-    val surfaceState = LocalSurfaceState.current
     var refreshing by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
 
     // Match iOS `AccountSettingsSheet`: refresh upstream OIDC profile/avatar whenever Account opens,
     // waiting until the push spring settles so network commits never interrupt tail frames.
-    LaunchedEffect(signedIn?.user?.id, surfaceState) {
+    LaunchedWhenActive(signedIn?.user?.id) {
         if (signedIn != null) {
-            surfaceState.awaitActive()
             state.syncAccountProfile(force = true)
         }
     }
@@ -994,11 +1000,12 @@ private fun SettingsDrivePage(
             loading = true
             val res = runCatching { state.fetchDriveQuota() }
             res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            surfaceState.awaitActive()
-            res
-                .onSuccess { quota = it; error = null }
-                .onFailure { error = it.message ?: "无法获取云盘配额" }
-            loading = false
+            surfaceState.commitWhenActive {
+                res
+                    .onSuccess { quota = it; error = null }
+                    .onFailure { error = it.message ?: "无法获取云盘配额" }
+                loading = false
+            }
         }
     }
 
@@ -1044,7 +1051,7 @@ private fun SettingsDrivePage(
         GlassButton(
             title = "打开云盘",
             symbol = "Cloud",
-            prominent = true,
+            style = GlassButtonStyle.Prominent,
             modifier = Modifier.fillMaxWidth(),
             onClick = onOpenDrive,
         )
@@ -1066,11 +1073,12 @@ private fun SettingsAuthorizedAppsPage(state: AppState) {
         loading = true
         val res = runCatching { state.listMcpGrants() }
         res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-        surfaceState.awaitActive()
-        res
-            .onSuccess { grants = it; error = null }
-            .onFailure { error = it.message ?: "无法读取授权应用" }
-        loading = false
+        surfaceState.commitWhenActive {
+            res
+                .onSuccess { grants = it; error = null }
+                .onFailure { error = it.message ?: "无法读取授权应用" }
+            loading = false
+        }
     }
 
     Column(
@@ -1194,13 +1202,11 @@ private fun SettingsGeneralPage(
         else -> "详细"
     }
     val haptics = LocalHapticFeedback.current
-    val surfaceState = LocalSurfaceState.current
     val sendRunningLabel = if (state.sendWhileRunning == "steer") "插话引导" else "排队发送"
 
     // Pre-warm the Liquid Glass showcase backdrops off the UI thread once `通用` settles so the
     // first tap into `液态玻璃` enters with both bitmaps ready in RAM.
-    LaunchedEffect(surfaceState) {
-        surfaceState.awaitActive()
+    LaunchedWhenActive {
         LiquidGlassArtworkCache.warmUp()
     }
 
@@ -2040,7 +2046,7 @@ private fun SettingsUpdatePill(
     GlassButton(
         title = title,
         symbol = symbol,
-        prominent = prominent,
+        style = if (prominent) GlassButtonStyle.Prominent else GlassButtonStyle.Regular,
         enabled = enabled,
         height = 36.dp,
         font = UIKitFonts.footnote,

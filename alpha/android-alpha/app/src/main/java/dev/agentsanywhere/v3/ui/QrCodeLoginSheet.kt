@@ -69,13 +69,17 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.GlassCapsule
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.anywherelabs.uikit.ActionFlowLayout
 import dev.anywherelabs.uikit.GroupedDivider
@@ -109,7 +113,12 @@ fun QrCodeLoginSheet(
     initialConfirmPayload: MobileLoginPayload? = null,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
+    ModalSheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
+    ) {
         val c = UIKit.colors
         val dark = LocalDark.current
         val context = LocalContext.current
@@ -253,10 +262,9 @@ fun QrCodeLoginSheet(
                                     Spacer(Modifier.height(2.dp))
                                     GlassButton(
                                         title = "授权使用相机",
-                                        prominent = true,
+                                        style = GlassButtonStyle.Prominent,
                                         height = UIKitMetrics.glassButtonHeight,
-                                        onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                                    )
+                                    ) { cameraPermLauncher.launch(Manifest.permission.CAMERA) }
                                 }
                             }
                         }
@@ -306,26 +314,25 @@ fun QrCodeLoginSheet(
                         GlassButton(
                             title = if (busy) "正在发送请求…" else "请求登录",
                             symbol = "ArrowRight",
-                            prominent = true,
+                            style = GlassButtonStyle.Prominent,
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                busy = true
-                                stepError = null
-                                scope.launch {
-                                    try {
-                                        val resp = state.auth.requestMobileQrLogin(payload, state.deviceLabel)
-                                        step = QrLoginStep.Waiting(payload, resp.requestSecret)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (err: Throwable) {
-                                        stepError = err.message ?: "请求登录失败，请检查网络连接后重试。"
-                                    } finally {
-                                        busy = false
-                                    }
+                        ) {
+                            busy = true
+                            stepError = null
+                            scope.launch {
+                                try {
+                                    val resp = state.auth.requestMobileQrLogin(payload, state.deviceLabel)
+                                    step = QrLoginStep.Waiting(payload, resp.requestSecret)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (err: Throwable) {
+                                    stepError = err.message ?: "请求登录失败，请检查网络连接后重试。"
+                                } finally {
+                                    busy = false
                                 }
-                            },
-                        )
+                            }
+                        }
 
                         GlassButton(
                             title = "重新扫码",
@@ -398,13 +405,12 @@ fun QrCodeLoginSheet(
                             UIKitText(stepError!!, font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                             GlassButton(
                                 title = "重新扫码",
-                                prominent = true,
+                                style = GlassButtonStyle.Prominent,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    stepError = null
-                                    step = QrLoginStep.Scan
-                                },
-                            )
+                            ) {
+                                stepError = null
+                                step = QrLoginStep.Scan
+                            }
                         }
                     }
                 }
@@ -456,7 +462,7 @@ internal fun AuthResultCard(
             GlassButton(
                 title = if (loading) "正在进入…" else buttonTitle,
                 symbol = "ArrowRight",
-                prominent = true,
+                style = GlassButtonStyle.Prominent,
                 enabled = !loading,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onAction,

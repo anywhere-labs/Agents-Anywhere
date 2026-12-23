@@ -65,6 +65,10 @@ import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -1204,40 +1208,71 @@ internal fun rememberGlassPressController(
     return controller
 }
 
-/** iOS `AppGlassButton` (G2 continuous capsule, `controlSize(.large)`): regular, prominent, or subtle. */
+/** Visual hierarchy for [GlassButton] and [GlassIconButton] (excludes internal sheet/dialog materials). */
+enum class GlassButtonStyle {
+    /** Frosted Liquid Glass surface (default secondary / toolbar action). */
+    Regular,
+
+    /** High-contrast solid monochrome CTA (0 FBOs, 0 Stencil). */
+    Prominent,
+
+    /** Lightweight translucent button nested inside a glass card (0 FBOs). */
+    Subtle,
+}
+
+/** Semantic intent for [GlassButton] and [GlassIconButton]. */
+enum class GlassButtonRole {
+    Normal,
+    Destructive,
+}
+
+@DslMarker
+annotation class UIKitToolbarDsl
+
+/**
+ * Layer-2 iOS 26 capsule button (`controlSize(.large)`): orthogonal [style] and [role] make
+ * contradictory configurations impossible, [loading] automatically blocks duplicate submits, and
+ * disabled state preserves accessible button semantics.
+ */
 @Composable
 fun GlassButton(
-    title: String?,
+    title: String,
     modifier: Modifier = Modifier,
     symbol: String? = null,
-    prominent: Boolean = false,
-    destructive: Boolean = false,
+    style: GlassButtonStyle = GlassButtonStyle.Regular,
+    role: GlassButtonRole = GlassButtonRole.Normal,
     loading: Boolean = false,
     enabled: Boolean = true,
     font: UIKitFont = UIKitFonts.body,
     height: Dp = UIKitMetrics.glassButtonHeight,
-    style: GlassStyle = if (prominent) GlassStyle.Prominent else GlassStyle.Regular,
     onClick: () -> Unit,
 ) {
-    val interactive = enabled && !loading
+    val interactive = enabled && !loading && !LocalModalInputBlocked.current
     val interaction = remember { MutableInteractionSource() }
     val press = rememberGlassPressController(interaction = interaction, enabled = interactive)
     val c = UIKit.colors
-    val isProminent = style == GlassStyle.Prominent || prominent
+    val isProminent = style == GlassButtonStyle.Prominent
+    val isDestructive = role == GlassButtonRole.Destructive
     val content = when {
-        isProminent && destructive -> Color.White
+        isProminent && isDestructive -> Color.White
         isProminent -> c.primaryControlForeground
-        destructive -> c.red
+        isDestructive -> c.red
         else -> c.label
     }
-    val shape = if (title == null) CircleShape else ContinuousCapsule
-    val fillOverride = if (isProminent && destructive) c.red else null
-    val effectiveStyle = if (isProminent) GlassStyle.Prominent else style
+    val fillOverride = if (isProminent && isDestructive) c.red else null
+    val surfaceStyle = when (style) {
+        GlassButtonStyle.Regular -> GlassStyle.Regular
+        GlassButtonStyle.Prominent -> GlassStyle.Prominent
+        GlassButtonStyle.Subtle -> GlassStyle.Subtle
+    }
 
     Box(
         modifier
             .height(height)
-            .then(if (title == null) Modifier.width(height) else Modifier)
+            .semantics(mergeDescendants = true) {
+                this.role = Role.Button
+                if (!enabled || loading) disabled()
+            }
             .observeImmediatePress(
                 enabled = interactive,
                 onPositionChange = { press.updatePosition(it) },
@@ -1252,13 +1287,13 @@ fun GlassButton(
                 onClick = onClick,
             )
             .glass(
-                shape = shape,
-                style = effectiveStyle,
+                shape = ContinuousCapsule,
+                style = surfaceStyle,
                 pressProgress = { press.glow.value },
                 pressPosition = { press.position },
                 fillOverride = fillOverride,
             )
-            .padding(horizontal = if (title == null) 0.dp else UIKitMetrics.glassButtonHorizontalPadding),
+            .padding(horizontal = UIKitMetrics.glassButtonHorizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
         val effectiveContent = content.copy(alpha = if (enabled) 1f else 0.4f)
@@ -1272,33 +1307,60 @@ fun GlassButton(
                 } else {
                     symbol?.let { UIKitSymbol(it, size = if (height < 40.dp) 15.dp else 19.dp) }
                 }
-                title?.let { UIKitText(it, font = font, maxLines = 1) }
+                UIKitText(title, font = font, maxLines = 1)
             }
         }
     }
 }
 
-/** The toolbar / sheet circle buttons (44 dp glass circles, 0-recomposition press). */
+/**
+ * Layer-2 circular icon button (`44dp` Liquid Glass circle, 0-recomposition press).
+ * Requires a non-blank accessibility [label] written into TalkBack semantics (including when disabled).
+ */
 @Composable
-fun GlassCircleButton(
+fun GlassIconButton(
     symbol: String,
     label: String,
+    modifier: Modifier = Modifier,
     size: Dp = UIKitMetrics.toolbarButtonDiameter,
     iconSize: Dp = UIKitMetrics.toolbarIcon,
+    style: GlassButtonStyle = GlassButtonStyle.Regular,
+    role: GlassButtonRole = GlassButtonRole.Normal,
     enabled: Boolean = true,
-    style: GlassStyle = GlassStyle.Regular,
-    modifier: Modifier = Modifier,
+    loading: Boolean = false,
     onClick: () -> Unit,
 ) {
+    require(label.isNotBlank()) { "GlassIconButton requires a non-blank accessibility label." }
+    val interactive = enabled && !loading && !LocalModalInputBlocked.current
     val interaction = remember { MutableInteractionSource() }
-    val press = rememberGlassPressController(interaction = interaction, enabled = enabled)
+    val press = rememberGlassPressController(interaction = interaction, enabled = interactive)
+    val c = UIKit.colors
+    val isProminent = style == GlassButtonStyle.Prominent
+    val isDestructive = role == GlassButtonRole.Destructive
+    val contentColor = when {
+        isProminent && isDestructive -> Color.White
+        isProminent -> c.primaryControlForeground
+        isDestructive -> c.red
+        else -> LocalContentColor.current
+    }
+    val fillOverride = if (isProminent && isDestructive) c.red else null
+    val surfaceStyle = when (style) {
+        GlassButtonStyle.Regular -> GlassStyle.Regular
+        GlassButtonStyle.Prominent -> GlassStyle.Prominent
+        GlassButtonStyle.Subtle -> GlassStyle.Subtle
+    }
     Box(
         modifier
             .size(size)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                this.role = Role.Button
+                if (!enabled || loading) disabled()
+            }
             .observeImmediatePress(
-                enabled = enabled,
+                enabled = interactive,
                 onPositionChange = { press.updatePosition(it) },
-            ) { press.setImmediateDown(it, enabled) }
+            ) { press.setImmediateDown(it, interactive) }
             .graphicsLayer {
                 alpha = if (enabled) 1f else 0.42f
                 liquidScale(press.scale.value)
@@ -1306,30 +1368,83 @@ fun GlassCircleButton(
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                enabled = enabled,
+                enabled = interactive,
                 role = Role.Button,
                 onClickLabel = label,
                 onClick = onClick,
             )
             .glass(
                 shape = CircleShape,
-                style = style,
+                style = surfaceStyle,
                 pressProgress = { press.glow.value },
                 pressPosition = { press.position },
+                fillOverride = fillOverride,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        UIKitSymbol(symbol, size = iconSize)
+        if (loading) {
+            UIKitSpinner(size = (iconSize * 0.78f).coerceAtLeast(14.dp), color = contentColor)
+        } else {
+            UIKitSymbol(symbol, size = iconSize, tint = contentColor)
+        }
     }
 }
 
-/** One glass surface and 0-recomposition press spring for adjacent toolbar actions (96×44pt iOS `ToolbarItemGroup`). */
+/**
+ * DSL receiver for [GlassToolbarGroup] encapsulating the shared `MutableInteractionSource` so
+ * sibling toolbar buttons share one glass capsule, press spring, and highlight while keeping
+ * independent click targets, focus, and accessibility labels.
+ */
+@UIKitToolbarDsl
+@Stable
+class GlassToolbarScope internal constructor(
+    private val sharedInteraction: MutableInteractionSource,
+) {
+    @Composable
+    fun Action(
+        symbol: String,
+        label: String,
+        modifier: Modifier = Modifier,
+        iconSize: Dp = 19.dp,
+        enabled: Boolean = true,
+        onClick: () -> Unit,
+    ) {
+        require(label.isNotBlank()) { "GlassToolbarScope.Action requires a non-blank accessibility label." }
+        val baseTint = LocalContentColor.current
+        val tint = if (enabled) baseTint else baseTint.copy(alpha = 0.35f)
+        Box(
+            modifier
+                .size(width = UIKitMetrics.toolbarButtonDiameter, height = UIKitMetrics.toolbarButtonDiameter)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = label
+                    role = Role.Button
+                    if (!enabled) disabled()
+                }
+                .let { base ->
+                    if (enabled) {
+                        base.pressable(Press.None, label = label, interaction = sharedInteraction, onClick = onClick)
+                    } else {
+                        base
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            UIKitSymbol(symbol, size = iconSize, tint = tint)
+        }
+    }
+}
+
+/** One shared glass surface and 0-recomposition press spring for adjacent toolbar actions (iOS `ToolbarItemGroup`). */
 @Composable
-fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -> Unit) {
+fun GlassToolbarGroup(
+    modifier: Modifier = Modifier,
+    content: @Composable GlassToolbarScope.() -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val press = rememberGlassPressController(interaction = interaction, enabled = true)
+    val toolbarScope = remember(interaction) { GlassToolbarScope(interaction) }
     Row(
-        Modifier
+        modifier
             .height(UIKitMetrics.toolbarButtonDiameter)
             .observeImmediatePress(
                 enabled = true,
@@ -1345,32 +1460,7 @@ fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        content(interaction)
-    }
-}
-
-/** A separate accessible hit target inside a shared glass toolbar, without its own rim or background. */
-@Composable
-fun GlassToolbarAction(
-    symbol: String,
-    label: String,
-    interaction: MutableInteractionSource,
-    iconSize: Dp = 19.dp,
-    enabled: Boolean = true,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val baseTint = LocalContentColor.current
-    val tint = if (enabled) baseTint else baseTint.copy(alpha = 0.35f)
-    Box(
-        modifier
-            .size(width = UIKitMetrics.toolbarButtonDiameter, height = UIKitMetrics.toolbarButtonDiameter)
-            .let { base ->
-                if (enabled) base.pressable(Press.None, label = label, interaction = interaction, onClick = onClick) else base
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        UIKitSymbol(symbol, size = iconSize, tint = tint)
+        toolbarScope.content()
     }
 }
 

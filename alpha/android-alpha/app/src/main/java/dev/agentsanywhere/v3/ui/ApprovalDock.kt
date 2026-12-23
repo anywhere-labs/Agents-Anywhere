@@ -58,7 +58,8 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassStyle
+import dev.anywherelabs.uikit.GlassButtonRole
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.claimTouches
@@ -368,16 +369,15 @@ fun ApprovalDock(
                                 GlassButton(
                                     title = urlAct.label.ifBlank { "打开授权页面" },
                                     symbol = "ExternalLink",
-                                    prominent = true,
+                                    style = GlassButtonStyle.Prominent,
                                     enabled = enabled,
                                     height = 44.dp,
                                     font = UIKitFonts.subheadline,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenUrl(targetUrl)
-                                    },
-                                )
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenUrl(targetUrl)
+                                }
                                 if (hostSubtitle.isNotBlank()) {
                                     UIKitText(
                                         hostSubtitle,
@@ -394,30 +394,28 @@ fun ApprovalDock(
                                     partition.bottomLeadingButton?.let { decline ->
                                         GlassButton(
                                             title = localizeInteractionActionLabel(decline.label),
-                                            destructive = decline.tone == "danger",
+                                            style = GlassButtonStyle.Subtle,
+                                            role = if (decline.tone == "danger") GlassButtonRole.Destructive else GlassButtonRole.Normal,
                                             enabled = enabled,
                                             height = 44.dp,
                                             font = UIKitFonts.subheadline,
-                                            style = GlassStyle.Subtle,
                                             modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onInteract(interaction.id, decline.id, null)
-                                            },
-                                        )
+                                        ) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onInteract(interaction.id, decline.id, null)
+                                        }
                                     }
                                     GlassButton(
                                         title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: "我已完成授权",
+                                        style = GlassButtonStyle.Subtle,
                                         enabled = enabled,
                                         height = 44.dp,
                                         font = UIKitFonts.subheadline,
-                                        style = GlassStyle.Subtle,
                                         modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onInteract(interaction.id, urlAct.id, buildJsonObject {})
-                                        },
-                                    )
+                                    ) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onInteract(interaction.id, urlAct.id, buildJsonObject {})
+                                    }
                                 }
                             }
                         }
@@ -545,34 +543,31 @@ fun ApprovalDock(
                             partition.bottomLeadingButton?.let { leading ->
                                 GlassButton(
                                     title = localizeInteractionActionLabel(leading.label),
-                                    destructive = leading.tone == "danger",
+                                    style = GlassButtonStyle.Subtle,
+                                    role = if (leading.tone == "danger") GlassButtonRole.Destructive else GlassButtonRole.Normal,
                                     enabled = enabled,
                                     height = 44.dp,
                                     font = UIKitFonts.subheadline,
-                                    style = GlassStyle.Subtle,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onInteract(interaction.id, leading.id, null)
-                                    },
-                                )
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onInteract(interaction.id, leading.id, null)
+                                }
                             }
                             partition.bottomTrailingPrimary?.let { trailing ->
                                 val isDanger = trailing.tone == "danger"
                                 GlassButton(
                                     title = localizeInteractionActionLabel(trailing.label),
-                                    prominent = !isDanger,
-                                    destructive = isDanger,
+                                    style = if (!isDanger) GlassButtonStyle.Prominent else GlassButtonStyle.Subtle,
+                                    role = if (isDanger) GlassButtonRole.Destructive else GlassButtonRole.Normal,
                                     enabled = enabled,
                                     height = 44.dp,
                                     font = UIKitFonts.subheadline,
-                                    style = if (!isDanger) GlassStyle.Prominent else GlassStyle.Subtle,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onInteract(interaction.id, trailing.id, null)
-                                    },
-                                )
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onInteract(interaction.id, trailing.id, null)
+                                }
                             }
                         }
                     }
@@ -653,50 +648,46 @@ private fun ApprovalFormBody(
         if (!formState.isFirstStep) {
             GlassButton(
                 title = "上一步",
+                style = GlassButtonStyle.Subtle,
                 enabled = enabled,
                 height = 44.dp,
                 font = UIKitFonts.subheadline,
-                style = GlassStyle.Subtle,
                 modifier = Modifier.weight(1f),
-                onClick = { onStateChange(formState.previousStep(formState.currentStep)) },
-            )
+            ) { onStateChange(formState.previousStep(formState.currentStep)) }
         } else if (secondaryButtons.isNotEmpty()) {
             val sec = secondaryButtons.first()
             GlassButton(
                 title = localizeInteractionActionLabel(sec.label),
-                destructive = sec.tone == "danger",
+                style = GlassButtonStyle.Subtle,
+                role = if (sec.tone == "danger") GlassButtonRole.Destructive else GlassButtonRole.Normal,
                 enabled = enabled,
                 height = 44.dp,
                 font = UIKitFonts.subheadline,
-                style = GlassStyle.Subtle,
                 modifier = Modifier.weight(1f),
-                onClick = { onSecondaryClick(sec) },
-            )
+            ) { onSecondaryClick(sec) }
         }
 
         if (formState.isLastStep) {
             key("form_submit_${formState.currentStep}") {
                 GlassButton(
                     title = formAction.label.ifBlank { "发送回答" },
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     enabled = enabled,
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.weight(1f),
-                    onClick = { onSubmit(formState.currentStep) },
-                )
+                ) { onSubmit(formState.currentStep) }
             }
         } else {
             key("form_next_${formState.currentStep}") {
                 GlassButton(
                     title = "下一步 (${formState.currentStep + 1}/${formState.fields.size})",
-                    prominent = true,
+                    style = GlassButtonStyle.Prominent,
                     enabled = enabled,
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.weight(1f),
-                    onClick = { onStateChange(formState.advanceStep(formState.currentStep)) },
-                )
+                ) { onStateChange(formState.advanceStep(formState.currentStep)) }
             }
         }
     }

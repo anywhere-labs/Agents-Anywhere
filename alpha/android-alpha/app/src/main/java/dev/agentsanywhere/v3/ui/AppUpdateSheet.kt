@@ -61,12 +61,16 @@ import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassButtonStyle
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetDetent
 import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetPresentation
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.iosSpring
 import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberSheetState
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassBadgePill
 import dev.anywherelabs.uikit.GlassProgressBar
@@ -105,8 +109,8 @@ fun AppUpdateSheet(
     ModalSheet(
         visible = visible,
         onDismiss = onDismiss,
-        allowsLarge = true,
-        initialLarge = true,
+        state = rememberSheetState(detents = setOf(SheetDetent.Large)),
+        presentation = SheetPresentation.Page,
     ) {
         val c = UIKit.colors
         val dark = LocalDark.current
@@ -383,61 +387,55 @@ fun AppUpdateSheet(
                     GlassButton(
                         title = storeActionLabel,
                         symbol = "ArrowUpRight",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.openStoreUpdatePage(context)
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.openStoreUpdatePage(context)
+                    }
                 }
 
                 update.status == AppUpdateStatus.READY -> {
                     GlassButton(
                         title = "立即安装更新",
                         symbol = "RotateCcw",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.installAppUpdate(context)
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.installAppUpdate(context)
+                    }
                 }
 
                 update.status == AppUpdateStatus.INSTALLING -> {
                     GlassButton(
                         title = "正在打开安装程序…",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         loading = true,
                         enabled = false,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {},
-                    )
+                    ) {}
                 }
 
                 update.status == AppUpdateStatus.VERIFYING -> {
                     GlassButton(
                         title = "正在校验安装包…",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         loading = true,
                         enabled = false,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {},
-                    )
+                    ) {}
                 }
 
                 update.status == AppUpdateStatus.DOWNLOADING -> {
                     GlassButton(
                         title = "停止下载",
                         symbol = "X",
-                        prominent = false,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.cancelAppUpdateDownload()
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.cancelAppUpdateDownload()
+                    }
                 }
 
                 update.status == AppUpdateStatus.PACKAGE_UNAVAILABLE -> {
@@ -446,45 +444,42 @@ fun AppUpdateSheet(
                     GlassButton(
                         title = "前往发布页面",
                         symbol = "ArrowUpRight",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (!SystemBrowserLauncher.open(context, releaseUrl)) {
-                                state.copyToClipboard(releaseUrl)
-                                state.showToast("未找到可用浏览器，已复制版本发布页链接")
-                            }
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (!SystemBrowserLauncher.open(context, releaseUrl)) {
+                            state.copyToClipboard(releaseUrl)
+                            state.showToast("未找到可用浏览器，已复制版本发布页链接")
+                        }
+                    }
                 }
 
                 !latestClean.isNullOrBlank() && update.hasVerifiedDirectApk -> {
                     GlassButton(
                         title = "立即下载",
                         symbol = "ArrowDownToLine",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         enabled = !update.isBusy,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.downloadAppUpdate()
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.downloadAppUpdate()
+                    }
                 }
 
                 else -> {
                     GlassButton(
                         title = if (update.status == AppUpdateStatus.CHECKING) "正在检查更新…" else "检查更新",
                         symbol = if (update.status == AppUpdateStatus.CHECKING) null else "RefreshCw",
-                        prominent = true,
+                        style = GlassButtonStyle.Prominent,
                         loading = update.status == AppUpdateStatus.CHECKING,
                         enabled = !update.isBusy,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.checkForAppUpdates(manual = true)
-                        },
-                    )
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        state.checkForAppUpdates(manual = true)
+                    }
                 }
             }
 

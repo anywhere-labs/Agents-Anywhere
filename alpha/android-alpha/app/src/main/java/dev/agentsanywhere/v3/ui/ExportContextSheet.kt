@@ -82,7 +82,7 @@ fun ExportContextSheet(
     onShareFile: (SessionExportArtifact) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+    ModalSheet(visible = visible, onDismiss = onDismiss) {
         val c = UIKit.colors
         val haptics = LocalHapticFeedback.current
 
