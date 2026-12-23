@@ -28,6 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -44,45 +46,30 @@ import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.agentsanywhere.v3.design.AARoot
+import dev.agentsanywhere.v3.design.AAWordmark
+import dev.anywherelabs.uikit.AdaptiveSplitShell
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
+import dev.anywherelabs.uikit.LocalSurfaceState
+import dev.anywherelabs.uikit.MenuHost
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SurfacePhase
+import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
-import dev.anywherelabs.uikit.MenuHost
 import dev.anywherelabs.uikit.UIKitMetrics
-import dev.anywherelabs.uikit.ModalPortalHost
-import dev.anywherelabs.uikit.ModalPortalState
-import dev.anywherelabs.uikit.SheetPortalHost
-import dev.anywherelabs.uikit.SheetPortalState
 import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
-import dev.agentsanywhere.v3.design.AATheme
-import dev.agentsanywhere.v3.design.AAWordmark
-import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
-import dev.anywherelabs.uikit.GlassMode
-import dev.anywherelabs.uikit.GlassOverlayCount
-import dev.anywherelabs.uikit.GlassToolbarAction
-import dev.anywherelabs.uikit.GlassToolbarGroup
-import dev.anywherelabs.uikit.LocalGlassFrost
-import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalGlassOverlayCount
-import dev.anywherelabs.uikit.LocalGlassSoftEdge
-import dev.anywherelabs.uikit.LocalModalPortal
-import dev.anywherelabs.uikit.LocalNestedGlass
-import dev.anywherelabs.uikit.LocalOverlayCount
-import dev.anywherelabs.uikit.LocalSheetPortal
-import dev.anywherelabs.uikit.LocalWebBackdrop
-import dev.anywherelabs.uikit.MenuItem
-import dev.anywherelabs.uikit.MenuRequest
-import dev.anywherelabs.uikit.OverlayCount
-import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.glass
-import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.pressable
-import dev.anywherelabs.uikit.AdaptiveSplitShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,11 +100,6 @@ fun Root(
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val overlays = remember { OverlayCount() }
-    val glassOverlays = remember { GlassOverlayCount() }
-    val sheetPortal = remember { SheetPortalState() }
-    val modalPortal = remember { ModalPortalState() }
-    val rootOverlayBackdrop = rememberLayerBackdrop()
 
     LaunchedEffect(config.locales[0]) {
         val tag = config.locales[0].toLanguageTag()
@@ -155,38 +137,49 @@ fun Root(
         ingestPickedUris(uris)
     }
 
-    val recordRootForOverlays = app.glass.mode == GlassMode.Blur &&
-        app.glass.sheetGlass &&
-        glassOverlays.value > 0
-    val activeOverlayBackdrop = if (recordRootForOverlays) rootOverlayBackdrop else null
-
-    AATheme(dark, rubberBandOverscroll = app.glass.overscrollBounce) {
-        CompositionLocalProvider(
-            LocalGlassMode provides app.glass.mode,
-            LocalGlassFrost provides app.glass.frost,
-            LocalGlassSoftEdge provides app.glass.softEdge,
-            LocalWebBackdrop provides null,
-            LocalOverlayCount provides overlays,
-            LocalGlassOverlayCount provides glassOverlays,
-            LocalSheetPortal provides sheetPortal,
-            LocalModalPortal provides modalPortal,
-        ) {
-            Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
-                // Record the underlying workspace & sheets into `rootOverlayBackdrop` ONLY while at least one
-                // translucent Liquid Glass alert, context menu, or toast (`glassOverlays.value > 0`) is visible.
-                // Floating modals/menus render strictly OUTSIDE this Box so no cyclic RenderNode loop can form.
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .let { if (recordRootForOverlays) it.layerBackdrop(rootOverlayBackdrop) else it }
-                        .background(UIKit.colors.background),
-                ) {
-                if (!state.canEnterWorkspace) {
-                    SignInScreen(state = state, glass = app.glass, debugInitialSheet = debugDemoScreen)
-                } else {
+    AARoot(
+        dark = dark,
+        glass = app.glass,
+        overlays = {
+            RootFloatingMenuHost(app = app)
+            NativeOverlaysHost(state)
+        },
+    ) {
+        if (!state.canEnterWorkspace) {
+            SignInScreen(state = state, glass = app.glass, debugInitialSheet = debugDemoScreen)
+        } else {
                     val drawerEdgeEnabled = !app.webPool.main.chromeModalOpen && !app.webPool.main.canGoBack
 
+                    // Propagate modal sheet occlusion synchronously on Frame 0 (without subscribing Root
+                    // to sheet-open recompositions) so an underlying ConversationScreen/WebView never
+                    // allocates live pyramid FBOs when a full-screen sheet is already covering it.
+                    val rootSurface = LocalSurfaceState.current
+                    fun isWorkspaceOccludedNow(): Boolean =
+                        state.settingsOpen ||
+                            state.updateSheetOpen ||
+                            state.deviceSettingsRequest != null ||
+                            state.complexWebSheet != null ||
+                            state.sessionDetailsOpen ||
+                            state.exportContextOpen ||
+                            state.newConversationOpen ||
+                            state.addLanDeviceSheetOpen ||
+                            state.sasPairingSheet != null ||
+                            state.shareAcceptToken != null
+                    val workspaceSurface = remember(rootSurface) {
+                        val initiallyOccluded = Snapshot.withoutReadObservation { isWorkspaceOccludedNow() }
+                        SurfaceState(
+                            initialOwnPhase = if (initiallyOccluded) SurfacePhase.Occluded else SurfacePhase.Active,
+                            parent = rootSurface,
+                        )
+                    }
+                    LaunchedEffect(workspaceSurface) {
+                        snapshotFlow { isWorkspaceOccludedNow() }.collect { occluded ->
+                            workspaceSurface.ownPhase = if (occluded) SurfacePhase.Occluded else SurfacePhase.Active
+                        }
+                    }
+
                     val stableSidebar = remember(state) { @Composable { Sidebar(state) } }
+                    CompositionLocalProvider(LocalSurfaceState provides workspaceSurface) {
                     AdaptiveSplitShell(
                         open = state.drawerOpen,
                         splitSidebarOpen = state.splitSidebarOpen,
@@ -536,30 +529,14 @@ fun Root(
                             }
                         }
                     }
+                    }
 
-                    // Native Liquid Glass Sheets isolated in their own restartable scope so opening
-                    // or closing any sheet NEVER recomposes `Root`, `AdaptiveSplitShell`, or `Sidebar`.
-                    RootWorkspaceSheets(app = app)
-                }
-
-                    RootGlobalSheets(app = app)
-
-                    // Root-level portal for all `ModalSheet` overlays (keeps bottom Composer/Queue layout rock-solid)
-                    SheetPortalHost(sheetPortal)
-                }
-
-                // Native Liquid Glass modal alerts (`ModalPortalHost`), anchored popover menus (`MenuHost`),
-                // WebView overlays & floating Undo Toast — provided with `activeOverlayBackdrop` for live refraction.
-                CompositionLocalProvider(
-                    LocalWebBackdrop provides activeOverlayBackdrop,
-                    LocalNestedGlass provides false,
-                ) {
-                    ModalPortalHost(modalPortal)
-                    RootFloatingMenuHost(app = app)
-                    NativeOverlaysHost(state)
-                }
-            }
+            // Native Liquid Glass Sheets isolated in their own restartable scope so opening
+            // or closing any sheet NEVER recomposes `Root`, `AdaptiveSplitShell`, or `Sidebar`.
+            RootWorkspaceSheets(app = app)
         }
+
+        RootGlobalSheets(app = app)
     }
 }
 

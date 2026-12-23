@@ -65,8 +65,7 @@ import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.LocalTransitionMotion
-import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
@@ -154,10 +153,10 @@ fun DeviceSettingsSheet(
             }
         }
 
-        val sheetMotion = LocalTransitionMotion.current
-        LaunchedEffect(current.deviceId, sheetMotion) {
+        val sheetSurface = LocalSurfaceState.current
+        LaunchedEffect(current.deviceId, sheetSurface) {
             if (rootDevice != null && state.isDeviceAccessible(rootDevice)) {
-                sheetMotion?.awaitSettled()
+                sheetSurface.awaitActive()
                 state.refreshDeviceProjects(current.deviceId)
             }
         }
@@ -527,14 +526,11 @@ fun DeviceSettingsSheet(
                             )
                         }
 
-                        CompositionLocalProvider(LocalWebBackdrop provides null) {
-                            WebViewHost(
-                                bridge = sheetBridge,
-                                owner = "device_settings:${pageDeviceId}:${section.wire}",
-                                modifier = Modifier.fillMaxSize(),
-                                backdrop = null,
-                            )
-                        }
+                        WebViewHost(
+                            bridge = sheetBridge,
+                            owner = "device_settings:${pageDeviceId}:${section.wire}",
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }
@@ -967,7 +963,7 @@ private fun OwnerSharingSection(
             err.message?.takeIf { it.isNotBlank() } ?: fallback
         }
 
-    val transitionMotion = LocalTransitionMotion.current
+    val surfaceState = LocalSurfaceState.current
 
     fun reload(silent: Boolean = false) {
         scope.launch {
@@ -978,7 +974,7 @@ private fun OwnerSharingSection(
             try {
                 val res = state.listDeviceShares(deviceId)
                 if (!silent) {
-                    transitionMotion?.awaitSettled()
+                    surfaceState.awaitActive()
                 }
                 shares = res.shares
                 invites = res.invites
@@ -986,7 +982,7 @@ private fun OwnerSharingSection(
             } catch (err: Throwable) {
                 if (err is CancellationException) throw err
                 if (!silent) {
-                    transitionMotion?.awaitSettled()
+                    surfaceState.awaitActive()
                     errorMsg = formatShareError(err, "无法加载共享成员列表。")
                 }
             } finally {

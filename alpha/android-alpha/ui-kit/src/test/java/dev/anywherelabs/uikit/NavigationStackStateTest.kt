@@ -106,20 +106,20 @@ class NavigationStackStateTest {
     }
 
     @Test
-    fun transitionMotionStatePropagatesParentAndChildAnimatingFlags() {
-        val sheetMotion = TransitionMotionState(initialAnimating = true)
-        val stackMotion = TransitionMotionState(initialAnimating = false, parent = sheetMotion)
+    fun surfaceStatePropagatesParentAndChildTransitioningPhases() {
+        val sheetSurface = SurfaceState(initialOwnPhase = SurfacePhase.Transitioning)
+        val stackSurface = SurfaceState(initialOwnPhase = SurfacePhase.Active, parent = sheetSurface)
 
-        assertTrue(stackMotion.animating)
-        sheetMotion.ownAnimating = false
-        assertFalse(stackMotion.animating)
+        assertTrue(stackSurface.isTransitioning)
+        sheetSurface.ownPhase = SurfacePhase.Active
+        assertFalse(stackSurface.isTransitioning)
 
-        stackMotion.ownAnimating = true
-        assertTrue(stackMotion.animating)
-        assertFalse(sheetMotion.animating)
+        stackSurface.ownPhase = SurfacePhase.Transitioning
+        assertTrue(stackSurface.isTransitioning)
+        assertFalse(sheetSurface.isTransitioning)
 
-        stackMotion.ownAnimating = false
-        assertFalse(stackMotion.animating)
+        stackSurface.ownPhase = SurfacePhase.Active
+        assertFalse(stackSurface.isTransitioning)
     }
 
     @Test
@@ -170,31 +170,31 @@ class NavigationStackStateTest {
     }
 
     @Test
-    fun transitionMotionStateAwaitSettledWaitsForParentAndChild() = runBlocking {
-        // Already idle returns immediately without suspending.
-        val idle = TransitionMotionState(initialAnimating = false)
-        idle.awaitSettled()
-        assertFalse(idle.animating)
+    fun surfaceStateAwaitActiveWaitsForParentAndChild() = runBlocking {
+        // Already active returns immediately without suspending.
+        val idle = SurfaceState(initialOwnPhase = SurfacePhase.Active)
+        idle.awaitActive()
+        assertTrue(idle.isActive)
 
         // Chained parent + child waits until BOTH settle.
-        val parent = TransitionMotionState(initialAnimating = true)
-        val child = TransitionMotionState(initialAnimating = true, parent = parent)
+        val parent = SurfaceState(initialOwnPhase = SurfacePhase.Transitioning)
+        val child = SurfaceState(initialOwnPhase = SurfacePhase.Transitioning, parent = parent)
         val waiter = async(Dispatchers.Default) {
-            child.awaitSettled()
+            child.awaitActive()
             true
         }
 
         delay(25L)
-        assertFalse("Should still wait while both parent and child animate", waiter.isCompleted)
+        assertFalse("Should still wait while both parent and child transition", waiter.isCompleted)
 
-        child.ownAnimating = false
+        child.ownPhase = SurfacePhase.Active
         Snapshot.sendApplyNotifications()
         delay(25L)
-        assertFalse("Should still wait while parent animates", waiter.isCompleted)
+        assertFalse("Should still wait while parent transitions", waiter.isCompleted)
 
-        parent.ownAnimating = false
+        parent.ownPhase = SurfacePhase.Active
         Snapshot.sendApplyNotifications()
         assertTrue(waiter.await())
-        assertFalse(child.animating)
+        assertTrue(child.isActive)
     }
 }
