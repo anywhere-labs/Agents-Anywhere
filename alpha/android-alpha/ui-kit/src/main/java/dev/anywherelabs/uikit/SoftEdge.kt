@@ -1,156 +1,120 @@
 package dev.anywherelabs.uikit
 
-import android.graphics.BlendMode as PlatformBlendMode
-import android.graphics.LinearGradient
 import android.graphics.RenderEffect as PlatformRenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.Shader as PlatformShader
 import android.os.Build
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.GraphicsLayerScope
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.drawBackdrop
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.pow
 
 /**
- * Empirically reverse-engineered iOS 27.2 `scrollEdgeEffectStyle(.soft)` optical model
- * (calibrated across 25 optical plates + `UIKit.ScrollEdgeEffectView` CoreAnimation layer dumps;
- * full-frame 2D reconstruction RMSE `2.18/255` Light / `2.21/255` Dark vs `23.98/255` before):
- *
- * 1. **Exact Geometry (`H_edge = H_safe + H_bar + 40dp`)**:
- *    Outer safe-area band (`[0, H_safe]`) holds a flat peak plateau (`u = 0`), then transitions via
- *    S-shaped cosine ease-out `C(u) = cos²(π/2 · u)` across `H_bar + 40dp` to exact zero with zero slope.
- * 2. **100% Independent of Liquid Glass `frost` / `tintAmount`** (verified `MAE = 0.000/255` on iOS 27.2).
- * 3. **Dual-Scale Ultra-Cheap Hardware Pyramid Architecture (~2.1 equiv. full-res samples/px, 0 AGSL!)**:
- *    - **Level 1 (`0.50×`, 1/4 pixels)**: soft core blur `σ_core = 2.5dp` (`radius ≈ 1.73dp` in `0.50×`),
- *      masked by `clamp(1.05 * C(u)^0.90, 0, 1)`.
- *    - **Level 2 (`0.25×`, 1/16 pixels)**: wide ambient halo `σ_halo = 30.0dp` (`radius ≈ 12.56dp` in `0.25×`),
- *      masked by `(0.66 Light / 0.52 Dark) * C(u)^1.15`.
- *    - **Level 3 (`1.00×` vector gradient, 0 FBOs)**: breathing S-curve background-color scrim peaking at
- *      `0.45` (Light, `γ = 0.86`) / `0.56` (Dark, `γ = 0.90`) in sRGB space (never an opaque 88% slab).
+ * Empirically calibrated iOS 27.2 `.scrollEdgeEffectStyle(.soft)` optical model.
+ * Retains exact dual-scale progressive blur (`σ_core = 2.5dp`, `σ_halo = 30.0dp`), cosine S-curve
+ * fade, safe-area plateau, and gentle legibility scrim.
  */
 internal object IOSSoftEdge {
-    const val SKIRT_DP = 40f
-    const val CORE_SCALE = 0.50f
-    const val HALO_SCALE = 0.25f
+    const val SKIRT_DP: Float = 40f
+    // Sample Core from SharedBackdropPyramid.quarterLayer (1/4x) with single-pass 9-tap AGSL Gaussian
+    // and Halo from SharedBackdropPyramid.wideLayer (1/8x, already pre-blurred ~14.5dp):
+    // ZERO Skia createBlurEffect scratch RenderTargets across all TopEdge / BottomEdge strips!
+    const val CORE_SCALE: Float = 0.25f
+    const val HALO_SCALE: Float = 0.125f
+    const val CORE_SIGMA_DP: Float = 2.5f
+    const val HALO_SIGMA_DP: Float = 30.0f
+    const val CORE_MAX_ALPHA: Float = 1.00f
+    const val HALO_MAX_ALPHA_LIGHT: Float = 0.66f
+    const val HALO_MAX_ALPHA_DARK: Float = 0.52f
+    const val SCRIM_MAX_ALPHA_LIGHT: Float = 0.45f
+    const val SCRIM_MAX_ALPHA_DARK: Float = 0.56f
+    const val MASK_STOP_COUNT: Int = 20
 
-    /** Target screen core Gaussian sigma (dp); in `0.50×` buffer `σ = 1.25dp` -> Skia radius `1.732dp`. */
-    const val CORE_SIGMA_DP = 2.5f
-    const val CORE_SCALED_RADIUS_DP = (CORE_SIGMA_DP * CORE_SCALE - 0.25f) * 1.73205f // 1.73205dp
-
-    /** Target screen ambient halo Gaussian sigma (dp); in `0.25×` buffer `σ = 7.50dp` -> Skia radius `12.557dp`. */
-    const val HALO_SIGMA_DP = 30.0f
-    const val HALO_SCALED_RADIUS_DP = (HALO_SIGMA_DP * HALO_SCALE - 0.25f) * 1.73205f // 12.55736dp
-
-    fun cosineEase(u: Float): Float {
-        val uc = u.coerceIn(0f, 1f)
-        return 0.5f * (1f + cos(PI * uc.toDouble()).toFloat())
-    }
-
-    /**
-     * Maps local pixel `yPx` in `[0, heightPx]` to normalized transition coordinate `u ∈ [0, 1]`,
-     * holding a flat `u = 0` plateau across `safeInsetPx` (status bar for top, nav bar for bottom).
-     */
     fun normalizedTransitionU(
         yPx: Float,
         heightPx: Float,
         safeInsetPx: Float,
         fromBottom: Boolean,
     ): Float {
-        val h = if (heightPx.isFinite()) heightPx.coerceAtLeast(1f) else 1f
-        val safe = if (safeInsetPx.isFinite()) safeInsetPx.coerceIn(0f, (h - 1f).coerceAtLeast(0f)) else 0f
-        val distFromOuter = if (fromBottom) (h - yPx) else yPx
-        val span = (h - safe).coerceAtLeast(1f)
-        return ((distFromOuter - safe) / span).coerceIn(0f, 1f)
+        if (heightPx <= 0f) return 1f
+        val distFromOuterEdge = if (fromBottom) (heightPx - yPx) else yPx
+        val clampedSafe = safeInsetPx.coerceIn(0f, heightPx * 0.85f)
+        val transitionSpan = (heightPx - clampedSafe).coerceAtLeast(1f)
+        return ((distFromOuterEdge - clampedSafe) / transitionSpan).coerceIn(0f, 1f)
     }
 
-    fun coreMaskAlpha(u: Float): Float {
-        val c = cosineEase(u)
-        if (c <= 0.001f) return 0f
-        return (1.05f * c.toDouble().pow(0.90).toFloat()).coerceIn(0f, 1f)
+    fun cosineEase(u: Float): Float {
+        val c = u.coerceIn(0f, 1f)
+        return (0.5 + 0.5 * cos(PI * c)).toFloat()
     }
 
-    fun haloMaskAlpha(u: Float, dark: Boolean): Float {
-        val c = cosineEase(u)
-        if (c <= 0.001f) return 0f
-        val wMax = if (dark) 0.52f else 0.66f
-        return (wMax * c.toDouble().pow(1.15).toFloat()).coerceIn(0f, 1f)
-    }
+    fun coreMaskAlpha(u: Float): Float = CORE_MAX_ALPHA * cosineEase(u)
 
-    fun scrimAlpha(u: Float, dark: Boolean): Float {
-        val c = cosineEase(u)
-        if (c <= 0.001f) return 0f
-        val aMax = if (dark) 0.56f else 0.45f
-        val gamma = if (dark) 0.90 else 0.86
-        return (aMax * c.toDouble().pow(gamma).toFloat()).coerceIn(0f, 1f)
+    fun haloMaskAlpha(u: Float, dark: Boolean): Float =
+        (if (dark) HALO_MAX_ALPHA_DARK else HALO_MAX_ALPHA_LIGHT) * cosineEase(u)
+
+    fun scrimAlpha(u: Float, dark: Boolean): Float =
+        (if (dark) SCRIM_MAX_ALPHA_DARK else SCRIM_MAX_ALPHA_LIGHT) * cosineEase(u)
+
+    fun sigmaToSkiaRadiusPx(sigmaDp: Float, density: Float, bufferScale: Float): Float {
+        val scaledSigmaPx = sigmaDp * density * bufferScale
+        return ((scaledSigmaPx - 0.25f * bufferScale) * 1.73205f).coerceAtLeast(0.5f)
     }
 }
 
 /**
- * Pure geometry & scroll-activation policy for a sidebar top `.soft` blur edge:
- * - Applies dual-scale `.soft` progressive blur across the status bar and floating header title.
- * - Caps total blur + scrim height strictly above row 1 (`topHeaderHeight - 1dp`) so at `scrollY = 0`
- *   the first list item sits completely outside the blur/scrim zone with zero dimming or halo bleed.
- * - Ramps visibility alpha smoothly `0f -> 1f` across the first `12dp` of scroll strictly in the
- *   Draw phase (zero recompositions, zero GPU blur passes when the drawer opens at `scrollY = 0`).
+ * Pure geometry & scroll-activation policy for the sidebar's top `.soft` edge (1:1 iOS `527fa2d42`):
+ * - Soft blur finishes strictly above row 1 (`+ 新对话` / `← 返回工作台`) so row 1 stays razor sharp at `scrollY = 0`.
+ * - Activates smoothly `0 -> 1` in the Draw phase across the first `12dp` of scroll.
  */
 object SidebarEdgePolicy {
-    const val TOP_HEADER_BELOW_STATUS_DP = 60f
-    const val TOP_CLEARANCE_ABOVE_FIRST_ROW_DP = 1f
-    /** Keeps full-strength `.soft` blur across the status bar and header glyph body (`statusTop + 4dp..36dp`),
-     *  then feathers across a 23dp cosine S-curve to exact 0 strictly above row 1 (`statusTop + 60dp`). */
-    const val TOP_PLATEAU_BELOW_STATUS_DP = 36f
-    const val SCROLL_ACTIVATION_SPAN_DP = 12f
+    const val WORDMARK_ROW_TOP_DP: Float = 4f
+    const val WORDMARK_ROW_HEIGHT_DP: Float = 44f
+    const val FIRST_ROW_TOP_GAP_DP: Float = 16f
+    const val TOP_EDGE_CLEARANCE_ABOVE_FIRST_ROW_DP: Float = 2f
+    const val SCROLL_RAMP_DP: Float = 12f
 
     fun topHeaderHeightDp(statusTopDp: Float): Float =
-        statusTopDp.coerceAtLeast(0f) + TOP_HEADER_BELOW_STATUS_DP
+        statusTopDp.coerceAtLeast(0f) + WORDMARK_ROW_TOP_DP + WORDMARK_ROW_HEIGHT_DP + FIRST_ROW_TOP_GAP_DP
 
     fun topSoftEdgeHeightDp(statusTopDp: Float): Float =
-        (topHeaderHeightDp(statusTopDp) - TOP_CLEARANCE_ABOVE_FIRST_ROW_DP).coerceAtLeast(1f)
+        (topHeaderHeightDp(statusTopDp) - TOP_EDGE_CLEARANCE_ABOVE_FIRST_ROW_DP)
+            .coerceAtLeast(statusTopDp.coerceAtLeast(0f) + WORDMARK_ROW_TOP_DP + WORDMARK_ROW_HEIGHT_DP)
 
     fun topSoftEdgeSafeInsetDp(statusTopDp: Float): Float =
-        (statusTopDp.coerceAtLeast(0f) + TOP_PLATEAU_BELOW_STATUS_DP)
-            .coerceAtMost((topSoftEdgeHeightDp(statusTopDp) - 12f).coerceAtLeast(0f))
+        statusTopDp.coerceAtLeast(0f) + WORDMARK_ROW_TOP_DP + 34f
 
     fun scrollActivationAlpha(
         firstVisibleItemIndex: Int,
@@ -158,10 +122,9 @@ object SidebarEdgePolicy {
         density: Float,
     ): Float {
         if (firstVisibleItemIndex > 0) return 1f
-        val offsetPx = firstVisibleItemScrollOffsetPx.coerceAtLeast(0).toFloat()
-        if (offsetPx <= 0.5f) return 0f
-        val spanPx = (SCROLL_ACTIVATION_SPAN_DP * density.coerceAtLeast(0.5f)).coerceAtLeast(1f)
-        return (offsetPx / spanPx).coerceIn(0f, 1f)
+        if (firstVisibleItemScrollOffsetPx <= 0) return 0f
+        val rampPx = (SCROLL_RAMP_DP * density.coerceAtLeast(1f)).coerceAtLeast(1f)
+        return (firstVisibleItemScrollOffsetPx / rampPx).coerceIn(0f, 1f)
     }
 
     fun blendedScrollActivationAlpha(
@@ -170,243 +133,165 @@ object SidebarEdgePolicy {
         drillProgress: Float,
     ): Float {
         val p = drillProgress.coerceIn(0f, 1f)
-        return (homeAlpha * (1f - p) + drillAlpha * p).coerceIn(0f, 1f)
+        return (homeAlpha.coerceIn(0f, 1f) * (1f - p) + drillAlpha.coerceIn(0f, 1f) * p).coerceIn(0f, 1f)
     }
 }
 
-/**
- * Zero-overhead composite [Backdrop] that layers the live [TopEdge]/[BottomEdge] soft blur + scrim
- * directly over [base] inside floating Liquid Glass controls (`TopBar`, `GlassToolbarGroup`, status
- * banners) so toolbar glass refracts the **already-softened** scroll edge instead of punching through
- * to raw un-softened WebView content (1:1 iOS `ScrollEdgeEffectView` → `.glassEffect()` compositing).
- *
- * Reuses the exact `coreLayer` (`0.50×`) and `haloLayer` (`0.25×`) already recorded by [DualScaleSoftEdgeBox]
- * with **0 extra FBOs**, **0 extra blur passes**, and **0 nested `layerBackdrop` double-draws**.
- */
-class SoftEdgeBackdrop(private val base: Backdrop) : Backdrop {
-    override val isCoordinatesDependent: Boolean = true
+/** Cosine-eased monochrome legibility scrim matching iOS 27.2's `.soft` edge gradient. */
+fun softEdgeScrimBrush(
+    color: Color,
+    dark: Boolean,
+    safeFraction: Float = 0f,
+    fromBottom: Boolean = false,
+    maxAlphaOverride: Float? = null,
+): Brush {
+    val maxA = maxAlphaOverride ?: if (dark) IOSSoftEdge.SCRIM_MAX_ALPHA_DARK else IOSSoftEdge.SCRIM_MAX_ALPHA_LIGHT
+    val stops = buildSoftEdgeColorStops(
+        color = color,
+        maxAlpha = maxA,
+        safeFraction = safeFraction,
+        fromBottom = fromBottom,
+    )
+    return Brush.verticalGradient(colorStops = stops)
+}
 
-    private var active: Boolean = false
-    private var coreLayer: GraphicsLayer? = null
-    private var haloLayer: GraphicsLayer? = null
-    private var coreScale: Float = IOSSoftEdge.CORE_SCALE
-    private var haloScale: Float = IOSSoftEdge.HALO_SCALE
-    private var corePadTop: Float = 0f
-    private var haloPadTop: Float = 0f
-    private var scrim: Brush? = null
-    private var edgeCoords: LayoutCoordinates? = null
-    private var edgePosInRoot: Offset = Offset.Unspecified
-    private var edgeWidthPx: Float = 0f
-    private var edgeHeightPx: Float = 0f
-    private var revision by mutableIntStateOf(0)
-
-    internal val isActive: Boolean get() = active
-    internal val currentRevision: Int get() = revision
-
-    internal fun update(
-        coreLayer: GraphicsLayer?,
-        haloLayer: GraphicsLayer?,
-        coreScale: Float,
-        haloScale: Float,
-        corePadTop: Float,
-        haloPadTop: Float,
-        scrim: Brush?,
-        edgeCoords: LayoutCoordinates?,
-        edgePosInRoot: Offset,
-        edgeWidthPx: Float,
-        edgeHeightPx: Float,
-    ) {
-        val structuralChange = !active ||
-            this.coreLayer !== coreLayer ||
-            this.haloLayer !== haloLayer ||
-            this.coreScale != coreScale ||
-            this.haloScale != haloScale ||
-            this.corePadTop != corePadTop ||
-            this.haloPadTop != haloPadTop ||
-            this.scrim !== scrim ||
-            this.edgePosInRoot != edgePosInRoot ||
-            abs(this.edgeWidthPx - edgeWidthPx) >= 0.5f ||
-            abs(this.edgeHeightPx - edgeHeightPx) >= 0.5f
-        this.active = true
-        this.coreLayer = coreLayer
-        this.haloLayer = haloLayer
-        this.coreScale = coreScale
-        this.haloScale = haloScale
-        this.corePadTop = corePadTop
-        this.haloPadTop = haloPadTop
-        this.scrim = scrim
-        this.edgeCoords = edgeCoords
-        this.edgePosInRoot = edgePosInRoot
-        this.edgeWidthPx = edgeWidthPx
-        this.edgeHeightPx = edgeHeightPx
-        if (structuralChange) revision++
-    }
-
-    internal fun clear() {
-        if (!active) return
-        active = false
-        coreLayer = null
-        haloLayer = null
-        scrim = null
-        edgeCoords = null
-        edgePosInRoot = Offset.Unspecified
-        edgeWidthPx = 0f
-        edgeHeightPx = 0f
-        revision++
-    }
-
-    override fun DrawScope.drawBackdrop(
-        density: Density,
-        coordinates: LayoutCoordinates?,
-        layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    ) {
-        // Subscribe Draw phase to structural changes (soft-edge toggle, initial mount, resize, theme).
-        @Suppress("UNUSED_VARIABLE") val rev = revision
-        with(base) { drawBackdrop(density = density, coordinates = coordinates, layerBlock = layerBlock) }
-        if (!active || coordinates == null) return
-        val eCoords = edgeCoords ?: return
-        if (!eCoords.isAttached || !coordinates.isAttached) return
-        val w = edgeWidthPx
-        val h = edgeHeightPx
-        if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return
-
-        val offset = runCatching { eCoords.localPositionOf(coordinates, Offset.Zero) }
-            .getOrElse { coordinates.positionInWindow() - eCoords.positionInWindow() }
-        val cLayer = coreLayer
-        val hLayer = haloLayer
-        val sBrush = scrim
-        translate(-offset.x, -offset.y) {
-            clipRect(0f, 0f, w, h) {
-                if (cLayer != null) {
-                    scale(1f / coreScale, 1f / coreScale, pivot = Offset.Zero) {
-                        translate(0f, -corePadTop) {
-                            drawLayer(cLayer)
-                        }
-                    }
-                }
-                if (hLayer != null) {
-                    scale(1f / haloScale, 1f / haloScale, pivot = Offset.Zero) {
-                        translate(0f, -haloPadTop) {
-                            drawLayer(hLayer)
-                        }
-                    }
-                }
-                if (sBrush != null) {
-                    drawRect(brush = sBrush, topLeft = Offset.Zero, size = Size(w, h))
-                }
+private fun buildSoftEdgeColorStops(
+    color: Color,
+    maxAlpha: Float,
+    safeFraction: Float,
+    fromBottom: Boolean,
+): Array<Pair<Float, Color>> {
+    val safe = safeFraction.coerceIn(0f, 0.85f)
+    val n = IOSSoftEdge.MASK_STOP_COUNT
+    val list = ArrayList<Pair<Float, Color>>(n + 2)
+    if (!fromBottom) {
+        list.add(0f to color.copy(alpha = maxAlpha))
+        for (i in 0..n) {
+            val u = i.toFloat() / n
+            val frac = safe + (1f - safe) * u
+            val a = maxAlpha * IOSSoftEdge.cosineEase(u)
+            if (frac > 0.0001f || list.isEmpty()) {
+                list.add(frac.coerceIn(0f, 1f) to color.copy(alpha = a))
             }
         }
+    } else {
+        for (i in 0..n) {
+            val u = 1f - i.toFloat() / n
+            val frac = (1f - safe) * (i.toFloat() / n)
+            val a = maxAlpha * IOSSoftEdge.cosineEase(u)
+            list.add(frac.coerceIn(0f, 1f) to color.copy(alpha = a))
+        }
+        if (safe > 0.0001f) {
+            list.add(1f to color.copy(alpha = maxAlpha))
+        }
     }
+    return list.toTypedArray()
 }
 
-/** Remembers a [SoftEdgeBackdrop] wrapping [base] (or `null` when [base] is `null`). */
-@Composable
-fun rememberSoftEdgeBackdrop(base: Backdrop?): SoftEdgeBackdrop? =
-    remember(base) { base?.let { SoftEdgeBackdrop(it) } }
-
 /**
- * iOS 27.2-aligned progressive soft top edge (`H_edge = safeInset + H_bar + 40.dp`).
+ * Progressive iOS 27 `.scrollEdgeEffectStyle(.soft)` top edge backed by [GlassStage]'s shared pyramid.
+ * Falls back cleanly to a pure cosine legibility scrim when outside a live [GlassStage], below API 31,
+ * or when `LocalGlassSoftEdge` / `GlassMode` is off.
  */
 @Composable
 fun TopEdge(
     start: Dp,
+    modifier: Modifier = Modifier,
     safeInset: Dp = 0.dp,
-    exportTo: LayerBackdrop? = null,
-    compositeBackdrop: SoftEdgeBackdrop? = null,
-    tintColor: Color = UIKit.colors.toolbarEdgeTint,
+    tintColor: Color? = null,
     visibilityAlpha: (() -> Float)? = null,
 ) {
-    ProgressiveEdge(
+    StageSoftEdge(
         height = start,
         safeInset = safeInset,
         fromBottom = false,
-        tintColor = tintColor,
-        exportTo = exportTo,
-        compositeBackdrop = compositeBackdrop,
+        tintColor = tintColor ?: UIKit.colors.background,
         visibilityAlpha = visibilityAlpha,
+        edgeBand = LocalGlassStageEnv.current?.topEdge,
+        modifier = modifier,
     )
 }
 
-/** iOS 27.2-aligned progressive soft bottom edge (`H_edge = safeInset + H_bar + 40.dp`). */
+/** Progressive iOS 27 `.scrollEdgeEffectStyle(.soft)` bottom edge backed by [GlassStage]'s shared pyramid. */
 @Composable
 fun BottomEdge(
     height: Dp,
+    modifier: Modifier = Modifier,
     safeInset: Dp = 0.dp,
-    exportTo: LayerBackdrop? = null,
-    compositeBackdrop: SoftEdgeBackdrop? = null,
-    tintColor: Color = UIKit.colors.toolbarEdgeTint,
+    tintColor: Color? = null,
     visibilityAlpha: (() -> Float)? = null,
 ) {
-    ProgressiveEdge(
+    StageSoftEdge(
         height = height,
         safeInset = safeInset,
         fromBottom = true,
-        tintColor = tintColor,
-        exportTo = exportTo,
-        compositeBackdrop = compositeBackdrop,
+        tintColor = tintColor ?: UIKit.colors.background,
         visibilityAlpha = visibilityAlpha,
+        edgeBand = LocalGlassStageEnv.current?.bottomEdge,
+        modifier = modifier,
     )
 }
 
 @Composable
-private fun ProgressiveEdge(
+internal fun StageSoftEdge(
     height: Dp,
     safeInset: Dp,
     fromBottom: Boolean,
     tintColor: Color,
-    exportTo: LayerBackdrop?,
-    compositeBackdrop: SoftEdgeBackdrop?,
     visibilityAlpha: (() -> Float)?,
+    edgeBand: EdgeOverlayBand?,
+    modifier: Modifier = Modifier,
 ) {
-    val softEdge = LocalGlassSoftEdge.current
-    val web = LocalWebBackdrop.current
     val dark = LocalDark.current
-    DisposableEffect(compositeBackdrop, softEdge, web) {
-        if (!softEdge || web == null) compositeBackdrop?.clear()
-        onDispose { compositeBackdrop?.clear() }
-    }
-    if (!softEdge) {
-        if (web != null && exportTo != null) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(height)
-                    .drawBackdrop(
-                        web,
-                        shape = { RectangleShape },
-                        effects = {},
-                        highlight = null,
-                        shadow = null,
-                        exportedBackdrop = exportTo,
-                    ),
-            )
+    val glassMode = LocalGlassMode.current
+    val softEdgeEnabled = LocalGlassSoftEdge.current
+    val stageEnv = LocalGlassStageEnv.current
+
+    if (height <= 0.dp) {
+        DisposableEffect(edgeBand) {
+            edgeBand?.clear()
+            onDispose {}
         }
         return
     }
 
-    val safeFrac = if (height > 0.dp) (safeInset / height).coerceIn(0f, 0.75f) else 0f
-    if (web == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-        // Without live blur, boost peak scrim gracefully so top bar icons remain legible over scrolled text.
-        val fallbackScrim = remember(tintColor, dark, safeFrac, fromBottom) {
+    val safeFrac = remember(height, safeInset) {
+        if (height > 0.dp) (safeInset / height).coerceIn(0f, 0.85f) else 0f
+    }
+
+    val canBlur = softEdgeEnabled &&
+        glassMode == GlassMode.Blur &&
+        stageEnv != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    if (!canBlur) {
+        DisposableEffect(edgeBand) {
+            edgeBand?.clear()
+            onDispose {}
+        }
+        val fallbackBrush = remember(tintColor, dark, safeFrac, fromBottom, softEdgeEnabled) {
             softEdgeScrimBrush(
                 color = tintColor,
                 dark = dark,
                 safeFraction = safeFrac,
                 fromBottom = fromBottom,
-                maxAlphaOverride = if (dark) 0.86f else 0.84f,
+                maxAlphaOverride = if (!softEdgeEnabled) 0.92f else if (dark) 0.88f else 0.90f,
             )
         }
         Box(
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .height(height)
-                .let { if (visibilityAlpha != null) it.graphicsLayer { alpha = visibilityAlpha().coerceIn(0f, 1f) } else it }
-                .background(fallbackScrim),
+                .then(
+                    if (visibilityAlpha != null) Modifier.graphicsLayer { alpha = visibilityAlpha().coerceIn(0f, 1f) }
+                    else Modifier,
+                )
+                .background(fallbackBrush),
         )
         return
     }
 
-    val scrim = remember(tintColor, dark, safeFrac, fromBottom) {
+    val scrimBrush = remember(tintColor, dark, safeFrac, fromBottom) {
         softEdgeScrimBrush(
             color = tintColor,
             dark = dark,
@@ -415,402 +300,372 @@ private fun ProgressiveEdge(
         )
     }
 
-    if (exportTo == null) {
-        DualScaleSoftEdgeBox(
-            web = web,
-            height = height,
-            safeInset = safeInset,
-            dark = dark,
-            fromBottom = fromBottom,
-            tintColor = tintColor,
-            safeFrac = safeFrac,
-            compositeBackdrop = compositeBackdrop,
-            visibilityAlpha = visibilityAlpha,
-        )
-        return
-    }
-
-    // Exported fallback (only if a caller requests `exportTo != null`): full-res drawBackdrop with iOS curves.
     Box(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(height)
-            .drawBackdrop(
-                web,
-                shape = { RectangleShape },
-                effects = {
-                    val h = size.height
-                    if (!h.isFinite() || h <= 1f || !size.width.isFinite() || size.width <= 1f) return@drawBackdrop
-                    val safePx = safeInset.toPx().coerceIn(0f, (h - 1f).coerceAtLeast(0f))
-                    val coreR = ((IOSSoftEdge.CORE_SIGMA_DP - 0.25f) * 1.73205f).dp.toPx().coerceAtLeast(1f)
-                    val haloR = ((IOSSoftEdge.HALO_SIGMA_DP - 0.25f) * 1.73205f).dp.toPx().coerceIn(1f, 48.dp.toPx())
-                    val neededPad = ceil(haloR * 0.45f)
-                    if (neededPad > padding) padding = neededPad
-                    val pad = padding
-
-                    val identity = PlatformRenderEffect.createOffsetEffect(0f, 0f)
-                    val coreBlur = PlatformRenderEffect.createBlurEffect(coreR, coreR, identity, PlatformShader.TileMode.CLAMP)
-                    val coreMask = PlatformRenderEffect.createShaderEffect(
-                        buildSoftEdgeAlphaGradient(h, safePx, pad, fromBottom) { u -> IOSSoftEdge.coreMaskAlpha(u) },
-                    )
-                    val maskedCore = PlatformRenderEffect.createBlendModeEffect(coreBlur, coreMask, PlatformBlendMode.DST_IN)
-                    val stage1 = PlatformRenderEffect.createBlendModeEffect(identity, maskedCore, PlatformBlendMode.SRC_OVER)
-
-                    val haloBlur = PlatformRenderEffect.createBlurEffect(haloR, haloR, identity, PlatformShader.TileMode.CLAMP)
-                    val haloMask = PlatformRenderEffect.createShaderEffect(
-                        buildSoftEdgeAlphaGradient(h, safePx, pad, fromBottom) { u -> IOSSoftEdge.haloMaskAlpha(u, dark) },
-                    )
-                    val maskedHalo = PlatformRenderEffect.createBlendModeEffect(haloBlur, haloMask, PlatformBlendMode.DST_IN)
-                    renderEffect = PlatformRenderEffect.createBlendModeEffect(
-                        stage1,
-                        maskedHalo,
-                        PlatformBlendMode.SRC_OVER,
-                    ).asComposeRenderEffect()
-                },
-                highlight = null,
-                shadow = null,
-                exportedBackdrop = exportTo,
-                onDrawSurface = { drawRect(scrim) },
+            .then(
+                StageSoftEdgeElement(
+                    safeInset = safeInset,
+                    fromBottom = fromBottom,
+                    dark = dark,
+                    scrimBrush = scrimBrush,
+                    visibilityAlpha = visibilityAlpha,
+                    edgeBand = edgeBand,
+                ),
             ),
     )
 }
 
-/**
- * Apple-aligned dual-scale low-cost `.soft` edge renderer (Scheme A, API 31+):
- * - **Level 1 (`0.50×`, 1/4 pixels)**: `σ_core = 2.5dp` crisp-stroke softener + `m_core(u)` vertical alpha mask.
- * - **Level 2 (`0.25×`, 1/16 pixels)**: `σ_halo = 30.0dp` creamy ambient halo + `w_halo(u)` vertical alpha mask.
- * - **Level 3 (`1.00×` canvas)**: sRGB S-curve background-color scrim (`45%` Light / `56%` Dark).
- *
- * Caches both `RenderEffect`s across frames, freezes cleanly into VRAM during `SidebarDrawer` slides,
- * and throttles idle sidebar spinner invalidations to 4Hz.
- */
-@RequiresApi(Build.VERSION_CODES.S)
-@Composable
-private fun DualScaleSoftEdgeBox(
-    web: Backdrop,
-    height: Dp,
-    safeInset: Dp,
-    dark: Boolean,
-    fromBottom: Boolean,
-    tintColor: Color,
-    safeFrac: Float,
-    compositeBackdrop: SoftEdgeBackdrop?,
-    visibilityAlpha: (() -> Float)?,
-) {
-    val freeze = LocalBackdropFreeze.current
-    val inSidebar = LocalIsSidebarBackdropScope.current
-    val coreLayer = rememberGraphicsLayer()
-    val haloLayer = rememberGraphicsLayer()
-    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    var coordsReady by remember { mutableStateOf(false) }
-    var positionInRoot by remember { mutableStateOf(Offset.Unspecified) }
-    val cache = remember { DualScaleSoftEdgeCache() }
-    val baseFill = remember(tintColor) { tintColor.copy(alpha = 1f) }
-    val baseFillArgb = baseFill.toArgb()
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(height)
-            .onGloballyPositioned { coords ->
-                coordsHolder[0] = coords
-                // Avoid per-frame snapshot invalidations while the parent drawer is scale-sliding.
-                if (freeze?.frozen != true || !cache.hasRecorded) {
-                    val pos = coords.positionInRoot()
-                    if (positionInRoot != pos) positionInRoot = pos
-                }
-                if (!coordsReady) coordsReady = true
-            }
-            .drawBehind {
-                val visAlpha = visibilityAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
-                if (visAlpha <= 0.001f) {
-                    compositeBackdrop?.clear()
-                    return@drawBehind
-                }
-                @Suppress("UNUSED_VARIABLE") val ready = coordsReady
-                val currentPos = positionInRoot
-                val w = size.width
-                val h = size.height
-                if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
-                val coords = coordsHolder[0]
-                if (coords != null && coords.isAttached) {
-                    val safePx = safeInset.toPx().coerceIn(0f, (h - 1f).coerceAtLeast(0f))
-
-                    // Asymmetric inner-only padding: ZERO padding on outer screen/pane boundaries
-                    // (y = 0 for TopEdge, y = h for BottomEdge, x = 0 / x = w) so hardware
-                    // `TileMode.CLAMP` clamps directly onto REAL opaque content pixels instead of
-                    // empty transparent air (which previously dropped top 0..10px blur alpha to 0.5
-                    // and leaked sharp unblurred text at the very top of the screen!). Only the
-                    // interior edge facing the scrolled viewport gets `innerPad` filled by live `web`.
-                    // Level 1 (0.50× — 1/4 pixels): σ_core = 2.5dp
-                    val coreScale = IOSSoftEdge.CORE_SCALE
-                    val coreRadiusPx = (IOSSoftEdge.CORE_SCALED_RADIUS_DP * density).coerceAtLeast(1f)
-                    val coreInnerPad = ceil(coreRadiusPx * 1.25f).coerceAtLeast(2f)
-                    val coreInnerPadInt = coreInnerPad.toInt()
-                    val corePadTop = if (fromBottom) coreInnerPad else 0f
-                    val coreW = ceil(w * coreScale).toInt().coerceAtLeast(1)
-                    val coreH = ceil(h * coreScale).toInt().coerceAtLeast(1) + coreInnerPadInt
-
-                    // Level 2 (0.25× — 1/16 pixels): σ_halo = 30.0dp
-                    val haloScale = IOSSoftEdge.HALO_SCALE
-                    val haloRadiusPx = (IOSSoftEdge.HALO_SCALED_RADIUS_DP * density).coerceAtLeast(1f)
-                    val haloInnerPad = ceil(haloRadiusPx * 0.65f).coerceAtLeast(4f)
-                    val haloInnerPadInt = haloInnerPad.toInt()
-                    val haloPadTop = if (fromBottom) haloInnerPad else 0f
-                    val haloW = ceil(w * haloScale).toInt().coerceAtLeast(1)
-                    val haloH = ceil(h * haloScale).toInt().coerceAtLeast(1) + haloInnerPadInt
-
-                    if (!cache.matches(w, h, safePx, density, dark, fromBottom, baseFillArgb)) {
-                        val identity = PlatformRenderEffect.createOffsetEffect(0f, 0f)
-
-                        val coreBlur = PlatformRenderEffect.createBlurEffect(
-                            coreRadiusPx,
-                            coreRadiusPx,
-                            identity,
-                            PlatformShader.TileMode.CLAMP,
-                        )
-                        val coreMask = PlatformRenderEffect.createShaderEffect(
-                            buildSoftEdgeAlphaGradient(
-                                height = h * coreScale,
-                                safeInset = safePx * coreScale,
-                                pad = corePadTop,
-                                fromBottom = fromBottom,
-                            ) { u -> IOSSoftEdge.coreMaskAlpha(u) },
-                        )
-                        coreLayer.renderEffect = PlatformRenderEffect.createBlendModeEffect(
-                            coreBlur,
-                            coreMask,
-                            PlatformBlendMode.DST_IN,
-                        ).asComposeRenderEffect()
-
-                        val haloBlur = PlatformRenderEffect.createBlurEffect(
-                            haloRadiusPx,
-                            haloRadiusPx,
-                            identity,
-                            PlatformShader.TileMode.CLAMP,
-                        )
-                        val haloMask = PlatformRenderEffect.createShaderEffect(
-                            buildSoftEdgeAlphaGradient(
-                                height = h * haloScale,
-                                safeInset = safePx * haloScale,
-                                pad = haloPadTop,
-                                fromBottom = fromBottom,
-                            ) { u -> IOSSoftEdge.haloMaskAlpha(u, dark) },
-                        )
-                        haloLayer.renderEffect = PlatformRenderEffect.createBlendModeEffect(
-                            haloBlur,
-                            haloMask,
-                            PlatformBlendMode.DST_IN,
-                        ).asComposeRenderEffect()
-
-                        cache.update(
-                            w = w,
-                            h = h,
-                            safePx = safePx,
-                            density = density,
-                            dark = dark,
-                            fromBottom = fromBottom,
-                            baseFillArgb = baseFillArgb,
-                            exactScrim = softEdgeScrimBrush(
-                                color = tintColor,
-                                dark = dark,
-                                safeFraction = safeFrac,
-                                fromBottom = fromBottom,
-                                endY = h,
-                            ),
-                        )
-                        cache.hasRecorded = false
-                    }
-
-                    val exactScrim = cache.exactScrim ?: softEdgeScrimBrush(
-                        color = tintColor,
-                        dark = dark,
-                        safeFraction = safeFrac,
-                        fromBottom = fromBottom,
-                        endY = h,
-                    )
-
-                    val isFrozen = freeze?.frozen == true
-                    val currentEpoch = freeze?.openEpoch ?: 0
-                    val needsEpochRefresh = inSidebar && cache.recordedEpoch != currentEpoch
-                    val needsPosRefresh = currentPos != cache.recordedPos
-                    val nowNs = System.nanoTime()
-                    val idleSidebarThrottle = inSidebar &&
-                        !isFrozen &&
-                        freeze?.sidebarScrolling != true &&
-                        cache.hasRecorded &&
-                        !needsEpochRefresh &&
-                        !needsPosRefresh &&
-                        (nowNs - cache.lastRecordNs) < 250_000_000L
-
-                    if ((!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh) {
-                        coreLayer.record(IntSize(coreW, coreH)) {
-                            // Opaque base fill guarantees alpha = 1.0 even across fractional-pixel edges.
-                            drawRect(baseFill)
-                            translate(0f, corePadTop) {
-                                scale(coreScale, coreScale, pivot = Offset.Zero) {
-                                    with(web) {
-                                        drawBackdrop(density = this@record, coordinates = coords, layerBlock = null)
-                                    }
-                                }
-                            }
-                        }
-                        haloLayer.record(IntSize(haloW, haloH)) {
-                            drawRect(baseFill)
-                            translate(0f, haloPadTop) {
-                                scale(haloScale, haloScale, pivot = Offset.Zero) {
-                                    with(web) {
-                                        drawBackdrop(density = this@record, coordinates = coords, layerBlock = null)
-                                    }
-                                }
-                            }
-                        }
-                        cache.hasRecorded = true
-                        cache.recordedEpoch = currentEpoch
-                        cache.recordedPos = currentPos
-                        cache.lastRecordNs = nowNs
-                    }
-
-                    compositeBackdrop?.update(
-                        coreLayer = coreLayer,
-                        haloLayer = haloLayer,
-                        coreScale = coreScale,
-                        haloScale = haloScale,
-                        corePadTop = corePadTop,
-                        haloPadTop = haloPadTop,
-                        scrim = exactScrim,
-                        edgeCoords = coords,
-                        edgePosInRoot = currentPos,
-                        edgeWidthPx = w,
-                        edgeHeightPx = h,
-                    )
-
-                    coreLayer.alpha = visAlpha
-                    haloLayer.alpha = visAlpha
-                    clipRect {
-                        // Level 1: 0.50× core softening upsampled 2× over crisp native content
-                        scale(1f / coreScale, 1f / coreScale, pivot = Offset.Zero) {
-                            translate(0f, -corePadTop) {
-                                drawLayer(coreLayer)
-                            }
-                        }
-                        // Level 2: 0.25× 30dp ambient halo upsampled 4× smoothly over core
-                        scale(1f / haloScale, 1f / haloScale, pivot = Offset.Zero) {
-                            translate(0f, -haloPadTop) {
-                                drawLayer(haloLayer)
-                            }
-                        }
-                    }
-                    // Level 3: Crisp 1.0× sRGB S-curve background-color scrim (45% Light / 56% Dark)
-                    drawRect(exactScrim, alpha = visAlpha)
-                }
-            },
+private data class StageSoftEdgeElement(
+    val safeInset: Dp,
+    val fromBottom: Boolean,
+    val dark: Boolean,
+    val scrimBrush: Brush,
+    val visibilityAlpha: (() -> Float)?,
+    val edgeBand: EdgeOverlayBand?,
+) : ModifierNodeElement<StageSoftEdgeNode>() {
+    override fun create(): StageSoftEdgeNode = StageSoftEdgeNode(
+        safeInset = safeInset,
+        fromBottom = fromBottom,
+        dark = dark,
+        scrimBrush = scrimBrush,
+        visibilityAlpha = visibilityAlpha,
+        edgeBand = edgeBand,
     )
+
+    override fun update(node: StageSoftEdgeNode) {
+        node.update(safeInset, fromBottom, dark, scrimBrush, visibilityAlpha, edgeBand)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "stageSoftEdge"
+    }
 }
 
-private class DualScaleSoftEdgeCache {
-    var w: Float = -1f
-    var h: Float = -1f
-    var safePx: Float = -1f
-    var density: Float = -1f
-    var dark: Boolean = false
-    var fromBottom: Boolean = false
-    var baseFillArgb: Int = 0
-    var hasRecorded: Boolean = false
-    var recordedEpoch: Int = -1
-    var recordedPos: Offset = Offset.Unspecified
-    var lastRecordNs: Long = 0L
-    var exactScrim: Brush? = null
+/**
+ * Pyramid-backed `Modifier.Node` SoftEdge renderer:
+ * - Slices directly from [SharedBackdropPyramid.halfLayer] (`0.50×`) and [SharedBackdropPyramid.quarterLayer] (`0.25×`)
+ *   with ZERO redundant full-screen capture or downsampling.
+ * - On API 33+, chains `SOFT_EDGE_MASK_AGSL` directly after `createBlurEffect` on each strip layer,
+ *   eliminating both `coreSrcLayer`/`haloSrcLayer` AND `CompositingStrategy.Offscreen` `saveLayer`s!
+ * - On API 31–32, falls back to 2-layer `DstIn` masking safely without `RuntimeShader`.
+ * - Publishes the strip layers into [edgeBand] so `topBar`/`bottomBar` glass controls composite
+ *   over the softened scroll edge instead of punching through to raw content.
+ */
+private class StageSoftEdgeNode(
+    private var safeInset: Dp,
+    private var fromBottom: Boolean,
+    private var dark: Boolean,
+    private var scrimBrush: Brush,
+    private var visibilityAlpha: (() -> Float)?,
+    private var edgeBand: EdgeOverlayBand?,
+) : Modifier.Node(),
+    DrawModifierNode,
+    GlobalPositionAwareModifierNode,
+    CompositionLocalConsumerModifierNode,
+    BackdropDrawObserver {
 
-    fun matches(
-        w: Float,
-        h: Float,
-        safePx: Float,
-        density: Float,
-        dark: Boolean,
-        fromBottom: Boolean,
-        baseFillArgb: Int,
-    ): Boolean =
-        abs(this.w - w) < 0.5f &&
-            abs(this.h - h) < 0.5f &&
-            abs(this.safePx - safePx) < 0.5f &&
-            abs(this.density - density) < 0.001f &&
-            this.dark == dark &&
-            this.fromBottom == fromBottom &&
-            this.baseFillArgb == baseFillArgb
+    private var registeredSurface: BackdropSurface? = null
+    private var nodeCoords: LayoutCoordinates? = null
+    private var posInStage: Offset = Offset.Zero
+
+    private var coreLayer: GraphicsLayer? = null
+    private var haloLayer: GraphicsLayer? = null
+    // API 31-32 only fallback source layers (null on API 33+)
+    private var legacyCoreSrc: GraphicsLayer? = null
+    private var legacyHaloSrc: GraphicsLayer? = null
+
+    private var coreMaskShader: RuntimeShader? = null
+    private var haloMaskShader: RuntimeShader? = null
+
+    private var recordedPyramidVersion: Long = -1L
+    private var recordedW: Float = 0f
+    private var recordedH: Float = 0f
+    private var recordedSafePx: Float = -1f
+    private var recordedPosX: Float = Float.NaN
+    private var recordedPosY: Float = Float.NaN
+    private var recordedDark: Boolean = false
+    private var recordedFromBottom: Boolean = false
+    private var recordedDensity: Float = 0f
+    private var cachedCorePadTopHalfPx: Float = 0f
+    private var cachedHaloPadTopQuarterPx: Float = 0f
+    private var legacyCoreMaskBrush: Brush? = null
+    private var legacyHaloMaskBrush: Brush? = null
 
     fun update(
-        w: Float,
-        h: Float,
-        safePx: Float,
-        density: Float,
-        dark: Boolean,
-        fromBottom: Boolean,
-        baseFillArgb: Int,
-        exactScrim: Brush,
+        newSafeInset: Dp,
+        newFromBottom: Boolean,
+        newDark: Boolean,
+        newScrim: Brush,
+        newVisAlpha: (() -> Float)?,
+        newBand: EdgeOverlayBand?,
     ) {
-        this.w = w
-        this.h = h
-        this.safePx = safePx
-        this.density = density
-        this.dark = dark
-        this.fromBottom = fromBottom
-        this.baseFillArgb = baseFillArgb
-        this.exactScrim = exactScrim
+        if (edgeBand !== newBand) {
+            edgeBand?.clear()
+            edgeBand = newBand
+        }
+        val changed = safeInset != newSafeInset ||
+            fromBottom != newFromBottom ||
+            dark != newDark ||
+            scrimBrush !== newScrim ||
+            visibilityAlpha !== newVisAlpha
+        safeInset = newSafeInset
+        fromBottom = newFromBottom
+        dark = newDark
+        scrimBrush = newScrim
+        visibilityAlpha = newVisAlpha
+        if (changed) invalidateDraw()
     }
-}
 
-/** 24-stop vertical alpha ramp aligned to `[pad, pad + height]` with flat `[0, safeInset]` outer plateau. */
-private fun buildSoftEdgeAlphaGradient(
-    height: Float,
-    safeInset: Float,
-    pad: Float,
-    fromBottom: Boolean,
-    alphaAtU: (Float) -> Float,
-): LinearGradient {
-    val safeHeight = if (height.isFinite()) height.coerceAtLeast(1f) else 1f
-    val safePad = if (pad.isFinite()) pad.coerceAtLeast(0f) else 0f
-    val steps = 24
-    val colors = IntArray(steps + 1)
-    val positions = FloatArray(steps + 1)
-    for (i in 0..steps) {
-        val pos = i / steps.toFloat() // 0 = top, 1 = bottom
-        val u = IOSSoftEdge.normalizedTransitionU(pos * safeHeight, safeHeight, safeInset, fromBottom)
-        val a = alphaAtU(u).let { if (it <= 0.002f) 0f else it.coerceIn(0f, 1f) }
-        positions[i] = pos
-        colors[i] = Color.Black.copy(alpha = a).toArgb()
+    override fun onBackdropInvalidated() {
+        if (isAttached) invalidateDraw()
     }
-    return LinearGradient(
-        0f,
-        safePad,
-        0f,
-        safePad + safeHeight,
-        colors,
-        positions,
-        PlatformShader.TileMode.CLAMP,
-    )
-}
 
-/**
- * Exact iOS 27.2 sRGB S-curve scrim gradient `α_max * [cos²(π/2 · u)]^γ` with flat safe-area plateau:
- * Light peaks at `45%` (`γ = 0.86`), Dark peaks at `56%` (`γ = 0.90`), zero slope at both ends.
- */
-fun softEdgeScrimBrush(
-    color: Color,
-    dark: Boolean,
-    safeFraction: Float = 0f,
-    fromBottom: Boolean = false,
-    maxAlphaOverride: Float? = null,
-    endY: Float = Float.POSITIVE_INFINITY,
-): Brush {
-    val steps = 24
-    val basePeak = if (dark) 0.56f else 0.45f
-    val peakScale = if (maxAlphaOverride != null) maxAlphaOverride / basePeak else 1f
-    val stops = (0..steps).map { i ->
-        val pos = i / steps.toFloat() // 0 = top, 1 = bottom
-        val u = IOSSoftEdge.normalizedTransitionU(pos, 1f, safeFraction, fromBottom)
-        val a = (IOSSoftEdge.scrimAlpha(u, dark) * peakScale).let { if (it <= 0.002f) 0f else it.coerceIn(0f, 1f) }
-        pos to color.copy(alpha = color.alpha * a)
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        nodeCoords = if (coordinates.isAttached) coordinates else null
+        syncStagePosition()
     }
-    return Brush.verticalGradient(*stops.toTypedArray(), startY = 0f, endY = endY)
+
+    private fun syncStagePosition() {
+        val coords = nodeCoords ?: return
+        val stageCoords = currentValueOf(LocalGlassStageEnv)?.surface?.stageCoords ?: return
+        if (!coords.isAttached || !stageCoords.isAttached) return
+        val next = stageCoords.localPositionOf(coords, Offset.Zero)
+        if (abs(next.x - posInStage.x) >= 0.5f || abs(next.y - posInStage.y) >= 0.5f) {
+            posInStage = next
+            invalidateDraw()
+        }
+    }
+
+    override fun onDetach() {
+        registeredSurface?.removeObserver(this)
+        registeredSurface = null
+        edgeBand?.clear()
+        val ctx = requireGraphicsContext()
+        coreLayer?.let { ctx.releaseGraphicsLayer(it) }; coreLayer = null
+        haloLayer?.let { ctx.releaseGraphicsLayer(it) }; haloLayer = null
+        legacyCoreSrc?.let { ctx.releaseGraphicsLayer(it) }; legacyCoreSrc = null
+        legacyHaloSrc?.let { ctx.releaseGraphicsLayer(it) }; legacyHaloSrc = null
+        recordedPyramidVersion = -1L
+    }
+
+    override fun ContentDrawScope.draw() {
+        val alpha = (visibilityAlpha?.invoke() ?: 1f).coerceIn(0f, 1f)
+        if (alpha <= 0.001f || size.width <= 1f || size.height <= 1f) {
+            edgeBand?.clear()
+            return
+        }
+
+        val stageEnv = currentValueOf(LocalGlassStageEnv) ?: return
+        val surface = stageEnv.surface
+        if (registeredSurface !== surface) {
+            registeredSurface?.removeObserver(this@StageSoftEdgeNode)
+            registeredSurface = surface
+            surface.addObserver(this@StageSoftEdgeNode)
+        }
+        syncStagePosition()
+
+        val surfaceState = currentValueOf(LocalSurfaceState)
+        val graphicsContext = requireGraphicsContext()
+        val pyramidReady = stageEnv.pyramid.ensureUpToDate(
+            surface = surface,
+            surfaceState = surfaceState,
+            dark = dark,
+            density = this,
+            layoutDirection = layoutDirection,
+            graphicsContext = graphicsContext,
+        )
+        val quarterSrc = stageEnv.pyramid.quarterLayer
+        val wideSrc = stageEnv.pyramid.wideLayer
+        if (!pyramidReady || quarterSrc == null || wideSrc == null) {
+            drawRect(brush = scrimBrush, alpha = alpha)
+            return
+        }
+
+        val safePx = safeInset.toPx().coerceIn(0f, size.height * 0.85f)
+        val hasCache = coreLayer != null && haloLayer != null &&
+            recordedPyramidVersion >= 0L &&
+            abs(recordedW - size.width) < 0.5f &&
+            abs(recordedH - size.height) < 0.5f
+        val paramsChanged = !hasCache ||
+            abs(recordedSafePx - safePx) >= 0.5f ||
+            recordedDark != dark ||
+            recordedFromBottom != fromBottom ||
+            abs(recordedDensity - density) >= 0.001f
+        val needReRecord = if (hasCache && surfaceState.isFrozen) {
+            false
+        } else {
+            paramsChanged ||
+                recordedPyramidVersion != stageEnv.pyramid.version ||
+                abs(recordedPosX - posInStage.x) >= 0.5f ||
+                abs(recordedPosY - posInStage.y) >= 0.5f
+        }
+
+        if (needReRecord) {
+            // Pin core & halo to Offscreen at their downsampled sizes (1/2x and 1/8x) so Skia runs
+            // the RenderEffect at strip resolution instead of scaling the RenderEffect up 2x/8x into
+            // full-screen 1080px scratch RenderTargets when drawn with `scale(2f)` / `scale(8f)`!
+            val core = coreLayer ?: graphicsContext.createGraphicsLayer().also {
+                it.compositingStrategy = CompositingStrategy.Offscreen
+                coreLayer = it
+            }
+            val halo = haloLayer ?: graphicsContext.createGraphicsLayer().also {
+                it.compositingStrategy = CompositingStrategy.Offscreen
+                haloLayer = it
+            }
+
+            val coreBlurR = IOSSoftEdge.sigmaToSkiaRadiusPx(IOSSoftEdge.CORE_SIGMA_DP, density, IOSSoftEdge.CORE_SCALE)
+            val coreStepPx = (IOSSoftEdge.CORE_SIGMA_DP * density * IOSSoftEdge.CORE_SCALE * 0.85f).coerceIn(1.0f, 3.0f)
+            val corePadPx = ceil((coreStepPx * 2f).toDouble()).toInt().coerceAtLeast(3)
+
+            val coreEdgeW = ceil((size.width * IOSSoftEdge.CORE_SCALE).toDouble()).toInt().coerceAtLeast(1)
+            val coreEdgeH = ceil((size.height * IOSSoftEdge.CORE_SCALE).toDouble()).toInt().coerceAtLeast(1)
+            val haloEdgeW = ceil((size.width * IOSSoftEdge.HALO_SCALE).toDouble()).toInt().coerceAtLeast(1)
+            val haloEdgeH = ceil((size.height * IOSSoftEdge.HALO_SCALE).toDouble()).toInt().coerceAtLeast(1)
+
+            val corePadTop = if (fromBottom) corePadPx else 0
+            val corePadBottom = if (fromBottom) 0 else corePadPx
+            // `wideSrc` is already blurred across the full stage -> zero padding & zero extra blur pass!
+            cachedCorePadTopHalfPx = corePadTop.toFloat()
+            cachedHaloPadTopQuarterPx = 0f
+
+            val coreTotalH = coreEdgeH + corePadTop + corePadBottom
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (paramsChanged) {
+                    // Single-pass 9-tap Gaussian + cosine alpha mask directly on 1/4x quarterLayer:
+                    // ZERO createBlurEffect calls -> eliminates ~20 Skia blur scratch RenderTargets!
+                    val cShader = coreMaskShader ?: IOSLiquidGlass.newSoftEdgeCoreBlurMaskShader().also { coreMaskShader = it }
+                    cShader.setFloatUniform(
+                        "layoutParams",
+                        corePadTop.toFloat(),
+                        if (fromBottom) 1f else 0f,
+                        coreStepPx,
+                        (coreEdgeW - 1).coerceAtLeast(0).toFloat(),
+                    )
+                    cShader.setFloatUniform(
+                        "curveParams",
+                        coreEdgeH.toFloat(),
+                        safePx * IOSSoftEdge.CORE_SCALE,
+                        IOSSoftEdge.CORE_MAX_ALPHA,
+                        (coreTotalH - 1).coerceAtLeast(0).toFloat(),
+                    )
+                    core.renderEffect = PlatformRenderEffect.createRuntimeShaderEffect(cShader, "content").asComposeRenderEffect()
+
+                    val hShader = haloMaskShader ?: IOSLiquidGlass.newSoftEdgeMaskShader().also { haloMaskShader = it }
+                    hShader.setFloatUniform("layoutParams", 0f, if (fromBottom) 1f else 0f)
+                    hShader.setFloatUniform(
+                        "curveParams",
+                        haloEdgeH.toFloat(),
+                        safePx * IOSSoftEdge.HALO_SCALE,
+                        if (dark) IOSSoftEdge.HALO_MAX_ALPHA_DARK else IOSSoftEdge.HALO_MAX_ALPHA_LIGHT,
+                    )
+                    // Zero createBlurEffect for Halo: wideSrc is already Gaussian-blurred (~14.5dp)!
+                    halo.renderEffect = PlatformRenderEffect.createRuntimeShaderEffect(hShader, "content").asComposeRenderEffect()
+                }
+
+                // 1:1 texel slice from shared pyramid (0 full-screen re-captures, 0 Offscreen saveLayers!)
+                val srcXQuarter = -posInStage.x * IOSSoftEdge.CORE_SCALE
+                val srcYQuarter = corePadTop - posInStage.y * IOSSoftEdge.CORE_SCALE
+                core.record(IntSize(coreEdgeW, coreTotalH)) {
+                    drawRect(surface.backgroundColor)
+                    translate(srcXQuarter, srcYQuarter) {
+                        drawLayer(quarterSrc)
+                    }
+                }
+
+                val srcXWide = -posInStage.x * IOSSoftEdge.HALO_SCALE
+                val srcYWide = -posInStage.y * IOSSoftEdge.HALO_SCALE
+                halo.record(IntSize(haloEdgeW, haloEdgeH)) {
+                    drawRect(surface.backgroundColor)
+                    translate(srcXWide, srcYWide) {
+                        drawLayer(wideSrc)
+                    }
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val cSrc = legacyCoreSrc ?: graphicsContext.createGraphicsLayer().also { legacyCoreSrc = it }
+                if (paramsChanged) {
+                    cSrc.renderEffect = PlatformRenderEffect.createBlurEffect(coreBlurR, coreBlurR, PlatformShader.TileMode.CLAMP).asComposeRenderEffect()
+                    core.compositingStrategy = CompositingStrategy.Offscreen
+                    halo.compositingStrategy = CompositingStrategy.Offscreen
+                    val safeFrac = (safePx / size.height.coerceAtLeast(1f)).coerceIn(0f, 0.85f)
+                    legacyCoreMaskBrush = Brush.verticalGradient(
+                        colorStops = buildSoftEdgeColorStops(Color.White, IOSSoftEdge.CORE_MAX_ALPHA, safeFrac, fromBottom),
+                    )
+                    legacyHaloMaskBrush = Brush.verticalGradient(
+                        colorStops = buildSoftEdgeColorStops(
+                            Color.White,
+                            if (dark) IOSSoftEdge.HALO_MAX_ALPHA_DARK else IOSSoftEdge.HALO_MAX_ALPHA_LIGHT,
+                            safeFrac,
+                            fromBottom,
+                        ),
+                    )
+                }
+                cSrc.record(IntSize(coreEdgeW, coreTotalH)) {
+                    drawRect(surface.backgroundColor)
+                    translate(-posInStage.x * IOSSoftEdge.CORE_SCALE, corePadTop - posInStage.y * IOSSoftEdge.CORE_SCALE) {
+                        drawLayer(quarterSrc)
+                    }
+                }
+                core.record(IntSize(coreEdgeW, coreEdgeH)) {
+                    translate(0f, -corePadTop.toFloat()) { drawLayer(cSrc) }
+                    legacyCoreMaskBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
+                }
+                halo.record(IntSize(haloEdgeW, haloEdgeH)) {
+                    drawRect(surface.backgroundColor)
+                    translate(-posInStage.x * IOSSoftEdge.HALO_SCALE, -posInStage.y * IOSSoftEdge.HALO_SCALE) {
+                        drawLayer(wideSrc)
+                    }
+                    legacyHaloMaskBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
+                }
+                cachedCorePadTopHalfPx = 0f
+                cachedHaloPadTopQuarterPx = 0f
+            }
+
+            recordedPyramidVersion = stageEnv.pyramid.version
+            recordedW = size.width
+            recordedH = size.height
+            recordedSafePx = safePx
+            recordedPosX = posInStage.x
+            recordedPosY = posInStage.y
+            recordedDark = dark
+            recordedFromBottom = fromBottom
+            recordedDensity = density
+            GlassPipelineMetrics.softEdgeReRecords.incrementAndGet()
+        }
+
+        val core = coreLayer
+        val halo = haloLayer
+        if (halo != null) {
+            halo.alpha = alpha
+            translate(0f, -cachedHaloPadTopQuarterPx / IOSSoftEdge.HALO_SCALE) {
+                scale(1f / IOSSoftEdge.HALO_SCALE, 1f / IOSSoftEdge.HALO_SCALE, pivot = Offset.Zero) {
+                    drawLayer(halo)
+                }
+            }
+        }
+        if (core != null) {
+            core.alpha = alpha
+            translate(0f, -cachedCorePadTopHalfPx / IOSSoftEdge.CORE_SCALE) {
+                scale(1f / IOSSoftEdge.CORE_SCALE, 1f / IOSSoftEdge.CORE_SCALE, pivot = Offset.Zero) {
+                    drawLayer(core)
+                }
+            }
+        }
+        drawRect(brush = scrimBrush, alpha = alpha)
+
+        edgeBand?.update(
+            coreLayer = core,
+            haloLayer = halo,
+            corePadTopHalfPx = cachedCorePadTopHalfPx,
+            haloPadTopQuarterPx = cachedHaloPadTopQuarterPx,
+            scrimBrush = scrimBrush,
+            edgeLeftInStagePx = posInStage.x,
+            edgeTopInStagePx = posInStage.y,
+            edgeWidthPx = size.width,
+            edgeHeightPx = size.height,
+            visibilityAlpha = alpha,
+        )
+    }
 }

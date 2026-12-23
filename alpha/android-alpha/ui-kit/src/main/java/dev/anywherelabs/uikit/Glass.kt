@@ -1,21 +1,18 @@
 package dev.anywherelabs.uikit
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import android.graphics.BlurMaskFilter
+import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,418 +20,707 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.dp
-import android.graphics.BlurMaskFilter
-import android.graphics.RuntimeShader
-import android.os.Build
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.vibrancy
-import kotlinx.coroutines.flow.first
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
 
 /**
- * Calibrated Gaussian blur radius (px, at default/full frost) matching iOS 27.2 Liquid Glass PSF.
- * Kept for internal callers and unit verification; runtime glass uses [IOSLiquidGlass.blurRadiusPx].
+ * Semantic Liquid Glass surface roles (v2 — replaces legacy `GlassKind` + `OnGlass`):
+ * - [Regular]: Floating toolbar buttons, capsules, composer, approval cards, floating banners.
+ * - [Prominent]: High-contrast monochrome primary CTA capsule (0 FBOs, 0 Stencil).
+ * - [Subtle]: Secondary buttons nested inside a glass card (replaces `OnGlass` double-capture: 0 FBOs).
+ * - [Sheet]: Floating modal alerts & menus (honors `LocalGlassSheetEnabled`, defaults to 0-FBO Static).
  */
-internal fun glassBlurRadius(width: Float, height: Float, density: androidx.compose.ui.unit.Density): Float =
-    IOSLiquidGlass.blurRadiusPx(width, height, density, dark = false, frost = 1f, isSheet = false)
-
-/**
- * Content standing on a glass surface: glass inside it renders on top of that surface (Kyant `exportedBackdrop`)
- * instead of sampling the thread beneath and ignoring the surface. Pass the same [backdrop] to `glass(exportTo =)`.
- * When glass is off (no thread backdrop) nothing changes.
- */
-@Composable
-fun OnGlass(backdrop: LayerBackdrop, content: @Composable () -> Unit) {
-    if (LocalWebBackdrop.current == null) content()
-    else CompositionLocalProvider(LocalWebBackdrop provides backdrop, LocalNestedGlass provides true, content = content)
-}
-
-/** True inside [OnGlass]: buttons there stand on another glass and use the nested-button surface (iOS-measured). */
-val LocalNestedGlass = staticCompositionLocalOf { false }
-
-/** The 「模糊程度」 setting, 0 (clear: refraction, hardly any blur) … 1 (most frosted). See `GlassSettings.frost`. */
-val LocalGlassFrost = androidx.compose.runtime.compositionLocalOf { 0.5f }
-
-/** The 「柔和边缘效果」 setting controlling progressive blur & eased fade on `TopEdge` / `BottomEdge`. */
-val LocalGlassSoftEdge = androidx.compose.runtime.compositionLocalOf { true }
-
-/** The effective glass mode (setting × API level × power saver), provided once at the root. */
-val LocalGlassMode = staticCompositionLocalOf { GlassMode.Off }
-
-enum class GlassKind {
-    /** `.glassEffect(.regular)`. */
+enum class GlassStyle {
     Regular,
-    /** `.buttonStyle(.glass)` capsule, usually on another glass surface (the approval dock): a lighter step. */
-    Button,
-    /** `.glassProminent` tinted with the primary control colour (black in light mode). */
     Prominent,
-    /** Sheets and menus: more opaque. */
+    Subtle,
     Sheet,
 }
 
 /**
- * The thread recorded for glass over it (Kyant `layerBackdrop` on the WebView host, the WebView drawing into its own
- * hardware layer). Null when glass is off: then nothing is recorded.
+ * Unified `:ui-kit` v2 Liquid Glass modifier built as a pure `Modifier.Node` (zero `@Composable`
+ * wrapper overhead, zero recompositions during press animations):
+ *
+ * - **Path A (Live, inside `GlassStage(BackdropPolicy.Live)` + `GlassMode.Blur` + API 33+)**:
+ *   1 single `opticalLayer` per node reading the stage's [SharedBackdropPyramid] at stage-local
+ *   `posInStage` (0 invalidation on whole-stage slides) + single-pass `FUSED_GLASS_AGSL` (refraction,
+ *   text softening, vibrancy/tone, Light inner bevel, AND 1.0× polar specular/hairline rim in ONE pass).
+ *   Transient press feedback (`pressProgress`, `pressPosition`) paints strictly in the foreground Draw
+ *   phase — **0 recompositions, 0 pyramid rebuilds, 0 `opticalLayer` re-records**.
+ * - **Path B (0-FBO Static / Prominent / Subtle / API 29-30 / Off)**:
+ *   Zero offscreen `GraphicsLayer`s, zero `ClipOp.Difference` stencil punch-outs.
  */
-val LocalWebBackdrop = staticCompositionLocalOf<Backdrop?> { null }
-
-/** How many sheets/menus/dialogs are on screen; SidebarDrawer pauses hidden spinners while above zero. */
-class OverlayCount { var value by mutableIntStateOf(0) }
-val LocalOverlayCount = staticCompositionLocalOf<OverlayCount?> { null }
-
-/** How many translucent Liquid Glass overlays (alerts, context menus, toasts, image viewer) need root backdrop capture. */
-class GlassOverlayCount { var value by mutableIntStateOf(0) }
-val LocalGlassOverlayCount = staticCompositionLocalOf<GlassOverlayCount?> { null }
-
-/**
- * Stable mutable freeze state updated by `SidebarDrawer` during compact drawer slides without triggering
- * tree-wide recompositions. While [frozen] is true, downsampled `TopEdge`, `BottomEdge`, and Liquid Glass
- * surfaces reuse their already-recorded VRAM `GraphicsLayer` textures (0 GPU blur passes per slide frame!).
- */
-class BackdropFreezeState {
-    var frozen by mutableStateOf(false)
-    /** Incremented once when the phone drawer starts opening from closed so freshly revealed sidebar records 1 fresh frame. */
-    var openEpoch by mutableIntStateOf(0)
-    /** True while a sidebar list is scrolling or drilling between panes (runs at 120Hz); when idle, throttles spinner redraws. */
-    var sidebarScrolling: Boolean = false
-}
-
-val LocalBackdropFreeze = staticCompositionLocalOf<BackdropFreezeState?> { null }
-
-/**
- * Mutable transition state holder provided via [LocalTransitionMotion] (`staticCompositionLocalOf`)
- * so heavy leaf views (such as on-demand WebViews inside sheets or pushed subpages) can defer cold
- * initialization until the enclosing slide-in spring settles — without recomposing the sheet or
- * navigation container itself when [animating] toggles.
- */
-@Stable
-class TransitionMotionState(
-    initialAnimating: Boolean = false,
-    private val parent: TransitionMotionState? = null,
-) {
-    var ownAnimating by mutableStateOf(initialAnimating)
-    val animating: Boolean get() = ownAnimating || (parent?.animating == true)
-
-    /**
-     * Suspends until this transition (and any enclosing parent transition such as `ModalSheet` +
-     * `SheetNavigationStack`) settles. Call after launching async network/RPC work in parallel so
-     * Compose state writes never trigger mid-slide recompositions during the final spring frames.
-     */
-    suspend fun awaitSettled() {
-        if (!animating) return
-        snapshotFlow { !animating }.first { it }
-    }
-}
-
-val LocalTransitionMotion = staticCompositionLocalOf<TransitionMotionState?> { null }
-
-/** Isolates `LocalSpinnersActive` updates inside a tiny restartable scope so sliding containers never recompose. */
-@Composable
-internal fun SpinnersActiveScope(
-    activeProvider: () -> Boolean,
-    content: @Composable () -> Unit,
-) {
-    val latestProvider by rememberUpdatedState(activeProvider)
-    val parentActive = LocalSpinnersActive.current
-    val active by remember(parentActive) { derivedStateOf { parentActive && latestProvider() } }
-    CompositionLocalProvider(LocalSpinnersActive provides active, content = content)
-}
-
-/** True inside the phone `Sidebar` pane so its frozen backdrop refreshes once on each new drawer reveal (`openEpoch`). */
-val LocalIsSidebarBackdropScope = staticCompositionLocalOf { false }
-
-/** Call from an opaque sheet while it is composed (shown or animating out). */
-@Composable
-fun RegisterOverlay() {
-    val count = LocalOverlayCount.current ?: return
-    androidx.compose.runtime.DisposableEffect(count) { count.value++; onDispose { count.value-- } }
-}
-
-/**
- * Call from a translucent Liquid Glass overlay so `Root` records `rootOverlayBackdrop` on demand.
- * Pass `modal = false` for non-blocking floating banners (e.g. [GlassToastHost]) so they enable
- * live glass refraction without incrementing modal [OverlayCount] or pausing workspace spinners.
- */
-@Composable
-fun RegisterGlassOverlay(modal: Boolean = true) {
-    if (modal) RegisterOverlay()
-    val glassCount = LocalGlassOverlayCount.current ?: return
-    androidx.compose.runtime.DisposableEffect(glassCount) { glassCount.value++; onDispose { glassCount.value-- } }
-}
-
-/**
- * `AAFrostedGlass`: the one glass look on Android. Translucent **only where it really blurs**:
- *  - over the thread with glass on: Kyant backdrop (blur + vibrancy, and lens refraction on Android 13+);
- *  - over recorded native content (sidebar, `LocalFrostedSource`) with glass on: a RenderEffect blur of it;
- *  - everywhere else (glass off, power saver, Android < 12, high contrast / no animations, nothing to blur): an
- *    opaque solid colour. The highlight stroke and the shadow stay in every case, so shapes and sizes never change.
- * Text colours on glass are chosen for the worst case (tools/contrast.py).
- */
-@Composable
 fun Modifier.glass(
     shape: Shape,
-    kind: GlassKind = GlassKind.Regular,
-    pressed: Float = 0f,
-    pressPosition: Offset = Offset.Unspecified,
-    exportTo: LayerBackdrop? = null,
-    /** The size the blur radius follows, if not the drawn size (e.g. a sheet sliding off screen: its visible part). */
-    blurSize: (() -> androidx.compose.ui.geometry.Size)? = null,
+    style: GlassStyle = GlassStyle.Regular,
+    pressProgress: (() -> Float)? = null,
+    pressPosition: (() -> Offset)? = null,
     fillOverride: Color? = null,
-): Modifier {
-    val mode = LocalGlassMode.current
-    val web = LocalWebBackdrop.current
-    val c = UIKit.colors
-    val dark = LocalDark.current
-    if (kind == GlassKind.Prominent) {
-        // Prominent Liquid Glass capsule (e.g. primary CTAs): G2 continuous shape + calibrated
-        // outer drop shadow + API 33+ analytical 1.0× AGSL optical rim matching non-prominent Liquid Glass.
-        val prominentFill = fillOverride ?: c.primaryControlBackground
-        val prominentIsLightFill = fillOverride == null && dark
-        if (mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 33) {
-            return this.prominentLiquidGlass(
-                shape = shape,
-                fill = prominentFill,
-                lightFill = prominentIsLightFill,
-                dark = dark,
-                pressed = pressed,
-                pressPosition = pressPosition,
-            )
-        }
-        return this
-            .iosDropShadow(
-                shape = shape,
-                radius = if (dark) 14.dp else 12.dp,
-                offsetY = 4.dp,
-                color = Color.Black.copy(alpha = if (dark) 0.36f else 0.18f),
-                punchOutInterior = false,
-            )
-            .background(prominentFill, shape)
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (prominentIsLightFill) 0.5f else 0.28f), Color.Transparent)), shape)
-            // Pressed: a tint of the opposite tone, clipped to the shape (a bare drawRect filled the whole bounds,
-            // which showed as a pale rectangle around the capsule once the button grows under the finger).
-            .drawBehind {
-                if (pressed > 0.005f) {
-                    val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-                    clipPath(clip) {
-                        drawLocalPressHighlight(
-                            pressed = pressed,
-                            pressPosition = pressPosition,
-                            dark = dark,
-                            prominentLightFill = prominentIsLightFill,
-                        )
-                    }
-                }
-            }
-    }
-    val on = mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
-    val webBlur = on && web != null
-    val frost = LocalGlassFrost.current
-    // Solid fallback glass: top-and-bottom specular edge that fades out at the sides.
-    val stroke = Modifier.border(1.dp, Brush.verticalGradient(0f to c.glassStrokeTop, 0.3f to Color.Transparent,
-        0.7f to Color.Transparent, 1f to c.glassStrokeBottom), shape)
-    val solid = when (kind) {
-        GlassKind.Sheet -> c.sheetBackgroundOpaque
-        GlassKind.Button -> c.glassButtonTint
-        else -> c.glassTintOpaque
+): Modifier = this then GlassElement(
+    shape = shape,
+    style = style,
+    pressProgress = pressProgress,
+    pressPosition = pressPosition,
+    fillOverride = fillOverride,
+)
+
+private data class GlassElement(
+    val shape: Shape,
+    val style: GlassStyle,
+    val pressProgress: (() -> Float)?,
+    val pressPosition: (() -> Offset)?,
+    val fillOverride: Color?,
+) : ModifierNodeElement<GlassNode>() {
+    override fun create(): GlassNode = GlassNode(
+        shape = shape,
+        style = style,
+        pressProgress = pressProgress,
+        pressPosition = pressPosition,
+        fillOverride = fillOverride,
+    )
+
+    override fun update(node: GlassNode) {
+        node.update(shape, style, pressProgress, pressPosition, fillOverride)
     }
 
-    if (webBlur) {
-        val isSheet = kind == GlassKind.Sheet
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (exportTo == null) {
-                // API 33+ high-efficiency path (all non-exporting controls, buttons, pills, alerts & menus):
-                // samples & blurs interior optics at 0.50× (1/4 pixel area!) / 0.75× with CAS reconstruction,
-                // then renders razor-sharp 1.0× analytical specular & hairline rims directly on Canvas (0 extra FBOs!).
-                return this.downsampledLiquidGlass(
-                    web = web,
-                    shape = shape,
-                    dark = dark,
-                    frost = frost,
-                    isSheet = isSheet,
-                    pressed = pressed,
-                    pressPosition = pressPosition,
-                    blurSize = blurSize,
-                )
+    override fun InspectorInfo.inspectableProperties() {
+        name = "glass"
+        properties["style"] = style
+    }
+}
+
+private class GlassNode(
+    private var shape: Shape,
+    private var style: GlassStyle,
+    private var pressProgress: (() -> Float)?,
+    private var pressPosition: (() -> Offset)?,
+    private var fillOverride: Color?,
+) : Modifier.Node(),
+    DrawModifierNode,
+    GlobalPositionAwareModifierNode,
+    CompositionLocalConsumerModifierNode,
+    BackdropDrawObserver {
+
+    private var registeredSurface: BackdropSurface? = null
+    private var nodeCoords: LayoutCoordinates? = null
+    private var posInStage: Offset = Offset.Zero
+
+    // Path A (Live) resources — allocated lazily ONLY when entering Live path, released on detach/fallback.
+    private var opticalLayer: GraphicsLayer? = null
+    private var fusedShader: RuntimeShader? = null
+    private var cachedFusedPlan: IOSLiquidGlass.FusedGlassPlan? = null
+    private var controlSnapshot = BackdropDirtyTracker.ControlSnapshot()
+
+    // Path B (0-FBO Static / Prominent) analytical rim shader caches
+    private var rimCombinedShader: RuntimeShader? = null
+    private var rimCombinedBrush: ShaderBrush? = null
+    private var rimSpecShader: RuntimeShader? = null
+    private var rimSpecBrush: ShaderBrush? = null
+    private var rimHairShader: RuntimeShader? = null
+    private var rimHairBrush: ShaderBrush? = null
+
+    // Shared geometry caches (outline Path, corner radii, shadow BlurMaskFilter paint)
+    private val shadowCache = ShadowPathCache()
+    private val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val lightOuterContourPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        color = 0x18000000
+    }
+    private var cachedOutlineW = -1f
+    private var cachedOutlineH = -1f
+    private var cachedOutlineShape: Shape? = null
+    private var cachedOutlineDir: LayoutDirection? = null
+    private var cachedOutlinePath: Path? = null
+
+    fun update(
+        newShape: Shape,
+        newStyle: GlassStyle,
+        newPressProgress: (() -> Float)?,
+        newPressPosition: (() -> Offset)?,
+        newFillOverride: Color?,
+    ) {
+        val changed = shape != newShape ||
+            style != newStyle ||
+            pressProgress !== newPressProgress ||
+            pressPosition !== newPressPosition ||
+            fillOverride != newFillOverride
+        shape = newShape
+        style = newStyle
+        pressProgress = newPressProgress
+        pressPosition = newPressPosition
+        fillOverride = newFillOverride
+        if (changed) invalidateDraw()
+    }
+
+    override fun onBackdropInvalidated() {
+        if (isAttached) invalidateDraw()
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        nodeCoords = if (coordinates.isAttached) coordinates else null
+        syncStagePosition()
+    }
+
+    private fun syncStagePosition() {
+        val coords = nodeCoords ?: return
+        val stageCoords = currentValueOf(LocalGlassStageEnv)?.surface?.stageCoords ?: return
+        if (!coords.isAttached || !stageCoords.isAttached) return
+        val next = stageCoords.localPositionOf(coords, Offset.Zero)
+        if (abs(next.x - posInStage.x) >= 0.5f || abs(next.y - posInStage.y) >= 0.5f) {
+            posInStage = next
+            invalidateDraw()
+        }
+    }
+
+    private fun releaseLiveLayer() {
+        registeredSurface?.removeObserver(this)
+        registeredSurface = null
+        opticalLayer?.let { layer ->
+            if (isAttached) requireGraphicsContext().releaseGraphicsLayer(layer)
+        }
+        opticalLayer = null
+        cachedFusedPlan = null
+        controlSnapshot = BackdropDirtyTracker.ControlSnapshot()
+    }
+
+    override fun onDetach() {
+        releaseLiveLayer()
+        nodeCoords = null
+    }
+
+    private fun obtainOutlinePath(size: Size, layoutDirection: LayoutDirection, density: Density): Path {
+        val existing = cachedOutlinePath
+        if (existing != null &&
+            abs(cachedOutlineW - size.width) < 0.25f &&
+            abs(cachedOutlineH - size.height) < 0.25f &&
+            cachedOutlineShape == shape &&
+            cachedOutlineDir == layoutDirection
+        ) {
+            return existing
+        }
+        val built = Path().apply { addOutline(shape.createOutline(size, layoutDirection, density)) }
+        cachedOutlineW = size.width
+        cachedOutlineH = size.height
+        cachedOutlineShape = shape
+        cachedOutlineDir = layoutDirection
+        cachedOutlinePath = built
+        return built
+    }
+
+    override fun ContentDrawScope.draw() {
+        GlassPipelineMetrics.glassNodeDraws.incrementAndGet()
+        if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 1f || size.height <= 1f) {
+            drawContent()
+            return
+        }
+
+        val c = currentValueOf(LocalUIKitColors)
+        val dark = currentValueOf(LocalDark)
+        val glassMode = currentValueOf(LocalGlassMode)
+        val frost = currentValueOf(LocalGlassFrost)
+        val sheetGlassEnabled = currentValueOf(LocalGlassSheetEnabled)
+        val stageEnv = currentValueOf(LocalGlassStageEnv)
+        val pPress = (pressProgress?.invoke() ?: 0f).coerceIn(0f, 1f)
+        val pPos = pressPosition?.invoke() ?: Offset.Unspecified
+
+        // Path B1: Subtle (0-FBO nested button on glass card — replaces legacy OnGlass double capture).
+        if (style == GlassStyle.Subtle) {
+            releaseLiveLayer()
+            drawSubtle(dark = dark, press = pPress, pressPos = pPos)
+            drawContent()
+            return
+        }
+
+        // Path B2: Prominent (0-FBO solid high-contrast CTA with analytical rim & zero Stencil punch-out).
+        if (style == GlassStyle.Prominent) {
+            releaseLiveLayer()
+            drawProminent(c = c, dark = dark, press = pPress, pressPos = pPos)
+            drawContent()
+            return
+        }
+
+        val isSheet = style == GlassStyle.Sheet
+        val wantsLive = glassMode == GlassMode.Blur &&
+            stageEnv != null &&
+            fillOverride == null &&
+            (!isSheet || sheetGlassEnabled) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+        if (wantsLive) {
+            drawLive(
+                stageEnv = stageEnv,
+                c = c,
+                dark = dark,
+                frost = frost,
+                isSheet = isSheet,
+                press = pPress,
+                pressPos = pPos,
+            )
+            drawContent()
+            return
+        }
+
+        // Path B3: 0-FBO Static / Off fallback (also default for Sheet when sheetGlass == false).
+        releaseLiveLayer()
+        drawStatic(
+            c = c,
+            dark = dark,
+            frost = frost,
+            glassMode = glassMode,
+            isSheet = isSheet,
+            press = pPress,
+            pressPos = pPos,
+        )
+        drawContent()
+    }
+
+    private fun ContentDrawScope.drawLive(
+        stageEnv: GlassStageEnvironment,
+        c: UIKitColors,
+        dark: Boolean,
+        frost: Float,
+        isSheet: Boolean,
+        press: Float,
+        pressPos: Offset,
+    ) {
+        val surface = stageEnv.surface
+        if (registeredSurface !== surface) {
+            registeredSurface?.removeObserver(this@GlassNode)
+            registeredSurface = surface
+            surface.addObserver(this@GlassNode)
+        }
+        syncStagePosition()
+
+        val surfaceState = currentValueOf(LocalSurfaceState)
+        val graphicsContext = requireGraphicsContext()
+        val pyramidReady = stageEnv.pyramid.ensureUpToDate(
+            surface = surface,
+            surfaceState = surfaceState,
+            dark = dark,
+            density = this,
+            layoutDirection = layoutDirection,
+            graphicsContext = graphicsContext,
+        )
+        val halfLayer = stageEnv.pyramid.halfLayer
+        val wideLayer = stageEnv.pyramid.wideLayer
+        if (!pyramidReady || halfLayer == null || wideLayer == null) {
+            drawStatic(c, dark, frost, GlassMode.Blur, isSheet, press, pressPos)
+            return
+        }
+
+        val shadow = IOSLiquidGlass.outerShadow(dark = dark, isSheet = isSheet)
+        // Opaque alpha=1.0 fused glass surface covers its own interior completely -> punchOutInterior = false (0 Stencil!).
+        drawAnalyticalDropShadow(
+            shape = shape,
+            radiusPx = shadow.radius.toPx(),
+            offsetYPx = shadow.offsetY.toPx(),
+            color = shadow.color,
+            punchOutInterior = false,
+            cache = shadowCache,
+            paint = shadowPaint,
+        )
+
+        val outlinePath = obtainOutlinePath(size, layoutDirection, this)
+        if (!dark) {
+            lightOuterContourPaint.strokeWidth = 1.15f * density
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawPath(outlinePath.asAndroidPath(), lightOuterContourPaint)
             }
-            // Exported surfaces keep Kyant `drawBackdrop` for nested `OnGlass` children,
-            // with folded 5-tap micro-soften, fused bloom, and tightened 20dp offscreen padding.
-            return this.drawBackdrop(
-                backdrop = web,
-                shape = { shape },
-                exportedBackdrop = exportTo,
-                effects = {
-                    IOSLiquidGlass.applyEffects(
-                        scope = this,
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val activeEdge = currentValueOf(LocalActiveEdgeBand)
+            val edgeActive = activeEdge != null && activeEdge.active && activeEdge.visibilityAlpha > 0.001f
+            val edgeRev = if (edgeActive) activeEdge.revision else 0L
+            val edgeAlpha = if (edgeActive) activeEdge.visibilityAlpha else 0f
+
+            val needReRecord = BackdropDirtyTracker.shouldReRecordControl(
+                last = controlSnapshot,
+                pyramidVersion = stageEnv.pyramid.version,
+                posInStage = posInStage,
+                widthPx = size.width,
+                heightPx = size.height,
+                shape = shape,
+                dark = dark,
+                frost = frost,
+                density = density,
+                isSheet = isSheet,
+                edgeRevision = edgeRev,
+                edgeAlpha = edgeAlpha,
+                frozen = surfaceState.isFrozen,
+            )
+
+            // Keep default Auto compositingStrategy: `opt` already has `FUSED_GLASS_AGSL` RenderEffect,
+            // so Skia reuses scratch RenderTargets instead of pinning an extra permanent Offscreen FBO
+            // per widget (while `SharedBackdropPyramid` keeps the 3 shared pyramid levels pinned Offscreen).
+            val opt = opticalLayer ?: graphicsContext.createGraphicsLayer().also { opticalLayer = it }
+            if (needReRecord || cachedFusedPlan == null) {
+                val shaderParamsChanged = cachedFusedPlan == null ||
+                    abs(controlSnapshot.widthPx - size.width) >= 0.5f ||
+                    abs(controlSnapshot.heightPx - size.height) >= 0.5f ||
+                    controlSnapshot.shape != shape ||
+                    controlSnapshot.dark != dark ||
+                    abs(controlSnapshot.frost - frost) >= 0.001f ||
+                    abs(controlSnapshot.density - density) >= 0.001f ||
+                    controlSnapshot.isSheet != isSheet
+
+                val plan = if (shaderParamsChanged) {
+                    val shader = fusedShader ?: IOSLiquidGlass.newFusedGlassShader().also { fusedShader = it }
+                    IOSLiquidGlass.buildFusedGlassPlan(
+                        size = size,
+                        shape = shape,
+                        layoutDirection = layoutDirection,
+                        density = this,
                         dark = dark,
                         frost = frost,
                         isSheet = isSheet,
-                        pressed = pressed,
-                        visibleSize = blurSize?.invoke(),
-                    )
-                },
-                highlight = null,
-                shadow = { IOSLiquidGlass.outerShadow(dark, isSheet) },
-                innerShadow = null,
-                onDrawSurface = {},
-            )
-        }
-        // API 31–32 fallback (no AGSL RuntimeShader): calibrated Gaussian blur + vibrancy + iOS-aligned translucent veil.
-        val fallbackSurface = if (!dark) {
-            val a = if (isSheet) 0.56f + 0.22f * frost else 0.40f + 0.30f * frost
-            Color.White.copy(alpha = a)
-        } else {
-            val a = if (isSheet) 0.52f + 0.28f * frost else 0.36f + 0.34f * frost
-            Color(0xFF1A1A1C).copy(alpha = a)
-        }
-        val fallbackLift = if (dark) Color.White.copy(alpha = 0.10f) else Color.Transparent
-        return this.then(Modifier.rim(shape, dark)).drawBackdrop(
-            backdrop = web,
-            shape = { shape },
-            exportedBackdrop = exportTo,
-            effects = {
-                vibrancy()
-                val visible = blurSize?.invoke() ?: size
-                val blurPx = IOSLiquidGlass.blurRadiusPx(visible.width, visible.height, this, dark, frost, isSheet)
-                blur(blurPx)
-            },
-            highlight = { edgeHighlight(dark) },
-            shadow = { IOSLiquidGlass.outerShadow(dark, isSheet) },
-            innerShadow = if (dark) null else ({ edgeInnerShadow() }),
-            onDrawSurface = {
-                drawRect(fallbackSurface)
-                if (fallbackLift.alpha > 0f) drawRect(fallbackLift)
-                if (pressed > 0.005f) {
-                    drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed.coerceIn(0f, 1f)))
-                    drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
+                        fusedShader = shader,
+                    ).also {
+                        cachedFusedPlan = it
+                        opt.renderEffect = it?.fusedEffect?.asComposeRenderEffect()
+                    }
+                } else {
+                    cachedFusedPlan
                 }
-            },
-        )
+
+                if (plan != null) {
+                    val atlas = plan.atlas
+                    val cx = posInStage.x
+                    val cy = posInStage.y
+                    val stageBg = surface.backgroundColor
+                    opt.record(IntSize(atlas.opticalW, atlas.opticalH)) {
+                        // Top slot [0..wOpt, 0..hOpt): bilinearly upsampled 1/2 -> 1.0 detail from shared pyramid
+                        clipRect(0f, 0f, atlas.wOpt.toFloat(), atlas.hOpt.toFloat()) {
+                            drawRect(stageBg, Offset.Zero, Size(atlas.wOpt.toFloat(), atlas.hOpt.toFloat()))
+                            translate(-cx, -cy) {
+                                scale(2f, 2f, pivot = Offset.Zero) {
+                                    drawLayer(halfLayer)
+                                }
+                            }
+                            if (edgeActive) {
+                                val dx = activeEdge.edgeLeftInStagePx - cx
+                                val dy = activeEdge.edgeTopInStagePx - cy
+                                val ew = activeEdge.edgeWidthPx
+                                val eh = activeEdge.edgeHeightPx
+                                if (dx < atlas.wOpt && dx + ew > 0f && dy < atlas.hOpt && dy + eh > 0f) {
+                                    activeEdge.haloLayer?.let { halo ->
+                                        translate(dx, dy - activeEdge.haloPadTopQuarterPx / IOSSoftEdge.HALO_SCALE) {
+                                            scale(1f / IOSSoftEdge.HALO_SCALE, 1f / IOSSoftEdge.HALO_SCALE, pivot = Offset.Zero) {
+                                                drawLayer(halo)
+                                            }
+                                        }
+                                    }
+                                    activeEdge.coreLayer?.let { core ->
+                                        translate(dx, dy - activeEdge.corePadTopHalfPx / IOSSoftEdge.CORE_SCALE) {
+                                            scale(1f / IOSSoftEdge.CORE_SCALE, 1f / IOSSoftEdge.CORE_SCALE, pivot = Offset.Zero) {
+                                                drawLayer(core)
+                                            }
+                                        }
+                                    }
+                                    activeEdge.scrimBrush?.let { scrim ->
+                                        translate(dx, dy) {
+                                            drawRect(brush = scrim, topLeft = Offset.Zero, size = Size(ew, eh), alpha = edgeAlpha)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bottom slot: 1:1 crop from shared 1/8 wide-blur pyramid
+                        val wideTop = atlas.wideOriginY.toFloat()
+                        val wideM = atlas.wideMargin.toFloat()
+                        clipRect(0f, wideTop, atlas.wideSlotW.toFloat(), wideTop + atlas.wideSlotH.toFloat()) {
+                            drawRect(stageBg, Offset(0f, wideTop), Size(atlas.wideSlotW.toFloat(), atlas.wideSlotH.toFloat()))
+                            translate(wideM - cx * 0.125f, wideTop + wideM - cy * 0.125f) {
+                                drawLayer(wideLayer)
+                            }
+                            if (edgeActive) {
+                                activeEdge.scrimBrush?.let { scrim ->
+                                    val dx8 = (activeEdge.edgeLeftInStagePx - cx) * 0.125f
+                                    val dy8 = (activeEdge.edgeTopInStagePx - cy) * 0.125f
+                                    translate(wideM + dx8, wideTop + wideM + dy8) {
+                                        scale(0.125f, 0.125f, pivot = Offset.Zero) {
+                                            drawRect(
+                                                brush = scrim,
+                                                topLeft = Offset.Zero,
+                                                size = Size(activeEdge.edgeWidthPx, activeEdge.edgeHeightPx),
+                                                alpha = edgeAlpha,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    controlSnapshot = BackdropDirtyTracker.ControlSnapshot(
+                        pyramidVersion = stageEnv.pyramid.version,
+                        posX = cx,
+                        posY = cy,
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        shape = shape,
+                        dark = dark,
+                        frost = frost,
+                        density = density,
+                        isSheet = isSheet,
+                        edgeRevision = edgeRev,
+                        edgeAlpha = edgeAlpha,
+                    )
+                    GlassPipelineMetrics.opticalLayerReRecords.incrementAndGet()
+                }
+            }
+
+            // `FUSED_GLASS_AGSL` already outputs SDF-antialiased alpha (`edgeCov = clamp(0.5 - sd, 0, 1)`),
+            // so `clipRect` bounds the atlas strictly to the control rect with ZERO `clipPath` StencilAttachment!
+            clipRect(0f, 0f, size.width, size.height) {
+                drawLayer(opt)
+            }
+            // Press feedback drawn strictly in foreground Canvas -> 0 opticalLayer / pyramid re-records!
+            if (press > 0.001f) {
+                clipPath(outlinePath) {
+                    if (dark) {
+                        drawRect(Color.White.copy(alpha = 0.08f * press), blendMode = BlendMode.Screen)
+                    } else {
+                        drawRect(Color.Black.copy(alpha = 0.05f * press))
+                    }
+                    drawLocalPressHighlight(dark = dark, pressGlow = press, pressPosition = pressPos)
+                }
+            }
+        } else {
+            // API 31-32 lightweight fallback: blit shared 1/8 wideLayer + calibrated veil + subtle rim (0 RuntimeShader)
+            val veil = if (dark) Color(0xFF141416).copy(alpha = 0.36f + 0.32f * frost) else Color.White.copy(alpha = 0.48f + 0.30f * frost)
+            clipPath(outlinePath) {
+                translate(-posInStage.x, -posInStage.y) {
+                    scale(8f, 8f, pivot = Offset.Zero) {
+                        drawLayer(wideLayer)
+                    }
+                }
+                drawRect(veil)
+                if (press > 0.001f) {
+                    drawLocalPressHighlight(dark = dark, pressGlow = press, pressPosition = pressPos)
+                }
+            }
+            drawFallbackHairline(outlinePath = outlinePath, c = c)
+        }
     }
 
-    val isSheet = kind == GlassKind.Sheet
-
-    // API 33+ static-canvas Liquid Glass path (inside `ModalSheet` or screens where `LocalWebBackdrop` is null):
-    // uses the exact same analytical 1.0× AGSL polar specular rim, hairline contour, Light-mode 3D inner bevel,
-    // tone base, and outer drop shadow as live `downsampledLiquidGlass`, with ZERO extra FBOs.
-    if (on && Build.VERSION.SDK_INT >= 33) {
-        return this.staticLiquidGlass(
+    private fun ContentDrawScope.drawStatic(
+        c: UIKitColors,
+        dark: Boolean,
+        frost: Float,
+        glassMode: GlassMode,
+        isSheet: Boolean,
+        press: Float,
+        pressPos: Offset,
+    ) {
+        val shadow = IOSLiquidGlass.outerShadow(dark = dark, isSheet = isSheet)
+        drawAnalyticalDropShadow(
             shape = shape,
-            dark = dark,
-            frost = frost,
-            isSheet = isSheet,
-            pressed = pressed,
-            pressPosition = pressPosition,
+            radiusPx = shadow.radius.toPx(),
+            offsetYPx = shadow.offsetY.toPx(),
+            color = shadow.color,
+            punchOutInterior = false,
+            cache = shadowCache,
+            paint = shadowPaint,
         )
+
+        val outlinePath = obtainOutlinePath(size, layoutDirection, this)
+        val useAgslStatic = glassMode == GlassMode.Blur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        if (useAgslStatic) {
+            if (!dark) {
+                lightOuterContourPaint.strokeWidth = 1.15f * density
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawPath(outlinePath.asAndroidPath(), lightOuterContourPaint)
+                }
+            }
+            val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
+            val baseFill = fillOverride ?: IOSLiquidGlass.staticBaseGlassColor(dark = dark, frost = frost, isSheet = isSheet)
+            val shader = rimCombinedShader ?: IOSLiquidGlass.newRimCombinedShader().also {
+                rimCombinedShader = it
+                rimCombinedBrush = ShaderBrush(it)
+            }
+            IOSLiquidGlass.updateRimCombinedShader(
+                shader = shader,
+                size = size,
+                cornerRadiiPx = radii,
+                density = density,
+                dark = dark,
+                pressed = press,
+                includeLightInnerBevel = !dark,
+            )
+            clipPath(outlinePath) {
+                drawRect(baseFill)
+                rimCombinedBrush?.let { drawRect(brush = it, blendMode = BlendMode.SrcOver) }
+                drawLocalPressHighlight(dark = dark, pressGlow = press, pressPosition = pressPos)
+            }
+        } else {
+            val baseFill = fillOverride ?: if (isSheet) c.sheetBackgroundOpaque else c.glassTintOpaque
+            clipPath(outlinePath) {
+                drawRect(baseFill)
+                if (press > 0.001f) {
+                    drawRect(if (dark) Color.White.copy(alpha = 0.08f * press) else Color.Black.copy(alpha = 0.05f * press))
+                    drawLocalPressHighlight(dark = dark, pressGlow = press, pressPosition = pressPos)
+                }
+            }
+            drawFallbackHairline(outlinePath = outlinePath, c = c)
+        }
     }
 
-    val fallbackShadowRadius = if (isSheet) (if (dark) 24.dp else 22.dp) else (if (dark) 14.dp else 12.5.dp)
-    val fallbackShadowOffsetY = if (isSheet) 8.dp else (if (dark) 4.5.dp else 4.dp)
-    val fallbackShadowColor = Color.Black.copy(
-        alpha = when {
-            isSheet && dark -> 0.38f
-            isSheet -> 0.17f
-            dark -> 0.24f
-            else -> 0.125f
-        },
-    )
-    return this
-        .iosDropShadow(
+    private fun ContentDrawScope.drawProminent(
+        c: UIKitColors,
+        dark: Boolean,
+        press: Float,
+        pressPos: Offset,
+    ) {
+        val fill = fillOverride ?: c.primaryControlBackground
+        val shadow = IOSLiquidGlass.outerShadow(dark = dark, isSheet = false)
+        drawAnalyticalDropShadow(
             shape = shape,
-            radius = fallbackShadowRadius,
-            offsetY = fallbackShadowOffsetY,
-            color = fallbackShadowColor,
-            punchOutInterior = true,
+            radiusPx = shadow.radius.toPx(),
+            offsetYPx = shadow.offsetY.toPx(),
+            color = shadow.color,
+            punchOutInterior = false,
+            cache = shadowCache,
+            paint = shadowPaint,
         )
-        .drawBehind {
-            val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-            clipPath(clip) {
-                drawRect(solid)
-                if (pressed > 0.005f) {
-                    drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed.coerceIn(0f, 1f)))
-                    drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
+        val outlinePath = obtainOutlinePath(size, layoutDirection, this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
+            clipPath(outlinePath) {
+                drawRect(fill)
+                if (dark) {
+                    val hairShader = rimHairShader ?: IOSLiquidGlass.newRimHairShader().also {
+                        rimHairShader = it
+                        rimHairBrush = ShaderBrush(it)
+                    }
+                    IOSLiquidGlass.updateRimHairShader(hairShader, size, radii, density, dark = true, pressed = press, includeLightInnerBevel = false)
+                    rimHairBrush?.let { drawRect(brush = it, blendMode = BlendMode.Multiply) }
+                } else {
+                    val specShader = rimSpecShader ?: IOSLiquidGlass.newRimSpecShader().also {
+                        rimSpecShader = it
+                        rimSpecBrush = ShaderBrush(it)
+                    }
+                    IOSLiquidGlass.updateRimSpecShader(specShader, size, radii, density, dark = false, pressed = press)
+                    rimSpecBrush?.let { drawRect(brush = it, blendMode = BlendMode.Screen) }
+                }
+                drawLocalPressHighlight(dark = !dark, pressGlow = press, pressPosition = pressPos)
+            }
+        } else {
+            clipPath(outlinePath) {
+                drawRect(fill)
+                if (press > 0.001f) {
+                    drawLocalPressHighlight(dark = !dark, pressGlow = press, pressPosition = pressPos)
                 }
             }
         }
-        .then(stroke)
-        .then(Modifier.rim(shape, dark))
+    }
+
+    private fun ContentDrawScope.drawSubtle(
+        dark: Boolean,
+        press: Float,
+        pressPos: Offset,
+    ) {
+        val outlinePath = obtainOutlinePath(size, layoutDirection, this)
+        val fill = fillOverride ?: if (dark) {
+            Color.White.copy(alpha = 0.12f + 0.08f * press)
+        } else {
+            Color.Black.copy(alpha = 0.065f + 0.055f * press)
+        }
+        val borderBrush = Brush.verticalGradient(
+            listOf(
+                if (dark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.085f),
+                if (dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f),
+            ),
+        )
+        clipPath(outlinePath) {
+            drawRect(fill)
+            drawLocalPressHighlight(dark = dark, pressGlow = press, pressPosition = pressPos)
+        }
+        drawPath(outlinePath, brush = borderBrush, style = Stroke(width = 0.6.dp.toPx()))
+    }
+
+    private fun DrawScope.drawFallbackHairline(outlinePath: Path, c: UIKitColors) {
+        val maxCornerPx = 32.dp.toPx()
+        val f = if (size.width > 0f) (minOf(size.height * 0.5f, maxCornerPx) / size.width).coerceIn(0.01f, 0.5f) else 0.18f
+        val brush = Brush.horizontalGradient(
+            0f to c.glassRimEnds,
+            f to c.glassRimMiddle,
+            (1f - f) to c.glassRimMiddle,
+            1f to c.glassRimEnds,
+        )
+        drawPath(outlinePath, brush = brush, style = Stroke(width = 0.5.dp.toPx()))
+    }
 }
 
 /**
- * Zero-FBO analytical Liquid Glass renderer for API 33+ surfaces over uniform canvases (`ModalSheet` buttons,
- * sheet close/back circles, phone `NewSessionScreen`, etc.): shares the exact same `IOSLiquidGlass` base tone,
- * single-pass 1.0× `RIM_COMBINED_AGSL` (`BlendMode.SrcOver` + Light inner bevel), and calibrated outer drop
- * shadow as [downsampledLiquidGlass].
+ * Local finger-tracked highlight drawn strictly in the foreground Draw phase (0 backdrop re-sampling).
  */
-/**
- * Draws a lightweight 1.0× local radial press sheen centered at the live finger contact point
- * (or the control center if unspecified). Runs strictly on the foreground Canvas inside the
- * clipped outline — ZERO offscreen FBOs and ZERO backdrop re-sampling on touch.
- */
-private fun DrawScope.drawLocalPressHighlight(
-    pressed: Float,
-    pressPosition: Offset,
+internal fun DrawScope.drawLocalPressHighlight(
     dark: Boolean,
-    prominentLightFill: Boolean = false,
+    pressGlow: Float,
+    pressPosition: Offset,
 ) {
-    val p = pressed.coerceIn(0f, 1f)
-    if (p <= 0.005f || size.width <= 1f || size.height <= 1f) return
-    val center = if (pressPosition.isSpecified) {
+    val g = pressGlow.coerceIn(0f, 1f)
+    if (g <= 0.002f || size.width <= 0f || size.height <= 0f) return
+    val center = if (pressPosition != Offset.Unspecified &&
+        pressPosition.x.isFinite() &&
+        pressPosition.y.isFinite()
+    ) {
         Offset(
             x = pressPosition.x.coerceIn(0f, size.width),
             y = pressPosition.y.coerceIn(0f, size.height),
@@ -442,675 +728,23 @@ private fun DrawScope.drawLocalPressHighlight(
     } else {
         Offset(size.width * 0.5f, size.height * 0.5f)
     }
-    val radius = maxOf(size.height * 1.15f, size.width * 0.58f).coerceAtLeast(1f)
-    val baseColor = if (prominentLightFill) Color.Black else Color.White
-    val peakAlpha = when {
-        prominentLightFill -> 0.16f * p
-        dark -> 0.24f * p
-        else -> 0.34f * p
-    }
+    val radius = maxOf(size.width, size.height).coerceAtLeast(1f) * 0.85f
+    val peakAlpha = (if (dark) 0.17f else 0.12f) * g
     val midAlpha = peakAlpha * 0.36f
+    val tint = if (dark) Color.White else Color.Black
     drawRect(
         brush = Brush.radialGradient(
-            0.0f to baseColor.copy(alpha = peakAlpha),
-            0.55f to baseColor.copy(alpha = midAlpha),
+            0.0f to tint.copy(alpha = peakAlpha),
+            0.48f to tint.copy(alpha = midAlpha),
             1.0f to Color.Transparent,
             center = center,
             radius = radius,
         ),
+        blendMode = if (dark) BlendMode.Screen else BlendMode.SrcOver,
     )
 }
 
-@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-@Composable
-private fun Modifier.staticLiquidGlass(
-    shape: Shape,
-    dark: Boolean,
-    frost: Float,
-    isSheet: Boolean,
-    pressed: Float,
-    pressPosition: Offset,
-): Modifier {
-    val baseFill = IOSLiquidGlass.staticBaseGlassColor(dark = dark, frost = frost, isSheet = isSheet)
-    val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
-    val rimCombinedShader = remember { IOSLiquidGlass.newRimCombinedShader() }
-    val rimCombinedBrush = remember(rimCombinedShader) { ShaderBrush(rimCombinedShader) }
-    val lightOuterContourPaint = remember { newLightOuterContourPaint() }
-    val outlineCache = remember { ShadowPathCache() }
-    var lastW by remember { mutableStateOf(-1f) }
-    var lastH by remember { mutableStateOf(-1f) }
-    var lastDensity by remember { mutableStateOf(-1f) }
-    var lastDark by remember { mutableStateOf(dark) }
-    var lastPressed by remember { mutableStateOf(-1f) }
-    var lastShape by remember { mutableStateOf<Shape?>(null) }
-    var lastDir by remember { mutableStateOf<LayoutDirection?>(null) }
-
-    return this
-        .iosDropShadow(
-            shape = shape,
-            radius = shadowSpec.radius,
-            offsetY = shadowSpec.offset.y,
-            color = shadowSpec.color,
-            punchOutInterior = true,
-        )
-        .drawBehind {
-            val w = size.width
-            val h = size.height
-            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
-            val clipPath = outlineCache.getOrBuild(size, shape, layoutDirection, this)
-            if (
-                abs(lastW - w) >= 0.25f ||
-                abs(lastH - h) >= 0.25f ||
-                abs(lastDensity - density) >= 0.001f ||
-                lastDark != dark ||
-                abs(lastPressed - pressed) >= 0.005f ||
-                lastShape != shape ||
-                lastDir != layoutDirection
-            ) {
-                val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
-                IOSLiquidGlass.updateRimCombinedShader(
-                    shader = rimCombinedShader,
-                    size = size,
-                    cornerRadiiPx = radii,
-                    density = density,
-                    dark = dark,
-                    pressed = pressed,
-                    includeLightInnerBevel = true,
-                )
-                lastW = w
-                lastH = h
-                lastDensity = density
-                lastDark = dark
-                lastPressed = pressed
-                lastShape = shape
-                lastDir = layoutDirection
-            }
-            if (!dark) {
-                drawIntoCanvas { canvas ->
-                    lightOuterContourPaint.strokeWidth = 1.15f * density
-                    canvas.nativeCanvas.drawPath(clipPath.asAndroidPath(), lightOuterContourPaint)
-                }
-            }
-            clipPath(clipPath) {
-                drawRect(baseFill)
-                drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
-                drawRect(brush = rimCombinedBrush, blendMode = BlendMode.SrcOver)
-            }
-        }
-}
-
-/**
- * Prominent Liquid Glass renderer (API 33+): high-contrast primary fill clipped to the exact G2 continuous
- * [shape], finished with the same 1.0× analytical AGSL polar specular rim (`RIM_SPEC_AGSL` on dark fill in
- * Light mode) and jewel boundary contour (`RIM_HAIR_AGSL` on white fill in Dark mode) as regular Liquid Glass.
- */
-@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-@Composable
-private fun Modifier.prominentLiquidGlass(
-    shape: Shape,
-    fill: Color,
-    lightFill: Boolean,
-    dark: Boolean,
-    pressed: Float,
-    pressPosition: Offset,
-): Modifier {
-    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
-    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
-    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
-    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
-    val outlineCache = remember { ShadowPathCache() }
-    var lastW by remember { mutableStateOf(-1f) }
-    var lastH by remember { mutableStateOf(-1f) }
-    var lastDensity by remember { mutableStateOf(-1f) }
-    var lastLightFill by remember { mutableStateOf(lightFill) }
-    var lastPressed by remember { mutableStateOf(-1f) }
-    var lastShape by remember { mutableStateOf<Shape?>(null) }
-    var lastDir by remember { mutableStateOf<LayoutDirection?>(null) }
-
-    return this
-        .iosDropShadow(
-            shape = shape,
-            radius = if (dark) 14.dp else 12.dp,
-            offsetY = 4.dp,
-            color = Color.Black.copy(alpha = if (dark) 0.36f else 0.18f),
-            punchOutInterior = false,
-        )
-        .drawBehind {
-            val w = size.width
-            val h = size.height
-            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
-            val clipPath = outlineCache.getOrBuild(size, shape, layoutDirection, this)
-            if (
-                abs(lastW - w) >= 0.25f ||
-                abs(lastH - h) >= 0.25f ||
-                abs(lastDensity - density) >= 0.001f ||
-                lastLightFill != lightFill ||
-                abs(lastPressed - pressed) >= 0.005f ||
-                lastShape != shape ||
-                lastDir != layoutDirection
-            ) {
-                val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
-                if (!lightFill) {
-                    IOSLiquidGlass.updateRimSpecShader(
-                        shader = rimSpecShader,
-                        size = size,
-                        cornerRadiiPx = radii,
-                        density = density,
-                        dark = true,
-                        pressed = pressed,
-                    )
-                } else {
-                    IOSLiquidGlass.updateRimHairShader(
-                        shader = rimHairShader,
-                        size = size,
-                        cornerRadiiPx = radii,
-                        density = density,
-                        dark = false,
-                        pressed = pressed,
-                        includeLightInnerBevel = true,
-                    )
-                }
-                lastW = w
-                lastH = h
-                lastDensity = density
-                lastLightFill = lightFill
-                lastPressed = pressed
-                lastShape = shape
-                lastDir = layoutDirection
-            }
-            clipPath(clipPath) {
-                drawRect(fill)
-                drawLocalPressHighlight(
-                    pressed = pressed,
-                    pressPosition = pressPosition,
-                    dark = dark,
-                    prominentLightFill = lightFill,
-                )
-                if (!lightFill) {
-                    drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
-                } else {
-                    drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
-                    if (pressed > 0.005f) drawRect(Color.Black.copy(alpha = 0.08f * pressed.coerceIn(0f, 1f)))
-                }
-            }
-        }
-}
-
-/**
- * Hardware Liquid Glass renderer (API 33+):
- * - **Standard small controls** (`!isSheet && min(widthDp, heightDp) <= 68dp`, calibrated `sharedMixFull`
- *   pipeline): builds a local `1/2 -> 1/4 -> 1/8` progressive bilinear pyramid (`halfLayer` ->
- *   `quarterLayer` -> blurred `wideLayer`), bilinearly reconstructs both to `1.0×` native resolution,
- *   and executes a single full-res `FUSED_TEXT_SOFTEN_AGSL` pass that refracts only the detail edge
- *   (`12dp` width / `24dp` displacement), leaves `wide` unrefracted, runs the per-channel nonlinear
- *   text-softening mix `mix(mix(base, sharp, k), wide, t)` with zero CAS/microSoften/bloom, and applies
- *   vibrancy + piecewise-50% tone + Light inner bevel.
- * - **Sheets & large panels** (`isSheet || minDim > 68dp`): retains the calibrated `0.50×`/`0.75×`
- *   downsampled interior DAG (`buildDownsampledInteriorPlan`) until large-panel curves are finalized.
- * - Both paths finish with the analytical **1.0× native-resolution** fused specular + hairline rim
- *   (`RIM_COMBINED_AGSL`, `SrcOver`) and reuse cached VRAM layers while `LocalBackdropFreeze.frozen`.
- */
-@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-@Composable
-private fun Modifier.downsampledLiquidGlass(
-    web: Backdrop,
-    shape: Shape,
-    dark: Boolean,
-    frost: Float,
-    isSheet: Boolean,
-    pressed: Float,
-    pressPosition: Offset,
-    blurSize: (() -> androidx.compose.ui.geometry.Size)?,
-): Modifier {
-    val freeze = LocalBackdropFreeze.current
-    val inSidebar = LocalIsSidebarBackdropScope.current
-    val backdropFallback = UIKit.colors.background
-    val opticalLayer = rememberGraphicsLayer().apply { clip = true }
-    val halfLayer = if (!isSheet) {
-        rememberGraphicsLayer().apply {
-            compositingStrategy = CompositingStrategy.Offscreen
-            clip = true
-        }
-    } else {
-        null
-    }
-    val quarterLayer = if (!isSheet) {
-        rememberGraphicsLayer().apply {
-            compositingStrategy = CompositingStrategy.Offscreen
-            clip = true
-        }
-    } else {
-        null
-    }
-    val wideLayer = if (!isSheet) {
-        rememberGraphicsLayer().apply { clip = true }
-    } else {
-        null
-    }
-    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    var coordsReady by remember { mutableStateOf(false) }
-    // Track `positionInRoot` in Snapshot State read ONLY inside `drawBehind` (Draw-phase invalidation,
-    // zero recomposition!) so translating glass controls (`Composer` / `[↓ 到底部]` / `TodoDockPill`
-    // sliding with IME, Composer morph, or Sheet drag) ALWAYS re-record `opticalLayer` at the live
-    // screen offset instead of reusing a stale `translate(-oldX, -oldY)` baked into the RenderNode!
-    var positionInRoot by remember { mutableStateOf(Offset.Unspecified) }
-
-    val cache = remember { DownsampledGlassCache() }
-    val rimCombinedShader = remember { IOSLiquidGlass.newRimCombinedShader() }
-    val rimCombinedBrush = remember(rimCombinedShader) { ShaderBrush(rimCombinedShader) }
-    val lightOuterContourPaint = remember { newLightOuterContourPaint() }
-    val pressedTint = UIKit.colors.glassPressed
-    val initialFallbackTint = UIKit.colors.glassTintOpaque
-
-    val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
-    return this
-        .iosDropShadow(
-            shape = shape,
-            radius = shadowSpec.radius,
-            offsetY = shadowSpec.offset.y,
-            color = shadowSpec.color,
-            punchOutInterior = true,
-        )
-        .onGloballyPositioned { coords ->
-            coordsHolder[0] = coords
-            // Mirror `SoftEdge.kt`: skip per-frame Snapshot State invalidations while an enclosing
-            // sheet, drawer, or navigation stack is mid-slide (`freeze?.frozen == true`) so glass
-            // controls reuse their frozen VRAM pyramid at 0 GPU cost per translation frame.
-            if (freeze?.frozen != true || !cache.hasRecorded) {
-                val pos = coords.positionInRoot()
-                if (positionInRoot != pos) positionInRoot = pos
-            }
-            if (!coordsReady) coordsReady = true
-        }
-        .drawBehind {
-            @Suppress("UNUSED_VARIABLE") val ready = coordsReady
-            val currentPos = positionInRoot
-            val w = size.width
-            val h = size.height
-            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
-            val coords = coordsHolder[0]
-            if (coords == null || !coords.isAttached) {
-                // Prevent a 1-frame transparent naked-icon flash on freshly mounted animated glass pills.
-                drawOutline(shape.createOutline(size, layoutDirection, this), initialFallbackTint)
-                return@drawBehind
-            }
-
-            val vis = blurSize?.invoke()
-            val visW = vis?.width ?: w
-            val visH = vis?.height ?: h
-            val useTextSoftening = halfLayer != null &&
-                quarterLayer != null &&
-                wideLayer != null &&
-                IOSLiquidGlass.usesTextSofteningSmallControlPath(
-                    widthDp = visW / density,
-                    heightDp = visH / density,
-                    isSheet = isSheet,
-                )
-
-            // Exclude `pressed` from interior `RenderEffect` invalidation so touching/releasing buttons
-            // never rebuilds the pyramid/blur DAG or triggers an offscreen backdrop re-record.
-            val keyChanged = !cache.matches(
-                w = w,
-                h = h,
-                visW = visW,
-                visH = visH,
-                density = density,
-                dark = dark,
-                frost = frost,
-                isSheet = isSheet,
-                shape = shape,
-                layoutDirection = layoutDirection,
-                useTextSoftening = useTextSoftening,
-            )
-            val missingPlan = if (useTextSoftening) cache.textSoftenPlan == null else cache.plan == null
-            val pressedChanged = abs(cache.rimPressed - pressed) >= 0.005f
-            if (keyChanged || missingPlan) {
-                val outlinePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-                if (useTextSoftening) {
-                    val plan = IOSLiquidGlass.buildTextSofteningSmallControlPlan(
-                        size = size,
-                        shape = shape,
-                        layoutDirection = layoutDirection,
-                        density = this,
-                        dark = dark,
-                        frost = frost,
-                        fusedShader = cache.obtainTextSofteningShader(),
-                    ) ?: return@drawBehind
-                    cache.update(
-                        w = w,
-                        h = h,
-                        visW = visW,
-                        visH = visH,
-                        density = density,
-                        dark = dark,
-                        frost = frost,
-                        isSheet = isSheet,
-                        shape = shape,
-                        layoutDirection = layoutDirection,
-                        useTextSoftening = true,
-                        plan = null,
-                        textSoftenPlan = plan,
-                        outlinePath = outlinePath,
-                    )
-                    wideLayer.renderEffect = plan.wideBlurEffect.asComposeRenderEffect()
-                    opticalLayer.renderEffect = plan.fusedEffect.asComposeRenderEffect()
-                    IOSLiquidGlass.updateRimCombinedShader(
-                        shader = rimCombinedShader,
-                        size = size,
-                        cornerRadiiPx = plan.cornerRadiiFullPx,
-                        density = density,
-                        dark = dark,
-                        pressed = pressed,
-                        includeLightInnerBevel = false,
-                    )
-                } else {
-                    val plan = IOSLiquidGlass.buildDownsampledInteriorPlan(
-                        size = size,
-                        visibleSize = vis,
-                        shape = shape,
-                        layoutDirection = layoutDirection,
-                        density = this,
-                        dark = dark,
-                        frost = frost,
-                        isSheet = isSheet,
-                        pressed = 0f,
-                        refractShader = cache.obtainRefractShader(),
-                        postInteriorShader = cache.obtainPostInteriorShader(),
-                    ) ?: return@drawBehind
-                    cache.update(
-                        w = w,
-                        h = h,
-                        visW = visW,
-                        visH = visH,
-                        density = density,
-                        dark = dark,
-                        frost = frost,
-                        isSheet = isSheet,
-                        shape = shape,
-                        layoutDirection = layoutDirection,
-                        useTextSoftening = false,
-                        plan = plan,
-                        textSoftenPlan = null,
-                        outlinePath = outlinePath,
-                    )
-                    opticalLayer.renderEffect = plan.renderEffect.asComposeRenderEffect()
-                    IOSLiquidGlass.updateRimCombinedShader(
-                        shader = rimCombinedShader,
-                        size = size,
-                        cornerRadiiPx = plan.cornerRadiiFullPx,
-                        density = density,
-                        dark = dark,
-                        pressed = pressed,
-                        includeLightInnerBevel = false,
-                    )
-                }
-                cache.rimPressed = pressed
-                cache.hasRecorded = false
-            } else if (pressedChanged) {
-                val radii = cache.textSoftenPlan?.cornerRadiiFullPx ?: cache.plan?.cornerRadiiFullPx
-                if (radii != null) {
-                    IOSLiquidGlass.updateRimCombinedShader(
-                        shader = rimCombinedShader,
-                        size = size,
-                        cornerRadiiPx = radii,
-                        density = density,
-                        dark = dark,
-                        pressed = pressed,
-                        includeLightInnerBevel = false,
-                    )
-                    cache.rimPressed = pressed
-                }
-            }
-
-            val textSoftenPlan = cache.textSoftenPlan
-            val legacyPlan = cache.plan
-            if (textSoftenPlan == null && legacyPlan == null) return@drawBehind
-            val clipPath = cache.outlinePath ?: return@drawBehind
-            val isFrozen = freeze?.frozen == true
-            val currentEpoch = freeze?.openEpoch ?: 0
-            val needsEpochRefresh = inSidebar && cache.recordedEpoch != currentEpoch
-            val needsPosRefresh = currentPos != cache.recordedPos
-            val nowNs = System.nanoTime()
-            val idleSidebarThrottle = inSidebar &&
-                !isFrozen &&
-                freeze?.sidebarScrolling != true &&
-                cache.hasRecorded &&
-                !needsEpochRefresh &&
-                !needsPosRefresh &&
-                (nowNs - cache.lastRecordNs) < 250_000_000L
-            val shouldRecord = (!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh
-
-            if (shouldRecord) {
-                if (textSoftenPlan != null && halfLayer != null && quarterLayer != null && wideLayer != null) {
-                    val g = textSoftenPlan.geometry
-                    // 1. Capture 1/2-res detail layer (with ~3σ surrounding context padding).
-                    halfLayer.record(IntSize(g.halfW, g.halfH)) {
-                        drawRect(backdropFallback)
-                        scale(0.5f, 0.5f, pivot = Offset.Zero) {
-                            translate(g.padFull.toFloat(), g.padFull.toFloat()) {
-                                with(web) {
-                                    drawBackdrop(
-                                        density = this@record,
-                                        coordinates = coords,
-                                        layerBlock = null,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    // 2. Progressive 1/2 -> 1/4 -> 1/8 bilinear pyramid; wideLayer applies hardware Gaussian blur.
-                    quarterLayer.record(IntSize(g.quarterW, g.quarterH)) {
-                        scale(0.5f, 0.5f, pivot = Offset.Zero) {
-                            drawLayer(halfLayer)
-                        }
-                    }
-                    wideLayer.record(IntSize(g.wideW, g.wideH)) {
-                        scale(0.5f, 0.5f, pivot = Offset.Zero) {
-                            drawLayer(quarterLayer)
-                        }
-                    }
-                    // 3. Pack 1/2->1.0 bilinearly reconstructed detail (top) + 1/8 wide blur (bottom) for fused AGSL.
-                    opticalLayer.record(IntSize(g.opticalW, g.opticalH)) {
-                        clipRect(0f, 0f, g.wOpt.toFloat(), g.hOpt.toFloat()) {
-                            scale(2f, 2f, pivot = Offset.Zero) {
-                                translate(-g.padHalf.toFloat(), -g.padHalf.toFloat()) {
-                                    drawLayer(halfLayer)
-                                }
-                            }
-                        }
-                        clipRect(
-                            0f,
-                            g.wideOriginY.toFloat(),
-                            g.wideSlotW.toFloat(),
-                            (g.wideOriginY + g.wideSlotH).toFloat(),
-                        ) {
-                            translate(
-                                (g.wideMargin - g.padWide).toFloat(),
-                                (g.wideOriginY + g.wideMargin - g.padWide).toFloat(),
-                            ) {
-                                drawLayer(wideLayer)
-                            }
-                        }
-                    }
-                } else if (legacyPlan != null) {
-                    val s = legacyPlan.sampleScale
-                    val padS = legacyPlan.padScaledPx
-                    opticalLayer.record(IntSize(legacyPlan.recWidthPx, legacyPlan.recHeightPx)) {
-                        // Opaque fallback fill prevents transparent edge bleed for glass buttons near screen borders.
-                        drawRect(backdropFallback)
-                        translate(padS, padS) {
-                            scale(s, s, pivot = Offset.Zero) {
-                                with(web) {
-                                    drawBackdrop(
-                                        density = this@record,
-                                        coordinates = coords,
-                                        layerBlock = null,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                cache.hasRecorded = true
-                cache.recordedEpoch = currentEpoch
-                cache.recordedPos = currentPos
-                cache.lastRecordNs = nowNs
-            }
-
-            if (!dark) {
-                drawIntoCanvas { canvas ->
-                    lightOuterContourPaint.strokeWidth = 1.15f * density
-                    canvas.nativeCanvas.drawPath(clipPath.asAndroidPath(), lightOuterContourPaint)
-                }
-            }
-            clipPath(clipPath) {
-                if (textSoftenPlan != null) {
-                    drawLayer(opticalLayer)
-                } else if (legacyPlan != null) {
-                    val invS = 1f / legacyPlan.sampleScale
-                    scale(invS, invS, pivot = Offset.Zero) {
-                        translate(-legacyPlan.padScaledPx, -legacyPlan.padScaledPx) {
-                            drawLayer(opticalLayer)
-                        }
-                    }
-                }
-                if (pressed > 0.005f) {
-                    drawRect(pressedTint.copy(alpha = pressedTint.alpha * pressed.coerceIn(0f, 1f)))
-                    drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
-                }
-                // Single-pass analytical 1.0x native-resolution specular + hairline contour (`SrcOver`).
-                drawRect(brush = rimCombinedBrush, blendMode = BlendMode.SrcOver)
-            }
-        }
-}
-
-private fun newLightOuterContourPaint(): android.graphics.Paint =
-    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x18000000
-        style = android.graphics.Paint.Style.STROKE
-    }
-
-internal class DownsampledGlassCache {
-    var w: Float = -1f
-    var h: Float = -1f
-    var visW: Float = -1f
-    var visH: Float = -1f
-    var density: Float = -1f
-    var dark: Boolean = false
-    var frost: Float = -1f
-    var isSheet: Boolean = false
-    var useTextSoftening: Boolean = false
-    var rimPressed: Float = -1f
-    var shape: Shape? = null
-    var layoutDirection: LayoutDirection? = null
-    var plan: IOSLiquidGlass.DownsampledGlassPlan? = null
-    var textSoftenPlan: IOSLiquidGlass.TextSofteningGlassPlan? = null
-    var outlinePath: Path? = null
-    var hasRecorded: Boolean = false
-    var recordedEpoch: Int = -1
-    var recordedPos: Offset = Offset.Unspecified
-    var lastRecordNs: Long = 0L
-
-    private var textSoftenShader: RuntimeShader? = null
-    private var refractShader: RuntimeShader? = null
-    private var postInteriorShader: RuntimeShader? = null
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun obtainTextSofteningShader(): RuntimeShader =
-        textSoftenShader ?: IOSLiquidGlass.newTextSofteningShader().also { textSoftenShader = it }
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun obtainRefractShader(): RuntimeShader =
-        refractShader ?: IOSLiquidGlass.newRefractShader().also { refractShader = it }
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun obtainPostInteriorShader(): RuntimeShader =
-        postInteriorShader ?: IOSLiquidGlass.newPostInteriorShader().also { postInteriorShader = it }
-
-    fun matches(
-        w: Float,
-        h: Float,
-        visW: Float,
-        visH: Float,
-        density: Float,
-        dark: Boolean,
-        frost: Float,
-        isSheet: Boolean,
-        shape: Shape,
-        layoutDirection: LayoutDirection,
-        useTextSoftening: Boolean = false,
-    ): Boolean =
-        abs(this.w - w) < 0.25f &&
-            abs(this.h - h) < 0.25f &&
-            abs(this.visW - visW) < 0.5f &&
-            abs(this.visH - visH) < 0.5f &&
-            abs(this.density - density) < 0.001f &&
-            this.dark == dark &&
-            abs(this.frost - frost) < 0.002f &&
-            this.isSheet == isSheet &&
-            this.useTextSoftening == useTextSoftening &&
-            this.shape == shape &&
-            this.layoutDirection == layoutDirection
-
-    fun update(
-        w: Float,
-        h: Float,
-        visW: Float,
-        visH: Float,
-        density: Float,
-        dark: Boolean,
-        frost: Float,
-        isSheet: Boolean,
-        shape: Shape,
-        layoutDirection: LayoutDirection,
-        useTextSoftening: Boolean,
-        plan: IOSLiquidGlass.DownsampledGlassPlan?,
-        textSoftenPlan: IOSLiquidGlass.TextSofteningGlassPlan?,
-        outlinePath: Path,
-    ) {
-        this.w = w
-        this.h = h
-        this.visW = visW
-        this.visH = visH
-        this.density = density
-        this.dark = dark
-        this.frost = frost
-        this.isSheet = isSheet
-        this.useTextSoftening = useTextSoftening
-        this.shape = shape
-        this.layoutDirection = layoutDirection
-        this.plan = plan
-        this.textSoftenPlan = textSoftenPlan
-        this.outlinePath = outlinePath
-    }
-}
-
-/**
- * Hardware-accelerated soft outer drop shadow matching `IOSLiquidGlass.outerShadow(dark)` without
- * Android `Modifier.shadow`'s RenderNode ambient/spot alpha attenuation (~0.039× / ~0.19×).
- * Caches the outline `Path` and `BlurMaskFilter` across frames for zero per-frame allocations.
- * When [punchOutInterior] is true, clips out the widget's interior (`ClipOp.Difference`) so the shadow
- * never muddies translucent glass fills.
- */
-@Composable
-fun Modifier.iosDropShadow(
-    shape: Shape,
-    radius: Dp,
-    offsetY: Dp,
-    color: Color,
-    punchOutInterior: Boolean = true,
-): Modifier {
-    if (color.alpha <= 0.001f || radius <= 0.dp) return this
-    val density = LocalDensity.current
-    val offsetYPx = with(density) { offsetY.toPx() }
-    return iosDropShadow(
-        shapeProvider = { shape },
-        radius = radius,
-        offsetYPxProvider = { offsetYPx },
-        color = color,
-        punchOutInterior = punchOutInterior,
-    )
-}
+// ── Hardware Analytical Drop Shadow (Modifier.Node) ────────────────────────────────────────────────────────────
 
 internal sealed interface DropShadowDrawMode {
     data class UniformRoundRect(val radiusPx: Float) : DropShadowDrawMode
@@ -1119,15 +753,6 @@ internal sealed interface DropShadowDrawMode {
     data object GenericPath : DropShadowDrawMode
 }
 
-/**
- * Classifies how [iosDropShadow] should rasterize its blurred silhouette:
- * - Uniform radii (`CircleShape`, `ContinuousCapsule`, `continuousRect(r)`, tablet sheets, buttons,
- *   alerts, menus) and phone sheets (`.large` top-rounded / `.medium` split top+bottom radii) draw
- *   via `nativeCanvas.drawRoundRect`, hitting Skia's hardware analytical blurred-RRect shader
- *   (`<0.15ms` GPU, ZERO CPU `BlurMaskFilter` rasterization, ZERO full-screen texture uploads!).
- * - Because a 12–26dp Gaussian blur smears away `<0.11dp` G2 squircle shoulder deltas (`<0.5/255`),
- *   the visual silhouette is indistinguishable while keeping exact G2 clip & rim paths intact.
- */
 internal object DropShadowGeometry {
     fun classify(
         widthPx: Float,
@@ -1165,89 +790,6 @@ internal object DropShadowGeometry {
     }
 }
 
-/**
- * Draw-phase dynamic variant of [iosDropShadow] that reads [shapeProvider] and [offsetYPxProvider]
- * strictly inside `drawBehind` so animated outlines (e.g. phone `.medium` ↔ `.large` sheets) render
- * at 120Hz with zero per-frame recompositions.
- */
-@Composable
-internal fun Modifier.iosDropShadow(
-    shapeProvider: () -> Shape,
-    radius: Dp,
-    offsetYPxProvider: () -> Float,
-    color: Color,
-    punchOutInterior: Boolean = true,
-): Modifier {
-    if (color.alpha <= 0.001f || radius <= 0.dp) return this
-    val cache = remember { ShadowPathCache() }
-    val frameworkPaint = remember {
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.FILL
-        }
-    }
-    return this.drawBehind {
-        val radiusPx = radius.toPx()
-        if (!radiusPx.isFinite() || radiusPx <= 0.5f || !size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f) {
-            return@drawBehind
-        }
-        val shape = shapeProvider()
-        val offsetYPx = offsetYPxProvider()
-        val radii = cache.getOrResolveRadii(size, shape, layoutDirection, this)
-        val drawMode = if (radii != null) {
-            DropShadowGeometry.classify(size.width, size.height, radii, radiusPx)
-        } else {
-            DropShadowDrawMode.GenericPath
-        }
-        val clipOrFallbackPath = if (punchOutInterior || drawMode == DropShadowDrawMode.GenericPath) {
-            cache.getOrBuild(size, shape, layoutDirection, this)
-        } else {
-            null
-        }
-        frameworkPaint.color = color.toArgb()
-        if (abs(cache.radiusPx - radiusPx) > 0.05f) {
-            cache.radiusPx = radiusPx
-            frameworkPaint.maskFilter = BlurMaskFilter(radiusPx, BlurMaskFilter.Blur.NORMAL)
-        }
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            native.save()
-            if (punchOutInterior && clipOrFallbackPath != null) {
-                canvas.clipPath(clipOrFallbackPath, ClipOp.Difference)
-            }
-            native.translate(0f, offsetYPx)
-            val w = size.width
-            val h = size.height
-            when (drawMode) {
-                is DropShadowDrawMode.UniformRoundRect -> {
-                    native.drawRoundRect(0f, 0f, w, h, drawMode.radiusPx, drawMode.radiusPx, frameworkPaint)
-                }
-                is DropShadowDrawMode.TopRoundedBottomFlush -> {
-                    val pad = radiusPx * 3f + 4f
-                    val r = drawMode.topRadiusPx
-                    native.clipRect(-pad, -pad, w + pad, h)
-                    native.drawRoundRect(0f, 0f, w, h + r, r, r, frameworkPaint)
-                }
-                is DropShadowDrawMode.SplitTopBottomRoundRect -> {
-                    val pad = radiusPx * 3f + 4f
-                    val midY = h * 0.5f
-                    native.save()
-                    native.clipRect(-pad, -pad, w + pad, midY)
-                    native.drawRoundRect(0f, 0f, w, h, drawMode.topRadiusPx, drawMode.topRadiusPx, frameworkPaint)
-                    native.restore()
-                    native.save()
-                    native.clipRect(-pad, midY, w + pad, h + pad)
-                    native.drawRoundRect(0f, 0f, w, h, drawMode.bottomRadiusPx, drawMode.bottomRadiusPx, frameworkPaint)
-                    native.restore()
-                }
-                DropShadowDrawMode.GenericPath -> {
-                    clipOrFallbackPath?.let { native.drawPath(it.asAndroidPath(), frameworkPaint) }
-                }
-            }
-            native.restore()
-        }
-    }
-}
-
 private class ShadowPathCache {
     var w: Float = -1f
     var h: Float = -1f
@@ -1263,10 +805,10 @@ private class ShadowPathCache {
     var radiusPx: Float = -1f
 
     fun getOrResolveRadii(
-        size: androidx.compose.ui.geometry.Size,
+        size: Size,
         shape: Shape,
         layoutDirection: LayoutDirection,
-        density: androidx.compose.ui.unit.Density,
+        density: Density,
     ): FloatArray? {
         if (abs(radiiW - size.width) < 0.25f &&
             abs(radiiH - size.height) < 0.25f &&
@@ -1291,10 +833,10 @@ private class ShadowPathCache {
     }
 
     fun getOrBuild(
-        size: androidx.compose.ui.geometry.Size,
+        size: Size,
         shape: Shape,
         layoutDirection: LayoutDirection,
-        density: androidx.compose.ui.unit.Density,
+        density: Density,
     ): Path {
         val existing = path
         if (existing != null && abs(w - size.width) < 0.25f && abs(h - size.height) < 0.25f && this.shape == shape && this.layoutDirection == layoutDirection) {
@@ -1310,51 +852,276 @@ private class ShadowPathCache {
     }
 }
 
-/**
- * Hairline contrast rim for API 31–32 / solid fallback paths, darkest at the left & right curved ends.
- */
-@Composable
-private fun Modifier.rim(shape: Shape, @Suppress("UNUSED_PARAMETER") dark: Boolean): Modifier {
-    val c = UIKit.colors
-    val ends = c.glassRimEnds
-    val middle = c.glassRimMiddle
-    val maxCorner = with(androidx.compose.ui.platform.LocalDensity.current) { 32.dp.toPx() }
-    // A hairline: `border` rounds its width up to whole pixels (2 px here, 0.76 dp), so its strength is set by alpha,
-    // matched to iOS by summed darkness across the edge at equal physical size (iOS: 2 px at 3x, 214/175 at the ends
-    // and 240/230 along the top over 254). The dark part covers only the rounded ends — the
-    // corner radius (half the height for capsules, at most 32 dp for panels), not a share of the width — so the long
-    // top and bottom edges of a wide panel stay faint, as on iOS.
-    val brush = remember(ends, middle, maxCorner) {
-        object : androidx.compose.ui.graphics.ShaderBrush() {
-            override fun createShader(size: androidx.compose.ui.geometry.Size): androidx.compose.ui.graphics.Shader {
-                val f = if (size.width > 0f) (minOf(size.height / 2f, maxCorner) / size.width).coerceIn(0.01f, 0.5f) else 0.18f
-                return androidx.compose.ui.graphics.LinearGradientShader(
-                    from = Offset.Zero, to = Offset(size.width, 0f),
-                    colors = listOf(ends, middle, middle, ends),
-                    colorStops = listOf(0f, f, 1f - f, 1f),
-                )
+private fun DrawScope.drawAnalyticalDropShadow(
+    shape: Shape,
+    radiusPx: Float,
+    offsetYPx: Float,
+    color: Color,
+    punchOutInterior: Boolean,
+    cache: ShadowPathCache,
+    paint: android.graphics.Paint,
+) {
+    if (color.alpha <= 0.001f || !radiusPx.isFinite() || radiusPx <= 0.5f ||
+        !size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f
+    ) {
+        return
+    }
+    val radii = cache.getOrResolveRadii(size, shape, layoutDirection, this)
+    val drawMode = if (radii != null) {
+        DropShadowGeometry.classify(size.width, size.height, radii, radiusPx)
+    } else {
+        DropShadowDrawMode.GenericPath
+    }
+    val clipOrFallbackPath = if (punchOutInterior || drawMode == DropShadowDrawMode.GenericPath) {
+        cache.getOrBuild(size, shape, layoutDirection, this)
+    } else {
+        null
+    }
+    paint.color = color.toArgb()
+    if (abs(cache.radiusPx - radiusPx) > 0.05f) {
+        cache.radiusPx = radiusPx
+        paint.maskFilter = BlurMaskFilter(radiusPx, BlurMaskFilter.Blur.NORMAL)
+    }
+    drawIntoCanvas { canvas ->
+        val native = canvas.nativeCanvas
+        native.save()
+        if (punchOutInterior && clipOrFallbackPath != null) {
+            canvas.clipPath(clipOrFallbackPath, ClipOp.Difference)
+        }
+        native.translate(0f, offsetYPx)
+        val w = size.width
+        val h = size.height
+        when (drawMode) {
+            is DropShadowDrawMode.UniformRoundRect -> {
+                native.drawRoundRect(0f, 0f, w, h, drawMode.radiusPx, drawMode.radiusPx, paint)
+            }
+            is DropShadowDrawMode.TopRoundedBottomFlush -> {
+                val pad = radiusPx * 3f + 4f
+                val r = drawMode.topRadiusPx
+                native.clipRect(-pad, -pad, w + pad, h)
+                native.drawRoundRect(0f, 0f, w, h + r, r, r, paint)
+            }
+            is DropShadowDrawMode.SplitTopBottomRoundRect -> {
+                val pad = radiusPx * 3f + 4f
+                val midY = h * 0.5f
+                native.save()
+                native.clipRect(-pad, -pad, w + pad, midY)
+                native.drawRoundRect(0f, 0f, w, h, drawMode.topRadiusPx, drawMode.topRadiusPx, paint)
+                native.restore()
+                native.save()
+                native.clipRect(-pad, midY, w + pad, h + pad)
+                native.drawRoundRect(0f, 0f, w, h, drawMode.bottomRadiusPx, drawMode.bottomRadiusPx, paint)
+                native.restore()
+            }
+            DropShadowDrawMode.GenericPath -> {
+                clipOrFallbackPath?.let { native.drawPath(it.asAndroidPath(), paint) }
             }
         }
+        native.restore()
     }
-    return this.border(0.5.dp, brush, shape)
 }
 
-/** The soft darkening just inside the edge of light-mode glass (API 31–32 fallback). */
-private fun edgeInnerShadow() = com.kyant.backdrop.shadow.InnerShadow(
-    radius = 6.dp,
-    offset = DpOffset(0.dp, 1.dp),
-    color = Color.Black.copy(alpha = 0.06f),
-)
+/**
+ * Pure `Modifier.Node` hardware analytical drop shadow (0 FBOs, 0 recomposition overhead).
+ * Defaults `punchOutInterior = false` for opaque surfaces (eliminating StencilAttachment allocations).
+ */
+fun Modifier.iosDropShadow(
+    shape: Shape,
+    radius: Dp,
+    offsetY: Dp,
+    color: Color,
+    punchOutInterior: Boolean = false,
+): Modifier {
+    if (color.alpha <= 0.001f || radius <= 0.dp) return this
+    return this then IosDropShadowElement(
+        staticShape = shape,
+        shapeProvider = null,
+        radius = radius,
+        staticOffsetY = offsetY,
+        offsetYPxProvider = null,
+        color = color,
+        punchOutInterior = punchOutInterior,
+    )
+}
 
-/** Kyant highlight along the top and bottom edges (API 31–32 fallback). */
-internal fun edgeHighlight(dark: Boolean) = com.kyant.backdrop.highlight.Highlight(
-    width = 1.dp,
-    blurRadius = 1.dp,
-    alpha = if (dark) 0.45f else 0.6f,
-    style = com.kyant.backdrop.highlight.HighlightStyle.Default(angle = 90f, falloff = 2f),
-)
+internal fun Modifier.iosDropShadow(
+    shapeProvider: () -> Shape,
+    radius: Dp,
+    offsetYPxProvider: () -> Float,
+    color: Color,
+    punchOutInterior: Boolean = false,
+): Modifier {
+    if (color.alpha <= 0.001f || radius <= 0.dp) return this
+    return this then IosDropShadowElement(
+        staticShape = null,
+        shapeProvider = shapeProvider,
+        radius = radius,
+        staticOffsetY = 0.dp,
+        offsetYPxProvider = offsetYPxProvider,
+        color = color,
+        punchOutInterior = punchOutInterior,
+    )
+}
 
-/** iOS `AppGlassButton` (G2 continuous capsule, `controlSize(.large)`): regular glass or prominent. */
+private data class IosDropShadowElement(
+    val staticShape: Shape?,
+    val shapeProvider: (() -> Shape)?,
+    val radius: Dp,
+    val staticOffsetY: Dp,
+    val offsetYPxProvider: (() -> Float)?,
+    val color: Color,
+    val punchOutInterior: Boolean,
+) : ModifierNodeElement<IosDropShadowNode>() {
+    override fun create(): IosDropShadowNode = IosDropShadowNode(
+        staticShape, shapeProvider, radius, staticOffsetY, offsetYPxProvider, color, punchOutInterior,
+    )
+
+    override fun update(node: IosDropShadowNode) {
+        node.update(staticShape, shapeProvider, radius, staticOffsetY, offsetYPxProvider, color, punchOutInterior)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "iosDropShadow"
+    }
+}
+
+private class IosDropShadowNode(
+    private var staticShape: Shape?,
+    private var shapeProvider: (() -> Shape)?,
+    private var radius: Dp,
+    private var staticOffsetY: Dp,
+    private var offsetYPxProvider: (() -> Float)?,
+    private var color: Color,
+    private var punchOutInterior: Boolean,
+) : Modifier.Node(), DrawModifierNode {
+    private val cache = ShadowPathCache()
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+
+    fun update(
+        newStaticShape: Shape?,
+        newShapeProvider: (() -> Shape)?,
+        newRadius: Dp,
+        newStaticOffsetY: Dp,
+        newOffsetYPxProvider: (() -> Float)?,
+        newColor: Color,
+        newPunchOut: Boolean,
+    ) {
+        staticShape = newStaticShape
+        shapeProvider = newShapeProvider
+        radius = newRadius
+        staticOffsetY = newStaticOffsetY
+        offsetYPxProvider = newOffsetYPxProvider
+        color = newColor
+        punchOutInterior = newPunchOut
+        invalidateDraw()
+    }
+
+    override fun ContentDrawScope.draw() {
+        val resolvedShape = shapeProvider?.invoke() ?: staticShape
+        if (resolvedShape != null) {
+            val offsetYPx = offsetYPxProvider?.invoke() ?: staticOffsetY.toPx()
+            drawAnalyticalDropShadow(
+                shape = resolvedShape,
+                radiusPx = radius.toPx(),
+                offsetYPx = offsetYPx,
+                color = color,
+                punchOutInterior = punchOutInterior,
+                cache = cache,
+                paint = paint,
+            )
+        }
+        drawContent()
+    }
+}
+
+// ── Zero-Recomposition Press Controller & Glass Controls ───────────────────────────────────────────────────────
+
+/**
+ * Drives the 3-channel Liquid Glass press animation (calibrated size spring, brisk glow attack /
+ * ~430ms slow luminance decay, finger-tracked touch point) entirely outside composition.
+ * Both `graphicsLayer { liquidScale(...) }` and `Modifier.glass(pressProgress = ..., pressPosition = ...)`
+ * read values strictly in Draw/GraphicsLayer phases → **0 recompositions on press/hold/release**.
+ */
+@Stable
+internal class GlassPressController(private val scope: CoroutineScope) {
+    val scale = Animatable(0f)
+    val glow = Animatable(0f)
+    var position: Offset by mutableStateOf(Offset.Unspecified)
+
+    private var immediateDown = false
+    private var interactionDown = false
+    private var activePressed = false
+    private var scaleJob: Job? = null
+    private var glowJob: Job? = null
+
+    fun setImmediateDown(down: Boolean, enabled: Boolean) {
+        immediateDown = down && enabled
+        sync(enabled)
+    }
+
+    fun setInteractionDown(down: Boolean, enabled: Boolean) {
+        interactionDown = down && enabled
+        sync(enabled)
+    }
+
+    fun updatePosition(pos: Offset) {
+        position = pos
+    }
+
+    fun syncEnabled(enabled: Boolean) {
+        if (!enabled && (immediateDown || interactionDown || activePressed)) {
+            immediateDown = false
+            interactionDown = false
+            sync(false)
+        }
+    }
+
+    private fun sync(enabled: Boolean) {
+        val next = enabled && (immediateDown || interactionDown)
+        if (next == activePressed) return
+        activePressed = next
+        scaleJob?.cancel()
+        glowJob?.cancel()
+        val target = if (next) 1f else 0f
+        scaleJob = scope.launch {
+            scale.animateTo(target, UIKitMotion.liquidPress)
+        }
+        glowJob = scope.launch {
+            glow.animateTo(
+                target,
+                if (next) UIKitMotion.liquidPressGlowAttack else UIKitMotion.liquidPressGlowRelease,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun rememberGlassPressController(
+    interaction: MutableInteractionSource,
+    enabled: Boolean,
+): GlassPressController {
+    val scope = rememberCoroutineScope()
+    val controller = remember(scope) { GlassPressController(scope) }
+    LaunchedEffect(enabled) {
+        controller.syncEnabled(enabled)
+    }
+    LaunchedEffect(interaction, enabled) {
+        val activePresses = mutableListOf<PressInteraction.Press>()
+        interaction.interactions.collect { ev ->
+            when (ev) {
+                is PressInteraction.Press -> activePresses.add(ev)
+                is PressInteraction.Release -> activePresses.remove(ev.press)
+                is PressInteraction.Cancel -> activePresses.remove(ev.press)
+            }
+            controller.setInteractionDown(activePresses.isNotEmpty(), enabled)
+        }
+    }
+    return controller
+}
+
+/** iOS `AppGlassButton` (G2 continuous capsule, `controlSize(.large)`): regular, prominent, or subtle. */
 @Composable
 fun GlassButton(
     title: String?,
@@ -1366,41 +1133,46 @@ fun GlassButton(
     enabled: Boolean = true,
     font: UIKitFont = UIKitFonts.body,
     height: Dp = UIKitMetrics.glassButtonHeight,
+    style: GlassStyle = if (prominent) GlassStyle.Prominent else GlassStyle.Regular,
     onClick: () -> Unit,
 ) {
     val interactive = enabled && !loading
     val interaction = remember { MutableInteractionSource() }
-    var immediateDown by remember { mutableStateOf(false) }
-    var pressPosition by remember { mutableStateOf(Offset.Unspecified) }
-    val interactionPressed by interaction.collectIsPressedAsState()
-    val pressed = (immediateDown || interactionPressed) && interactive
-    val pressGlow by animateGlassPressGlow(pressed)
+    val press = rememberGlassPressController(interaction = interaction, enabled = interactive)
     val c = UIKit.colors
+    val isProminent = style == GlassStyle.Prominent || prominent
     val content = when {
-        prominent && destructive -> Color.White
-        prominent -> c.primaryControlForeground
+        isProminent && destructive -> Color.White
+        isProminent -> c.primaryControlForeground
         destructive -> c.red
         else -> c.label
     }
     val shape = if (title == null) CircleShape else ContinuousCapsule
-    val fillOverride = if (prominent && destructive) c.red else null
+    val fillOverride = if (isProminent && destructive) c.red else null
+    val effectiveStyle = if (isProminent) GlassStyle.Prominent else style
+
     Box(
         modifier
             .height(height)
             .then(if (title == null) Modifier.width(height) else Modifier)
-            .pressable(
-                Press.Scale,
-                interactive,
-                interaction = interaction,
-                onPressedChange = { immediateDown = it },
-                onPressPositionChange = { pressPosition = it },
+            .observeImmediatePress(
+                enabled = interactive,
+                onPositionChange = { press.updatePosition(it) },
+            ) { press.setImmediateDown(it, interactive) }
+            .graphicsLayer { liquidScale(press.scale.value) }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = interactive,
+                role = Role.Button,
+                onClickLabel = title,
                 onClick = onClick,
             )
             .glass(
                 shape = shape,
-                kind = if (prominent) GlassKind.Prominent else GlassKind.Button,
-                pressed = pressGlow,
-                pressPosition = pressPosition,
+                style = effectiveStyle,
+                pressProgress = { press.glow.value },
+                pressPosition = { press.position },
                 fillOverride = fillOverride,
             )
             .padding(horizontal = if (title == null) 0.dp else UIKitMetrics.glassButtonHorizontalPadding),
@@ -1408,7 +1180,10 @@ fun GlassButton(
     ) {
         val effectiveContent = content.copy(alpha = if (enabled) 1f else 0.4f)
         CompositionLocalProvider(LocalContentColor provides effectiveContent) {
-            Row(horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.glassButtonIconGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (loading) {
                     UIKitSpinner(size = 16.dp, color = effectiveContent)
                 } else {
@@ -1420,7 +1195,7 @@ fun GlassButton(
     }
 }
 
-/** The toolbar / sheet circle buttons (44 dp glass circles). */
+/** The toolbar / sheet circle buttons (44 dp glass circles, 0-recomposition press). */
 @Composable
 fun GlassCircleButton(
     symbol: String,
@@ -1428,55 +1203,67 @@ fun GlassCircleButton(
     size: Dp = UIKitMetrics.toolbarButtonDiameter,
     iconSize: Dp = UIKitMetrics.toolbarIcon,
     enabled: Boolean = true,
+    style: GlassStyle = GlassStyle.Regular,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    var immediateDown by remember { mutableStateOf(false) }
-    var pressPosition by remember { mutableStateOf(Offset.Unspecified) }
-    val interactionPressed by interaction.collectIsPressedAsState()
-    val pressed = enabled && (immediateDown || interactionPressed)
-    val pressGlow by animateGlassPressGlow(pressed)
+    val press = rememberGlassPressController(interaction = interaction, enabled = enabled)
     Box(
         modifier
             .size(size)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
-            .pressable(
-                Press.Scale,
+            .observeImmediatePress(
                 enabled = enabled,
-                label = label,
-                interaction = interaction,
-                onPressedChange = { immediateDown = it },
-                onPressPositionChange = { pressPosition = it },
+                onPositionChange = { press.updatePosition(it) },
+            ) { press.setImmediateDown(it, enabled) }
+            .graphicsLayer {
+                alpha = if (enabled) 1f else 0.42f
+                liquidScale(press.scale.value)
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = label,
                 onClick = onClick,
             )
-            .glass(CircleShape, pressed = pressGlow, pressPosition = pressPosition),
+            .glass(
+                shape = CircleShape,
+                style = style,
+                pressProgress = { press.glow.value },
+                pressPosition = { press.position },
+            ),
         contentAlignment = Alignment.Center,
-    ) { UIKitSymbol(symbol, size = iconSize) }
+    ) {
+        UIKitSymbol(symbol, size = iconSize)
+    }
 }
 
-/** One glass surface and press spring for adjacent toolbar actions, matching iOS 26 `ToolbarItemGroup` exact `96×44pt` (`44 + 8 + 44`) geometry. */
+/** One glass surface and 0-recomposition press spring for adjacent toolbar actions (96×44pt iOS `ToolbarItemGroup`). */
 @Composable
 fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    var immediateDown by remember { mutableStateOf(false) }
-    var pressPosition by remember { mutableStateOf(Offset.Unspecified) }
-    val interactionPressed by interaction.collectIsPressedAsState()
-    val pressed = immediateDown || interactionPressed
-    val progress by animateFloatAsState(if (pressed) 1f else 0f, UIKitMotion.liquidPress, label = "toolbarGroupPress")
-    val pressGlow by animateGlassPressGlow(pressed)
+    val press = rememberGlassPressController(interaction = interaction, enabled = true)
     Row(
         Modifier
             .height(UIKitMetrics.toolbarButtonDiameter)
             .observeImmediatePress(
                 enabled = true,
-                onPositionChange = { pressPosition = it },
-            ) { immediateDown = it }
-            .graphicsLayer { liquidScale(progress) }
-            .glass(ContinuousCapsule, pressed = pressGlow, pressPosition = pressPosition),
+                onPositionChange = { press.updatePosition(it) },
+            ) { press.setImmediateDown(it, true) }
+            .graphicsLayer { liquidScale(press.scale.value) }
+            .glass(
+                shape = ContinuousCapsule,
+                style = GlassStyle.Regular,
+                pressProgress = { press.glow.value },
+                pressPosition = { press.position },
+            ),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
-    ) { content(interaction) }
+    ) {
+        content(interaction)
+    }
 }
 
 /** A separate accessible hit target inside a shared glass toolbar, without its own rim or background. */
@@ -1499,18 +1286,28 @@ fun GlassToolbarAction(
                 if (enabled) base.pressable(Press.None, label = label, interaction = interaction, onClick = onClick) else base
             },
         contentAlignment = Alignment.Center,
-    ) { UIKitSymbol(symbol, size = iconSize, tint = tint) }
+    ) {
+        UIKitSymbol(symbol, size = iconSize, tint = tint)
+    }
 }
 
 /** A glass capsule label (到底部, toasts). */
 @Composable
-fun GlassCapsule(modifier: Modifier = Modifier, minHeight: Dp, horizontal: Dp, vertical: Dp = 0.dp, content: @Composable () -> Unit) {
+fun GlassCapsule(
+    modifier: Modifier = Modifier,
+    minHeight: Dp,
+    horizontal: Dp,
+    vertical: Dp = 0.dp,
+    style: GlassStyle = GlassStyle.Regular,
+    content: @Composable () -> Unit,
+) {
     Box(
-        modifier.defaultMinSize(minHeight = minHeight).glass(ContinuousCapsule).padding(horizontal = horizontal, vertical = vertical),
+        modifier
+            .defaultMinSize(minHeight = minHeight)
+            .glass(ContinuousCapsule, style = style)
+            .padding(horizontal = horizontal, vertical = vertical),
         contentAlignment = Alignment.Center,
-    ) { content() }
+    ) {
+        content()
+    }
 }
-
-@Suppress("unused")
-private fun Modifier.fullWidth() = fillMaxWidth()
-

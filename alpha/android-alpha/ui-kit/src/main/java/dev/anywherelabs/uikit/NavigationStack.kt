@@ -362,17 +362,12 @@ private fun <T> SheetNavigationStackInternal(
         pageBackground = UIKit.colors.sheetBackgroundOpaque,
         wrapInColumn = true,
         modifier = modifier,
-        overlay = { navFreeze ->
+        overlay = { navSurface ->
             if (trailingContent != null || showCloseButton) {
                 val corners = LocalSheetCornerMetrics.current
                 val notifyDismissing = LocalSheetNotifyDismissing.current
                 val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
-                // Keep `LocalWebBackdrop` inherited (`null` inside `ModalSheet`) so pinned `[×]` and trailing
-                // glass controls use zero-FBO analytical `staticLiquidGlass` without recording a full-screen
-                // offscreen copy of the entire navigation stack on every open & animation frame.
-                CompositionLocalProvider(
-                    LocalBackdropFreeze provides navFreeze,
-                ) {
+                CompositionLocalProvider(LocalSurfaceState provides navSurface) {
                     if (trailingContent != null) {
                         Box(
                             Modifier
@@ -422,7 +417,7 @@ private fun <T> NavStackSurface(
     pageBackground: Color,
     wrapInColumn: Boolean,
     modifier: Modifier,
-    overlay: (@Composable BoxScope.(BackdropFreezeState) -> Unit)? = null,
+    overlay: (@Composable BoxScope.(SurfaceState) -> Unit)? = null,
     pageContent: @Composable (T) -> Unit,
 ) {
     val dark = LocalDark.current
@@ -446,10 +441,11 @@ private fun <T> NavStackSurface(
     val reducedFadeSpec = remember { UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs) }
 
     val hostView = LocalView.current
-    val parentFreeze = LocalBackdropFreeze.current
-    val parentMotion = LocalTransitionMotion.current
-    val navFreeze = remember { BackdropFreezeState() }
-    val navMotion = remember(parentMotion) { TransitionMotionState(parent = parentMotion) }
+    val parentSurface = LocalSurfaceState.current
+    val navSurface = remember(parentSurface) { SurfaceState(parent = parentSurface) }
+    val outgoingSurface = remember(parentSurface) {
+        SurfaceState(initialOwnPhase = SurfacePhase.Transitioning, parent = parentSurface)
+    }
 
     val targetKey = remember(layer, currentPage) { layer to currentPage }
     var settledKey by remember { mutableStateOf(targetKey) }
@@ -457,14 +453,14 @@ private fun <T> NavStackSurface(
     // Read ONLY inside GPU `graphicsLayer` lambdas (0 recompositions/frame during push/pop).
     val slideProgress = remember { Animatable(0f) }
 
-    // Synchronously raise `ownAnimating = true` BEFORE child `LaunchedEffect`s execute on Frame 0 so
+    // Synchronously raise `SurfacePhase.Transitioning` BEFORE child `LaunchedEffect`s execute on Frame 0 so
     // heavy leaf hosts (WebViews, async loaders, live blur stages) defer work until the slide settles.
-    // Clearing `ownAnimating = false` stays exclusively in the staggered settle sequence below so
+    // Clearing back to `Active` stays exclusively in the 3-frame staggered settle sequence below so
     // outgoing-page disposal and heavy unfreeze never collide on the same UI frame.
     val navAnimatingNow = activeTransition != null || targetKey != settledKey
     SideEffect {
-        if (navAnimatingNow && !navMotion.ownAnimating) {
-            navMotion.ownAnimating = true
+        if (navAnimatingNow && navSurface.ownPhase == SurfacePhase.Active) {
+            navSurface.ownPhase = SurfacePhase.Transitioning
         }
     }
 
@@ -482,12 +478,6 @@ private fun <T> NavStackSurface(
         }
     }
 
-    LaunchedEffect(parentFreeze, navMotion) {
-        snapshotFlow { (parentFreeze?.frozen == true) || navMotion.ownAnimating }.collect { frozen ->
-            navFreeze.frozen = frozen
-        }
-    }
-
     LaunchedEffect(targetKey) {
         val currentTransition = activeTransition
         val logicalCurrent = currentTransition?.to ?: settledKey
@@ -496,8 +486,8 @@ private fun <T> NavStackSurface(
                 settledKey = targetKey
                 activeTransition = null
             }
-            if (navMotion.ownAnimating) {
-                navMotion.ownAnimating = false
+            if (navSurface.ownPhase != SurfacePhase.Active) {
+                navSurface.ownPhase = SurfacePhase.Active
             }
             return@LaunchedEffect
         }
@@ -536,7 +526,7 @@ private fun <T> NavStackSurface(
             0f
         }
 
-        navMotion.ownAnimating = true
+        navSurface.ownPhase = SurfacePhase.Transitioning
         activeTransition = nextTransition
         slideProgress.snapTo(startProgress)
 
@@ -560,13 +550,13 @@ private fun <T> NavStackSurface(
         // & WebView pages):
         //   Frame N  : land cleanly at `progress = 1f` (`x = 0`) with 0 teardown/unfreeze work.
         //   Frame N+1: dispose the offscreen outgoing page while the visible page is already stationary.
-        //   Frame N+2: unfreeze `navMotion` / `navFreeze` (blur re-record, spinners, WebViews, data commits).
+        //   Frame N+2: unfreeze `navSurface` -> `SurfacePhase.Active` (pyramid refresh, spinners, WebViews, data commits).
         slideProgress.snapTo(1f)
         withFrameNanos { }
         settledKey = targetKey
         activeTransition = null
         withFrameNanos { }
-        navMotion.ownAnimating = false
+        navSurface.ownPhase = SurfacePhase.Active
     }
 
     val renderedSlots = remember(settledKey, activeTransition) {
@@ -605,107 +595,103 @@ private fun <T> NavStackSurface(
             )
         }
 
-        CompositionLocalProvider(
-            LocalBackdropFreeze provides navFreeze,
-            LocalTransitionMotion provides navMotion,
-        ) {
-            SpinnersActiveScope(activeProvider = { !navMotion.animating }) {
-                for (slot in renderedSlots) {
-                    key(slot.entry) {
-                        val tr = activeTransition
-                        val z = when (slot.role) {
-                            NavSlotRole.SETTLED -> 0f
-                            NavSlotRole.UNDER -> 0f
-                            NavSlotRole.TOP -> 2f
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .zIndex(z)
-                                .graphicsLayer {
-                                    if (tr == null || slot.role == NavSlotRole.SETTLED) {
-                                        translationX = 0f
-                                        alpha = 1f
-                                    } else if (reducedMotion) {
-                                        val p = slideProgress.value.coerceIn(0f, 1f)
-                                        translationX = 0f
-                                        alpha = if (slot.isOutgoing) 1f - p else p
-                                    } else {
-                                        val p = slideProgress.value
-                                        translationX = if (slot.role == NavSlotRole.TOP) {
-                                            NavStackTransitionMath.topTranslationXPx(p, tr.direction, widthPx)
-                                        } else {
-                                            NavStackTransitionMath.underTranslationXPx(p, tr.direction, widthPx)
-                                        }
-                                        alpha = 1f
-                                    }
-                                }
-                                .background(pageBackground),
-                        ) {
-                            if (wrapInColumn) {
-                                Column(Modifier.fillMaxSize()) {
-                                    pageContent(slot.entry.second)
-                                }
-                            } else {
-                                pageContent(slot.entry.second)
-                            }
-                            // Lightweight GPU scrim over the under-page (replaces full-screen offscreen alpha saveLayer).
-                            if (tr != null && !reducedMotion && slot.role == NavSlotRole.UNDER) {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            alpha = NavStackTransitionMath.underScrimAlpha(
-                                                progress = slideProgress.value,
-                                                direction = tr.direction,
-                                                dark = dark,
-                                            )
-                                        }
-                                        .background(Color.Black),
-                                )
-                            }
-                            // Prevent accidental double-taps on a departing page mid-slide.
-                            if (tr != null && slot.isOutgoing) {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .pointerInput(Unit) {
-                                            awaitPointerEventScope {
-                                                while (true) {
-                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                    event.changes.forEach { it.consume() }
-                                                }
-                                            }
-                                        },
-                                )
-                            }
-                        }
-                    }
+        for (slot in renderedSlots) {
+            key(slot.entry) {
+                val tr = activeTransition
+                val z = when (slot.role) {
+                    NavSlotRole.SETTLED -> 0f
+                    NavSlotRole.UNDER -> 0f
+                    NavSlotRole.TOP -> 2f
                 }
-
-                // Crisp left-edge depth shadow following the sliding top page (0 FBOs, <0.03ms GPU).
-                val trForShadow = activeTransition
-                if (trForShadow != null && !reducedMotion) {
+                val slotSurface = if (slot.isOutgoing) outgoingSurface else navSurface
+                CompositionLocalProvider(LocalSurfaceState provides slotSurface) {
                     Box(
                         Modifier
-                            .width(edgeShadowWidth)
-                            .fillMaxHeight()
-                            .zIndex(1f)
+                            .fillMaxSize()
+                            .zIndex(z)
                             .graphicsLayer {
-                                val p = slideProgress.value
-                                translationX = NavStackTransitionMath.topTranslationXPx(
-                                    progress = p,
-                                    direction = trForShadow.direction,
-                                    widthPx = widthPx,
-                                ) - edgeShadowWidthPx
-                                alpha = NavStackTransitionMath.edgeShadowAlpha(p)
+                                if (tr == null || slot.role == NavSlotRole.SETTLED) {
+                                    translationX = 0f
+                                    alpha = 1f
+                                } else if (reducedMotion) {
+                                    val p = slideProgress.value.coerceIn(0f, 1f)
+                                    translationX = 0f
+                                    alpha = if (slot.isOutgoing) 1f - p else p
+                                } else {
+                                    val p = slideProgress.value
+                                    translationX = if (slot.role == NavSlotRole.TOP) {
+                                        NavStackTransitionMath.topTranslationXPx(p, tr.direction, widthPx)
+                                    } else {
+                                        NavStackTransitionMath.underTranslationXPx(p, tr.direction, widthPx)
+                                    }
+                                    alpha = 1f
+                                }
                             }
-                            .background(edgeShadowBrush),
-                    )
+                            .background(pageBackground),
+                    ) {
+                        if (wrapInColumn) {
+                            Column(Modifier.fillMaxSize()) {
+                                pageContent(slot.entry.second)
+                            }
+                        } else {
+                            pageContent(slot.entry.second)
+                        }
+                        // Lightweight GPU scrim over the under-page (replaces full-screen offscreen alpha saveLayer).
+                        if (tr != null && !reducedMotion && slot.role == NavSlotRole.UNDER) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        alpha = NavStackTransitionMath.underScrimAlpha(
+                                            progress = slideProgress.value,
+                                            direction = tr.direction,
+                                            dark = dark,
+                                        )
+                                    }
+                                    .background(Color.Black),
+                            )
+                        }
+                        // Prevent accidental double-taps on a departing page mid-slide.
+                        if (tr != null && slot.isOutgoing) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        overlay?.invoke(this, navFreeze)
+        // Crisp left-edge depth shadow following the sliding top page (0 FBOs, <0.03ms GPU).
+        val trForShadow = activeTransition
+        if (trForShadow != null && !reducedMotion) {
+            Box(
+                Modifier
+                    .width(edgeShadowWidth)
+                    .fillMaxHeight()
+                    .zIndex(1f)
+                    .graphicsLayer {
+                        val p = slideProgress.value
+                        translationX = NavStackTransitionMath.topTranslationXPx(
+                            progress = p,
+                            direction = trForShadow.direction,
+                            widthPx = widthPx,
+                        ) - edgeShadowWidthPx
+                        alpha = NavStackTransitionMath.edgeShadowAlpha(p)
+                    }
+                    .background(edgeShadowBrush),
+            )
+        }
+
+        overlay?.invoke(this, navSurface)
     }
 }

@@ -110,7 +110,7 @@ import dev.anywherelabs.uikit.UIKitMotion
 import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
-import dev.anywherelabs.uikit.GlassKind
+import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.MenuItem
@@ -616,7 +616,7 @@ fun Composer(
                             .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
                                 openInsertMenu(standalonePlusAnchor)
                             }
-                            .glass(CircleShape, GlassKind.Regular),
+                            .glass(CircleShape, GlassStyle.Regular),
                         contentAlignment = Alignment.Center,
                     ) {
                         UIKitSymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))

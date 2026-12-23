@@ -86,8 +86,7 @@ import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
-import dev.anywherelabs.uikit.LocalTransitionMotion
-import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.LocalSurfaceState
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
 import dev.anywherelabs.uikit.SheetSubpageHeader
@@ -804,15 +803,15 @@ private fun SettingsAccountPage(
 ) {
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
-    val transitionMotion = LocalTransitionMotion.current
+    val surfaceState = LocalSurfaceState.current
     var refreshing by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
 
     // Match iOS `AccountSettingsSheet`: refresh upstream OIDC profile/avatar whenever Account opens,
     // waiting until the push spring settles so network commits never interrupt tail frames.
-    LaunchedEffect(signedIn?.user?.id, transitionMotion) {
+    LaunchedEffect(signedIn?.user?.id, surfaceState) {
         if (signedIn != null) {
-            transitionMotion?.awaitSettled()
+            surfaceState.awaitActive()
             state.syncAccountProfile(force = true)
         }
     }
@@ -969,14 +968,11 @@ private fun SettingsProvidersWebPage(
         )
     }
 
-    CompositionLocalProvider(LocalWebBackdrop provides null) {
-        WebViewHost(
-            bridge = activeBridge,
-            owner = "settings_providers:$tab:${path.orEmpty()}",
-            modifier = Modifier.fillMaxSize(),
-            backdrop = null,
-        )
-    }
+    WebViewHost(
+        bridge = activeBridge,
+        owner = "settings_providers:$tab:${path.orEmpty()}",
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 // ── Drive Quota Subpage ──
@@ -988,7 +984,7 @@ private fun SettingsDrivePage(
     onOpenDrive: () -> Unit,
 ) {
     val c = UIKit.colors
-    val transitionMotion = LocalTransitionMotion.current
+    val surfaceState = LocalSurfaceState.current
     var quota by remember { mutableStateOf(initialQuota) }
     var loading by remember { mutableStateOf(initialQuota == null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -998,7 +994,7 @@ private fun SettingsDrivePage(
             loading = true
             val res = runCatching { state.fetchDriveQuota() }
             res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            transitionMotion?.awaitSettled()
+            surfaceState.awaitActive()
             res
                 .onSuccess { quota = it; error = null }
                 .onFailure { error = it.message ?: "无法获取云盘配额" }
@@ -1061,7 +1057,7 @@ private fun SettingsDrivePage(
 private fun SettingsAuthorizedAppsPage(state: AppState) {
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
-    val transitionMotion = LocalTransitionMotion.current
+    val surfaceState = LocalSurfaceState.current
     var grants by remember { mutableStateOf<List<McpGrantItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1070,7 +1066,7 @@ private fun SettingsAuthorizedAppsPage(state: AppState) {
         loading = true
         val res = runCatching { state.listMcpGrants() }
         res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-        transitionMotion?.awaitSettled()
+        surfaceState.awaitActive()
         res
             .onSuccess { grants = it; error = null }
             .onFailure { error = it.message ?: "无法读取授权应用" }
@@ -1198,13 +1194,13 @@ private fun SettingsGeneralPage(
         else -> "详细"
     }
     val haptics = LocalHapticFeedback.current
-    val transitionMotion = LocalTransitionMotion.current
+    val surfaceState = LocalSurfaceState.current
     val sendRunningLabel = if (state.sendWhileRunning == "steer") "插话引导" else "排队发送"
 
     // Pre-warm the Liquid Glass showcase backdrops off the UI thread once `通用` settles so the
     // first tap into `液态玻璃` enters with both bitmaps ready in RAM.
-    LaunchedEffect(transitionMotion) {
-        transitionMotion?.awaitSettled()
+    LaunchedEffect(surfaceState) {
+        surfaceState.awaitActive()
         LiquidGlassArtworkCache.warmUp()
     }
 
