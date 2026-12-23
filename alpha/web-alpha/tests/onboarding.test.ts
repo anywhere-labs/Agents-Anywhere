@@ -9,6 +9,7 @@ import {
   hasSeenOnboarding,
   markOnboardingSeen,
 } from "@/components/workbench/onboarding-dialog"
+import { revealEnd } from "@/components/onboarding/reveal-text"
 import { messages } from "@/lib/i18n"
 import {
   isPlaceholderDeviceName,
@@ -171,5 +172,38 @@ describe("v2-style onboarding flow", () => {
     expect(globalsCss).toContain("progress.aa-install-progress")
     expect(globalsCss).toContain("container-type: inline-size;")
     expect(globalsCss).toContain("prefers-reduced-motion: reduce")
+  })
+
+  it("keeps RevealText phrase groups inline and wrappable across every onboarding slide", () => {
+    const onboardingCss = fs.readFileSync(path.join(ROOT, "components/onboarding/onboarding.css"), "utf8")
+    const revealTextSrc = fs.readFileSync(path.join(ROOT, "components/onboarding/reveal-text.tsx"), "utf8")
+
+    // `.reveal-group` must stay inline with normal wrapping so long punctuation-free clauses
+    // (e.g. English `onboarding.identityDesc` / `onboarding.step2Desc`) wrap cleanly inside
+    // two-column grid tracks without colliding with the right panel or indenting wrapped lines.
+    const revealGroupMatch = onboardingCss.match(/^\s*\.reveal-group\s*\{[^}]+\}/m)
+    expect(revealGroupMatch).not.toBeNull()
+    expect(revealGroupMatch![0]).toContain("display: inline;")
+    expect(revealGroupMatch![0]).toContain("white-space: normal;")
+    expect(revealGroupMatch![0]).toContain("overflow-wrap: break-word;")
+    expect(revealGroupMatch![0]).not.toMatch(/display:\s*inline-block/)
+    expect(revealGroupMatch![0]).not.toMatch(/white-space:\s*pre\b/)
+
+    // Stale per-slide wrapping band-aid (`[data-slide="device"]`) should not remain.
+    expect(onboardingCss).not.toContain('[data-slide="device"]')
+
+    // Flex/grid ancestors of slide copy must allow shrinking below intrinsic content width.
+    const slidePageMatch = onboardingCss.match(/^\s*\.slide-page\s*\{[^}]+\}/m)
+    expect(slidePageMatch).not.toBeNull()
+    expect(slidePageMatch![0]).toContain("min-width: 0;")
+
+    const slideCopyMatch = onboardingCss.match(/^\s*\.slide-copy\s*\{[^}]+\}/m)
+    expect(slideCopyMatch).not.toBeNull()
+    expect(slideCopyMatch![0]).toContain("min-width: 0;")
+
+    // Explicit line breaks stay preserved via `<br />` rather than `white-space: pre`.
+    expect(revealTextSrc).toContain('if (group === "\\n") return <br key={position} />')
+    expect(revealEnd(messages.en["onboarding.identityDesc"], 120)).toBeGreaterThan(520)
+    expect(revealEnd(messages["zh-CN"]["onboarding.identityDesc"], 120)).toBeGreaterThan(520)
   })
 })
