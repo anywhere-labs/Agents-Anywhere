@@ -469,7 +469,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(violations).toEqual([])
   })
 
-  it("Guard 7: Forbids business tests from grepping component/app/lib/hooks source strings via readFileSync", () => {
+  it("Guard 7: Forbids business tests from grepping component/app/lib/hooks source strings via readFileSync (0 whitelist)", () => {
     const testFiles = walk(path.join(root, "tests"), [".ts", ".tsx"]).filter((f) =>
       /\.test\.tsx?$/.test(f),
     )
@@ -483,23 +483,10 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       "tests/help-docs.test.ts",
     ])
 
-    // Temporary behavioral-rewrite queue (Issue #12 PR 2 will rewrite all 7 using happy-dom +
-    // @testing-library/react and drive this set to 0). Never add new files here.
-    const legacySourceGrepQueue = new Set([
-      "tests/chat-performance.test.ts",
-      "tests/desktop-single-device-and-footer.test.ts",
-      "tests/desktop-update-indicator.test.ts",
-      "tests/keychain-access-dialog.test.tsx",
-      "tests/onboarding.test.ts",
-      "tests/panel-logs-git-error-and-status-capsule.test.ts",
-      "tests/win-header-and-steer-attachments.test.ts",
-    ])
-
     const sourcePathRefRe =
       /["'`](?:\.\.\/)?(?:app|components|lib\/(?!generated\/)|hooks)\/|["'`](?:app|components|lib|hooks)["'`]\s*,\s*["'`](?!generated["'`])/
 
     const offenders: string[] = []
-    const matchedQueue = new Set<string>()
     for (const file of testFiles) {
       const rel = path.relative(root, file).replace(/\\/g, "/")
       if (staticGuardAllowlist.has(rel)) continue
@@ -508,18 +495,11 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       if (!importsFs || !/\breadFile(?:Sync)?\s*\(/.test(stripped)) continue
       if (!sourcePathRefRe.test(stripped)) continue
 
-      if (legacySourceGrepQueue.has(rel)) {
-        matchedQueue.add(rel)
-        continue
-      }
       offenders.push(
         `${rel}: business test reads app/components/lib/hooks source via readFileSync — test observable runtime behavior with happy-dom + @testing-library/react or pure unit tests instead`,
       )
     }
 
-    // Prevent stale allowlist entries once a queued file is rewritten.
-    const staleQueueEntries = [...legacySourceGrepQueue].filter((rel) => !matchedQueue.has(rel))
-    expect(staleQueueEntries).toEqual([])
     expect(offenders).toEqual([])
   })
 })
