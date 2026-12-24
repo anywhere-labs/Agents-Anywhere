@@ -10,9 +10,9 @@
 | `.../AAClientCore/{Auth,Security,Sharing}/` | `ControlHTTPClient`（严格相对路径代理防令牌外泄）、`AuthSession`（401 单飞刷新）、Keychain `SecretStore`、`TrustStore`（防降级钉扎）、`SASPairing` 与共享协作者模型。 |
 | `.../AAClientCore/{Mesh,AAP,LAN}/` | `DeviceTunnelPool`（7 服务单隧道 + `Noise_IK` 防降级）、`SessionMerge`、`AttachmentTransfer`、AAP 原始帧透传与 7 文件 LAN 直连/探测/单跳中转模块。 |
 | `.../AAClientCore/{Bridge,Composer,Push,Cache,Updates}/` | `aa.native/3` 协议与手势/底部安全区滚动规划、`ComposerMentions` / `ImageCompatibility`（HDR/HEIC/RAW 归一化）、推送策略与灵动岛模型、本地缓存与 App Store 合规更新检测。 |
-| `AgentsAnywhere/App/` | 应用入口、`AppModel` / `AppModel+LAN`、`LiveActivityCoordinator`、`LocalNotificationDispatcher` 与 `JPushAdapter`。 |
-| `AgentsAnywhere/{Shell,Conversation,Terminal,Views,LAN,Components}/` | 侧滑抽屉/iPad 分栏（`ShellViewController`）、原生侧栏、对话栏/Composer/ApprovalDock、终端双向流、设置/登录/配对视图、Bonjour 发现与共享 Liquid Glass 原语。 |
-| `AgentsAnywhere/Web/` | `WebViewPool.swift`（含 `NativeWebViewHost` 与 Jetsam 恢复）、`StaticBundleSchemeHandler.swift`（`aa-app://app/` + 严格 CSP）与 `NativeOverlayCoordinator.swift`（QuickLook / 10 MB 分段下载 / Toast）。 |
+| `AgentsAnywhere/App/` | 应用入口、`AppModel` 组合根与领域拆件（`AppModelTypes`、`AppModel+{Auth,TrustAndSharing,DevicesAndSessions,Watchers,WorkspaceMutations,LAN,Notifications,Updates,Telemetry}`）、`LiveActivityCoordinator`、`LocalNotificationDispatcher` 与 `JPushAdapter`。 |
+| `AgentsAnywhere/{Shell,Conversation,Terminal,Views,LAN,Components}/` | 侧滑抽屉/iPad 分栏（`ShellViewController`）、单 WebView 主宿主（`EmbeddedWebPageViewController` 及 `+{NavigationBar,ConversationChrome,KeyboardAndInsets,ActionsAndSheets,Bridge}`、`EmbeddedWebChromeViews`）、原生侧栏、对话栏/Composer/ApprovalDock、终端双向流、设置/登录/配对视图、Bonjour 发现与共享 Liquid Glass 原语。 |
+| `AgentsAnywhere/Web/` | `NativeWebViewHost`（`WebViewPool.swift` 配置/脚本注入 + `NativeWebViewHost+{BridgeTransport,ScrollSync,OlderHistoryDeferral}.swift`）、设置预热宿主（`PrewarmedSettingsWebHost.swift` / `PrewarmedSettingsSectionViewController.swift`）、`StaticBundleSchemeHandler.swift`（`aa-app://app/` + 严格 CSP）与 `NativeOverlayCoordinator.swift`（QuickLook / 10 MB 分段下载 / Toast）。 |
 | `LiveActivityExtension/` & `NotificationServiceExtension/` | 灵动岛 Widget Extension 与推送通知服务扩展（与主 App 保持三目标版本一致）。 |
 
 ## 好例子与反例（先看邻居再动手）
@@ -28,14 +28,13 @@
   - 原生壳层按职责拆成独立模块或 extension：
     - `AgentsAnywhere/Web/StaticBundleSchemeHandler.swift`（379 行）— `aa-app://app/` 本地资源服务与严格 CSP。
     - `AgentsAnywhere/Terminal/TerminalStreamBridge.swift`（301 行）— `aa.v3.Terminals/attach` 全双工流桥接。
-    - `AgentsAnywhere/App/AppModel+LAN.swift`（815 行）— 以独立 extension 文件把 LAN 逻辑从 `AppModel.swift` 拆离。
+    - `AgentsAnywhere/App/AppModel.swift`（组合根）+ `AppModelTypes.swift` / `AppModel+{Auth,TrustAndSharing,DevicesAndSessions,Watchers,WorkspaceMutations,LAN,Notifications,Updates,Telemetry}.swift` — 将全局状态、认证、E2EE 信任、设备/会话、实时流与更新按领域拆离为独立同级文件。
+    - `AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift` + `+{NavigationBar,ConversationChrome,KeyboardAndInsets,ActionsAndSheets,Bridge}.swift` / `EmbeddedWebChromeViews.swift` — 将导航栏、对话铬层、键盘安全区、动作弹窗与桥接分发解耦为内聚同级扩展。
+    - `AgentsAnywhere/Web/WebViewPool.swift` + `NativeWebViewHost+{BridgeTransport,ScrollSync,OlderHistoryDeferral}.swift` / `PrewarmedSettingsWebHost.swift` / `PrewarmedSettingsSectionViewController.swift` — 将 WebView 配置、桥接传输与 Jetsam 恢复、键盘滚动同步、历史前插延迟和设置预热池各自独立。
 - **反例（历史大文件，禁止继续膨胀）**：
-  - `AgentsAnywhere/App/AppModel.swift`（2974 行）
   - `AgentsAnywhere/Views/AccountSettingsSheet.swift`（2725 行）
-  - `AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift`（2627 行）
   - `AgentsAnywhere/Shell/SidebarView.swift`（2116 行）
   - `AgentsAnywhere/Views/NewSessionView.swift`（1850 行）
-  - `AgentsAnywhere/Web/WebViewPool.swift`（1732 行）
   - `AgentsAnywhere/Views/DeviceSettingsSheet.swift`（1690 行）
   - `AgentsAnywhere/Conversation/ApprovalDock.swift`（1689 行）
   - `Packages/AAClientCore/Sources/AAClientCore/Composer/ComposerMentions.swift`（1660 行）
