@@ -43,6 +43,7 @@
 ## 关键平台约束
 
 - **沙箱与来源校验**：渲染层强制 `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`；所有 IPC 严格校验发送方来源为 `app://aa/`；`src/preload/preload.cts` 编译为 CommonJS `preload.cjs`。
+- **Cordis 架构硬边界（由 `tests/desktop-cordis.test.ts` 自动化守护）**：全仓 `extends Service` 禁用 ES `#private`（必须用 TypeScript `private _`）；`src/main/cordis/{desktop-bus,core-services,connector-process,connector-session}.ts` 保持无 Electron 依赖以便无头单测；`src/main/cordis/*.ts` 严禁回引 `../main` 且单文件 `≤ 700` 行；`main.ts` 保持薄装配（禁用裸 `new BrowserWindow|Tray|Notification`、`ipcMain.handle(`，且 `≤ 600` 行）；全仓新建源文件 `≤ 800` 行，既有历史大文件冻结只降不升。
 - **`ELECTRON_RUN_AS_NODE` 环境变量剥离**：派生外部 CLI、登录 Shell（`src/main/shell-env.ts`）或内置 Connector（`scripts/bundle-connector.mjs` 生成的 `desktop-entry.mjs`）时，必须在子进程加载业务代码前删除 `ELECTRON_RUN_AS_NODE`，防止污染子进程及其拉起的 ACP/AAP Agent。
 - **OS Keychain 安全边界**：端侧私钥和敏感凭据仅通过 `safeStorage` + `0600` 原子密文落盘，Linux 下严禁退化为 `basic_text` 明文存储。
 - **本地 macOS 签名与公证发布**：本地发版统一使用 `node desktop-v3/scripts/release-mac-local.mjs`，它会在独立临时 git worktree 中构建双架构包（`arm64` + `x64`）、完成 Developer ID 签名与 Apple 公证并合并更新 Feed，**绝不触碰本机正在运行的 `desktop-v3/release/mac-arm64/Agents Anywhere.app`**；凭据只放被 `.gitignore` 忽略的 `.env.release.local`，严禁提交证书或凭据。
