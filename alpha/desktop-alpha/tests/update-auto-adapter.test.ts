@@ -15,6 +15,7 @@ import {
   type ElectronAutoUpdaterLike,
 } from "../src/main/update-auto-adapter.js";
 import { DesktopUpdateService } from "../src/main/update-service.js";
+import { flushTurns, waitForState, waitUntil } from "./_helpers/update-test-harness.js";
 
 /**
  * Faithfully simulates `electron-updater@6.8.11` `AppUpdater.js:234-275`:
@@ -114,7 +115,7 @@ test("createAutoUpdaterAdapterFromElectronUpdater serializes setFeedURL and chec
     autoInstallOnAppQuit: true,
   });
   const checkB = adapter.checkForUpdates();
-  await new Promise((r) => setTimeout(r, 10));
+  await flushTurns();
 
   // Neither `setFeedURL` nor `checkForUpdates` may overlap with in-flight check A.
   assert.equal(mock.setFeedCalls.length, 1, "setFeedURL must NOT run while check A is in flight");
@@ -131,7 +132,7 @@ test("createAutoUpdaterAdapterFromElectronUpdater serializes setFeedURL and chec
   const resA = await checkA;
   assert.equal(resA?.version, "3.0.5");
 
-  await new Promise((r) => setTimeout(r, 10));
+  await waitUntil(() => mock.startedChecks.length >= 2, "check B start");
   assert.equal(mock.startedChecks.length, 2);
   assert.equal(mock.startedChecks[1]!.feedUrl, "https://feed.test/update");
   assert.equal(mock.updater.autoInstallOnAppQuit, true);
@@ -146,7 +147,7 @@ test("createAutoUpdaterAdapterFromElectronUpdater serializes setFeedURL and chec
 
   // Verify `isUpdateAvailable: false` returns null instead of leaking an unavailable UpdateInfo.
   const checkC = adapter.checkForUpdates();
-  await new Promise((r) => setTimeout(r, 5));
+  await waitUntil(() => mock.startedChecks.length >= 3, "check C start");
   mock.startedChecks[2]!.resolve({
     isUpdateAvailable: false,
     updateInfo: { version: "3.0.9" },
@@ -322,13 +323,13 @@ test("real electron-updater@6.8.11 AppUpdater integration: switching self-hosted
 
   // 1. Start check on self-hosted Server A (`https://cdn-a.test/update` stays pending inside real AppUpdater).
   const checkA = svc.syncSession("https://selfhost-a.corp.test");
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => httpRequests.length >= 1, "initial cdn-a.test request");
   assert.equal(httpRequests.length, 1);
   assert.ok(httpRequests[0]!.startsWith("https://cdn-a.test/update/"));
 
   // 2. Switch back to Official server while real AppUpdater.checkForUpdatesPromise is still pending!
   const checkOfficial = svc.syncSession("https://v3.agents-anywhere.com/api/control");
-  await new Promise((r) => setTimeout(r, 20));
+  await flushTurns();
   assert.equal(httpRequests.length, 1, "official feed request must wait until cdn-a.test settles");
   assert.equal(downloads.length, 0);
 
@@ -346,9 +347,8 @@ test("real electron-updater@6.8.11 AppUpdater integration: switching self-hosted
   );
   await checkA;
   await checkOfficial;
-  await new Promise((r) => setTimeout(r, 30));
+  const finalState = await waitForState(svc, (s) => s.status === "ready", "official auto-download ready");
 
-  const finalState = svc.getState();
   assert.equal(finalState.status, "ready");
   assert.equal(finalState.latestVersion, "3.0.1");
   assert.equal(finalState.isUnofficialUpdate, false);
