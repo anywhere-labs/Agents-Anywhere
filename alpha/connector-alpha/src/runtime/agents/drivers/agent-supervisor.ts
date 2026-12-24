@@ -116,7 +116,6 @@ export class AgentInstance {
           ),
         );
       }, effectiveTimeoutMs);
-      timer.unref?.();
       onCancelAbort = () => {
         clearTimeout(timer);
         cfg.abortPreStarted?.();
