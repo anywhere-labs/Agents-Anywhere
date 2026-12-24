@@ -152,6 +152,39 @@ struct SidebarAndTerminalTests {
         #expect(pinnedAndRunning.regular.map(\.name) == ["zzz-run", "aaa-run"])
     }
 
+    @Test("SidebarTree groups native project roots without changing execution cwd")
+    func nativeProjectGroupingPreservesCwd() {
+        let root = "/home/zhi/.zcode/workspace/b2913dd4-8d63-4407-b61d-49fa5db63e58"
+        let sessions = [
+            MergedSessionItem(
+                id: "z1", title: "One", agent: "zcode", deviceID: "d1",
+                cwd: "/home/zhi/.zcode/workspace/draft-one", state: "idle",
+                projectRoot: root, projectName: "工具汇总", updatedAt: "2026-12-20T10:00:00Z"
+            ),
+            MergedSessionItem(
+                id: "z2", title: "Two", agent: "zcode", deviceID: "d1",
+                cwd: "/home/zhi/.zcode/workspace/draft-two", state: "idle",
+                projectRoot: root, projectName: "工具汇总", updatedAt: "2026-12-20T11:00:00Z"
+            ),
+        ]
+        let built = SidebarTree.buildProjects(
+            deviceIDs: ["d1"],
+            sessions: sessions,
+            projectsByDevice: ["d1": [
+                SidebarProjectInput(id: "p-tools", cwd: root, name: "工具汇总", pinned: false, manual: true, updatedAt: "2026-12-20T11:00:00Z")
+            ]],
+            sortModeByDevice: ["d1": .recent]
+        )
+        #expect(built.regular.count == 1)
+        #expect(built.regular.first?.cwd == root)
+        #expect(built.regular.first?.name == "工具汇总")
+        #expect(built.regular.first?.sessions.map(\.id) == ["z2", "z1"])
+        #expect(built.regular.first?.sessions.map(\.cwd) == [
+            "/home/zhi/.zcode/workspace/draft-two",
+            "/home/zhi/.zcode/workspace/draft-one",
+        ])
+    }
+
     @Test("SidebarTree unified hide filters hidden/archived sessions & projects, preserves pinned, and collects recovery items")
     func unifiedHideAndRecoveryParity() throws {
         // Backward-compatible cache decode when archived/hidden keys are absent

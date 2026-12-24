@@ -11,6 +11,7 @@ import { AcpAgentAdapter, AcpJsonRpcConnection, JsonRpcRemoteError } from "@anyw
 import { LocalRouter, Mesh, MeshCallError, contractWarnings, renderContract } from "meshcall";
 
 import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
+import { canonicalizePath } from "../src/common/paths.js";
 import { connectMeshCall, createAapMeshServices } from "../src/contracts/timeline-types.js";
 import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import {
@@ -78,6 +79,7 @@ interface Seed {
   id: string;
   cwd: string;
   title: string;
+  _meta?: Record<string, unknown>;
 }
 
 class AgentStore {
@@ -127,6 +129,10 @@ class MockAcpAgent {
 
   callsOf(method: string): Array<Record<string, unknown>> {
     return this.calls.filter((c) => c.method === method).map((c) => c.params);
+  }
+
+  readTextFile(params: Record<string, unknown>): Promise<unknown> {
+    return this.conn.request("fs/read_text_file", params);
   }
 
   /** The process dies without being asked to. */
@@ -233,6 +239,7 @@ class MockAcpAgent {
             title: s.title,
             createdAt: "2026-12-01T09:00:00Z",
             updatedAt: "2026-12-01T09:05:00Z",
+            ...(s._meta ? { _meta: s._meta } : {}),
           }));
         return { sessions };
       }
@@ -791,6 +798,86 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
       assert.ok(!bytes.includes(needle), `${needle} leaked into ${path.basename(dbPath)}`);
     }
   }
+});
+
+test("hub: ACP metadata separates display project cwd from native workspace cwd", { timeout: 30_000 }, async (t) => {
+  enableStrictMode(t);
+  const projectRoot = canonicalizePath(makeTempDir(t, "aa-zcode-project-"));
+  const draftCwd = canonicalizePath(makeTempDir(t, "aa-zcode-draft-"));
+  writeFileSync(path.join(projectRoot, "relative.txt"), "project root");
+  writeFileSync(path.join(draftCwd, "relative.txt"), "native draft");
+  const metadata: Record<string, unknown> = {
+    "zcode/nativeCwd": draftCwd,
+    "zcode/projectId": "project-1",
+    "zcode/projectName": "ZCode Project",
+    "zcode/projectRoot": projectRoot,
+  };
+  const claude = new AgentStore(2, "claude", [{ id: "zcode_1", cwd: projectRoot, title: "ZCode draft", _meta: metadata }]);
+  const h = makeHarness(t, { stores: { claude } });
+  h.stateDb.ensureProjectForCwd(projectRoot);
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, h.caller));
+  const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
+
+  await h.hub.enableAgent("claude");
+
+  // Cold hydration exercises discoverSessionCwd: display cwd comes from the entry, driver cwd from _meta.
+  const handler = (h.hub as unknown as { runtimes: Map<string, { process: { handler: AapHandler | null } }> })
+    .runtimes.get("claude")!.process.handler!;
+  const coldSnapshot = await handler.getSnapshot({ session_id: "zcode_1" }, {});
+  assert.equal(coldSnapshot.session.cwd, projectRoot);
+  assert.equal(coldSnapshot.session.ext?.["zcode/nativeCwd"], draftCwd);
+  assert.equal(h.instances.claude![0]!.callsOf("session/resume").at(-1)?.cwd, draftCwd);
+
+  await h.hub.refreshSessions({ force: true });
+
+  const listed = await aap.getSessions({ agent: "claude" });
+  const session = listed.sessions.find((s) => s.id === "claude:zcode_1")!;
+  assert.ok(session);
+  assert.equal(session.cwd, projectRoot);
+  assert.equal(session.ext?.["zcode/nativeCwd"], draftCwd);
+  assert.equal(session.ext?.["zcode/projectId"], "project-1");
+  assert.equal(session.ext?.["zcode/projectName"], "ZCode Project");
+  assert.equal(session.ext?.["zcode/projectRoot"], projectRoot);
+  assert.equal(h.stateDb.getSessionMeta("claude:zcode_1")?.cwd, projectRoot);
+
+  const project = h.stateDb.getProjectByCwd(projectRoot)!;
+  assert.ok(project);
+  assert.equal(project.name, "ZCode Project");
+  assert.equal(project.manual, true);
+  assert.equal(h.stateDb.getProjectByCwd(draftCwd), null);
+  assert.deepEqual(h.stateDb.listProjects().map((p) => p.cwd), [projectRoot]);
+
+  // Relative attachment reads must use the native workspace even though the displayed cwd is the project root.
+  assert.deepEqual(
+    await h.instances.claude![0]!.readTextFile({ sessionId: "zcode_1", path: "relative.txt" }),
+    { content: "native draft" },
+  );
+
+  const forked = await handler.forkSession({ session_id: "zcode_1" }, {});
+  assert.equal(forked.session.cwd, projectRoot);
+  assert.equal(h.instances.claude![0]!.callsOf("session/fork").at(-1)?.cwd, draftCwd);
+
+  // Metadata stays live, while an established native project keeps its persistent name.
+  claude.sessions.get("zcode_1")!._meta = { ...metadata, "zcode/projectName": "Updated ZCode Project" };
+  await h.hub.refreshSessions({ agentId: "claude", force: true });
+  const established = h.stateDb.getProjectByCwd(projectRoot)!;
+  assert.equal(established.name, "ZCode Project");
+  assert.equal(established.manual, true);
+  assert.equal(
+    (await aap.getSessions({ agent: "claude" })).sessions.find((s) => s.id === "claude:zcode_1")?.ext?.["zcode/projectName"],
+    "Updated ZCode Project",
+  );
+
+  // Agents without ZCode metadata keep the existing cwd-based project discovery and basename naming.
+  const legacyCwd = canonicalizePath("/work/legacy-project");
+  claude.sessions.set("legacy_1", { id: "legacy_1", cwd: legacyCwd, title: "Legacy session" });
+  await h.hub.refreshSessions({ agentId: "claude", force: true });
+  const legacy = (await aap.getSessions({ agent: "claude" })).sessions.find((s) => s.id === "claude:legacy_1")!;
+  assert.ok(legacy);
+  assert.equal(legacy.cwd, legacyCwd);
+  assert.equal(legacy.ext?.["zcode/projectRoot"], undefined);
+  assert.equal(h.stateDb.getProjectByCwd(legacyCwd)?.name, "legacy-project");
+  assert.equal(h.stateDb.getProjectByCwd(legacyCwd)?.manual, false);
 });
 
 async function waitForEvent<T extends { type: string }>(it: AsyncIterator<T>, match: (event: T) => boolean, timeoutMs = 4000): Promise<T> {

@@ -105,6 +105,37 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
   assert.equal(db2.getSettings().idleSleepSeconds, 600);
 });
 
+test("StateDb adopts supplied names only for auto-discovered unpinned projects", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  const auto = db.ensureProjectForCwd("/tmp/project-name-auto");
+  assert.equal(auto.name, "project-name-auto");
+  const adopted = db.ensureProjectForCwd(auto.cwd, "  ZCode Project  ");
+  assert.equal(adopted.name, "ZCode Project");
+  assert.equal(adopted.manual, false);
+  assert.equal(adopted.pinned, false);
+
+  const manual = db.ensureProjectForCwd("/tmp/project-name-manual", "Manual Project", { manual: true });
+  assert.equal(db.ensureProjectForCwd(manual.cwd, "Agent Override").name, "Manual Project");
+
+  const renamed = db.ensureProjectForCwd("/tmp/project-name-renamed");
+  db.updateProject(renamed.id, { name: "User Choice" });
+  const preserved = db.ensureProjectForCwd(renamed.cwd, "Agent Override");
+  assert.equal(preserved.name, "User Choice");
+  assert.equal(preserved.manual, true);
+
+  const pinned = db.ensureProjectForCwd("/tmp/project-name-pinned");
+  const raw = new DatabaseSync(db.dbPath);
+  try {
+    raw.prepare("UPDATE projects SET pinned = 1, manual = 0 WHERE id = ?").run(pinned.id);
+  } finally {
+    raw.close();
+  }
+  assert.equal(db.ensureProjectForCwd(pinned.cwd, "Agent Override").name, pinned.name);
+});
+
 test("StateDb merges legacy Windows drive spellings without dropping project preferences or sessions", (t) => {
   const dir = makeTempDir(t);
   const initial = new StateDb(dir);

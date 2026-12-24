@@ -75,7 +75,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents",
                 title: "Agents & Updates",
-                body: "Automatic discovery of 19 built-in agents, version checks and one-click updates, two ways to configure models, and subscription usage.",
+                body: "Automatic discovery of 20 built-in agents, version checks and one-click updates, two ways to configure models, and subscription usage.",
               },
               {
                 href: "/help/credentials",
@@ -115,7 +115,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More Agents (ACP & AAP)",
-                body: "OpenCode, Cursor, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, and how to add custom ACP or native AAP agents.",
+                body: "OpenCode, Cursor, ZCode, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, and how to add custom ACP or native AAP agents.",
               },
               {
                 href: "/help/workspace",
@@ -1294,18 +1294,18 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "agents",
     title: "Agents & Updates",
     description:
-      "This chapter explains how Agents Anywhere discovers, checks, and updates 19 built-in coding agents on your computers, compares the two ways to configure models (Official Sign-In and Model Gateway), and covers subscription usage and process restarts.",
-    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "pi", "oh my pi", "omp", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "model gateway", "credentials", "usage"],
+      "This chapter explains how Agents Anywhere discovers, checks, and updates 20 built-in coding agents on your computers, compares the two ways to configure models (Official Sign-In and Model Gateway), and covers subscription usage and process restarts.",
+    keywords: ["agents", "claude", "codex", "zcode", "workbuddy", "deepseek harness", "antigravity", "opencode", "pi", "oh my pi", "omp", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "model gateway", "credentials", "usage"],
     actions: [{ href: "/help/credentials", label: "Model Gateway guide", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
         title: "Supported Agents & Auto-Discovery",
-        keywords: ["workbuddy", "claude code", "codex", "dsh", "antigravity", "opencode", "cursor", "pi", "oh my pi", "custom"],
+        keywords: ["workbuddy", "claude code", "codex", "zcode", "dsh", "antigravity", "opencode", "cursor", "pi", "oh my pi", "custom"],
         blocks: [
           {
             type: "prose",
-            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. **19 built-in agents** are supported out of the box, including **5 native integrations** (Claude Code, Codex, DeepSeek Harness, WorkBuddy, and Pi) alongside **14 built-in catalog agents** (including Antigravity, Oh My Pi, OpenCode, Cursor, and more):",
+            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. **20 built-in agents** are supported out of the box, including **5 native integrations** (Claude Code, Codex, DeepSeek Harness, WorkBuddy, and Pi) alongside **15 built-in catalog agents** (including Antigravity, ZCode, Oh My Pi, OpenCode, Cursor, and more):",
           },
           {
             type: "figure",
@@ -1351,13 +1351,18 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "Other built-in catalog agents (OpenCode, Cursor, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
+                body: "Other built-in catalog agents (ZCode, OpenCode, Cursor, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
               },
             ],
           },
           {
             type: "agentList",
             items: [
+              {
+                id: "zcode",
+                name: "ZCode",
+                summary: "Connects through the managed `zcode-acp-server` ACP bridge, reuses your local ZCode account and sessions, and supports streaming, tool approvals, model selection, and history resume.",
+              },
               {
                 id: "opencode",
                 name: "OpenCode",
@@ -1598,7 +1603,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "callout",
             title: "Account-only agents (DeepSeek Harness, Cursor, WorkBuddy, etc.)",
-            text: "Some tools (DeepSeek Harness, Cursor, WorkBuddy, CodeBuddy, Qoder, Amp, and Auggie) use their own accounts and don't accept custom model endpoints. Model Gateway shows their status read-only and never modifies them—sign in directly from the Device page.",
+            text: "Some tools (DeepSeek Harness, ZCode, Cursor, WorkBuddy, CodeBuddy, Qoder, Amp, and Auggie) use their own accounts and don't accept custom model endpoints. Model Gateway shows their status read-only and never modifies them—sign in directly from the Device page.",
           },
         ],
       },

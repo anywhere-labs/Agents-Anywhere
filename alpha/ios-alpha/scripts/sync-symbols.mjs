@@ -68,6 +68,7 @@ const EXISTING_AGENT_ASSET_NAMES = {
   codex: 'aa-AgentCodex',
   dsh: 'aa-AgentDeepSeek',
   pi: 'aa-AgentPi',
+  zcode: 'aa-AgentZCode',
 };
 
 // First-party monochrome template symbols owned by `web-v3` (not part of `lucide-react`).
@@ -337,6 +338,7 @@ ${swiftAgentMarkEntries}
         if raw.hasPrefix("claude") { return all["claude"] }
         if raw.hasPrefix("codebuddy") || raw == "cbc" { return all["codebuddy"] }
         if raw.hasPrefix("codex") { return all["codex"] }
+        if raw.hasPrefix("zcode") || raw == "z-code" { return all["zcode"] }
         if raw.hasPrefix("antigravity") || raw == "agy" { return all["antigravity"] }
         if raw.hasPrefix("dsh") || raw == "deepseek" || raw == "deepseekharness" { return all["dsh"] }
         if raw.hasPrefix("minimax") || raw == "mcode" { return all["minimax"] }

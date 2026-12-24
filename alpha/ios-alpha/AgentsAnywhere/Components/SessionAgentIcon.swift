@@ -31,6 +31,8 @@ struct SessionAgentIcon: View {
             return "aa-AgentClaudeCode"
         case "dsh", "deepseek", "deepseekharness":
             return "aa-AgentDeepSeek"
+        case "zcode", "zcodecli":
+            return AppSymbolAssets.agentMarks["zcode"] ?? "aa-AgentZCode"
         default:
             break
         }
@@ -67,6 +69,7 @@ struct SessionAgentIcon: View {
         case "claude", "claude-code", "claudecode": return "Claude Code"
         case "codebuddy", "codebuddy-code", "codebuddycode", "cbc": return "CodeBuddy"
         case "codex": return "Codex"
+        case "zcode", "zcode-cli", "zcodecli", "z-code", "zcode_cli": return "ZCode"
         case "antigravity", "agy": return "Antigravity"
         case "dsh", "deepseek", "deepseek-harness", "deepseekharness": return "DeepSeek Harness"
         case "copilot": return "GitHub Copilot"

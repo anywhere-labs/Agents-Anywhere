@@ -172,6 +172,8 @@ data class AapSession(
     val isHidden: Boolean get() = ext?.get("aa/hidden").bool ?: false
     val sortKey: String? get() = ext?.get("aa/sort_key").str
     val isUnread: Boolean get() = ext?.get("aa/unread").bool ?: false
+    val projectRoot: String? get() = ext?.get("zcode/projectRoot").str?.trim()?.takeIf { it.isNotEmpty() }
+    val projectName: String? get() = ext?.get("zcode/projectName").str?.trim()?.takeIf { it.isNotEmpty() }
     val lastActorRole: String?
         get() = ext?.get("aa/last_actor_role").str?.trim()?.lowercase()
             ?.takeIf { it == "owner" || it == "collaborator" }

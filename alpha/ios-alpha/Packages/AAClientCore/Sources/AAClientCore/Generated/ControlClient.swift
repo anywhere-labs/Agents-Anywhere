@@ -472,9 +472,11 @@ public struct SessionSummary: Codable, Sendable, Hashable {
     public var pinned: Bool?
     public var archived: Bool?
     public var hidden: Bool?
+    public var projectRoot: String?
+    public var projectName: String?
     public var updatedAt: String
 
-    public init(id: String, title: String, agent: String, deviceID: String, cwd: String, state: String, unread: Bool? = nil, pinned: Bool? = nil, archived: Bool? = nil, hidden: Bool? = nil, updatedAt: String) {
+    public init(id: String, title: String, agent: String, deviceID: String, cwd: String, state: String, unread: Bool? = nil, pinned: Bool? = nil, archived: Bool? = nil, hidden: Bool? = nil, updatedAt: String, projectRoot: String? = nil, projectName: String? = nil) {
         self.id = id
         self.title = title
         self.agent = agent
@@ -485,6 +487,8 @@ public struct SessionSummary: Codable, Sendable, Hashable {
         self.pinned = pinned
         self.archived = archived
         self.hidden = hidden
+        self.projectRoot = projectRoot
+        self.projectName = projectName
         self.updatedAt = updatedAt
     }
 
@@ -499,6 +503,8 @@ public struct SessionSummary: Codable, Sendable, Hashable {
         case pinned
         case archived
         case hidden
+        case projectRoot = "project_root"
+        case projectName = "project_name"
         case updatedAt = "updated_at"
     }
 }

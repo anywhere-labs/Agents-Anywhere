@@ -3245,6 +3245,8 @@ class AppState(
                                     state = s.state,
                                     unread = s.unread == true,
                                     pinned = s.pinned == true,
+                                    projectRoot = s.projectRoot,
+                                    projectName = s.projectName,
                                     updatedAt = s.updatedAt,
                                 )
                             },

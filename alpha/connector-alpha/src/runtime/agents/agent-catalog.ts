@@ -81,6 +81,8 @@ export interface CatalogAgent {
   logout?: readonly string[];
   /** Whether extra CLI arguments can be appended when launching this agent (defaults to true; false for Claude SDK). */
   supportsArgs?: boolean;
+  /** Minimum Node.js version required by the agent runtime (checked before launch). */
+  minNodeVersion?: string;
   /**
    * Subdirectories under the user's home folder where this agent stores temporary / no-project conversations
    * (`~` expands to `os.homedir()`). Sessions whose `cwd` falls inside these directories are shown under Recent
@@ -151,6 +153,17 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     logout: ["logout"],
     scratchDirs: ["~/Documents/Codex", "~/.codex"],
     install: [script("curl -fsSL https://chatgpt.com/codex/install.sh | sh"), npm("@openai/codex"), brew("--cask codex")],
+  },
+  {
+    id: "zcode",
+    name: "ZCode",
+    website: "https://zcode.z.ai",
+    protocol: "acp",
+    programs: ["zcode-acp-server"],
+    scratchDirs: ["~/.zcode"],
+    // 0.118+ requires Node 24; keep the managed bridge on the last Node 22-compatible line.
+    minNodeVersion: "22.16.0",
+    install: [npm("zcode-acp-server@0.117.0")],
   },
   {
     id: "antigravity",
@@ -557,6 +570,20 @@ function nodePlatformOf(platform: AgentPlatform): NodeJS.Platform {
   if (platform === "macos") return "darwin";
   if (platform === "windows") return "win32";
   return "linux";
+}
+
+export function isNodeVersionAtLeast(current: string, minimum: string): boolean {
+  const parse = (value: string): [number, number, number] | null => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)/u.exec(value.trim());
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  };
+  const actual = parse(current);
+  const required = parse(minimum);
+  if (!actual || !required) return false;
+  for (let i = 0; i < actual.length; i += 1) {
+    if (actual[i] !== required[i]) return actual[i]! > required[i]!;
+  }
+  return true;
 }
 
 /** Finds a program by name on `PATH` and in the agents' own installer folders. */
@@ -1151,6 +1178,8 @@ export interface ResolveAgentLaunchOptions {
   installed?: boolean;
   platform?: AgentPlatform;
   env?: NodeJS.ProcessEnv;
+  /** Override the host Node.js version for runtime preflight tests. */
+  nodeVersion?: string;
   /** Optional launch env injected by an env-backed active model provider (e.g. Copilot / Qwen / Goose). */
   providerEnv?: Record<string, string>;
 }
@@ -1182,6 +1211,15 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     acpPreferredVersion = catalogAgent.acpPreferredVersion;
     if (options.installed === false && !config?.command) {
       return { ok: false, error: `${name} is not installed on this device` };
+    }
+    if (catalogAgent.minNodeVersion) {
+      const nodeVersion = options.nodeVersion ?? process.versions.node;
+      if (!isNodeVersionAtLeast(nodeVersion, catalogAgent.minNodeVersion)) {
+        return {
+          ok: false,
+          error: `${name} requires Node.js ${catalogAgent.minNodeVersion} or newer (current ${nodeVersion})`,
+        };
+      }
     }
     const own = options.program ?? catalogAgent.programs[0]!;
     const baseArgs = [...(catalogAgent.args ?? [])];

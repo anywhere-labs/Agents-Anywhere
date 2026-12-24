@@ -306,12 +306,16 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
       ? aap.forked_from.session_id.trim()
       : undefined
   const pendingInteractions = readPendingInteractions(ext["aa/pending_interactions"])
+  const projectRoot = typeof ext["zcode/projectRoot"] === "string" ? ext["zcode/projectRoot"].trim() : ""
+  const projectName = typeof ext["zcode/projectName"] === "string" ? ext["zcode/projectName"].trim() : ""
   return {
     id: aap.id,
     title: aap.title,
     agent: aap.agent.id,
     device_id: deviceId,
     cwd: aap.cwd ?? "",
+    ...(projectRoot ? { project_root: projectRoot } : {}),
+    ...(projectName ? { project_name: projectName } : {}),
     state: mapAapSessionState(aap.status),
     unread: Boolean(ext["aa/unread"]),
     pinned: Boolean(ext["aa/pinned"]),
