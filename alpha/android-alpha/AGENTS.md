@@ -8,9 +8,10 @@
 | --- | --- |
 | `core/.../generated/` | 由 `scripts/sync-contracts.sh` 生成的 6 个强类型 Kotlin MeshCall 客户端（严禁手改）。 |
 | `core/.../{auth,security,mesh,aap}/` | `ControlHttpClient` / `AuthSession`、Keystore `TrustStore` 与 `SasPairing`、`DeviceTunnelPool`（`Noise_IK` 防降级 + 7 服务白名单 + 单飞去重）、`AttachmentTransfer` 与 AAP 客户端。 |
-| `core/.../{lan,merge,sync,composer}/` | LAN 防绕路（`LanAntiDetour`）、端点探测与单跳中转、`SessionMerge` / `SidebarTree`、`DeviceSync` / `BackgroundKeepAlivePolicy`、`ComposerMentions` 与交互 Dock 逻辑。 |
+| `core/.../{lan,merge,sync,composer}/` | LAN 防绕路（`LanAntiDetour`）、端点探测、统一设备对账与桥接序列化（`UnifiedDeviceReconciler`）、`SessionMerge` / `SidebarTree`、`DeviceSync` / `BackgroundKeepAlivePolicy`、`ComposerMentions` 与交互 Dock 逻辑。 |
 | `core/.../{bridge,push,cache,update}/` | `aa.native/3` 协议（`NativeBridgeProtocol`）、`BridgeTransportDispatcher`、发送跟底控制器、通知与 15s 手动打断抑制策略、`LocalCache` 与版本更新检查。 |
-| `app/.../{App,AppState,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush）。 |
+| `app/.../{App,AppState,AppStateModels,MainActivity}.kt` | 应用入口、顶层状态组合根与薄门面（`AppState`，严格延迟初始化 JPush）及跨端 UI 状态模型（`AppStateModels`）。 |
+| `app/.../state/` | 按领域拆分的单职责协调器与依赖注入装配图（`AppStateGraph`）：`AuthAndAccountCoordinator`、`LanModeCoordinator`、`DeviceRegistryCoordinator`、`DeviceInfoAndUsageStore`、`DeviceWatchCoordinator`、`DeviceTrustAndPairingCoordinator`、`SidebarSessionStore`、`ConversationStreamCoordinator`、`ConversationActionsCoordinator`、`NavigationAndBridgeCoordinator`、`NotificationAndKeepAliveCoordinator`、`SettingsPreferencesStore`、`AppUpdateCoordinator`、`DebugDemoCoordinator`（均通过窄 `Host` 接口解耦，禁止反向依赖 `AppState`）。 |
 | `app/.../bridge/` | `NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
 | `ui-kit/` | 零业务依赖的 `:ui-kit` v2 框架（`UIKitRoot` + `SurfaceState`、`GlassStage` + 按需条带金字塔、`Modifier.Node` 单 Pass 玻璃与柔边、`ModalSheet`、`NavigationStack`、`AdaptiveSplitShell` 等）。 |
 | `app/.../{design,ui,platform,push,data}/` | AA 品牌主题注入（`AATheme` / 图标 / Token）、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
@@ -23,13 +24,13 @@
   - 纯 JVM 核心模块落入 `:core`（无 Android 依赖，`./gradlew :core:test` 秒级回归）：
     - `core/src/main/kotlin/dev/agentsanywhere/v3/core/security/TrustStore.kt`（120 行）& `core/src/main/kotlin/dev/agentsanywhere/v3/core/security/SasPairing.kt`（344 行）— 公钥钉扎（带内存无锁缓存）与 Commit-Reveal 8 位 SAS 配对状态机。
     - `core/src/main/kotlin/dev/agentsanywhere/v3/core/bridge/SendFollowBottomController.kt`（118 行）& `core/src/main/kotlin/dev/agentsanywhere/v3/core/bridge/TerminalWireFrameMapper.kt`（176 行）— 单一职责桥接状态机与终端帧映射。
-    - `core/src/main/kotlin/dev/agentsanywhere/v3/core/lan/LanAntiDetour.kt`（148 行）& `core/src/main/kotlin/dev/agentsanywhere/v3/core/lan/LanEndpointProber.kt`（198 行）— 单一领域 LAN 规则与端点探测。
+    - `core/src/main/kotlin/dev/agentsanywhere/v3/core/lan/LanAntiDetour.kt`（148 行）、`LanEndpointProber.kt`（198 行）& `UnifiedDeviceReconciler.kt`（199 行）— 单一领域 LAN 规则、端点探测与云端/局域网统一设备对账。
     - `core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/BackgroundKeepAlivePolicy.kt`（72 行）— 按需后台保活纯策略。
-  - Android 平台能力与桥接策略独立建类：
+  - 状态协调器与 Android 平台/桥接策略独立建类（通过窄 `Host` 接口解耦，支持纯 JVM 单测）：
+    - `app/src/main/java/dev/agentsanywhere/v3/state/{SettingsPreferencesStore,DeviceTrustAndPairingCoordinator,SidebarSessionStore,...}.kt` — 按领域拆分的单职责业务状态协调器，由 `AppStateGraph` 统一装配，`AppState.kt` 仅保留组合根与薄门面。
     - `app/src/main/java/dev/agentsanywhere/v3/bridge/ScrollStabilityPolicy.kt`（549 行）— 底部安全区计算与防闪烁「到底部」状态机，与 View 解耦可纯单测。
     - `app/src/main/java/dev/agentsanywhere/v3/platform/LanNsdDiscovery.kt`（295 行）& `app/src/main/java/dev/agentsanywhere/v3/platform/AppUpdateManager.kt`（272 行）— 系统能力封装与 `AppState.kt` 解耦。
 - **反例（历史大文件，禁止继续膨胀）**：
-  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（6773 行）— 全局状态、同步、LAN、桥接与 UI 动作高度聚合。
   - `app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt`（2506 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt`（2230 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt`（2130 行）
@@ -41,7 +42,7 @@
 ## 代码落点与「碰了就搬一块」
 
 - **纯逻辑优先进 `android-v3/core/`**：不依赖 Android Framework 的协议模型、状态机、加密、会话合并、排序与策略判定统一放在 `core/src/main/kotlin/dev/agentsanywhere/v3/core/<domain>/`，并配齐 `core/src/test/kotlin/` 纯 JVM 单测。
-- **平台 / 桥接 / UI 拆进对应目录**：修改 `AppState.kt` 或任何 `>1500` 行界面文件超过 50 行时，顺手把本次涉及的完整职责迁入 `app/src/main/java/dev/agentsanywhere/v3/{platform,bridge,ui}/` 下的独立文件，不再往 `AppState.kt` 横向追加方法。
+- **状态协调器 / 平台 / 桥接 / UI 拆进对应目录**：新增业务状态或端到端流程必须放入 `app/src/main/java/dev/agentsanywhere/v3/state/` 对应的领域协调器（必要时新建协调器并在 `AppStateGraph` 中装配），仅在 `AppState.kt` 暴露薄委托门面；修改任何 `>1500` 行界面文件超过 50 行时，顺手把本次涉及的完整职责迁入 `app/src/main/java/dev/agentsanywhere/v3/{state,platform,bridge,ui}/` 下的独立文件，禁止让 `AppState.kt` 重新膨胀。
 - **契约生成物与向后兼容**：`core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/` 由 `./android-v3/scripts/sync-contracts.sh` 生成，严禁手改；`kotlinx.serialization` 保持 `ignoreUnknownKeys = true`，新增协议字段一律带默认值或可空以兼容旧端。
 
 ## 关键平台约束

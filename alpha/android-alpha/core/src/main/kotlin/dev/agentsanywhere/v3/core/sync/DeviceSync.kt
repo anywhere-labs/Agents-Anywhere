@@ -23,8 +23,11 @@ import dev.agentsanywhere.v3.core.generated.DeviceInfoDeviceSettings
 import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.security.DeviceTrustRecord
+import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.MethodNotFoundException
+import io.github.t4wefan.meshcall.UnauthenticatedException
+import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
@@ -643,4 +646,11 @@ object DeviceSync {
     fun enabledInstalledAgents(
         agents: Collection<AgentsListResponseAgentInfo>,
     ): List<AgentsListResponseAgentInfo> = agents.filter { it.installed && it.enabled }
+
+    /** True when a MeshCall / transport failure is transient and warrants tunnel invalidation + retry. */
+    fun isRetryableTransportError(err: Throwable): Boolean = when (err) {
+        is UnauthenticatedException, is UnavailableException, is DeadlineExceededException -> true
+        is MeshCallException -> false
+        else -> true
+    }
 }
