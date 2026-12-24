@@ -165,11 +165,16 @@ export function formatAiFailureHints(
   return `${lines.join("\n")}\n`
 }
 
+export interface AiFailureReporterOptions {
+  readonly write?: (chunk: string) => void
+}
+
 export default class AiFailureGuidanceReporter implements Reporter {
   private readonly _write: (chunk: string) => void
 
-  constructor(write: (chunk: string) => void = (chunk) => process.stderr.write(chunk)) {
-    this._write = write
+  constructor(options?: AiFailureReporterOptions | ((chunk: string) => void)) {
+    const write = typeof options === "function" ? options : options?.write
+    this._write = typeof write === "function" ? write : (chunk) => process.stderr.write(chunk)
   }
 
   onTestRunEnd(testModules: ReadonlyArray<TestModule>): void {

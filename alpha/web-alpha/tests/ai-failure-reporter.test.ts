@@ -10,7 +10,10 @@ describe("AI-friendly failure-driven guidance reporter (Issue #13)", () => {
     expect(formatAiFailureHints([])).toBe("")
 
     const chunks: string[] = []
-    const reporter = new AiFailureGuidanceReporter((chunk) => chunks.push(chunk))
+    const reporter = new AiFailureGuidanceReporter({ write: (chunk) => chunks.push(chunk) })
+    // Also verify Vitest's string-path instantiation `new Reporter({})` never throws.
+    const defaultObjReporter = new AiFailureGuidanceReporter({})
+    defaultObjReporter.onTestRunEnd([])
     reporter.onTestRunEnd([
       {
         ok: () => true,
