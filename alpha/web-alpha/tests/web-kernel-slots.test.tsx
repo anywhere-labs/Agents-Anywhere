@@ -14,6 +14,10 @@ import {
   SlotRegistryContext,
   type SlotDefinition,
 } from "@/lib/kernel"
+import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
+import { registerBuiltinWebSlots } from "@/lib/plugins/builtin-web-slots"
+import { DesktopHostPlugin } from "@/lib/plugins/desktop-host-plugin"
+import { MobileEmbedHostPlugin } from "@/lib/plugins/mobile-embed-host-plugin"
 
 declare module "@/lib/kernel/slots/types" {
   interface SlotMap {
@@ -176,5 +180,91 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
     expect(notifications).toEqual([1, 0])
 
     await kernel.dispose()
+  })
+
+  it("mounts built-in SidePanel/Sidebar slots, DesktopHostPlugin (with clean Fiber retraction), and MobileEmbedHostPlugin toolbar override", async () => {
+    const webKernel = createWebKernel({
+      mode: "desktop",
+      registerStaticSlots: registerBuiltinWebSlots,
+    })
+    await webKernel.ready
+
+    // Built-in sidepanel views registered with metadata & NewTab launch order
+    const panelViews = webKernel.slots.getEntries("sidepanel.view")
+    expect(panelViews.map((v) => v.key)).toEqual([
+      "blank",
+      "files",
+      "diff",
+      "terminal",
+      "browser",
+      "file",
+      "subagent",
+    ])
+    expect(panelViews.filter((v) => v.meta.showInNewTab).map((v) => v.key)).toEqual([
+      "files",
+      "diff",
+      "terminal",
+      "browser",
+    ])
+    expect(webKernel.slots.getKeyed("sidepanel.view", "file")?.meta.capsuleTopClass).toBe("top-[3.25rem]")
+    expect(webKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe("default-web")
+
+    // Built-in left sidebar drill panes
+    expect(webKernel.slots.getEntries("sidebar.drill.pane").map((p) => p.key)).toEqual([
+      "admin",
+      "orches",
+      "device",
+    ])
+
+    // DesktopHostPlugin mounts all Desktop overlays, settings groups/rows, and sidebar footer items
+    expect(webKernel.slots.getEntries("shell.overlays")).toHaveLength(0)
+    const desktopHandle = await webKernel.usePlugin(DesktopHostPlugin)
+    expect(webKernel.slots.getEntries("shell.overlays").map((e) => e.id)).toEqual([
+      "desktop.enrollment",
+      "desktop.sas-approval",
+      "desktop.add-lan-device",
+    ])
+    expect(webKernel.slots.getEntries("settings.general.appearance.rows").map((e) => e.id)).toEqual([
+      "desktop.sidebar-translucency",
+    ])
+    expect(webKernel.slots.getEntries("settings.general.groups").map((e) => e.id)).toEqual([
+      "desktop.startup",
+      "desktop.service-proxy",
+    ])
+    expect(webKernel.slots.getEntries("settings.advanced.interface.rows").map((e) => e.id)).toEqual([
+      "desktop.onboarding-replay",
+    ])
+    expect(webKernel.slots.getEntries("settings.advanced.reset.rows").map((e) => e.id)).toEqual([
+      "desktop.factory-reset",
+    ])
+    expect(webKernel.slots.getEntries("sidebar.footer.indicator").map((e) => e.id)).toEqual([
+      "desktop.update-indicator",
+    ])
+    expect(webKernel.slots.getEntries("sidebar.footer.offline.banner").map((e) => e.id)).toEqual([
+      "desktop.continue-on-mobile",
+    ])
+    expect(webKernel.slots.getEntries("sidebar.footer.offline.actions").map((e) => e.id)).toEqual([
+      "desktop.lan-qr",
+    ])
+
+    // Disposing DesktopHostPlugin atomically retracts every Desktop UI contribution
+    await desktopHandle.dispose()
+    expect(webKernel.slots.getEntries("shell.overlays")).toHaveLength(0)
+    expect(webKernel.slots.getEntries("settings.general.groups")).toHaveLength(0)
+    expect(webKernel.slots.getEntries("sidebar.footer.indicator")).toHaveLength(0)
+    await webKernel.dispose()
+
+    // MobileEmbedHostPlugin overrides sidepanel.toolbar.actions by priority (10 < 100)
+    const mobileKernel = createWebKernel({
+      mode: "mobile-embed",
+      registerStaticSlots: registerBuiltinSidePanelSlots,
+    })
+    await mobileKernel.ready
+    expect(mobileKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe("default-web")
+    const mobileHandle = await mobileKernel.usePlugin(MobileEmbedHostPlugin)
+    expect(mobileKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe("mobile-embed-toolbar")
+    await mobileHandle.dispose()
+    expect(mobileKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe("default-web")
+    await mobileKernel.dispose()
   })
 })

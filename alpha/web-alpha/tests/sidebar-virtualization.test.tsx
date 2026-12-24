@@ -143,10 +143,11 @@ describe("Subagent detail preference, sidebar virtualization wiring, and new-tab
     expect(fileBrowserSrc).toContain("useFixedWindowRange")
     expect(fileBrowserSrc).toContain("flattenVisibleFileTree")
 
-    const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanelSrc).toContain("useFixedWindowRange")
-    expect(sidePanelSrc).toContain("VirtualChunkList")
-    expect(sidePanelSrc).toContain("detail={detail}")
+    const sidePanelChangesSrc = readFileSync(path.join(root, "components/conversation/side-panel-changes.tsx"), "utf8")
+    const sidePanelSlotsSrc = readFileSync(path.join(root, "lib/plugins/builtin-sidepanel-slots.tsx"), "utf8")
+    expect(sidePanelChangesSrc).toContain("useFixedWindowRange")
+    expect(sidePanelChangesSrc).toContain("VirtualChunkList")
+    expect(sidePanelSlotsSrc).toContain("detail={detail}")
 
     const panelNewTabSrc = readFileSync(path.join(root, "components/conversation/panel-new-tab.tsx"), "utf8")
     expect(panelNewTabSrc).toContain("VirtualChunkList")

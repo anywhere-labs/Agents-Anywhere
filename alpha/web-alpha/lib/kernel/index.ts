@@ -17,6 +17,7 @@ export {
 } from "./slots/registry"
 export {
   ChainSlot,
+  getDefaultSlotRegistry,
   KeyedSlot,
   SingleSlot,
   Slot,

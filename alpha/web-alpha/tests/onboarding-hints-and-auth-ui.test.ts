@@ -174,8 +174,10 @@ describe("WorkbenchHint auto-rotation, Got it, and first-close dialog rules", ()
     expect(settingsSrc).toContain('t("settings.general.resetHints")')
 
     const sidebarSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(sidebarSrc).toContain('data-sidebar-lan-qr=""')
-    expect(sidebarSrc).toContain('buildDeviceSettingsDeepLink(localDeviceId, "lan")')
+    const desktopPluginSrc = fs.readFileSync(path.join(ROOT, "lib/plugins/desktop-host-plugin.tsx"), "utf8")
+    expect(sidebarSrc).toContain('name="sidebar.footer.offline.actions"')
+    expect(desktopPluginSrc).toContain('data-sidebar-lan-qr=""')
+    expect(desktopPluginSrc).toContain('buildDeviceSettingsDeepLink(localDeviceId, "lan")')
   })
 })
 

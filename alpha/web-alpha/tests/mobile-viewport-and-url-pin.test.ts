@@ -464,9 +464,11 @@ describe("mobile/PWA single-entry history guard", () => {
 
   it("removes the legacy address-bar pinning switch, preferences, and URL rewriting code", () => {
     const settingsSrc = readFileSync(path.join(rootDir, "components/workbench/settings-dialog.tsx"), "utf8")
+    const desktopPluginSrc = readFileSync(path.join(rootDir, "lib/plugins/desktop-host-plugin.tsx"), "utf8")
     expect(settingsSrc).not.toContain("pinMobileAddressBar")
     expect(settingsSrc).not.toContain("useIsMobileWeb")
-    expect(settingsSrc).toContain("{desktop && <DesktopStartupGroup />}")
+    expect(settingsSrc).toContain('<Slot name="settings.general.groups"')
+    expect(desktopPluginSrc).toContain("DesktopStartupGroup")
 
     const shellSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-shell.tsx"), "utf8")
     expect(shellSrc).toContain("MobileSingleHistoryGuard")

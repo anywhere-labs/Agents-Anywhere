@@ -109,11 +109,12 @@ describe("SidePanel and SideBrowserView edge-to-edge geometry", () => {
 
   it("removes dead outer px-3 pb-3 gutters on SidePanel body and SideBrowserView viewport", () => {
     const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
+    const sidePanelSlotsSrc = readFileSync(path.join(root, "lib/plugins/builtin-sidepanel-slots.tsx"), "utf8")
     const browserSrc = readFileSync(path.join(root, "components/conversation/side-browser-view.tsx"), "utf8")
 
     expect(sidePanelSrc).not.toContain("overflow-hidden px-3 pb-3")
-    expect(sidePanelSrc).toMatch(/<FileBrowser[\s\S]*?\bflush\b/)
-    expect(sidePanelSrc).toMatch(/<FilePreview[\s\S]*?\bflush\b/)
+    expect(sidePanelSlotsSrc).toMatch(/<FileBrowser[\s\S]*?\bflush\b/)
+    expect(sidePanelSlotsSrc).toMatch(/<FilePreview[\s\S]*?\bflush\b/)
     expect(browserSrc).not.toContain('flex-col gap-2 px-3 pt-2 pb-2')
     expect(browserSrc).not.toContain('hasLoadedPage && "rounded-2xl bg-card"')
     expect(browserSrc).toContain('data-slot="side-browser-viewport"')

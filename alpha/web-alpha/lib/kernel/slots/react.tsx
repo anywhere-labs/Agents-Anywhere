@@ -36,6 +36,10 @@ import type {
 
 const defaultFallbackRegistry = new SlotRegistry()
 
+export function getDefaultSlotRegistry(): SlotRegistry {
+  return defaultFallbackRegistry
+}
+
 export const SlotRegistryContext = createContext<SlotRegistry>(defaultFallbackRegistry)
 
 export function useSlotRegistry(): SlotRegistry {

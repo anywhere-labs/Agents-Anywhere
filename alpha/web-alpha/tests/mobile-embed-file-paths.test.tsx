@@ -265,6 +265,7 @@ describe("FilePreview historical relative-path self-healing and SidePanel status
     expect(driveSrc).toContain("setTab(next)")
 
     const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanelSrc).toContain("<ScopedStatusCapsule className={panelStatusCapsuleClass(activeTab?.kind)} />")
+    expect(sidePanelSrc).toContain("panelStatusCapsuleClass(activeTab?.kind)")
+    expect(sidePanelSrc).toContain("<ScopedStatusCapsule className={activeCapsuleClass} />")
   })
 })

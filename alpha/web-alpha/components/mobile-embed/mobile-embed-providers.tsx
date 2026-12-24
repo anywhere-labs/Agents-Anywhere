@@ -26,6 +26,9 @@ import { toast, useSonner } from "sonner"
 import { HtmlLang, setLocale } from "@/components/i18n-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
+import { WebKernelProvider, type WebKernelPlugin } from "@/lib/kernel"
+import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
+import { MobileEmbedHostPlugin } from "@/lib/plugins/mobile-embed-host-plugin"
 import { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import {
   getMobileBridge,
@@ -56,6 +59,7 @@ import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { updateLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
+const MOBILE_EMBED_PLUGINS: readonly WebKernelPlugin[] = [MobileEmbedHostPlugin]
 
 const DEFAULT_THEME: BridgeTheme = {
   scheme: "dark",
@@ -740,18 +744,24 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
   )
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <MobileEmbedContext.Provider value={embedValue}>
-          <WorkbenchContext.Provider value={workbenchValue}>
-            <StatusCapsuleScope>
-              <HtmlLang />
-              <NativeToastBridge bridge={bridge} />
-              {children}
-            </StatusCapsuleScope>
-          </WorkbenchContext.Provider>
-        </MobileEmbedContext.Provider>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <WebKernelProvider
+      mode="mobile-embed"
+      registerStaticSlots={registerBuiltinSidePanelSlots}
+      plugins={MOBILE_EMBED_PLUGINS}
+    >
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <MobileEmbedContext.Provider value={embedValue}>
+            <WorkbenchContext.Provider value={workbenchValue}>
+              <StatusCapsuleScope>
+                <HtmlLang />
+                <NativeToastBridge bridge={bridge} />
+                {children}
+              </StatusCapsuleScope>
+            </WorkbenchContext.Provider>
+          </MobileEmbedContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </WebKernelProvider>
   )
 }
