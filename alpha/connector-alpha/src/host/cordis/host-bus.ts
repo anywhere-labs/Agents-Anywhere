@@ -27,6 +27,10 @@ export interface HostSettingsChangedEvent {
 
 export interface ConnectorHostBusEvents {
   "settings:changed"(changed: HostSettingsChangedEvent): void;
+  "device:settings_changed"(): void;
+  "device:paired_clients_changed"(): void;
+  "device:projects_changed"(): void;
+  "device:update_changed"(): void;
   "projects:changed"(): void;
   "hub:runtime_changed"(): void;
   "session:notification"(event: SessionNotificationEvent): void;
