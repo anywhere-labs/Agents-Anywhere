@@ -48,6 +48,10 @@ import { TerminalManager } from "../runtime/terminal/terminal-manager.js";
 import { PreviewManager, type FrpcRunner } from "../runtime/preview/preview-manager.js";
 import { AGENT_CATALOG } from "../runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../runtime/agents/agent-process.js";
+import {
+  AgentDriverRegistryService,
+  AgentSupervisorService,
+} from "../runtime/agents/drivers/index.js";
 import { AgentConfigEngine, type AgentConfigEnvOptions } from "../runtime/agent-config/index.js";
 import {
   MultiAgentAapHub,
@@ -562,6 +566,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           freshAuth: (profile) => this.#freshAuth(profile),
           log: (level, message) => this.#log(level, message),
         });
+        await this.#ctx.use(AgentDriverRegistryService);
+        await this.#ctx.use(AgentSupervisorService);
         this.#hub = new MultiAgentAapHub({
           stateDb: this.#stateDb,
           cacheDb: this.#cacheDb,
@@ -569,6 +575,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           logStore: this.#logStore,
           agentConfig: this.#agentConfig,
           catalog: AGENT_CATALOG,
+          cordis: this.#ctx,
           onSessionNotification: (event) => {
             this.#hostBus?.emit("session:notification", event);
           },
@@ -580,6 +587,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.agentHandlerFactory ? { handlerFactory: this.options.agentHandlerFactory } : {}),
           ...(this.options.hubOptions ?? {}),
         });
+        await this.#hub.builtinDriversReady;
         if (this.options.enablePresence !== false) {
           this.#ctx.use(PresencePlugin, {
             connectorVersion: this.connectorVersion,

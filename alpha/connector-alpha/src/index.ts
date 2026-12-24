@@ -27,6 +27,7 @@ export * from "./host/local-router-host.js";
 export * from "./services/device-admin-service.js";
 export * from "./services/local-admin-service.js";
 export * from "./runtime/agents/agent-catalog.js";
+export * from "./runtime/agents/drivers/index.js";
 export * from "./runtime/agents/agent-process.js";
 export * from "./runtime/agents/cc-switch.js";
 export {

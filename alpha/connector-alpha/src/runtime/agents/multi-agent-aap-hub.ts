@@ -18,6 +18,7 @@
 import os from "node:os";
 import path from "node:path";
 
+import type { Context, Fiber } from "cordis";
 import {
   AapError,
   CoalescingWatchQueue,
@@ -118,6 +119,11 @@ import {
   type ProbeTool,
 } from "./agent-catalog.js";
 import { AgentProcess, createDefaultAgentHandlerFactory, resolveAgyTransport, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import {
+  AgentDriverRegistryService,
+  AgentSupervisorService,
+  BuiltinAgentDriversPlugin,
+} from "./drivers/index.js";
 import { CodexBridgeManager } from "./codex-bridge-manager.js";
 import { DSH_RECONNECT_BACKOFF_MS, probeDshBridgeInstallation } from "./dsh-bridge.js";
 import type { AgentConfigEngine } from "../agent-config/index.js";
@@ -329,6 +335,8 @@ export interface MultiAgentAapHubOptions {
   dshReconnectBackoffMs?: readonly number[];
   /** Optional injected Codex desktop bridge manager (tests inject mocks). */
   codexBridgeManager?: CodexBridgeManager;
+  /** Optional host Cordis `Context` providing `"agentDrivers"` and `"agentSupervisor"` services. */
+  cordis?: Context;
 }
 
 interface AgentRuntime {
@@ -408,6 +416,8 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly agentConfig: AgentConfigEngine | undefined;
   private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly factory: AgentHandlerFactory;
+  private readonly cordis: Context | undefined;
+  private readonly builtinDriversFiber: Fiber | null = null;
   private readonly codexBridgeManager: CodexBridgeManager;
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
@@ -482,14 +492,38 @@ export class MultiAgentAapHub implements AapHandler {
         stateDb: options.stateDb,
         log: (level, message, fields) => this.log(level, message, fields),
       });
-    this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
-      forkParent: (agentId, childId) => this.stateDb.getNativeForkParent(agentId, childId),
-      hasInteractionReceipt: (agentId, childId, id) =>
+    this.cordis = options.cordis;
+    const driverDeps = {
+      forkParent: (agentId: string, childId: string) => this.stateDb.getNativeForkParent(agentId, childId),
+      hasInteractionReceipt: (agentId: string, childId: string, id: string) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
-      shouldAutoTitle: (agentId, childId) =>
+      shouldAutoTitle: (agentId: string, childId: string) =>
         this.effectiveAutoTitle(agentId) === true && this.stateDb.canAutoTitleSession(this.composite(agentId, childId)),
       codexBridgeManager: this.codexBridgeManager,
-    });
+    };
+    const hostRegistry = this.cordis?.get("agentDrivers");
+    if (this.cordis && hostRegistry) {
+      this.builtinDriversFiber = this.cordis.use(BuiltinAgentDriversPlugin, driverDeps);
+    }
+    if (options.handlerFactory) {
+      this.factory = options.handlerFactory;
+    } else if (hostRegistry && this.builtinDriversFiber) {
+      const innerFactory = hostRegistry.createHandlerFactory();
+      const driversReady = this.builtinDriversFiber;
+      const factory: AgentHandlerFactory = async (input) => {
+        await driversReady;
+        return innerFactory(input);
+      };
+      factory.resolveStartupTimeoutMs = async (spec, defaultMs) => {
+        await driversReady;
+        return innerFactory.resolveStartupTimeoutMs
+          ? innerFactory.resolveStartupTimeoutMs(spec, defaultMs)
+          : defaultMs;
+      };
+      this.factory = factory;
+    } else {
+      this.factory = createDefaultAgentHandlerFactory(driverDeps);
+    }
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
     this.env = options.env;
@@ -536,6 +570,22 @@ export class MultiAgentAapHub implements AapHandler {
       log: (level, message, fields) => this.log(level, message, fields),
     });
     this.lastActivityAt = this.now();
+  }
+
+  /** Host Cordis driver registry (when mounted on a `ConnectorHost` Cordis `Context`). */
+  get driverRegistry(): AgentDriverRegistryService | undefined {
+    return this.cordis?.get("agentDrivers");
+  }
+
+  /** Host Cordis agent process supervisor (when mounted on a `ConnectorHost` Cordis `Context`). */
+  get supervisor(): AgentSupervisorService | undefined {
+    return this.cordis?.get("agentSupervisor");
+  }
+
+  /** Resolves once the built-in Cordis Agent Driver Plugins are active (immediate if standalone). */
+  get builtinDriversReady(): Promise<void> {
+    if (!this.builtinDriversFiber) return Promise.resolve();
+    return Promise.resolve(this.builtinDriversFiber).then(() => undefined);
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -604,6 +654,7 @@ export class MultiAgentAapHub implements AapHandler {
         await rt.process.stop().catch(noop);
       }),
     );
+    await this.builtinDriversFiber?.dispose().catch(noop);
     // Note: Codex Desktop Bridge runs as an independent persistent background service
     // (installed/uninstalled explicitly by the user), so Connector shutdown never stops it
     // or modifies ~/.codex/config.toml.
@@ -661,6 +712,7 @@ export class MultiAgentAapHub implements AapHandler {
       factory: this.factory,
       defaultCwd: this.defaultCwd(),
       logStore: this.logStore,
+      ...(this.supervisor ? { supervisor: this.supervisor } : {}),
       ...(this.startupTimeoutMs !== undefined ? { startupTimeoutMs: this.startupTimeoutMs } : {}),
     });
     rt = {
