@@ -28,8 +28,8 @@
   - Android 平台能力与桥接策略独立建类：
     - `app/src/main/java/dev/agentsanywhere/v3/bridge/ScrollStabilityPolicy.kt`（549 行）— 底部安全区计算与防闪烁「到底部」状态机，与 View 解耦可纯单测。
     - `app/src/main/java/dev/agentsanywhere/v3/platform/LanNsdDiscovery.kt`（295 行）& `app/src/main/java/dev/agentsanywhere/v3/platform/AppUpdateManager.kt`（272 行）— 系统能力封装与 `AppState.kt` 解耦。
-- **反例（历史大文件，禁止继续膨胀）**：
-  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（6773 行）— 全局状态、同步、LAN、桥接与 UI 动作高度聚合。
+- **反例（历史大文件，禁止继续膨胀，已由 `core/.../ArchitectureRatchetTest.kt` 在 CI 强制锁定天花板）**：
+  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（已冻结于 7,480 行上限；后续按 `Auth / Topology / Connection / Projection` 四层定向拆分并逐步下调棘轮天花板）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt`（2506 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt`（2230 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt`（2130 行）
