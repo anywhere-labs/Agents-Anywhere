@@ -12,5 +12,6 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.{ts,tsx}"],
     exclude: ["node_modules/**", ".next/**"],
+    reporters: ["default", path.join(root, "tests/_helpers/ai-failure-reporter.ts")],
   },
 })
