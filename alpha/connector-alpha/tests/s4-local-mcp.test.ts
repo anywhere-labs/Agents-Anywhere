@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { makeTempDir } from "./_helpers/test-helpers.js";
 
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 import { Mesh, Router } from "meshcall";
@@ -22,12 +22,6 @@ import {
 } from "../src/runtime/mcp/local-mcp-server.js";
 import { formatSessionTranscript } from "../src/cli/orches-format.js";
 import type { LocalAdminLocalMcpConfig, LocalAdminStatus } from "../src/services/local-admin-service.js";
-
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 const mockAgentFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {
   const clientToAgent = new PassThrough();
@@ -140,9 +134,9 @@ function sendRawHostRequest(url: string, hostHeader: string): Promise<number> {
   });
 }
 
-test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio tools, and enforces security & toggle", async (t) => {
-  const dataDir = makeTempDir(t, "aa-local-mcp-");
-  const workDir = makeTempDir(t, "aa-local-mcp-work-");
+async function setupOfflineLocalMcpHost(t: test.TestContext, prefix: string) {
+  const dataDir = makeTempDir(t, `${prefix}-data-`);
+  const workDir = makeTempDir(t, `${prefix}-work-`);
   const probeBinary: ProbeBinary = async (programs) => {
     const hit = programs.includes("claude");
     return { path: hit ? "/usr/local/bin/claude" : undefined, version: hit ? "1.0.0" : null };
@@ -165,6 +159,13 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   t.after(() => mesh.close());
   const la = <Res>(method: string, req: object = {}) =>
     mesh.unary<object, Res>("aa.v3.LocalAdmin", method, req);
+  const cfg = await la<LocalAdminLocalMcpConfig>("get_local_mcp");
+
+  return { dataDir, workDir, host, la, cfg };
+}
+
+test("Offline ConnectorHost enables local MCP by default and enforces auth, Host/CORS security, and token rotation", async (t) => {
+  const { dataDir, la, cfg } = await setupOfflineLocalMcpHost(t, "aa-local-mcp-sec");
 
   // 1. Offline default: allow_mcp is true, local MCP HTTP endpoint & 0600 local-mcp.json are live.
   const initialStatus = await la<LocalAdminStatus>("status");
@@ -173,7 +174,6 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   assert.equal(initialStatus.allow_mcp, true);
   assert.ok(initialStatus.mcp_url?.startsWith("http://127.0.0.1:"), `expected loopback mcp_url, got ${initialStatus.mcp_url}`);
 
-  const cfg = await la<LocalAdminLocalMcpConfig>("get_local_mcp");
   assert.equal(cfg.allow_mcp, true);
   assert.equal(cfg.url, initialStatus.mcp_url);
   assert.ok(cfg.token?.startsWith("aamcp_local_"));
@@ -208,7 +208,19 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   });
   assert.equal(corsDenied.headers.get("access-control-allow-origin"), null);
 
-  // 3. Streamable HTTP MCP full lifecycle + device/agent/session tools.
+  // 3. Token rotation invalidates old token and refreshes discovery file.
+  const rotated = await la<LocalAdminLocalMcpConfig>("rotate_local_mcp_token");
+  assert.ok(rotated.token && rotated.token !== cfg.token);
+  const oldAfterRotate = await postJsonRpc(rotated.url!, cfg.token!, { jsonrpc: "2.0", id: 8, method: "tools/list" });
+  assert.equal(oldAfterRotate.status, 401);
+  const newAfterRotate = await postJsonRpc(rotated.url!, rotated.token!, { jsonrpc: "2.0", id: 9, method: "tools/list" });
+  assert.equal(newAfterRotate.status, 200);
+});
+
+test("Local MCP Streamable HTTP serves initialize, device/agent/project/session tools, pagination, and wait_session", async (t) => {
+  const { workDir, host, cfg } = await setupOfflineLocalMcpHost(t, "aa-local-mcp-sess");
+
+  // Streamable HTTP MCP full lifecycle + device/agent/session tools.
   const initRes = await postJsonRpc(cfg.url!, cfg.token!, {
     jsonrpc: "2.0",
     id: 1,
@@ -432,8 +444,11 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   assert.equal(waitPayload.structuredContent.timed_out, false);
   assert.equal(waitPayload.structuredContent.status, "idle");
   assert.ok(JSON.stringify(waitPayload.structuredContent.turns).includes("LOCAL-MCP-OK"));
+});
 
-  // 3b. Local MCP file tools (write_file, list_files, search_files, read_file text + binary guard) & offline Drive error.
+test("Local MCP file tools handle text/binary reads and return explicit offline error on Cloud Drive tools", async (t) => {
+  const { workDir, cfg } = await setupOfflineLocalMcpHost(t, "aa-local-mcp-files");
+
   const testFilePath = path.join(workDir, "notes", "hello.txt");
   const writeRes = await postJsonRpc(cfg.url!, cfg.token!, {
     jsonrpc: "2.0",
@@ -524,8 +539,11 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
     params: { name: "save_to_drive", arguments: { file_path: testFilePath } },
   });
   assert.equal((offlineDriveRes.json?.result as { isError?: boolean })?.isError, true);
+});
 
-  // 3c. One-shot shell (run_shell) + persistent interactive terminal lifecycle.
+test("Local MCP run_shell and persistent interactive terminal lifecycle work end-to-end", async (t) => {
+  const { workDir, cfg } = await setupOfflineLocalMcpHost(t, "aa-local-mcp-term");
+
   const shellRes = await postJsonRpc(cfg.url!, cfg.token!, {
     jsonrpc: "2.0",
     id: 81,
@@ -620,16 +638,13 @@ test("Offline ConnectorHost enables local MCP by default, serves HTTP + stdio to
   };
   assert.equal(closeTermPayload.isError, false);
   assert.equal(closeTermPayload.structuredContent.closed, true);
+});
 
-  // 4. Token rotation invalidates old token and refreshes discovery file.
-  const rotated = await la<LocalAdminLocalMcpConfig>("rotate_local_mcp_token");
-  assert.ok(rotated.token && rotated.token !== cfg.token);
-  const oldAfterRotate = await postJsonRpc(rotated.url!, cfg.token!, { jsonrpc: "2.0", id: 8, method: "tools/list" });
-  assert.equal(oldAfterRotate.status, 401);
-  const newAfterRotate = await postJsonRpc(rotated.url!, rotated.token!, { jsonrpc: "2.0", id: 9, method: "tools/list" });
-  assert.equal(newAfterRotate.status, 200);
+test("Local MCP stdio bridge works end-to-end and set_mcp toggle cleanly stops/restores HTTP & discovery", async (t) => {
+  const { dataDir, la } = await setupOfflineLocalMcpHost(t, "aa-local-mcp-stdio");
+  const discPath = localMcpDiscoveryPath(dataDir);
 
-  // 5. Stdio MCP bridge (`aa-connector mcp serve`) works end-to-end.
+  // Stdio MCP bridge (`aa-connector mcp serve`) works end-to-end.
   {
     const stdin = new PassThrough();
     const outLines: string[] = [];

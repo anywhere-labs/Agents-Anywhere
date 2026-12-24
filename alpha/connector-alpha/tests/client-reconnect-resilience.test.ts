@@ -16,17 +16,10 @@ import {
 } from "../src/host/cloud-client.js";
 import { ConnectorHost } from "../src/host/connector-host.js";
 import { computeProfileId } from "../src/common/paths.js";
+import { waitFor } from "./_helpers/test-helpers.js";
 
 function tmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-async function waitFor(cond: () => boolean, timeoutMs = 5_000, label = "condition"): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await new Promise((r) => setTimeout(r, 20));
-  }
 }
 
 function makeEntry(routerUrl: string, token: string, expiresAtMs: number): RouterTokenEntry {
