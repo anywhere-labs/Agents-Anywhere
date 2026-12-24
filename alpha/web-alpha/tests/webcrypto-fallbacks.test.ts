@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto"
-import fs from "node:fs"
-import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { computeConversationHash, generateDek, wrapDekWithPassword } from "@/lib/assistant/crypto"
@@ -127,43 +125,5 @@ describe("insecure-context WebCrypto fallbacks (non-localhost HTTP)", () => {
     })
     // Fails fast before even reading the file into RAM.
     expect(arrayBufferSpy).not.toHaveBeenCalled()
-  })
-
-  it("enforces zero bare crypto.randomUUID or unguarded crypto.subtle calls across app/components/lib", () => {
-    const root = path.resolve(process.cwd())
-    const dirs = ["app", "components", "lib"]
-    const allowedSubtleFiles = new Set([
-      path.join("lib", "crypto", "sha256.ts"),
-      path.join("lib", "crypto", "webcrypto.ts"),
-    ])
-    const allowedRandomUuidFiles = new Set([path.join("lib", "crypto", "webcrypto.ts")])
-
-    const walk = (dir: string, out: string[] = []): string[] => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name)
-        if (entry.isDirectory()) walk(full, out)
-        else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full)
-      }
-      return out
-    }
-
-    const bareUuidHits: string[] = []
-    const bareSubtleHits: string[] = []
-
-    for (const d of dirs) {
-      for (const file of walk(path.join(root, d))) {
-        const rel = path.relative(root, file)
-        const src = fs.readFileSync(file, "utf8")
-        if (!allowedRandomUuidFiles.has(rel) && /\bcrypto\.randomUUID\b/.test(src)) {
-          bareUuidHits.push(rel)
-        }
-        if (!allowedSubtleFiles.has(rel) && /\bcrypto\.subtle\b/.test(src)) {
-          bareSubtleHits.push(rel)
-        }
-      }
-    }
-
-    expect(bareUuidHits).toEqual([])
-    expect(bareSubtleHits).toEqual([])
   })
 })

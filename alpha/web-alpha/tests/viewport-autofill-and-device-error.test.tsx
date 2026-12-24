@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { deviceState, resolveDeviceError } from "@/components/workbench/device-status"
@@ -11,8 +8,6 @@ import {
   shouldAutoFillOlderHistory,
   type AutoFillCheckParams,
 } from "@/lib/timeline/auto-fill"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function baseAutoFill(overrides: Partial<AutoFillCheckParams> = {}): AutoFillCheckParams {
   return {
@@ -66,19 +61,9 @@ describe("Conversation first-screen history auto-fill", () => {
     expect(didOlderHistoryAdvance({ messageCount: 2, floorSeq: 50 }, { messageCount: 2, floorSeq: 45 })).toBe(true)
     expect(didOlderHistoryAdvance({ messageCount: 2, floorSeq: 50 }, { messageCount: 2, floorSeq: 50 })).toBe(false)
   })
-
-  it("wires auto-fill and per-session MessageScroller reset into the session workspace page", () => {
-    const pageSrc = readFileSync(
-      path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"),
-      "utf8"
-    )
-    expect(pageSrc).toContain("shouldAutoFillOlderHistory")
-    expect(pageSrc).toContain("didOlderHistoryAdvance")
-    expect(pageSrc).toContain('<MessageScroller key={`${deviceId}:${sessionId}`}')
-  })
 })
 
-describe("Device error aggregation and trailing error icon", () => {
+describe("Device error aggregation", () => {
   const onlineNormal = { presence: "online" as const, mode_hint: "normal" as const }
   const onlineEncrypted = { presence: "online" as const, mode_hint: "encrypted" as const }
   const offlineNormal = { presence: "offline" as const, mode_hint: "normal" as const }
@@ -123,20 +108,5 @@ describe("Device error aggregation and trailing error icon", () => {
       })
     ).toBeNull()
     expect(deviceState(onlineNormal, { paired: false, error: null })).toBe("online")
-  })
-
-  it("renders DeviceProblemIcon after device names in sidebar and device pickers", () => {
-    const sidebarDeviceSrc = [
-      readFileSync(path.join(root, "components/workbench/sidebar-device-row.tsx"), "utf8"),
-      readFileSync(path.join(root, "components/workbench/sidebar-device-pane.tsx"), "utf8"),
-    ].join("\n")
-    const newConvSrc = readFileSync(path.join(root, "components/workbench/new-conversation.tsx"), "utf8")
-    const projectDlgSrc = readFileSync(path.join(root, "components/workbench/project-dialog.tsx"), "utf8")
-    const previewsSrc = readFileSync(path.join(root, "app/(workbench)/previews/page.tsx"), "utf8")
-    expect(sidebarDeviceSrc).toContain("<DeviceProblemIcon device={dev} />")
-    expect(newConvSrc).toContain("<DeviceProblemIcon device={device} withTooltip={false} />")
-    expect(newConvSrc).toContain("<DeviceProblemIcon device={d} withTooltip={false} />")
-    expect(projectDlgSrc).toContain("<DeviceProblemIcon device={d} withTooltip={false} />")
-    expect(previewsSrc).toContain("<DeviceProblemIcon device={d} />")
   })
 })

@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
@@ -8,8 +5,6 @@ import { chunkItems, VirtualChunkList } from "@/components/conversation/virtual"
 import { computeFixedWindowRange } from "@/components/ui/virtual-list"
 import { flattenVisibleFileTree } from "@/components/workbench/file-browser"
 import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("Fixed-row window virtualizer math", () => {
   it("disables virtualization at or below threshold and windows O(viewport) rows for huge lists", () => {
@@ -112,60 +107,12 @@ describe("VirtualChunkList and chunkItems", () => {
   })
 })
 
-describe("Subagent detail preference, sidebar virtualization wiring, and new-tab cwd pill", () => {
+describe("LocalFolderOpenButton pill rendering", () => {
   it("renders outline pill LocalFolderOpenButton with custom file-manager label", () => {
     const html = renderToStaticMarkup(
       <LocalFolderOpenButton path="/Users/t4wefan/code/demo" variant="pill" label="在文件管理器中打开" />
     )
     expect(html).toContain("在文件管理器中打开")
     expect(html).toContain("rounded-full")
-  })
-
-  it("wires dedicated subagentDetail preference (default verbose) into SubagentPanelView and virtualizes all large sidebar lists", () => {
-    const sessionPage = readFileSync(path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"), "utf8")
-    expect(sessionPage).toContain("detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}")
-
-    const subagentView = readFileSync(path.join(root, "components/conversation/subagent-view.tsx"), "utf8")
-    expect(subagentView).not.toContain('detail="verbose"')
-    expect(subagentView).toContain('detail = "verbose"')
-    expect(subagentView).toContain("detail={detail}")
-    expect(subagentView).toContain("<MessageScroller isolated")
-    expect(subagentView).toContain("subagent_id: undefined")
-
-    const stepsSrc = readFileSync(path.join(root, "components/conversation/steps.tsx"), "utf8")
-    expect(stepsSrc).toContain("<VirtualChunkList")
-    expect(stepsSrc).toContain("threadMemory.setOpened(memoryKey, v)")
-
-    const threadSrc = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
-    expect(threadSrc).toContain("<LazyBlock")
-
-    const fileBrowserSrc = readFileSync(path.join(root, "components/workbench/file-browser.tsx"), "utf8")
-    expect(fileBrowserSrc).toContain("useFixedWindowRange")
-    expect(fileBrowserSrc).toContain("flattenVisibleFileTree")
-
-    const sidePanelChangesSrc = readFileSync(path.join(root, "components/conversation/side-panel-changes.tsx"), "utf8")
-    const sidePanelSlotsSrc = readFileSync(path.join(root, "lib/plugins/builtin-sidepanel-slots.tsx"), "utf8")
-    expect(sidePanelChangesSrc).toContain("useFixedWindowRange")
-    expect(sidePanelChangesSrc).toContain("VirtualChunkList")
-    expect(sidePanelSlotsSrc).toContain("detail={s.detail}")
-
-    const panelNewTabSrc = readFileSync(path.join(root, "components/conversation/panel-new-tab.tsx"), "utf8")
-    expect(panelNewTabSrc).toContain("VirtualChunkList")
-    expect(panelNewTabSrc).toContain('variant="pill"')
-    expect(panelNewTabSrc).toContain('t("localFile.openInFileManager")')
-    // Address bar must appear right after Recent Files and before Git / Conversation Edits / SessionOverview.
-    const recentIdx = panelNewTabSrc.indexOf('t("panel.recentFiles")')
-    const cwdIdx = panelNewTabSrc.indexOf('data-slot="panel-new-tab-cwd"')
-    const editsIdx = panelNewTabSrc.indexOf('t("panel.conversationEdits")')
-    expect(recentIdx).toBeGreaterThan(-1)
-    expect(cwdIdx).toBeGreaterThan(recentIdx)
-    expect(editsIdx).toBeGreaterThan(cwdIdx)
-
-    const orchesPanelSrc = readFileSync(path.join(root, "components/orches/orches-side-panel.tsx"), "utf8")
-    expect(orchesPanelSrc).toContain("VirtualChunkList")
-
-    const leftSidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(leftSidebarSrc).toContain("VirtualChunkList")
-    expect(leftSidebarSrc).toContain("ScrollRootContext.Provider")
   })
 })

@@ -233,7 +233,10 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       }
     }
 
-    // Repo-wide browser check: zero Node-only meshcall / meshcall/cordis imports anywhere in app/, components/, lib/
+    // Repo-wide browser check: zero Node-only meshcall / meshcall/cordis imports and zero bare
+    // crypto.randomUUID / crypto.subtle calls (HTTP LAN mode non-secure context safety)
+    const allowedSubtleFiles = new Set(["lib/crypto/sha256.ts", "lib/crypto/webcrypto.ts"])
+    const allowedRandomUuidFiles = new Set(["lib/crypto/webcrypto.ts"])
     const allBrowserFiles = [
       ...walk(path.join(root, "app"), [".ts", ".tsx"]),
       ...walk(path.join(root, "components"), [".ts", ".tsx"]),
@@ -245,6 +248,12 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       const src = readFileSync(file, "utf8")
       if (/from\s+["']meshcall(?:\/cordis)?["']/.test(src)) {
         offenders.push(`${rel}: browser code must import meshcall/web or meshcall/cordis/web, never Node meshcall`)
+      }
+      if (!allowedRandomUuidFiles.has(rel) && /\bcrypto\.randomUUID\b/.test(src)) {
+        offenders.push(`${rel}: use randomUuid() from @/lib/crypto/webcrypto instead of bare crypto.randomUUID`)
+      }
+      if (!allowedSubtleFiles.has(rel) && /\bcrypto\.subtle\b/.test(src)) {
+        offenders.push(`${rel}: use @/lib/crypto/webcrypto helpers instead of bare crypto.subtle`)
       }
     }
 
@@ -458,5 +467,59 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     }
 
     expect(violations).toEqual([])
+  })
+
+  it("Guard 7: Forbids business tests from grepping component/app/lib/hooks source strings via readFileSync", () => {
+    const testFiles = walk(path.join(root, "tests"), [".ts", ".tsx"]).filter((f) =>
+      /\.test\.tsx?$/.test(f),
+    )
+    expect(testFiles.length).toBeGreaterThan(80)
+
+    // Only static architecture, design-system, channel-isolation, and docs-completeness guards may read source files.
+    const staticGuardAllowlist = new Set([
+      "tests/architecture-guard.test.ts",
+      "tests/design-discipline.test.ts",
+      "tests/alpha-channel.test.ts",
+      "tests/help-docs.test.ts",
+    ])
+
+    // Temporary behavioral-rewrite queue (Issue #12 PR 2 will rewrite all 7 using happy-dom +
+    // @testing-library/react and drive this set to 0). Never add new files here.
+    const legacySourceGrepQueue = new Set([
+      "tests/chat-performance.test.ts",
+      "tests/desktop-single-device-and-footer.test.ts",
+      "tests/desktop-update-indicator.test.ts",
+      "tests/keychain-access-dialog.test.tsx",
+      "tests/onboarding.test.ts",
+      "tests/panel-logs-git-error-and-status-capsule.test.ts",
+      "tests/win-header-and-steer-attachments.test.ts",
+    ])
+
+    const sourcePathRefRe =
+      /["'`](?:\.\.\/)?(?:app|components|lib\/(?!generated\/)|hooks)\/|["'`](?:app|components|lib|hooks)["'`]\s*,\s*["'`](?!generated["'`])/
+
+    const offenders: string[] = []
+    const matchedQueue = new Set<string>()
+    for (const file of testFiles) {
+      const rel = path.relative(root, file).replace(/\\/g, "/")
+      if (staticGuardAllowlist.has(rel)) continue
+      const stripped = stripComments(readFileSync(file, "utf8"))
+      const importsFs = /\bfrom\s+["']node:fs["']|\bimport\s*\(\s*["']node:fs["']\s*\)/.test(stripped)
+      if (!importsFs || !/\breadFile(?:Sync)?\s*\(/.test(stripped)) continue
+      if (!sourcePathRefRe.test(stripped)) continue
+
+      if (legacySourceGrepQueue.has(rel)) {
+        matchedQueue.add(rel)
+        continue
+      }
+      offenders.push(
+        `${rel}: business test reads app/components/lib/hooks source via readFileSync — test observable runtime behavior with happy-dom + @testing-library/react or pure unit tests instead`,
+      )
+    }
+
+    // Prevent stale allowlist entries once a queued file is rewritten.
+    const staleQueueEntries = [...legacySourceGrepQueue].filter((rel) => !matchedQueue.has(rel))
+    expect(staleQueueEntries).toEqual([])
+    expect(offenders).toEqual([])
   })
 })

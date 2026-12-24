@@ -1,6 +1,3 @@
-import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { mapAapTurnsToMessages } from "@/lib/aap/timeline-adapter"
@@ -13,8 +10,6 @@ import {
   getDesktopSingleDevice,
   resolveDesktopLocalDeviceId,
 } from "@/lib/workbench/desktop-single-device"
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function makeDevice(overrides: Partial<DeviceRecord> & { id: string; name: string }): DeviceRecord {
   return {
@@ -169,53 +164,5 @@ describe("Device sharing core helpers & UX invariants", () => {
       const zhVars = [...zhVal.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).toSorted()
       expect(zhVars).toEqual(enVars)
     }
-  })
-
-  it("enforces sidebar isolation, UsersIcon + color dot, collaborator read-only surfaces, and Model Gateway exclusion", () => {
-    const statusSrc = fs.readFileSync(path.join(ROOT, "components/workbench/device-status.tsx"), "utf8")
-    expect(statusSrc).toContain("UsersIcon")
-    expect(statusSrc).toContain('data-shared={shared ? "true" : undefined}')
-    expect(statusSrc).toContain("preferences.deviceColors?.[device.id] ?? device.color")
-
-    const sidebarSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    const devicePaneSrc = fs.readFileSync(path.join(ROOT, "components/workbench/sidebar-device-pane.tsx"), "utf8")
-    expect(sidebarSrc).toContain("isSharedDevice(d)")
-    expect(sidebarSrc).toContain("isIsolatedDrill")
-    expect(devicePaneSrc).toContain("devices.sharedOnline")
-
-    const gatewaySrc = fs.readFileSync(
-      path.join(ROOT, "components/workbench/model-gateway-apply-dialog.tsx"),
-      "utf8"
-    )
-    expect(gatewaySrc).toContain("!isSharedDevice(d)")
-
-    const settingsSrc = fs.readFileSync(
-      path.join(ROOT, "components/workbench/device-settings-dialog.tsx"),
-      "utf8"
-    )
-    expect(settingsSrc).toContain("DeviceSharePanel")
-    expect(settingsSrc).toContain("leaveSharedDevice")
-    expect(settingsSrc).toContain('id: "sharing"')
-
-    const devicePageSrc = fs.readFileSync(
-      path.join(ROOT, "app/(workbench)/devices/[deviceId]/page.tsx"),
-      "utf8"
-    )
-    expect(devicePageSrc).toContain("readOnly={isShared}")
-    expect(devicePageSrc).toContain("privateOnly={isShared}")
-    expect(devicePageSrc).toContain('!isShared && <TabsTrigger value="logs">')
-
-    const sasSrc = fs.readFileSync(path.join(ROOT, "components/desktop/sas-approval-dialog.tsx"), "utf8")
-    expect(sasSrc).toContain("desktop.sasCollaboratorBadge")
-    expect(sasSrc).toContain('role === "collaborator"')
-
-    const sharePanelSrc = fs.readFileSync(
-      path.join(ROOT, "components/workbench/device-share-panel.tsx"),
-      "utf8"
-    )
-    expect(sharePanelSrc).toContain("sharing.toggleLabel")
-    expect(sharePanelSrc).toContain('data-slot="create-share-link-dialog"')
-    expect(sharePanelSrc).toContain("max_uses: REUSABLE_INVITE_MAX_USES")
-    expect(sharePanelSrc).not.toContain("invitee_email:")
   })
 })
