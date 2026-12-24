@@ -145,9 +145,13 @@ test("ActiveNotificationTracker strongly retains notifications until click/close
   assert.deepEqual(clicked, ["n2"]);
 });
 
-test("main.ts retains active Notification instances and does not reset deep-link readiness on subframe did-start-loading", () => {
-  const mainSrc = readFileSync(path.join(REPO_ROOT, "src/main/main.ts"), "utf8");
-  assert.ok(mainSrc.includes("activeNotifications.track(note,"), "Notifications must be strongly retained against GC");
+test("main process retains active Notification instances and does not reset deep-link readiness on subframe did-start-loading", () => {
+  const mainSrc = [
+    readFileSync(path.join(REPO_ROOT, "src/main/main.ts"), "utf8"),
+    readFileSync(path.join(REPO_ROOT, "src/main/cordis/window-service.ts"), "utf8"),
+    readFileSync(path.join(REPO_ROOT, "src/main/cordis/notifications-plugin.ts"), "utf8"),
+  ].join("\n");
+  assert.ok(mainSrc.includes("activeNotifications.track("), "Notifications must be strongly retained against GC");
   assert.ok(mainSrc.includes("activeNotifications.claimPayload(payload)"), "Notifications must deduplicate by eventId/tag");
   assert.ok(mainSrc.includes("isDesktopWindowFocused(mainWindow, sideBrowser)"), "Focus checks must include embedded sideBrowser");
   assert.ok(!mainSrc.includes('on("did-start-loading"'), "did-start-loading must not reset rendererReadyForDeepLinks on subframe loads");
