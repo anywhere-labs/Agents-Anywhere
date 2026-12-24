@@ -1,3 +1,4 @@
+import type { Context } from "cordis";
 import type { AapHandler, Interaction, WatchEvent } from "@anywhere-labs/aap";
 
 export const DEFAULT_APPROVAL_FALLBACK_DELAY_MS = 40;
@@ -48,6 +49,7 @@ function pendingSignature(list: readonly PendingInteractionSummary[]): string {
 interface TrackedSession {
   agentId: string;
   abort: AbortController;
+  disposeEffect?: (() => void) | undefined;
   hydrated: boolean;
   endedEmpty: boolean;
   approvalEmittedForWait: boolean;
@@ -55,6 +57,8 @@ interface TrackedSession {
 }
 
 export interface SessionInteractionWatcherOptions {
+  /** Optional Cordis `Context`: binds tracked session streams & fallback timers to the Cordis Fiber tree. */
+  cordis?: Context;
   /** Returns true when `interactionId` already has a persisted resolution receipt on `composite`. */
   isResolved: (composite: string, interactionId: string) => boolean;
   /** Invoked for each brand-new live interaction (never on snapshot hydration, replay, or forked inheritance). */
@@ -77,6 +81,7 @@ export interface SessionInteractionWatcherOptions {
  * - Maintains `PendingInteractionSummary[]` for `Session.ext["aa/pending_interactions"]`.
  */
 export class SessionInteractionWatcher {
+  private readonly cordis: Context | undefined;
   private readonly isResolved: (composite: string, interactionId: string) => boolean;
   private readonly onInteraction: (composite: string, notif: InteractionNotification) => void;
   private readonly onPendingChanged: (composite: string, pending: readonly PendingInteractionSummary[]) => void;
@@ -92,12 +97,20 @@ export class SessionInteractionWatcher {
   private readonly pendingBySession = new Map<string, PendingInteractionSummary[]>();
 
   constructor(options: SessionInteractionWatcherOptions) {
+    this.cordis = options.cordis;
     this.isResolved = options.isResolved;
     this.onInteraction = options.onInteraction;
     this.onPendingChanged = options.onPendingChanged;
     this.onFallbackApproval = options.onFallbackApproval;
     this.fallbackDelayMs = Math.max(0, options.fallbackDelayMs ?? DEFAULT_APPROVAL_FALLBACK_DELAY_MS);
     this.log = options.log;
+    if (this.cordis && !this.cordis.fiber.isDisposed) {
+      this.cordis.fiber.effect(() => {
+        return () => {
+          this.dispose();
+        };
+      }, "interaction-watcher");
+    }
   }
 
   private seenSetOf(composite: string): Set<string> {
@@ -147,6 +160,20 @@ export class SessionInteractionWatcher {
       fallbackTimer: null,
     };
     this.tracked.set(composite, entry);
+    if (this.cordis && !this.cordis.fiber.isDisposed) {
+      entry.disposeEffect = this.cordis.fiber.effect(() => {
+        return () => {
+          if (this.tracked.get(composite) === entry) {
+            this.tracked.delete(composite);
+          }
+          if (entry.fallbackTimer) {
+            clearTimeout(entry.fallbackTimer);
+            entry.fallbackTimer = null;
+          }
+          entry.abort.abort();
+        };
+      }, `interaction-watcher(${composite})`);
+    }
 
     void (async () => {
       let yieldedAny = false;
@@ -181,6 +208,9 @@ export class SessionInteractionWatcher {
           if (entry.fallbackTimer) clearTimeout(entry.fallbackTimer);
           entry.fallbackTimer = null;
           this.tracked.delete(composite);
+          const detach = entry.disposeEffect;
+          entry.disposeEffect = undefined;
+          detach?.();
         }
       }
     })();
@@ -364,6 +394,9 @@ export class SessionInteractionWatcher {
       entry.fallbackTimer = null;
     }
     entry.abort.abort();
+    const detach = entry.disposeEffect;
+    entry.disposeEffect = undefined;
+    detach?.();
   }
 
   untrackAgent(agentId: string): void {

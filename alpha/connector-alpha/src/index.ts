@@ -97,6 +97,7 @@ export {
   type ResolvedEndpointGroup,
   type UpsertLocalProfileInput,
 } from "./runtime/agent-config/index.js";
+export * from "./runtime/agents/hub-cordis.js";
 export * from "./runtime/agents/multi-agent-aap-hub.js";
 export * from "./runtime/agents/subscription-usage.js";
 export * from "./runtime/mcp/local-mcp-server.js";
