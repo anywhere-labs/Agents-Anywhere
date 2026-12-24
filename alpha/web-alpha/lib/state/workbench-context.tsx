@@ -11,6 +11,7 @@ import type {
   StoredAccountSession,
   UserPreferences,
 } from "@/lib/storage/idb"
+import type { SidebarOrderState } from "@/lib/workbench/drag-reorder"
 import type {
   ClientDeviceTrustRecord,
   DeviceRecord,
@@ -81,7 +82,12 @@ export interface WorkbenchContextValue {
     patch: Partial<Pick<SessionSummary, "archived" | "pinned" | "unread" | "title">>
   ) => void
   refreshDeviceProjects: (deviceId?: string) => Promise<void>
-  ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
+  ensureDeviceProject: (
+    deviceId: string,
+    cwd: string,
+    name?: string,
+    insertAt?: "start" | "chronological" | "end"
+  ) => Promise<ProjectRecordView>
   updateDeviceProject: (
     deviceId: string,
     projectId: string,
@@ -91,15 +97,19 @@ export interface WorkbenchContextValue {
     deviceId: string,
     projectId: string,
     prevId?: string | null,
-    nextId?: string | null
+    nextId?: string | null,
+    orderedIds?: readonly string[]
   ) => Promise<ProjectRecordView>
   deleteDeviceProject: (deviceId: string, projectId: string) => Promise<void>
   reorderDeviceSession: (
     deviceId: string,
     sessionId: string,
     prevId?: string | null,
-    nextId?: string | null
+    nextId?: string | null,
+    orderedIds?: readonly string[]
   ) => Promise<void>
+  sidebarOrder: SidebarOrderState
+  commitSidebarOrder: (patch: SidebarOrderState) => void
   setDeviceSessionHidden: (
     deviceId: string,
     sessionId: string,

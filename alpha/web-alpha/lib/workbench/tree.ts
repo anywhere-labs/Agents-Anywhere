@@ -2,6 +2,15 @@
 // Framework-free so the sidebar, ⌘K and the device page agree on one shape.
 
 import type { DeviceRecord, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+import {
+  buildDeviceCanonicalMap,
+  canonicalOrderDeviceId,
+  canonicalProjectOrderKey,
+  canonicalSessionOrderKey,
+  sortWithOrderState,
+  type SidebarOrderPartition,
+  type SidebarOrderState,
+} from "@/lib/workbench/drag-reorder"
 
 export type SortMode = "recent" | "manual"
 
@@ -1109,22 +1118,18 @@ export interface CrossDeviceProjectGroup {
  * - All remaining devices (and all devices by default) are sorted lexicographically by display name
  *   (case-insensitive, natural numeric order), tie-broken by exact name and device ID.
  */
-export function sortWorkbenchDevices<T extends Pick<DeviceRecord, "id" | "name">>(
+export function sortWorkbenchDevices<
+  T extends Pick<DeviceRecord, "id" | "name"> & { lan_cloud_device_id?: string | null },
+>(
   devices: readonly T[],
-  manualOrder?: readonly string[]
+  manualOrder?: readonly string[] | SidebarOrderPartition
 ): T[] {
-  const rank = new Map<string, number>()
-  if (manualOrder) {
-    for (const id of manualOrder) {
-      if (id && !rank.has(id)) rank.set(id, rank.size)
-    }
-  }
-  return devices.toSorted((a, b) => {
-    const ra = rank.get(a.id)
-    const rb = rank.get(b.id)
-    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
-    if (ra !== undefined && rb === undefined) return -1
-    if (ra === undefined && rb !== undefined) return 1
+  const partition: SidebarOrderPartition | undefined = Array.isArray(manualOrder)
+    ? manualOrder.length > 0
+      ? { ids: [...manualOrder], watermark: "", revision: 0, updated_at: "" }
+      : undefined
+    : (manualOrder as SidebarOrderPartition | undefined)
+  const fallbackCompare = (a: T, b: T) => {
     const nameA = (a.name || "").trim()
     const nameB = (b.name || "").trim()
     return (
@@ -1132,7 +1137,14 @@ export function sortWorkbenchDevices<T extends Pick<DeviceRecord, "id" | "name">
       nameA.localeCompare(nameB) ||
       a.id.localeCompare(b.id)
     )
-  })
+  }
+  return sortWithOrderState(
+    devices,
+    (d) => canonicalOrderDeviceId(d),
+    () => "",
+    partition,
+    fallbackCompare
+  )
 }
 
 export interface SidebarSectionsModel {
@@ -1187,25 +1199,13 @@ export function prependCreatedProjectToOrder(
 
 function sortCrossDeviceProjects(
   groups: readonly CrossDeviceProjectGroup[],
-  singleDeviceManual: boolean,
-  crossDeviceManualOrder?: readonly string[]
+  fallbackSortMode: SortMode,
+  canonicalDeviceMap: ReadonlyMap<string, string>,
+  orderPartition?: SidebarOrderPartition,
+  legacyFlatOrder?: readonly string[]
 ): CrossDeviceProjectGroup[] {
-  const rank = new Map<string, number>()
-  if (!singleDeviceManual && crossDeviceManualOrder && crossDeviceManualOrder.length > 0) {
-    for (const key of crossDeviceManualOrder) {
-      if (key && !rank.has(key)) rank.set(key, rank.size)
-    }
-  }
-  return groups.toSorted((a, b) => {
-    if (rank.size > 0) {
-      const ra = rank.get(a.key)
-      const rb = rank.get(b.key)
-      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
-      // Newly created / newly discovered projects not yet in saved cross-device order float to the top!
-      if (ra === undefined && rb !== undefined) return -1
-      if (ra !== undefined && rb === undefined) return 1
-    }
-    return compareProjectOrder(
+  const fallbackCompare = (a: CrossDeviceProjectGroup, b: CrossDeviceProjectGroup) =>
+    compareProjectOrder(
       {
         pinned: a.pinned,
         sort_key: a.sort_key,
@@ -1224,13 +1224,44 @@ function sortCrossDeviceProjects(
         name: b.name,
         tieKey: b.key,
       },
-      singleDeviceManual ? "manual" : "recent"
+      fallbackSortMode
     )
-  })
+
+  if (orderPartition && orderPartition.ids.length > 0) {
+    return sortWithOrderState(
+      groups,
+      (g) => canonicalProjectOrderKey(g.deviceId, g.cwd, canonicalDeviceMap),
+      (g) => g.updated_at,
+      orderPartition,
+      fallbackCompare
+    )
+  }
+
+  if (legacyFlatOrder && legacyFlatOrder.length > 0) {
+    // Legacy flat array compatibility (without watermark): treat all unranked keys as newer.
+    const rank = new Map<string, number>()
+    for (const key of legacyFlatOrder) {
+      if (key && !rank.has(key)) rank.set(key, rank.size)
+    }
+    return groups.toSorted((a, b) => {
+      const ka = canonicalProjectOrderKey(a.deviceId, a.cwd, canonicalDeviceMap)
+      const kb = canonicalProjectOrderKey(b.deviceId, b.cwd, canonicalDeviceMap)
+      const ra = rank.get(ka) ?? rank.get(a.key)
+      const rb = rank.get(kb) ?? rank.get(b.key)
+      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
+      if (ra === undefined && rb !== undefined) return -1
+      if (ra !== undefined && rb === undefined) return 1
+      return fallbackCompare(a, b)
+    })
+  }
+
+  return groups.toSorted(fallbackCompare)
 }
 
 function buildFilteredProjectGroups(args: {
-  devices: readonly Pick<DeviceRecord, "id" | "name" | "presence">[]
+  devices: readonly (Pick<DeviceRecord, "id" | "name" | "presence"> & {
+    lan_cloud_device_id?: string | null
+  })[]
   sessions: readonly SessionSummary[]
   deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>
   deviceSortModes: Record<string, SortMode | undefined>
@@ -1238,6 +1269,7 @@ function buildFilteredProjectGroups(args: {
   filter: SidebarFilter
   excludedDeviceIds: ReadonlySet<string>
   tempContext?: TemporarySessionContext
+  sidebarOrder?: SidebarOrderState
   projectOrder?: readonly string[]
   pinnedProjectOrder?: readonly string[]
 }): {
@@ -1392,6 +1424,7 @@ function buildFilteredProjectGroups(args: {
     })
   }
 
+  const canonicalDeviceMap = buildDeviceCanonicalMap(devices)
   const visibleDeviceIds = new Set(visible.map((g) => g.deviceId))
   const singleVisibleDeviceId =
     filter.deviceId !== "all"
@@ -1401,17 +1434,23 @@ function buildFilteredProjectGroups(args: {
         : null
   const singleDeviceManual =
     singleVisibleDeviceId !== null && (deviceSortModes[singleVisibleDeviceId] ?? "recent") === "manual"
-  const useCrossDeviceOrder = singleVisibleDeviceId === null
+  const fallbackSortMode: SortMode = singleDeviceManual ? "manual" : "recent"
+  const useLegacyCrossDeviceOrder = !args.sidebarOrder && singleVisibleDeviceId === null
+
   return {
     pinnedProjects: sortCrossDeviceProjects(
       visible.filter((g) => g.pinned),
-      singleDeviceManual,
-      useCrossDeviceOrder ? args.pinnedProjectOrder : undefined
+      "manual",
+      canonicalDeviceMap,
+      args.sidebarOrder?.pinned_projects,
+      useLegacyCrossDeviceOrder ? args.pinnedProjectOrder : undefined
     ),
     regularProjects: sortCrossDeviceProjects(
       visible.filter((g) => !g.pinned),
-      singleDeviceManual,
-      useCrossDeviceOrder ? args.projectOrder : undefined
+      fallbackSortMode,
+      canonicalDeviceMap,
+      args.sidebarOrder?.projects,
+      useLegacyCrossDeviceOrder ? args.projectOrder : undefined
     ),
   }
 }
@@ -1423,7 +1462,9 @@ function buildFilteredProjectGroups(args: {
  * - Recent: non-pinned temporary conversations (empty cwd, AA workspaces, or agent scratch subdirectories)
  */
 export function buildSidebarSections(args: {
-  devices: readonly Pick<DeviceRecord, "id" | "name" | "presence">[]
+  devices: readonly (Pick<DeviceRecord, "id" | "name" | "presence"> & {
+    lan_cloud_device_id?: string | null
+  })[]
   sessions: readonly SessionSummary[]
   deviceProjectsMap: Record<string, readonly ProjectRecordView[] | undefined>
   deviceSortModes?: Record<string, SortMode | undefined>
@@ -1431,6 +1472,7 @@ export function buildSidebarSections(args: {
   filter?: SidebarFilter
   excludedDeviceIds?: ReadonlySet<string>
   tempContext?: TemporarySessionContext
+  sidebarOrder?: SidebarOrderState
   projectOrder?: readonly string[]
   pinnedProjectOrder?: readonly string[]
 }): SidebarSectionsModel {
@@ -1449,6 +1491,7 @@ export function buildSidebarSections(args: {
     filter,
     excludedDeviceIds,
     tempContext: args.tempContext,
+    sidebarOrder: args.sidebarOrder,
     projectOrder: args.projectOrder,
     pinnedProjectOrder: args.pinnedProjectOrder,
   })
@@ -1501,12 +1544,26 @@ export function buildSidebarSections(args: {
   }
 
   // Pinned sessions stay visible even when their parent project is hidden (explicitly hidden sessions are excluded above),
-  // and honor their manual `sort_key` order (aligned with `sortDeviceSessions` and Connector SQL).
-  const pinnedSessions = sortDeviceSessions(
+  // honoring unified `sidebarOrder.pinned_sessions` when present and falling back to Connector `sort_key` ASC.
+  const canonicalDeviceMap = buildDeviceCanonicalMap(args.devices)
+  const rawPinnedSessions = sortDeviceSessions(
     args.sessions.filter((s) => matchesFilter(s) && isPinnedSession(s)),
     "recent",
     localPins
   )
+  const pinnedSessions =
+    args.sidebarOrder?.pinned_sessions && args.sidebarOrder.pinned_sessions.ids.length > 0
+      ? (() => {
+          const fallbackRank = new Map(rawPinnedSessions.map((s, idx) => [sessionKey(s), idx]))
+          return sortWithOrderState(
+            rawPinnedSessions,
+            (s) => canonicalSessionOrderKey(s.device_id, s.id, canonicalDeviceMap),
+            (s) => s.updated_at,
+            args.sidebarOrder.pinned_sessions,
+            (a, b) => (fallbackRank.get(sessionKey(a)) ?? 0) - (fallbackRank.get(sessionKey(b)) ?? 0)
+          )
+        })()
+      : rawPinnedSessions
   const recentSessions = sortSessionsByActivity(
     args.sessions.filter(
       (s) =>

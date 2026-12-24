@@ -632,13 +632,13 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       prependLocalSession: () => undefined,
       patchLocalSessionMeta: () => undefined,
       refreshDeviceProjects,
-      ensureDeviceProject: async (deviceId, cwd, name) => {
+      ensureDeviceProject: async (deviceId, cwd, name, insertAt) => {
         const dev = deviceMap[deviceId] ?? {
           id: deviceId,
           mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
           presence: "online" as const,
         }
-        const created = await tunnelManager.ensureProject(dev, cwd, name)
+        const created = await tunnelManager.ensureProject(dev, cwd, name, insertAt)
         await refreshDeviceProjects(deviceId)
         return created
       },
@@ -652,13 +652,13 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         await refreshDeviceProjects(deviceId)
         return updated
       },
-      reorderDeviceProject: async (deviceId, projectId, prevId, nextId) => {
+      reorderDeviceProject: async (deviceId, projectId, prevId, nextId, orderedIds) => {
         const dev = deviceMap[deviceId] ?? {
           id: deviceId,
           mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
           presence: "online" as const,
         }
-        const updated = await tunnelManager.reorderProject(dev, projectId, prevId, nextId)
+        const updated = await tunnelManager.reorderProject(dev, projectId, prevId, nextId, orderedIds)
         await refreshDeviceProjects(deviceId)
         return updated
       },
@@ -671,14 +671,16 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         await tunnelManager.deleteProject(dev, projectId)
         await refreshDeviceProjects(deviceId)
       },
-      reorderDeviceSession: async (deviceId, sessionId, prevId, nextId) => {
+      reorderDeviceSession: async (deviceId, sessionId, prevId, nextId, orderedIds) => {
         const dev = deviceMap[deviceId] ?? {
           id: deviceId,
           mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
           presence: "online" as const,
         }
-        await tunnelManager.reorderSession(dev, sessionId, prevId, nextId)
+        await tunnelManager.reorderSession(dev, sessionId, prevId, nextId, orderedIds)
       },
+      sidebarOrder: {},
+      commitSidebarOrder: () => undefined,
       setDeviceSessionHidden: async (deviceId, sessionId, hidden, opts) => {
         const dev = deviceMap[deviceId] ?? {
           id: deviceId,

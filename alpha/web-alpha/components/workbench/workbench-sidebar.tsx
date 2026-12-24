@@ -142,9 +142,15 @@ import { cn } from "@/lib/utils"
 import { resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import {
+  buildDeviceCanonicalMap,
+  bumpToTopWithOrderState,
+  canonicalOrderDeviceId,
+  canonicalProjectOrderKey,
+  canonicalSessionOrderKey,
   computeDropEdge,
+  computeNextOrderWatermark,
   isLeavingDragContainer,
-  reorderVisibleKeys,
+  moveWithOrderState,
   resolveDropTargetIndex,
   type DropTarget,
 } from "@/lib/workbench/drag-reorder"
@@ -160,7 +166,6 @@ import {
   formatProjectDisplayName,
   isRemoteEncryptedDevice,
   partitionSidebarSessions,
-  prependCreatedProjectToOrder,
   sessionHref,
   sessionKey,
   tildePath,
@@ -303,7 +308,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     isLocalDevice,
     sessions,
     preferences,
-    updatePreferences,
     switchAccount,
     signOutAccount,
     signOutAllAccounts,
@@ -314,6 +318,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     updateDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    sidebarOrder,
+    commitSidebarOrder,
     setDeviceSessionHidden,
     revokedRepairDevice,
     clearRevokedRepairDevice,
@@ -354,7 +360,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const [dragState, setDragState] = useState<
     | { kind: "device"; deviceId: string }
     | { kind: "project"; deviceId: string; projectKey: string; projectId?: string; cwd: string; name: string }
-    | { kind: "session"; deviceId: string; projectKey: string; sessionId: string }
+    | { kind: "session"; deviceId: string; projectKey: string; sessionId: string; sessionKey: string }
     | null
   >(null)
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
@@ -594,6 +600,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }, [deviceInfoVersion, devices, tunnelManager])
 
   const tempContext = useTemporarySessionContext()
+  const canonicalDeviceMap = useMemo(() => buildDeviceCanonicalMap(devices), [devices])
 
   const sidebarSections = useMemo(
     () =>
@@ -606,8 +613,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         filter: sidebarFilter,
         excludedDeviceIds,
         tempContext,
-        projectOrder: prefs.projectOrder,
-        pinnedProjectOrder: prefs.pinnedProjectOrder,
+        sidebarOrder,
       }),
     [
       deviceProjectsMap,
@@ -615,10 +621,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       devices,
       excludedDeviceIds,
       pins,
-      prefs.pinnedProjectOrder,
-      prefs.projectOrder,
       sessions,
       sidebarFilter,
+      sidebarOrder,
       tempContext,
     ]
   )
@@ -734,9 +739,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     }
   }
 
-  const ensureProjectId = async (deviceId: string, project: { id?: string; cwd: string; name: string }): Promise<string> => {
+  const ensureProjectId = async (
+    deviceId: string,
+    project: { id?: string; cwd: string; name: string },
+    insertAt?: "start" | "chronological" | "end"
+  ): Promise<string> => {
     if (project.id) return project.id
-    const created = await ensureDeviceProject(deviceId, project.cwd, project.name)
+    const created = await ensureDeviceProject(deviceId, project.cwd, project.name, insertAt)
     return created.id
   }
 
@@ -753,14 +762,16 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   }
 
   const moveDevice = (fromIndex: number, toIndex: number) => {
-    const nextOrder = reorderVisibleKeys(
-      preferences.deviceOrder,
-      devices.map((d) => d.id),
+    const visibleDeviceIds = devices.map((d) => canonicalOrderDeviceId(d))
+    const nextPart = moveWithOrderState(
+      sidebarOrder.devices,
+      visibleDeviceIds,
       fromIndex,
-      toIndex
+      toIndex,
+      computeNextOrderWatermark([])
     )
-    if (!nextOrder) return
-    void updatePreferences({ deviceOrder: nextOrder })
+    if (!nextPart) return
+    commitSidebarOrder({ devices: nextPart })
   }
 
   const moveProject = async (
@@ -779,14 +790,22 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const partTo = partition.indexOf(list[toIndex]!)
     if (partFrom < 0 || partTo < 0 || partFrom === partTo) return
     try {
-      const targetId = await ensureProjectId(deviceId, target)
+      const targetId = await ensureProjectId(deviceId, target, "chronological")
       const without = partition.filter((_, i) => i !== partFrom)
       const insertAt = Math.min(partTo, without.length)
       const prevProj = insertAt > 0 ? without[insertAt - 1]! : null
       const nextProj = insertAt < without.length ? without[insertAt]! : null
-      const prevId = prevProj ? await ensureProjectId(deviceId, prevProj) : null
-      const nextId = nextProj ? await ensureProjectId(deviceId, nextProj) : null
-      await reorderDeviceProject(deviceId, targetId, prevId, nextId)
+      const prevId = prevProj ? await ensureProjectId(deviceId, prevProj, "chronological") : null
+      const nextId = nextProj ? await ensureProjectId(deviceId, nextProj, "chronological") : null
+      const nextPartition = [...without.slice(0, insertAt), target, ...without.slice(insertAt)]
+      const orderedIds: string[] = []
+      for (const item of nextPartition) {
+        if (item === target) orderedIds.push(targetId)
+        else if (item === prevProj && prevId) orderedIds.push(prevId)
+        else if (item === nextProj && nextId) orderedIds.push(nextId)
+        else if (item.id) orderedIds.push(item.id)
+      }
+      await reorderDeviceProject(deviceId, targetId, prevId, nextId, orderedIds)
       if (!targetPinned) syncManualSortMode(deviceId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -797,7 +816,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     sectionList: readonly CrossDeviceProjectGroup[],
     fromIndex: number,
     toIndex: number,
-    opts?: { crossDevice?: boolean }
+    opts?: { isolatedDeviceId?: string }
   ) => {
     if (
       fromIndex === toIndex ||
@@ -816,20 +835,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const partTo = partition.findIndex((item) => item.key === sectionList[toIndex]!.key)
     if (partFrom < 0 || partTo < 0 || partFrom === partTo) return
 
-    const hasMultipleDevices = new Set(partition.map((g) => g.deviceId)).size > 1
-    const savedOrder = targetPinned ? prefs.pinnedProjectOrder : prefs.projectOrder
-    const shouldPersistCrossDevice =
-      (Boolean(opts?.crossDevice) && hasMultipleDevices) || (savedOrder?.length ?? 0) > 0
+    const isIsolatedDrillView = Boolean(
+      opts?.isolatedDeviceId &&
+        (isSharedDeviceId(opts.isolatedDeviceId) || excludedDeviceIds.has(opts.isolatedDeviceId))
+    )
 
-    if (shouldPersistCrossDevice) {
-      const nextOrder = reorderVisibleKeys(
-        savedOrder,
-        partition.map((g) => g.key),
-        partFrom,
-        partTo
+    // Always commit the unified `sidebarOrder` partition FIRST on Page 1 (regardless of how many
+    // devices are currently online or filtered) so UI updates optimistically at 0ms and `set_sidebar_order`
+    // lands on the device queue strictly before `reorder_project`.
+    if (!isIsolatedDrillView) {
+      const visibleKeys = partition.map((g) =>
+        canonicalProjectOrderKey(g.deviceId, g.cwd, canonicalDeviceMap)
       )
-      if (nextOrder) {
-        setPrefs(targetPinned ? { pinnedProjectOrder: nextOrder } : { projectOrder: nextOrder })
+      const watermark = computeNextOrderWatermark(partition.map((g) => g.updated_at))
+      const currentPart = targetPinned ? sidebarOrder.pinned_projects : sidebarOrder.projects
+      const nextPart = moveWithOrderState(currentPart, visibleKeys, partFrom, partTo, watermark)
+      if (nextPart) {
+        commitSidebarOrder(targetPinned ? { pinned_projects: nextPart } : { projects: nextPart })
       }
     }
 
@@ -847,6 +869,65 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     await moveProject(target.deviceId, prevSameDev, prevSameIdx, nextSameIdx)
   }
 
+  const movePinnedSession = async (
+    list: readonly SessionSummary[],
+    fromIndex: number,
+    toIndex: number,
+    opts?: { isolatedDeviceId?: string }
+  ) => {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= list.length || toIndex >= list.length) {
+      return
+    }
+    const target = list[fromIndex]!
+    const isIsolatedDrillView = Boolean(
+      opts?.isolatedDeviceId &&
+        (isSharedDeviceId(opts.isolatedDeviceId) || excludedDeviceIds.has(opts.isolatedDeviceId))
+    )
+    if (!isIsolatedDrillView) {
+      const visibleKeys = list.map((s) =>
+        canonicalSessionOrderKey(s.device_id, s.id, canonicalDeviceMap)
+      )
+      const watermark = computeNextOrderWatermark(list.map((s) => s.updated_at))
+      const nextPart = moveWithOrderState(
+        sidebarOrder.pinned_sessions,
+        visibleKeys,
+        fromIndex,
+        toIndex,
+        watermark
+      )
+      if (nextPart) {
+        commitSidebarOrder({ pinned_sessions: nextPart })
+      }
+    }
+
+    const devOnline = devices.find((d) => d.id === target.device_id)?.presence === "online"
+    if (!devOnline || isSharedDeviceId(target.device_id) || !target.pinned) return
+
+    const nextList = [...list]
+    const [moved] = nextList.splice(fromIndex, 1)
+    if (!moved) return
+    nextList.splice(toIndex, 0, moved)
+
+    const prevSameDev = list.filter((s) => s.device_id === target.device_id && s.pinned)
+    const nextSameDev = nextList.filter((s) => s.device_id === target.device_id && s.pinned)
+    const prevSameIdx = prevSameDev.findIndex((s) => s.id === target.id)
+    const nextSameIdx = nextSameDev.findIndex((s) => s.id === target.id)
+    if (prevSameIdx < 0 || nextSameIdx < 0 || prevSameIdx === nextSameIdx) return
+    const prevId = nextSameIdx > 0 ? nextSameDev[nextSameIdx - 1]!.id : null
+    const nextId = nextSameIdx < nextSameDev.length - 1 ? nextSameDev[nextSameIdx + 1]!.id : null
+    try {
+      await reorderDeviceSession(
+        target.device_id,
+        target.id,
+        prevId,
+        nextId,
+        nextSameDev.map((s) => s.id)
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const moveSession = async (deviceId: string, list: SessionSummary[], fromIndex: number, toIndex: number) => {
     if (isSharedDeviceId(deviceId)) return
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= list.length) return
@@ -861,8 +942,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const insertAt = Math.min(partTo, without.length)
     const prevId = insertAt > 0 ? without[insertAt - 1]!.id : null
     const nextId = insertAt < without.length ? without[insertAt]!.id : null
+    const nextPartition = [...without.slice(0, insertAt), target, ...without.slice(insertAt)]
     try {
-      await reorderDeviceSession(deviceId, target.id, prevId, nextId)
+      await reorderDeviceSession(
+        deviceId,
+        target.id,
+        prevId,
+        nextId,
+        nextPartition.map((item) => item.id)
+      )
       if (!targetPinned) syncManualSortMode(deviceId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -879,12 +967,38 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       .catch(() => toast.error(t("common.copyFailed")))
   }
 
+  type SessionOrderCtx = {
+    projectKey: string
+    list: SessionSummary[]
+    index: number
+    online: boolean
+    pinnedSection?: boolean
+    isolatedDeviceId?: string
+  }
+
   const openSessionContextMenu = (
     e: React.MouseEvent,
     s: SessionSummary,
-    orderCtx?: { list: SessionSummary[]; index: number; online: boolean }
+    orderCtx?: SessionOrderCtx
   ) => {
     const devOnline = devices.find((d) => d.id === s.device_id)?.presence === "online"
+    const canReorderRow = Boolean(
+      orderCtx &&
+        orderCtx.list.length > 1 &&
+        (orderCtx.pinnedSection
+          ? !orderCtx.isolatedDeviceId || (!isSharedDeviceId(s.device_id) && orderCtx.online)
+          : orderCtx.online && !isSharedDeviceId(s.device_id))
+    )
+    const runRowMove = (fromIdx: number, toIdx: number) => {
+      if (!orderCtx) return
+      if (orderCtx.pinnedSection) {
+        void movePinnedSession(orderCtx.list, fromIdx, toIdx, {
+          isolatedDeviceId: orderCtx.isolatedDeviceId,
+        })
+      } else {
+        void moveSession(s.device_id, orderCtx.list, fromIdx, toIdx)
+      }
+    }
     openContextMenu(e, [
       {
         id: "pin",
@@ -892,21 +1006,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         icon: isPinned(s) ? "pin-off" : "pin",
         onSelect: () => togglePin(s),
       },
-      ...(orderCtx && orderCtx.online && !isSharedDeviceId(s.device_id) && orderCtx.list.length > 1
+      ...(canReorderRow && orderCtx
         ? [
             {
               id: "move-up",
               label: t("projects.moveUp"),
               icon: "arrow-up" as const,
               disabled: orderCtx.index === 0,
-              onSelect: () => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index - 1),
+              onSelect: () => runRowMove(orderCtx.index, orderCtx.index - 1),
             },
             {
               id: "move-down",
               label: t("projects.moveDown"),
               icon: "arrow-down" as const,
               disabled: orderCtx.index === orderCtx.list.length - 1,
-              onSelect: () => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index + 1),
+              onSelect: () => runRowMove(orderCtx.index, orderCtx.index + 1),
             },
           ]
         : []),
@@ -942,8 +1056,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const rowMenu = (
     s: SessionSummary,
-    orderCtx?: { list: SessionSummary[]; index: number; online: boolean }
-  ) => (
+    orderCtx?: SessionOrderCtx
+  ) => {
+    const canReorderRow = Boolean(
+      orderCtx &&
+        orderCtx.list.length > 1 &&
+        (orderCtx.pinnedSection
+          ? !orderCtx.isolatedDeviceId || (!isSharedDeviceId(s.device_id) && orderCtx.online)
+          : orderCtx.online && !isSharedDeviceId(s.device_id))
+    )
+    const runRowMove = (fromIdx: number, toIdx: number) => {
+      if (!orderCtx) return
+      if (orderCtx.pinnedSection) {
+        void movePinnedSession(orderCtx.list, fromIdx, toIdx, {
+          isolatedDeviceId: orderCtx.isolatedDeviceId,
+        })
+      } else {
+        void moveSession(s.device_id, orderCtx.list, fromIdx, toIdx)
+      }
+    }
+    return (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
@@ -961,18 +1093,18 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           {isPinned(s) ? <PinOffIcon /> : <PinIcon />}
           {isPinned(s) ? t("wb.unpin") : t("wb.pin")}
         </DropdownMenuItem>
-        {orderCtx && orderCtx.online && !isSharedDeviceId(s.device_id) && orderCtx.list.length > 1 && (
+        {canReorderRow && orderCtx && (
           <>
             <DropdownMenuItem
               disabled={orderCtx.index === 0}
-              onClick={() => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index - 1)}
+              onClick={() => runRowMove(orderCtx.index, orderCtx.index - 1)}
             >
               <ArrowUpIcon />
               {t("projects.moveUp")}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={orderCtx.index === orderCtx.list.length - 1}
-              onClick={() => void moveSession(s.device_id, orderCtx.list, orderCtx.index, orderCtx.index + 1)}
+              onClick={() => runRowMove(orderCtx.index, orderCtx.index + 1)}
             >
               <ArrowDownIcon />
               {t("projects.moveDown")}
@@ -1011,7 +1143,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
+    )
+  }
 
   const hideSession = async (target: SessionSummary) => {
     const wasPinned = isPinned(target)
@@ -1041,21 +1174,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const hideProject = async (project: CrossDeviceProjectGroup) => {
     try {
-      const id = await ensureProjectId(project.deviceId, project)
+      const id = await ensureProjectId(project.deviceId, project, "chronological")
       const wasPinned = Boolean(project.pinned)
       await updateDeviceProject(project.deviceId, id, { pinned: false, archived: true })
-      setPrefs((p) => {
-        const nextOrder = p.projectOrder?.filter((k) => k !== project.key)
-        const nextPinnedOrder = p.pinnedProjectOrder?.filter((k) => k !== project.key)
-        const patch: Partial<typeof p> = {}
-        if (p.projectOrder && nextOrder && nextOrder.length !== p.projectOrder.length) {
-          patch.projectOrder = nextOrder
-        }
-        if (p.pinnedProjectOrder && nextPinnedOrder && nextPinnedOrder.length !== p.pinnedProjectOrder.length) {
-          patch.pinnedProjectOrder = nextPinnedOrder
-        }
-        return patch
-      })
+      // Intentionally retain the project's key inside `sidebarOrder` so clicking Undo restores
+      // it back to its exact original slot (slot-preserving merge keeps hidden entries inert).
       toast.success(t("projects.hiddenToast"), {
         action: {
           label: t("common.undo"),
@@ -1093,40 +1216,51 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const renderRow = (
     s: SessionSummary,
     showAge = false,
-    orderCtx?: { projectKey: string; list: SessionSummary[]; index: number; online: boolean },
+    orderCtx?: SessionOrderCtx,
     opts?: { hideDeviceDot?: boolean }
   ) => {
     const href = sessionHref(s.device_id, s.id)
     const showDeviceDot = !opts?.hideDeviceDot
-    const rowDropKey = orderCtx ? `sess:${orderCtx.projectKey}:${s.id}` : null
+    const rowKey = sessionKey(s)
+    const rowDropKey = orderCtx ? `sess:${orderCtx.projectKey}:${rowKey}` : null
     const rowDropEdge = rowDropKey && dropTarget?.key === rowDropKey ? dropTarget.edge : null
+    const canDragRow = Boolean(
+      !isMobile &&
+        orderCtx &&
+        orderCtx.list.length > 1 &&
+        (orderCtx.pinnedSection
+          ? !orderCtx.isolatedDeviceId || (!isSharedDeviceId(s.device_id) && orderCtx.online)
+          : orderCtx.online && !isSharedDeviceId(s.device_id))
+    )
     const isDraggingRow =
       Boolean(orderCtx) &&
       dragState?.kind === "session" &&
       dragState.projectKey === orderCtx?.projectKey &&
-      dragState.sessionId === s.id
+      dragState.sessionKey === rowKey
     return (
       <SidebarMenuItem
-        key={sessionKey(s)}
+        key={rowKey}
         onContextMenu={(e) => openSessionContextMenu(e, s, orderCtx)}
-        draggable={!isMobile && Boolean(orderCtx?.online) && !isSharedDeviceId(s.device_id)}
+        draggable={canDragRow}
         onDragStart={(e) => {
-          if (!orderCtx?.online) return
+          if (!canDragRow || !orderCtx) return
           e.stopPropagation()
           setDragState({
             kind: "session",
             deviceId: s.device_id,
             projectKey: orderCtx.projectKey,
             sessionId: s.id,
+            sessionKey: rowKey,
           })
           e.dataTransfer.effectAllowed = "move"
         }}
         onDragOver={(e) => {
           if (!orderCtx || !rowDropKey || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
-          const targetPinned = isPinned(s)
-          const samePartition = orderCtx.list.filter((item) => isPinned(item) === targetPinned)
-          const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
-          const hoverIdx = samePartition.findIndex((item) => item.id === s.id)
+          const samePartition = orderCtx.pinnedSection
+            ? orderCtx.list
+            : orderCtx.list.filter((item) => isPinned(item) === isPinned(s))
+          const fromIdx = samePartition.findIndex((item) => sessionKey(item) === dragState.sessionKey)
+          const hoverIdx = samePartition.findIndex((item) => sessionKey(item) === rowKey)
           if (fromIdx < 0 || hoverIdx < 0) {
             setDropTarget((prev) => (prev?.key === rowDropKey ? null : prev))
             return
@@ -1149,10 +1283,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         }}
         onDrop={(e) => {
           if (!orderCtx || dragState?.kind !== "session" || dragState.projectKey !== orderCtx.projectKey) return
-          const targetPinned = isPinned(s)
-          const samePartition = orderCtx.list.filter((item) => isPinned(item) === targetPinned)
-          const fromIdx = samePartition.findIndex((item) => item.id === dragState.sessionId)
-          const hoverIdx = samePartition.findIndex((item) => item.id === s.id)
+          const samePartition = orderCtx.pinnedSection
+            ? orderCtx.list
+            : orderCtx.list.filter((item) => isPinned(item) === isPinned(s))
+          const fromIdx = samePartition.findIndex((item) => sessionKey(item) === dragState.sessionKey)
+          const hoverIdx = samePartition.findIndex((item) => sessionKey(item) === rowKey)
           const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
           const targetIdx = resolveDropTargetIndex(fromIdx, hoverIdx, edge)
           e.preventDefault()
@@ -1160,7 +1295,13 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           setDragState(null)
           setDropTarget(null)
           if (targetIdx !== null) {
-            void moveSession(s.device_id, samePartition, fromIdx, targetIdx)
+            if (orderCtx.pinnedSection) {
+              void movePinnedSession(samePartition, fromIdx, targetIdx, {
+                isolatedDeviceId: orderCtx.isolatedDeviceId,
+              })
+            } else {
+              void moveSession(s.device_id, samePartition, fromIdx, targetIdx)
+            }
           }
         }}
         onDragEnd={() => {
@@ -1265,7 +1406,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const renderCrossDeviceProjectItem = (
     project: CrossDeviceProjectGroup,
     sectionList: readonly CrossDeviceProjectGroup[],
-    opts?: { hideDeviceName?: boolean }
+    opts?: { hideDeviceName?: boolean; isolatedDeviceId?: string }
   ) => {
     const isExpanded = expandedProjects.has(project.key)
     const displayName =
@@ -1279,15 +1420,23 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       activeKey: activeSessionKey,
       limit: PROJECT_SESSION_PREVIEW,
     })
+    // Compute session reorder indices strictly against the visible rendered slice so dragging next to
+    // an `activeOverflow` row never teleports a session into hidden collapsed overflow.
+    const visibleProjectSessions = showAllSessions
+      ? project.sessions
+      : [
+          ...sessionPartition.head,
+          ...(sessionPartition.activeOverflow ? [sessionPartition.activeOverflow] : []),
+        ]
     const renderProjectSessionRow = (s: SessionSummary) => {
-      const fullIndex = project.sessions.findIndex((item) => item.id === s.id)
+      const visibleIndex = visibleProjectSessions.findIndex((item) => item.id === s.id)
       return renderRow(
         s,
         true,
         {
           projectKey: project.key,
-          list: project.sessions,
-          index: fullIndex >= 0 ? fullIndex : 0,
+          list: visibleProjectSessions,
+          index: visibleIndex >= 0 ? visibleIndex : 0,
           online: project.deviceOnline,
         },
         { hideDeviceDot: Boolean(opts?.hideDeviceName) }
@@ -1296,15 +1445,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
     const sectionPartition = sectionList.filter((g) => Boolean(g.pinned) === Boolean(project.pinned))
     const sectionPartitionIndex = sectionPartition.findIndex((g) => g.key === project.key)
-    const samePartitionProjects = sectionPartition.filter((g) => g.deviceId === project.deviceId)
-    const samePartitionIndex = samePartitionProjects.findIndex((g) => g.key === project.key)
-    const isCrossDeviceSection =
-      !opts?.hideDeviceName && new Set(sectionPartition.map((g) => g.deviceId)).size > 1
-    const reorderPool = isCrossDeviceSection ? sectionPartition : samePartitionProjects
-    const reorderIndex = isCrossDeviceSection ? sectionPartitionIndex : samePartitionIndex
-    const canReorderProject = isCrossDeviceSection
-      ? reorderPool.length > 1
-      : project.deviceOnline && !isSharedDeviceId(project.deviceId) && reorderPool.length > 1
+    const isIsolatedDrillView = Boolean(
+      opts?.isolatedDeviceId &&
+        (isSharedDeviceId(opts.isolatedDeviceId) || excludedDeviceIds.has(opts.isolatedDeviceId))
+    )
+    const reorderPool = sectionPartition
+    const reorderIndex = sectionPartitionIndex
+    const canReorderProject = isIsolatedDrillView
+      ? project.deviceOnline && !isSharedDeviceId(project.deviceId) && reorderPool.length > 1
+      : reorderPool.length > 1 && (!isSharedDeviceId(project.deviceId))
     const projDropKey = `proj:${project.key}`
     const projDropEdge = dropTarget?.key === projDropKey ? dropTarget.edge : null
     const isDraggingProject = dragState?.kind === "project" && dragState.projectKey === project.key
@@ -1323,70 +1472,97 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       .map((a) => (a.count > 1 ? `${a.label} ×${a.count}` : a.label))
       .join(", ")
 
+    const toggleProjectPin = () =>
+      void (async () => {
+        try {
+          const nextPinned = !project.pinned
+          const id = await ensureProjectId(project.deviceId, project, "chronological")
+          await updateDeviceProject(project.deviceId, id, { pinned: nextPinned })
+          if (nextPinned && !isIsolatedDrillView) {
+            const canonKey = canonicalProjectOrderKey(project.deviceId, project.cwd, canonicalDeviceMap)
+            const nextPart = bumpToTopWithOrderState(
+              sidebarOrder.pinned_projects,
+              pinnedProjects.map((g) => canonicalProjectOrderKey(g.deviceId, g.cwd, canonicalDeviceMap)),
+              canonKey,
+              computeNextOrderWatermark([project.updated_at, ...pinnedProjects.map((g) => g.updated_at)])
+            )
+            if (nextPart) commitSidebarOrder({ pinned_projects: nextPart })
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : String(err))
+        }
+      })()
+
     return (
       // A plain <li>, not SidebarMenuItem: that item carries `group/menu-item`, and the session rows nested inside
       // would then all show their hover actions whenever the pointer is anywhere in the project.
+      // Drag listeners live on the compact project header row below (not on this outer <li>, which grows to 300px+
+      // when expanded and would otherwise skew the before/after midpoint calculation).
       <li
         key={project.key}
-        draggable={!isMobile && canReorderProject}
-        onDragStart={(e) => {
-          if (!canReorderProject) return
-          setDragState({
-            kind: "project",
-            deviceId: project.deviceId,
-            projectKey: project.key,
-            projectId: project.id,
-            cwd: project.cwd,
-            name: project.name,
-          })
-          e.dataTransfer.effectAllowed = "move"
-        }}
-        onDragOver={(e) => {
-          if (dragState?.kind !== "project") return
-          if (!isCrossDeviceSection && dragState.deviceId !== project.deviceId) return
-          const fromIdx = reorderPool.findIndex((g) => g.key === dragState.projectKey)
-          if (fromIdx < 0 || reorderIndex < 0) {
-            setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
-            return
-          }
-          e.preventDefault()
-          e.dataTransfer.dropEffect = "move"
-          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
-          if (resolveDropTargetIndex(fromIdx, reorderIndex, edge) === null) {
-            setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
-            return
-          }
-          setDropTarget((prev) =>
-            prev && prev.key === projDropKey && prev.edge === edge ? prev : { key: projDropKey, edge }
-          )
-        }}
-        onDragLeave={(e) => {
-          if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
-          setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
-        }}
-        onDrop={(e) => {
-          if (dragState?.kind !== "project") return
-          if (!isCrossDeviceSection && dragState.deviceId !== project.deviceId) return
-          const fromIdx = reorderPool.findIndex((g) => g.key === dragState.projectKey)
-          const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
-          const targetIdx = resolveDropTargetIndex(fromIdx, reorderIndex, edge)
-          e.preventDefault()
-          e.stopPropagation()
-          setDragState(null)
-          setDropTarget(null)
-          if (targetIdx !== null) {
-            void moveProjectInSection(reorderPool, fromIdx, targetIdx, { crossDevice: isCrossDeviceSection })
-          }
-        }}
-        onDragEnd={() => {
-          setDragState(null)
-          setDropTarget(null)
-        }}
         className={cn("relative", isDraggingProject && "opacity-45 transition-opacity motion-reduce:transition-none")}
       >
-        <DropInsertionLine edge={projDropEdge} placement="compact" surface="sidebar" />
+        <DropInsertionLine edge={projDropEdge === "before" ? "before" : null} placement="compact" surface="sidebar" />
         <Collapsible open={isExpanded} onOpenChange={(open) => setProjectExpanded(project.key, open)}>
           <div
+            draggable={!isMobile && canReorderProject}
+            onDragStart={(e) => {
+              if (!canReorderProject) return
+              e.stopPropagation()
+              setDragState({
+                kind: "project",
+                deviceId: project.deviceId,
+                projectKey: project.key,
+                projectId: project.id,
+                cwd: project.cwd,
+                name: project.name,
+              })
+              e.dataTransfer.effectAllowed = "move"
+            }}
+            onDragOver={(e) => {
+              if (dragState?.kind !== "project") return
+              if (isIsolatedDrillView && dragState.deviceId !== project.deviceId) return
+              const fromIdx = reorderPool.findIndex((g) => g.key === dragState.projectKey)
+              if (fromIdx < 0 || reorderIndex < 0) {
+                setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
+                return
+              }
+              e.preventDefault()
+              e.stopPropagation()
+              e.dataTransfer.dropEffect = "move"
+              const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+              if (resolveDropTargetIndex(fromIdx, reorderIndex, edge) === null) {
+                setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
+                return
+              }
+              setDropTarget((prev) =>
+                prev && prev.key === projDropKey && prev.edge === edge ? prev : { key: projDropKey, edge }
+              )
+            }}
+            onDragLeave={(e) => {
+              if (!isLeavingDragContainer(e.currentTarget, e.relatedTarget)) return
+              setDropTarget((prev) => (prev?.key === projDropKey ? null : prev))
+            }}
+            onDrop={(e) => {
+              if (dragState?.kind !== "project") return
+              if (isIsolatedDrillView && dragState.deviceId !== project.deviceId) return
+              const fromIdx = reorderPool.findIndex((g) => g.key === dragState.projectKey)
+              const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
+              const targetIdx = resolveDropTargetIndex(fromIdx, reorderIndex, edge)
+              e.preventDefault()
+              e.stopPropagation()
+              setDragState(null)
+              setDropTarget(null)
+              if (targetIdx !== null) {
+                void moveProjectInSection(reorderPool, fromIdx, targetIdx, {
+                  isolatedDeviceId: opts?.isolatedDeviceId,
+                })
+              }
+            }}
+            onDragEnd={() => {
+              setDragState(null)
+              setDropTarget(null)
+            }}
             className="group/project relative flex items-center"
             onContextMenu={(e) => {
               const isLocalProject = isDesktopLocalTarget({
@@ -1420,15 +1596,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     label: project.pinned ? t("projects.unpin") : t("projects.pin"),
                     icon: project.pinned ? "pin-off" : "pin",
                     disabled: !project.deviceOnline,
-                    onSelect: () =>
-                      void (async () => {
-                        try {
-                          const id = await ensureProjectId(project.deviceId, project)
-                          await updateDeviceProject(project.deviceId, id, { pinned: !project.pinned })
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : String(err))
-                        }
-                      })(),
+                    onSelect: toggleProjectPin,
                   },
                   ...(canReorderProject
                     ? [
@@ -1439,7 +1607,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                           disabled: reorderIndex <= 0,
                           onSelect: () =>
                             void moveProjectInSection(reorderPool, reorderIndex, reorderIndex - 1, {
-                              crossDevice: isCrossDeviceSection,
+                              isolatedDeviceId: opts?.isolatedDeviceId,
                             }),
                         },
                         {
@@ -1449,7 +1617,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                           disabled: reorderIndex < 0 || reorderIndex >= reorderPool.length - 1,
                           onSelect: () =>
                             void moveProjectInSection(reorderPool, reorderIndex, reorderIndex + 1, {
-                              crossDevice: isCrossDeviceSection,
+                              isolatedDeviceId: opts?.isolatedDeviceId,
                             }),
                         },
                       ]
@@ -1563,16 +1731,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={!project.deviceOnline}
-                    onClick={() =>
-                      void (async () => {
-                        try {
-                          const id = await ensureProjectId(project.deviceId, project)
-                          await updateDeviceProject(project.deviceId, id, { pinned: !project.pinned })
-                        } catch (err) {
-                          toast.error(err instanceof Error ? err.message : String(err))
-                        }
-                      })()
-                    }
+                    onClick={toggleProjectPin}
                   >
                     {project.pinned ? <PinOffIcon /> : <PinIcon />}
                     {project.pinned ? t("projects.unpin") : t("projects.pin")}
@@ -1583,7 +1742,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         disabled={reorderIndex <= 0}
                         onClick={() =>
                           void moveProjectInSection(reorderPool, reorderIndex, reorderIndex - 1, {
-                            crossDevice: isCrossDeviceSection,
+                            isolatedDeviceId: opts?.isolatedDeviceId,
                           })
                         }
                       >
@@ -1594,7 +1753,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         disabled={reorderIndex < 0 || reorderIndex >= reorderPool.length - 1}
                         onClick={() =>
                           void moveProjectInSection(reorderPool, reorderIndex, reorderIndex + 1, {
-                            crossDevice: isCrossDeviceSection,
+                            isolatedDeviceId: opts?.isolatedDeviceId,
                           })
                         }
                       >
@@ -1721,6 +1880,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             </div>
           </CollapsibleContent>
         </Collapsible>
+        <DropInsertionLine edge={projDropEdge === "after" ? "after" : null} placement="compact" surface="sidebar" />
       </li>
     )
   }
@@ -2411,6 +2571,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     const meshState = remoteEnc ? encryptedMeshStates[dev.id] : undefined
     const devSessions = sessions.filter((s) => s.device_id === dev.id)
     const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
+    const devSidebarOrder = shared
+      ? undefined
+      : excludedDeviceIds.has(dev.id)
+        ? (tunnelManager ? deviceInfoCache.get(tunnelManager, dev.id).sidebarOrder ?? undefined : undefined)
+        : sidebarOrder
     const devSections = buildSidebarSections({
       devices: [dev],
       sessions: devSessions,
@@ -2418,6 +2583,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       deviceSortModes,
       localPins: pins,
       tempContext,
+      sidebarOrder: devSidebarOrder,
     })
     const devHasPinned = devSections.pinnedProjects.length > 0 || devSections.pinnedSessions.length > 0
     const devProjectsCapped = (() => {
@@ -2636,9 +2802,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                     <SidebarGroupContent className="py-1">
                       <SidebarMenu>
                         {devSections.pinnedProjects.map((project) =>
-                          renderCrossDeviceProjectItem(project, devSections.pinnedProjects, { hideDeviceName: true })
+                          renderCrossDeviceProjectItem(project, devSections.pinnedProjects, {
+                            hideDeviceName: true,
+                            isolatedDeviceId: dev.id,
+                          })
                         )}
-                        {devSections.pinnedSessions.map((s) => renderRow(s, false, undefined, { hideDeviceDot: true }))}
+                        {devSections.pinnedSessions.map((s, idx) =>
+                          renderRow(
+                            s,
+                            false,
+                            {
+                              projectKey: `pinned:${dev.id}`,
+                              list: devSections.pinnedSessions,
+                              index: idx,
+                              online,
+                              pinnedSection: true,
+                              isolatedDeviceId: dev.id,
+                            },
+                            { hideDeviceDot: true }
+                          )
+                        )}
                       </SidebarMenu>
                     </SidebarGroupContent>
                   </CollapsibleContent>
@@ -2684,7 +2867,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                         <>
                           {devProjectsCapped.visible.length <= 20 ? (
                             devProjectsCapped.visible.map((project) =>
-                              renderCrossDeviceProjectItem(project, devSections.regularProjects, { hideDeviceName: true })
+                              renderCrossDeviceProjectItem(project, devProjectsCapped.visible, {
+                                hideDeviceName: true,
+                                isolatedDeviceId: dev.id,
+                              })
                             )
                           ) : (
                             <li role="presentation">
@@ -2704,8 +2890,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                                 }
                                 renderChunk={(chunk) =>
                                   chunk.map((project) =>
-                                    renderCrossDeviceProjectItem(project, devSections.regularProjects, {
+                                    renderCrossDeviceProjectItem(project, devProjectsCapped.visible, {
                                       hideDeviceName: true,
+                                      isolatedDeviceId: dev.id,
                                     })
                                   )
                                 }
@@ -2844,7 +3031,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               <SidebarGroupContent className="py-1">
                 <SidebarMenu>
                   {pinnedProjects.map((project) => renderCrossDeviceProjectItem(project, pinnedProjects))}
-                  {pinnedSessions.map((s) => renderRow(s, false))}
+                  {pinnedSessions.map((s, idx) =>
+                    renderRow(s, false, {
+                      projectKey: "pinned:home",
+                      list: pinnedSessions,
+                      index: idx,
+                      online: devices.find((d) => d.id === s.device_id)?.presence === "online",
+                      pinnedSection: true,
+                    })
+                  )}
                 </SidebarMenu>
               </SidebarGroupContent>
             </CollapsibleContent>
@@ -2989,7 +3184,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 ) : (
                   <>
                     {projectsCapped.visible.length <= 20 ? (
-                      projectsCapped.visible.map((project) => renderCrossDeviceProjectItem(project, regularProjects))
+                      projectsCapped.visible.map((project) =>
+                        renderCrossDeviceProjectItem(project, projectsCapped.visible)
+                      )
                     ) : (
                       <li role="presentation">
                         <VirtualChunkList
@@ -3007,7 +3204,9 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                             (dragState?.kind === "project" && dragState.projectKey === project.key)
                           }
                           renderChunk={(chunk) =>
-                            chunk.map((project) => renderCrossDeviceProjectItem(project, regularProjects))
+                            chunk.map((project) =>
+                              renderCrossDeviceProjectItem(project, projectsCapped.visible)
+                            )
                           }
                         />
                       </li>
@@ -3522,9 +3721,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         isUnpairedRemote={isUnpairedRemote}
         tunnelManager={tunnelManager}
         onCreate={async ({ deviceId, cwd, name }) => {
-          const created = await ensureDeviceProject(deviceId, cwd, name)
+          const created = await ensureDeviceProject(deviceId, cwd, name, "start")
           const key = `${deviceId}:${created.cwd}`
-          const unfilteredRegularKeys = buildSidebarSections({
+          const canonKey = canonicalProjectOrderKey(deviceId, created.cwd, canonicalDeviceMap)
+          const unfilteredRegular = buildSidebarSections({
             devices,
             sessions,
             deviceProjectsMap,
@@ -3533,17 +3733,21 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             filter: DEFAULT_SIDEBAR_FILTER,
             excludedDeviceIds,
             tempContext,
-            projectOrder: prefs.projectOrder,
-            pinnedProjectOrder: prefs.pinnedProjectOrder,
-          }).regularProjects.map((g) => g.key)
-          setPrefs((p) => {
-            const nextProjectOrder = prependCreatedProjectToOrder(p.projectOrder, unfilteredRegularKeys, key)
-            return {
-              projectsSectionOpen: true,
-              expandedProjects: toggleIn(p.expandedProjects ?? [], key, true),
-              ...(nextProjectOrder ? { projectOrder: nextProjectOrder } : {}),
-            }
-          })
+            sidebarOrder,
+          }).regularProjects
+          const nextPart = bumpToTopWithOrderState(
+            sidebarOrder.projects,
+            unfilteredRegular.map((g) => canonicalProjectOrderKey(g.deviceId, g.cwd, canonicalDeviceMap)),
+            canonKey,
+            computeNextOrderWatermark([created.updated_at, ...unfilteredRegular.map((g) => g.updated_at)])
+          )
+          if (nextPart) {
+            commitSidebarOrder({ projects: nextPart })
+          }
+          setPrefs((p) => ({
+            projectsSectionOpen: true,
+            expandedProjects: toggleIn(p.expandedProjects ?? [], key, true),
+          }))
           toast.success(t("common.saved"))
         }}
         onEdit={async ({ deviceId, projectId, cwd, originalName, name }) => {

@@ -6,10 +6,8 @@
  * - Strict no-op unless `sortMode === "manual"` (never silently flips a `"recent"` device).
  * - Preserves both Connector `pinned` and browser `localPins` partitions without crossing
  *   pinned/unpinned boundaries; execution failures are logged and swallowed so sending never fails.
- *
- * Gotchas:
- * - Unregistered projects must be materialized via `ensureDeviceProject` before calling
- *   `reorderDeviceProject`, guarding against `targetId === nextId`.
+ * - Passes `orderedIds` to Connector for lossless slot-preserving rebalance and invokes optional
+ *   `onBumpProjectOrder` so unified cross-device `sidebarOrder` stays 100% aligned.
  */
 import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import {
@@ -32,10 +30,15 @@ export interface AutoReorderProjectRef {
 export interface AutoReorderPlan {
   /** Move the target session immediately before `sessionNextId` (`prevId = null, nextId = sessionNextId`). */
   sessionNextId: string | null
+  /** Target session partition order after moving target to index 0. */
+  sessionOrderedIds?: string[]
   /** Move the target project immediately before `next` (`prevId = null, nextId = next.id`). */
   projectMove: {
     target: AutoReorderProjectRef
     next: AutoReorderProjectRef
+    pinned: boolean
+    /** Known project IDs in the target partition after moving target to index 0 (when already persisted). */
+    orderedIds?: string[]
   } | null
 }
 
@@ -56,11 +59,6 @@ export interface PlanAutoReorderInput {
 
 /**
  * Computes which manual-sort reorder operations (if any) should run when a message is sent.
- *
- * Rules:
- * - Only operates when `sortMode === "manual"` so `"recent"` devices are never silently switched to manual mode.
- * - Never crosses pinned / unpinned boundaries (a pinned item moves to top of pinned; an unpinned item moves to top of unpinned).
- * - Returns null for either operation if the target is already first in its partition.
  */
 export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderPlan {
   const {
@@ -103,6 +101,7 @@ export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderP
   })
 
   let sessionNextId: string | null = null
+  let sessionOrderedIds: string[] | undefined
   if (autoReorderSession && targetSession) {
     const siblings =
       projectCwd !== null
@@ -121,8 +120,6 @@ export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderP
             localPins
           )
 
-    // Keep both Connector `pinned` and browser `localPins` partitions intact so we never cross
-    // either the Connector's strict pinned/unpinned boundary or jump ahead of locally pinned chats.
     const targetRemotePinned = Boolean(targetSession.pinned)
     const targetLocalPinned = Boolean(localPins?.has(sessionKey(targetSession)))
     const partition = siblings.filter(
@@ -133,6 +130,10 @@ export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderP
     const idx = partition.findIndex((s) => s.id === targetSession.id)
     if (idx > 0) {
       sessionNextId = partition[0]!.id
+      sessionOrderedIds = [
+        targetSession.id,
+        ...partition.filter((s) => s.id !== targetSession.id).map((s) => s.id),
+      ]
     }
   }
 
@@ -144,41 +145,61 @@ export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderP
       const idx = partition.findIndex((g) => g.cwd === targetGroup.cwd)
       if (idx > 0) {
         const first = partition[0]!
+        const orderedExistingIds = partition
+          .filter((g) => g.cwd !== targetGroup.cwd && Boolean(g.id))
+          .map((g) => g.id!)
         projectMove = {
           target: { id: targetGroup.id, cwd: targetGroup.cwd, name: targetGroup.name },
           next: { id: first.id, cwd: first.cwd, name: first.name },
+          pinned: Boolean(targetGroup.pinned),
+          ...(orderedExistingIds.length > 0 ? { orderedIds: orderedExistingIds } : {}),
         }
       }
     } else {
-      // Newly touched project not yet reflected in `groups`: place it before the first unpinned project.
       const unpinned = groups.filter((g) => !g.pinned)
       if (unpinned.length > 0) {
         const first = unpinned[0]!
+        const orderedExistingIds = unpinned.filter((g) => Boolean(g.id)).map((g) => g.id!)
         projectMove = {
           target: { cwd: projectCwd, name: projectName(projectCwd) },
           next: { id: first.id, cwd: first.cwd, name: first.name },
+          pinned: false,
+          ...(orderedExistingIds.length > 0 ? { orderedIds: orderedExistingIds } : {}),
         }
       }
     }
   }
 
-  return { sessionNextId, projectMove }
+  return {
+    sessionNextId,
+    ...(sessionOrderedIds ? { sessionOrderedIds } : {}),
+    projectMove,
+  }
 }
 
 export interface ApplyAutoReorderInput extends PlanAutoReorderInput {
-  ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
+  ensureDeviceProject: (
+    deviceId: string,
+    cwd: string,
+    name?: string,
+    insertAt?: "start" | "chronological" | "end"
+  ) => Promise<ProjectRecordView>
   reorderDeviceProject: (
     deviceId: string,
     projectId: string,
     prevId?: string | null,
-    nextId?: string | null
+    nextId?: string | null,
+    orderedIds?: readonly string[]
   ) => Promise<ProjectRecordView>
   reorderDeviceSession: (
     deviceId: string,
     sessionId: string,
     prevId?: string | null,
-    nextId?: string | null
+    nextId?: string | null,
+    orderedIds?: readonly string[]
   ) => Promise<void>
+  /** Optional callback to mirror the project bump into unified cross-device `sidebarOrder`. */
+  onBumpProjectOrder?: (cwd: string, pinned: boolean) => void
 }
 
 /** Executes the planned best-effort auto-reorder calls without interrupting the active message send flow. */
@@ -189,23 +210,32 @@ export async function applyAutoReorderOnSend(input: ApplyAutoReorderInput): Prom
   if (plan.sessionNextId && input.sessionId) {
     const targetId = input.sessionId
     const nextId = plan.sessionNextId
+    const orderedIds = plan.sessionOrderedIds
     tasks.push(
-      input.reorderDeviceSession(input.deviceId, targetId, null, nextId).catch((err) => {
+      input.reorderDeviceSession(input.deviceId, targetId, null, nextId, orderedIds).catch((err) => {
         console.warn("[auto-reorder] failed to move conversation to top:", err)
       })
     )
   }
 
   if (plan.projectMove) {
-    const { target, next } = plan.projectMove
+    const { target, next, pinned, orderedIds } = plan.projectMove
+    input.onBumpProjectOrder?.(target.cwd, pinned)
     tasks.push(
       (async () => {
         const targetId =
-          target.id ?? (await input.ensureDeviceProject(input.deviceId, target.cwd, target.name)).id
+          target.id ??
+          (await input.ensureDeviceProject(input.deviceId, target.cwd, target.name, "chronological")).id
         const nextId =
-          next.id ?? (await input.ensureDeviceProject(input.deviceId, next.cwd, next.name)).id
+          next.id ??
+          (await input.ensureDeviceProject(input.deviceId, next.cwd, next.name, "chronological")).id
         if (targetId !== nextId) {
-          await input.reorderDeviceProject(input.deviceId, targetId, null, nextId)
+          const fullOrdered = [
+            targetId,
+            nextId,
+            ...(orderedIds ?? []).filter((id) => id !== targetId && id !== nextId),
+          ]
+          await input.reorderDeviceProject(input.deviceId, targetId, null, nextId, fullOrdered)
         }
       })().catch((err) => {
         console.warn("[auto-reorder] failed to move project to top:", err)

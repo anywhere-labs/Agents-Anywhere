@@ -199,6 +199,7 @@ export function isCollaboratorMethodAllowed(serviceName: string, methodName: str
 export const LAN_DEVICE_BASE_METHODS: ReadonlySet<string> = new Set([
   "info",
   "update_settings",
+  "set_sidebar_order",
   "list_projects",
   "ensure_project",
   "update_project",

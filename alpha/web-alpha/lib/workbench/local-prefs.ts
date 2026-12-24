@@ -8,6 +8,7 @@
 import { useCallback, useSyncExternalStore } from "react"
 
 import type { SelectionValue } from "@/lib/aap/web-client"
+import type { SidebarOrderState } from "@/lib/workbench/drag-reorder"
 import { DEFAULT_PANEL_TABS, normalizePanelTabs, type PanelTabSpec } from "./panel-tabs"
 
 export interface LastStart {
@@ -73,6 +74,8 @@ export interface WorkbenchLocalPrefs {
   projectOrder?: string[]
   /** Cross-device manual ordering of pinned sidebar project keys (`${deviceId}:${cwd}`). */
   pinnedProjectOrder?: string[]
+  /** Unified versioned sidebar order state replicated across owned Connectors. */
+  sidebarOrder?: SidebarOrderState
   /** Master toggle for subtle bottom hints on `/new` (defaults to true). */
   showHints?: boolean
   /** Hint IDs permanently dismissed by the user (via "Got it" or dismiss). */

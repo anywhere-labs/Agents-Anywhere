@@ -55,6 +55,22 @@ public data class LanEndpointSpec(
 )
 
 @Serializable
+public data class DeviceInfoSidebarOrderState(
+    val devices: SidebarOrderPartition? = null,
+    @SerialName("pinned_projects") val pinnedProjects: SidebarOrderPartition? = null,
+    val projects: SidebarOrderPartition? = null,
+    @SerialName("pinned_sessions") val pinnedSessions: SidebarOrderPartition? = null,
+)
+
+@Serializable
+public data class SidebarOrderPartition(
+    val ids: List<String>,
+    val watermark: String,
+    val revision: Long,
+    @SerialName("updated_at") val updatedAt: String,
+)
+
+@Serializable
 public data class DeviceInfo(
     @SerialName("device_id") val deviceId: String,
     @SerialName("device_name") val deviceName: String,
@@ -74,6 +90,7 @@ public data class DeviceInfo(
     @SerialName("scratch_root") val scratchRoot: String,
     val settings: DeviceInfoDeviceSettings,
     @SerialName("lan_endpoints") val lanEndpoints: List<LanEndpointSpec>? = null,
+    @SerialName("sidebar_order") val sidebarOrder: DeviceInfoSidebarOrderState? = null,
     @SerialName("lan_relay_enabled") val lanRelayEnabled: Boolean? = null,
 )
 
@@ -132,9 +149,24 @@ public data class ProjectsListResponse(
 )
 
 @Serializable
+public data class DeviceServiceSetSidebarOrderRequest(
+    val order: DeviceInfoSidebarOrderState,
+    @SerialName("scoped_device_ids") val scopedDeviceIds: List<String>? = null,
+)
+
+@Serializable
+public data class SidebarOrderState(
+    val devices: SidebarOrderPartition? = null,
+    @SerialName("pinned_projects") val pinnedProjects: SidebarOrderPartition? = null,
+    val projects: SidebarOrderPartition? = null,
+    @SerialName("pinned_sessions") val pinnedSessions: SidebarOrderPartition? = null,
+)
+
+@Serializable
 public data class DeviceServiceEnsureProjectRequest(
     val cwd: String,
     val name: String? = null,
+    @SerialName("insert_at") val insertAt: String? = null,
 )
 
 @Serializable
@@ -163,6 +195,7 @@ public data class DeviceServiceReorderProjectRequest(
     val id: String,
     @SerialName("prev_id") val prevId: String? = null,
     @SerialName("next_id") val nextId: String? = null,
+    @SerialName("ordered_ids") val orderedIds: List<String>? = null,
 )
 
 @Serializable
@@ -226,6 +259,7 @@ public data class DeviceServiceReorderSessionRequest(
     @SerialName("session_id") val sessionId: String,
     @SerialName("prev_id") val prevId: String? = null,
     @SerialName("next_id") val nextId: String? = null,
+    @SerialName("ordered_ids") val orderedIds: List<String>? = null,
 )
 
 @Serializable
@@ -822,6 +856,7 @@ public data class DeviceWatchEventDeviceInfo(
     @SerialName("scratch_root") val scratchRoot: String,
     val settings: DeviceInfoDeviceSettings,
     @SerialName("lan_endpoints") val lanEndpoints: List<LanEndpointSpec>? = null,
+    @SerialName("sidebar_order") val sidebarOrder: DeviceInfoSidebarOrderState? = null,
     @SerialName("lan_relay_enabled") val lanRelayEnabled: Boolean? = null,
 )
 
@@ -866,14 +901,23 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun listProjectsAsync(includeArchived: Boolean? = null, sortMode: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ProjectsListResponse> =
         rpc.future { listProjects(includeArchived, sortMode, options) }
 
+    /** Merge and persist owner sidebar ordering partitions across this Connector using monotonic (revision, updated_at) and optional scoped slot-preserving merge. */
+    public suspend fun setSidebarOrder(order: DeviceInfoSidebarOrderState, scopedDeviceIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): SidebarOrderState =
+        rpc.unary(SERVICE_NAME, "set_sidebar_order", DeviceServiceSetSidebarOrderRequest(order = order, scopedDeviceIds = scopedDeviceIds), serializer<DeviceServiceSetSidebarOrderRequest>(), serializer<SidebarOrderState>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [setSidebarOrder] for Java. */
+    @JvmOverloads
+    public fun setSidebarOrderAsync(order: DeviceInfoSidebarOrderState, scopedDeviceIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<SidebarOrderState> =
+        rpc.future { setSidebarOrder(order, scopedDeviceIds, options) }
+
     /** Register or retrieve the persistent project entity corresponding to a normalized absolute directory path. */
-    public suspend fun ensureProject(cwd: String, name: String? = null, options: CallOptions = CallOptions.DEFAULT): ProjectRecord =
-        rpc.unary(SERVICE_NAME, "ensure_project", DeviceServiceEnsureProjectRequest(cwd = cwd, name = name), serializer<DeviceServiceEnsureProjectRequest>(), serializer<ProjectRecord>(), options.withInstance(boundInstance).withIdempotent(true))
+    public suspend fun ensureProject(cwd: String, name: String? = null, insertAt: String? = null, options: CallOptions = CallOptions.DEFAULT): ProjectRecord =
+        rpc.unary(SERVICE_NAME, "ensure_project", DeviceServiceEnsureProjectRequest(cwd = cwd, name = name, insertAt = insertAt), serializer<DeviceServiceEnsureProjectRequest>(), serializer<ProjectRecord>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [ensureProject] for Java. */
     @JvmOverloads
-    public fun ensureProjectAsync(cwd: String, name: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ProjectRecord> =
-        rpc.future { ensureProject(cwd, name, options) }
+    public fun ensureProjectAsync(cwd: String, name: String? = null, insertAt: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ProjectRecord> =
+        rpc.future { ensureProject(cwd, name, insertAt, options) }
 
     /** Update a project's display name, pinned status, or archived state. */
     public suspend fun updateProject(id: String, name: String? = null, pinned: Boolean? = null, archived: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): ProjectRecord =
@@ -884,14 +928,14 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun updateProjectAsync(id: String, name: String? = null, pinned: Boolean? = null, archived: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ProjectRecord> =
         rpc.future { updateProject(id, name, pinned, archived, options) }
 
-    /** Reorder a project within its pinned or unpinned partition using fractional indexing between prev_id and next_id. */
-    public suspend fun reorderProject(id: String, prevId: String? = null, nextId: String? = null, options: CallOptions = CallOptions.DEFAULT): ProjectRecord =
-        rpc.unary(SERVICE_NAME, "reorder_project", DeviceServiceReorderProjectRequest(id = id, prevId = prevId, nextId = nextId), serializer<DeviceServiceReorderProjectRequest>(), serializer<ProjectRecord>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** Reorder a project within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance. */
+    public suspend fun reorderProject(id: String, prevId: String? = null, nextId: String? = null, orderedIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): ProjectRecord =
+        rpc.unary(SERVICE_NAME, "reorder_project", DeviceServiceReorderProjectRequest(id = id, prevId = prevId, nextId = nextId, orderedIds = orderedIds), serializer<DeviceServiceReorderProjectRequest>(), serializer<ProjectRecord>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [reorderProject] for Java. */
     @JvmOverloads
-    public fun reorderProjectAsync(id: String, prevId: String? = null, nextId: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ProjectRecord> =
-        rpc.future { reorderProject(id, prevId, nextId, options) }
+    public fun reorderProjectAsync(id: String, prevId: String? = null, nextId: String? = null, orderedIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ProjectRecord> =
+        rpc.future { reorderProject(id, prevId, nextId, orderedIds, options) }
 
     /** Permanently delete a project record from device state. */
     public suspend fun deleteProject(id: String, options: CallOptions = CallOptions.DEFAULT): DeleteProjectResponse =
@@ -911,14 +955,14 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun setSessionPinnedAsync(sessionId: String, pinned: Boolean, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<WorkbenchSessionMeta> =
         rpc.future { setSessionPinned(sessionId, pinned, options) }
 
-    /** Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id. */
-    public suspend fun reorderSession(sessionId: String, prevId: String? = null, nextId: String? = null, options: CallOptions = CallOptions.DEFAULT): WorkbenchSessionMeta =
-        rpc.unary(SERVICE_NAME, "reorder_session", DeviceServiceReorderSessionRequest(sessionId = sessionId, prevId = prevId, nextId = nextId), serializer<DeviceServiceReorderSessionRequest>(), serializer<WorkbenchSessionMeta>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** Reorder a workbench session within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance. */
+    public suspend fun reorderSession(sessionId: String, prevId: String? = null, nextId: String? = null, orderedIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): WorkbenchSessionMeta =
+        rpc.unary(SERVICE_NAME, "reorder_session", DeviceServiceReorderSessionRequest(sessionId = sessionId, prevId = prevId, nextId = nextId, orderedIds = orderedIds), serializer<DeviceServiceReorderSessionRequest>(), serializer<WorkbenchSessionMeta>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [reorderSession] for Java. */
     @JvmOverloads
-    public fun reorderSessionAsync(sessionId: String, prevId: String? = null, nextId: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<WorkbenchSessionMeta> =
-        rpc.future { reorderSession(sessionId, prevId, nextId, options) }
+    public fun reorderSessionAsync(sessionId: String, prevId: String? = null, nextId: String? = null, orderedIds: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<WorkbenchSessionMeta> =
+        rpc.future { reorderSession(sessionId, prevId, nextId, orderedIds, options) }
 
     /** Mark a workbench session as read (or explicitly toggle its unread badge) in local device state. */
     public suspend fun markSessionRead(sessionId: String, unread: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): WorkbenchSessionMeta =

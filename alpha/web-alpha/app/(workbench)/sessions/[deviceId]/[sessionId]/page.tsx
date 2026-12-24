@@ -113,6 +113,12 @@ import {
   type Session,
   type ToolPart,
 } from "@/lib/types/v3"
+import {
+  buildDeviceCanonicalMap,
+  bumpToTopWithOrderState,
+  canonicalProjectOrderKey,
+  computeNextOrderWatermark,
+} from "@/lib/workbench/drag-reorder"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { conversationTitle } from "@/lib/workbench/title"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -536,11 +542,14 @@ export default function SessionWorkspacePage() {
     retryMesh,
     activeAccount,
     clientIdentity,
+    devices,
     sessions,
     deviceProjectsMap,
     ensureDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    sidebarOrder,
+    commitSidebarOrder,
     setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
@@ -1203,6 +1212,20 @@ export default function SessionWorkspacePage() {
           ensureDeviceProject,
           reorderDeviceProject,
           reorderDeviceSession,
+          onBumpProjectOrder: (projectCwd, pinned) => {
+            const canonMap = buildDeviceCanonicalMap(devices)
+            const key = canonicalProjectOrderKey(deviceId, projectCwd, canonMap)
+            const partition = pinned ? sidebarOrder.pinned_projects : sidebarOrder.projects
+            const nextPart = bumpToTopWithOrderState(
+              partition,
+              partition?.ids ?? [],
+              key,
+              computeNextOrderWatermark([])
+            )
+            if (nextPart) {
+              commitSidebarOrder(pinned ? { pinned_projects: nextPart } : { projects: nextPart })
+            }
+          },
         })
         return true
       } catch (err) {
@@ -1216,13 +1239,17 @@ export default function SessionWorkspacePage() {
       activeSessionCwd,
       autoReorderProject,
       autoReorderSession,
+      commitSidebarOrder,
       deviceId,
       deviceProjectsMap,
       deviceSortMode,
+      devices,
       drafts,
       ensureDeviceProject,
       localPinIds,
       reorderDeviceProject,
+      reorderDeviceSession,
+      sidebarOrder,
       reorderDeviceSession,
       sessionId,
       sessions,
