@@ -4,6 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { Context } from "cordis";
+import { MeshCallClientService } from "meshcall/cordis";
+
+import {
+  LocalAdminRpcPlugin,
+  LogsRpcPlugin,
+} from "../generated/cordis/index.js";
 import {
   ConnectorHost,
   type HostSettingsChangedEvent,
@@ -13,6 +20,15 @@ function makeTempDir(t: test.TestContext): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "aa-connector-cordis-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms`);
 }
 
 test("ConnectorHost Cordis Fibers: hostBus fan-out, LocalMcp & LanRuntime toggle, and full root teardown", async (t) => {
@@ -101,3 +117,76 @@ test("ConnectorHost Cordis Fibers: hostBus fan-out, LocalMcp & LanRuntime toggle
   assert.equal(host.cordis.get("localMcp"), undefined);
   assert.equal(host.cordis.get("lanRuntime"), undefined);
 });
+
+test("meshcall/cordis (0.5.4) + generated Cordis plugins talk to live ConnectorHost and auto-cancel streams on Fiber dispose", async (t) => {
+  const dir = makeTempDir(t);
+  const host = new ConnectorHost({
+    dataDir: dir,
+    skipLock: true,
+    port: 0,
+    mcpPort: 0,
+    enablePresence: false,
+    lanOptions: { disableMdns: true, allowPortFallback: true },
+  });
+  t.after(async () => {
+    await host.stop();
+  });
+
+  const ready = await host.start();
+  host.logStore.log("info", "cordis-e2e", "hello-from-live-connector");
+
+  // Client-side Cordis Context consuming ConnectorHost via published `meshcall/cordis`
+  const clientRoot = new Context();
+  t.after(async () => {
+    await clientRoot.fiber.dispose();
+  });
+
+  await clientRoot.use(MeshCallClientService, {
+    router: ready.router_url,
+    meshOptions: { token: ready.admin_token },
+  });
+  await clientRoot.use(LocalAdminRpcPlugin);
+  await clientRoot.use(LogsRpcPlugin, { instance: ready.local_tunnel.device_id });
+
+  // 1. Untargeted `ctx.rpc.localAdmin.status()`
+  const status = await clientRoot.rpc.localAdmin.status();
+  assert.equal(status.data_dir, dir);
+  assert.equal(status.router_url, ready.router_url);
+
+  // 2. Targeted `ctx.rpc.logs.watch()` with zero manual AbortController
+  const seenMessages: string[] = [];
+  let streamExited = false;
+  const tailFiber = clientRoot.use({
+    name: "live-logs-tail",
+    inject: ["rpc:logs"] as const,
+    apply(ctx) {
+      const stream = ctx.rpc.logs.watch(20);
+      void (async () => {
+        try {
+          for await (const entry of stream) {
+            seenMessages.push(entry.message);
+          }
+        } catch {
+          // cancelled on Fiber dispose
+        } finally {
+          streamExited = true;
+        }
+      })();
+    },
+  });
+  await tailFiber;
+
+  await waitFor(() => seenMessages.includes("hello-from-live-connector"));
+  host.logStore.log("info", "cordis-e2e", "second-live-entry");
+  await waitFor(() => seenMessages.includes("second-live-entry"));
+
+  assert.ok(
+    tailFiber.getEffects().some((e) => e.label === "meshcall.stream(aa.v3.Logs/watch)"),
+    "expected meshcall.stream effect tracked on consumer Fiber",
+  );
+
+  // Disposing consumer Fiber cancels the live server stream automatically
+  await tailFiber.dispose();
+  await waitFor(() => streamExited);
+});
+
