@@ -207,6 +207,35 @@ jobs:
           corepack yarn contracts:check
           corepack yarn changelog:check
 
+  web-alpha-browser-smoke:
+    name: Web Alpha browser smoke (Playwright)
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.web_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: alpha/web-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Install Web Alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/web-alpha
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Ensure headless Chromium binary is available
+        run: |
+          if command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
+            echo "Using preinstalled system Chrome/Chromium binary"
+          else
+            corepack yarn playwright-core install chromium --with-deps
+          fi
+      - name: Build standalone Web Alpha bundle
+        run: corepack yarn build
+      - name: Run 5 pure-mock Playwright browser smoke journeys
+        run: corepack yarn test:smoke
+
   desktop-alpha:
     name: Desktop Alpha headless checks
     needs: [alpha-sync, changes]

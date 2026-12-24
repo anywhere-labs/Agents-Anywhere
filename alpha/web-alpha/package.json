@@ -15,6 +15,7 @@
     "lint:arch": "eslint --no-inline-config --config eslint.arch.config.mjs app components lib",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:smoke": "node scripts/browser-smoke.mjs",
     "changelog:generate": "node scripts/generate-changelog.mjs",
     "changelog:check": "node scripts/generate-changelog.mjs --check",
     "contracts:sync": "node scripts/sync-contracts.mjs",
