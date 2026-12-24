@@ -42,11 +42,11 @@ import type { SidebarDrillPaneSlotProps } from "@/lib/plugins/slot-contracts"
 
 export function SidebarAdminDrillPane({
   pathname,
-  onAdminRoute,
   closeDrill,
   closeOnMobile,
 }: SidebarDrillPaneSlotProps) {
   const { t } = useI18n()
+  const onAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/")
 
   return (
     <>

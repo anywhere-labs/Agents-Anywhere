@@ -4,8 +4,9 @@
  * Built-in conversation Right SidePanel slot registrations (`sidepanel.view` &
  * `sidepanel.toolbar.actions`).
  *
- * Intentionally free of Desktop, Orches, and Vault imports so `AA_MOBILE_EMBED=1` shares the
- * exact same slot registrations without bloating the mobile WebView bundle.
+ * Views read shared session state & actions from `useSidePanelSession()` while receiving only
+ * the 5 tab-level fields in `SidePanelViewSlotProps`. Intentionally free of Desktop, Orches,
+ * and Vault imports so `AA_MOBILE_EMBED=1` shares the exact same registrations cleanly.
  */
 
 import {
@@ -23,6 +24,7 @@ import {
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { SideBrowserView } from "@/components/conversation/side-browser-view"
 import { ChangesTab } from "@/components/conversation/side-panel-changes"
+import { useSidePanelSession } from "@/components/conversation/side-panel-context"
 import {
   ConversationTerminal,
   terminalStorageKey,
@@ -39,66 +41,42 @@ import type {
   SidePanelViewSlotProps,
 } from "./slot-contracts"
 
-function BlankPanelSlotView({
-  tab,
-  active,
-  tunnelManager,
-  device,
-  sessionId,
-  cwd,
-  messages,
-  control,
-  edits,
-  tabs,
-  activeTabId,
-  onActivateTab,
-  onCloseTab,
-  onOpenView,
-  onOpenPath,
-  onOpenSubagent,
-  onOpenBrowserUrl,
-}: SidePanelViewSlotProps) {
+function BlankPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   return (
     <PanelNewTab
-      tunnelManager={tunnelManager}
-      device={device}
-      sessionId={sessionId}
-      cwd={cwd}
-      messages={messages}
-      control={control}
-      edits={edits}
-      tabs={tabs}
-      activeTabId={activeTabId}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      sessionId={s.sessionId}
+      cwd={s.cwd}
+      messages={s.messages}
+      control={s.control}
+      edits={s.edits}
+      tabs={s.tabs}
+      activeTabId={s.activeTabId}
       currentTabId={tab.id}
       active={active}
-      onActivateTab={onActivateTab}
-      onCloseTab={onCloseTab}
-      onOpen={onOpenView}
-      onOpenPath={onOpenPath}
-      onOpenSubagent={onOpenSubagent}
-      onOpenBrowserUrl={onOpenBrowserUrl}
+      onActivateTab={s.onActivateTab}
+      onCloseTab={s.onCloseTab}
+      onOpen={s.onOpenView}
+      onOpenPath={s.onOpenPath}
+      onOpenSubagent={s.onOpenSubagent}
+      onOpenBrowserUrl={s.onOpenBrowserUrl}
     />
   )
 }
 
-function FilesPanelSlotView({
-  active,
-  tunnelManager,
-  device,
-  cwd,
-  tabReloadNonce,
-  onOpenPath,
-  onMissingCwd,
-}: SidePanelViewSlotProps) {
+function FilesPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   return (
     <FileBrowser
-      tunnelManager={tunnelManager}
-      device={device}
-      initialPath={cwd}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      initialPath={s.cwd}
       active={active}
       reloadNonce={tabReloadNonce}
-      onOpenFile={onOpenPath}
-      onMissingInitialPath={onMissingCwd}
+      onOpenFile={s.onOpenPath}
+      onMissingInitialPath={s.onMissingCwd}
       layout="stack"
       flush
       className="min-h-0 flex-1"
@@ -106,55 +84,38 @@ function FilesPanelSlotView({
   )
 }
 
-function DiffPanelSlotView({
-  active,
-  tunnelManager,
-  device,
-  cwd,
-  messages,
-  control,
-  tabReloadNonce,
-  onOpenPath,
-  onMissingCwd,
-}: SidePanelViewSlotProps) {
+function DiffPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   return (
     <ChangesTab
-      tunnelManager={tunnelManager}
-      device={device}
-      cwd={cwd}
-      messages={messages}
-      sessionStatus={control?.state}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      cwd={s.cwd}
+      messages={s.messages}
+      sessionStatus={s.control?.state}
       active={active}
       reloadNonce={tabReloadNonce}
-      onOpenPath={onOpenPath}
-      onMissingCwd={onMissingCwd}
+      onOpenPath={s.onOpenPath}
+      onMissingCwd={s.onMissingCwd}
     />
   )
 }
 
-function TerminalPanelSlotView({
-  tab,
-  active,
-  tunnelManager,
-  device,
-  sessionId,
-  cwd,
-  onTerminal,
-  onMissingCwd,
-}: SidePanelViewSlotProps) {
+function TerminalPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   return (
     <ConversationTerminal
-      tunnelManager={tunnelManager}
-      device={device}
-      sessionId={sessionId}
-      cwd={cwd}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      sessionId={s.sessionId}
+      cwd={s.cwd}
       tabId={tab.id}
       active={active}
       terminalId={tab.terminalId}
-      onTerminal={(terminalId) => onTerminal(tab.id, terminalId)}
-      onMissingCwd={onMissingCwd}
-      storageKey={terminalStorageKey(device?.id ?? "", sessionId, tab.id)}
-      legacyKey={terminalStorageKey(device?.id ?? "", sessionId)}
+      onTerminal={(terminalId) => s.onTerminal(tab.id, terminalId)}
+      onMissingCwd={s.onMissingCwd}
+      storageKey={terminalStorageKey(s.device?.id ?? "", s.sessionId, tab.id)}
+      legacyKey={terminalStorageKey(s.device?.id ?? "", s.sessionId)}
     />
   )
 }
@@ -162,57 +123,43 @@ function TerminalPanelSlotView({
 function FilePreviewPanelSlotView({
   tab,
   active,
-  tunnelManager,
-  device,
-  cwd,
-  cwdPending,
   activeFileEditVersion,
   tabReloadNonce,
-  onOpenPath,
-  threadEnv,
 }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   return (
     <FilePreview
-      tunnelManager={tunnelManager}
-      device={device}
-      path={tab.path ?? cwd ?? ""}
-      cwd={cwd}
-      cwdPending={cwdPending}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      path={tab.path ?? s.cwd ?? ""}
+      cwd={s.cwd}
+      cwdPending={s.cwdPending}
       active={active}
       targetLine={tab.line}
       lineNonce={tab.lineNonce}
       changeVersion={active ? activeFileEditVersion : 0}
       reloadNonce={tabReloadNonce}
-      onOpenPath={onOpenPath}
-      threadEnv={threadEnv}
+      onOpenPath={s.onOpenPath}
+      threadEnv={s.threadEnv}
       flush
       className="min-h-0 flex-1"
     />
   )
 }
 
-function SubagentPanelSlotView({
-  tab,
-  active,
-  tunnelManager,
-  device,
-  sessionId,
-  messages,
-  threadEnv,
-  detail,
-  tabReloadNonce,
-}: SidePanelViewSlotProps) {
+function SubagentPanelSlotView({ tab, active, tabReloadNonce }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   if (!tab.subagentId) return null
   return (
     <SubagentPanelView
-      tunnelManager={tunnelManager}
-      device={device}
-      sessionId={sessionId}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      sessionId={s.sessionId}
       subagentId={tab.subagentId}
       title={tab.title}
-      messages={messages}
-      threadEnv={threadEnv}
-      detail={detail}
+      messages={s.messages}
+      threadEnv={s.threadEnv}
+      detail={s.detail}
       active={active}
       reloadNonce={tabReloadNonce}
       className="min-h-0 flex-1"
@@ -220,27 +167,19 @@ function SubagentPanelSlotView({
   )
 }
 
-function BrowserPanelSlotView({
-  tab,
-  active,
-  tunnelManager,
-  device,
-  resolvedDeviceName,
-  browserReloadNonce,
-  onBrowserMeta,
-  onOpenBrowserUrl,
-}: SidePanelViewSlotProps) {
+function BrowserPanelSlotView({ tab, active, browserReloadNonce }: SidePanelViewSlotProps) {
+  const s = useSidePanelSession()
   return (
     <SideBrowserView
       tabId={tab.id}
       initialUrl={tab.url}
       active={active}
       reloadNonce={browserReloadNonce}
-      tunnelManager={tunnelManager}
-      device={device}
-      deviceName={resolvedDeviceName}
-      onMetaChange={(patch) => onBrowserMeta?.(tab.id, patch)}
-      onOpenNewTab={(url) => onOpenBrowserUrl?.(url)}
+      tunnelManager={s.tunnelManager}
+      device={s.device}
+      deviceName={s.resolvedDeviceName}
+      onMetaChange={(patch) => s.onBrowserMeta?.(tab.id, patch)}
+      onOpenNewTab={(url) => s.onOpenBrowserUrl?.(url)}
       className="min-h-0 flex-1"
     />
   )
@@ -396,7 +335,7 @@ export function registerBuiltinSidePanelSlots(registry: SlotRegistry): void {
 
 let defaultSidePanelSlotsRegistered = false
 
-/** Ensures standalone renders of `<SidePanel>` outside `<WebKernelProvider>` (e.g. unit tests) have built-in views. */
+/** Ensures standalone renders of `panelStatusCapsuleClass(...)` without a registry have built-in metadata. */
 export function ensureDefaultSidePanelSlots(): void {
   if (defaultSidePanelSlotsRegistered) return
   defaultSidePanelSlotsRegistered = true

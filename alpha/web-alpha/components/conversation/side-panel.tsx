@@ -13,6 +13,10 @@ import { toast } from "sonner"
 
 import type { ThreadEnv } from "@/components/conversation/env"
 import { conversationEdits } from "@/components/conversation/side-panel-changes"
+import {
+  SidePanelSessionProvider,
+  type SidePanelSessionContextValue,
+} from "@/components/conversation/side-panel-context"
 import type { DetailMode } from "@/components/conversation/steps"
 import { useI18n } from "@/components/i18n-provider"
 import { FileTypeIcon } from "@/components/workbench/file-browser"
@@ -281,6 +285,18 @@ export const SidePanel = memo(function SidePanel({
   }, [])
 
   const edits = useMemo(() => conversationEdits(messages), [messages])
+  const sessionContextValue = useMemo<SidePanelSessionContextValue>(
+    () => ({
+      tunnelManager, device, resolvedDeviceName, sessionId, cwd, cwdPending, messages, control,
+      edits, threadEnv, detail, tabs, activeTabId: activeId, onActivateTab: onActivate, onCloseTab,
+      onOpenView, onOpenPath, onOpenSubagent, onOpenBrowserUrl, onBrowserMeta, onTerminal, onMissingCwd,
+    }),
+    [
+      activeId, control, cwd, cwdPending, detail, device, edits, messages, onActivate, onBrowserMeta,
+      onCloseTab, onMissingCwd, onOpenBrowserUrl, onOpenPath, onOpenSubagent, onOpenView, onTerminal,
+      resolvedDeviceName, sessionId, tabs, threadEnv, tunnelManager,
+    ],
+  )
 
   return (
     <aside className={cn("@container/panel flex min-h-0 flex-col bg-background", className)}>
@@ -624,70 +640,50 @@ export const SidePanel = memo(function SidePanel({
         />
       </div>
       <StatusCapsuleScope>
-        <div
-          data-slot="panel-body"
-          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
-          <ScopedStatusCapsule className={activeCapsuleClass} />
-          {tabs.map((tab) => {
-            const active = tab.id === activeId
-            const viewEntry = slotRegistry.getKeyed("sidepanel.view", tab.kind)
-            const hideClass =
-              viewEntry?.meta.useContentVisibilityWhenHidden !== false
-                ? "hidden [content-visibility:hidden]"
-                : "hidden"
-            return (
-              <div
-                key={tab.id}
-                className={cn("min-h-0 flex-1 flex-col", active ? "flex" : hideClass)}
+        <SidePanelSessionProvider value={sessionContextValue}>
+          <div
+            data-slot="panel-body"
+            className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            <ScopedStatusCapsule className={activeCapsuleClass} />
+            {tabs.map((tab) => {
+              const active = tab.id === activeId
+              const viewEntry = slotRegistry.getKeyed("sidepanel.view", tab.kind)
+              const hideClass =
+                viewEntry?.meta.useContentVisibilityWhenHidden !== false
+                  ? "hidden [content-visibility:hidden]"
+                  : "hidden"
+              return (
+                <div
+                  key={tab.id}
+                  className={cn("min-h-0 flex-1 flex-col", active ? "flex" : hideClass)}
+                >
+                  <KeyedSlot
+                    name="sidepanel.view"
+                    entryKey={tab.kind}
+                    props={{
+                      tab,
+                      active,
+                      tabReloadNonce: tabReloadNonces[tab.id] ?? 0,
+                      browserReloadNonce: browserReloadNonces[tab.id] ?? 0,
+                      activeFileEditVersion,
+                    }}
+                  />
+                </div>
+              )
+            })}
+            {activeTab === null && (
+              <button
+                type="button"
+                onClick={onNewTab}
+                className="flex min-h-0 w-full flex-1 cursor-pointer flex-col items-center justify-center gap-2 text-muted-foreground transition-colors hover:bg-surface-hover/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset focus-visible:outline-none"
               >
-                <KeyedSlot
-                  name="sidepanel.view"
-                  entryKey={tab.kind}
-                  props={{
-                    tab,
-                    active,
-                    tunnelManager,
-                    device,
-                    resolvedDeviceName,
-                    sessionId,
-                    cwd,
-                    cwdPending,
-                    messages,
-                    control,
-                    edits,
-                    threadEnv,
-                    detail,
-                    tabs,
-                    activeTabId: activeId,
-                    activeFileEditVersion,
-                    tabReloadNonce: tabReloadNonces[tab.id] ?? 0,
-                    browserReloadNonce: browserReloadNonces[tab.id] ?? 0,
-                    onActivateTab: onActivate,
-                    onCloseTab,
-                    onOpenView,
-                    onOpenPath,
-                    onOpenSubagent,
-                    onOpenBrowserUrl,
-                    onBrowserMeta,
-                    onTerminal,
-                    onMissingCwd,
-                  }}
-                />
-              </div>
-            )
-          })}
-          {activeTab === null && (
-            <button
-              type="button"
-              onClick={onNewTab}
-              className="flex min-h-0 w-full flex-1 cursor-pointer flex-col items-center justify-center gap-2 text-muted-foreground transition-colors hover:bg-surface-hover/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset focus-visible:outline-none"
-            >
-              <PlusIcon className="size-6 stroke-[1.5]" aria-hidden />
-              <span className="text-xs">{t("panel.noTabs")}</span>
-            </button>
-          )}
-        </div>
+                <PlusIcon className="size-6 stroke-[1.5]" aria-hidden />
+                <span className="text-xs">{t("panel.noTabs")}</span>
+              </button>
+            )}
+          </div>
+        </SidePanelSessionProvider>
       </StatusCapsuleScope>
     </aside>
   )

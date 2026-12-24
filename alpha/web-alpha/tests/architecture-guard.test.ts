@@ -105,12 +105,20 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
 
     const sidebarSrc = stripComments(readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8"))
     expect(sidebarSrc).toContain('name="sidebar.drill.pane"')
+    expect(sidebarSrc).toContain('name="sidebar.nav.top"')
+    expect(sidebarSrc).toContain('name="sidebar.item"')
     expect(sidebarSrc).toContain('name="sidebar.footer.indicator"')
     for (const forbidden of [
       "DesktopUpdateFooterIndicator",
       "ADMIN_USERS",
       "ADMIN_DEVICES",
       "ADMIN_AUDIT",
+      "SidebarOrchesDrillPane",
+      "SidebarDeviceDrillPane",
+      "SidebarSessionItemSlot",
+      "SidebarProjectItemSlot",
+      "SidebarDeviceItemSlot",
+      "SidebarNewChatTopItem",
     ]) {
       expect(sidebarSrc, `workbench-sidebar.tsx must not back-import ${forbidden}`).not.toContain(forbidden)
     }
@@ -187,11 +195,29 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     }
     expect(offenders).toEqual([])
 
-    // slot-contracts.ts must stay pure type declarations (zero component runtime imports or hooks)
+    // slot-contracts.ts must stay pure type declarations (zero component runtime imports, zero hooks,
+    // zero render* callback pass-through closures, and every *SlotProps interface <= 8 fields).
     const contractsSrc = stripComments(readFileSync(path.join(root, "lib/plugins/slot-contracts.ts"), "utf8"))
     expect(contractsSrc).toContain('declare module "@/lib/kernel/slots/types"')
     expect(contractsSrc).not.toMatch(/import\s+(?!type\b)[^;]+from\s+["']@\/components\//)
     expect(contractsSrc).not.toMatch(/\buse(?:State|Effect|Memo|Callback|Ref)\s*\(/)
+    expect(contractsSrc).not.toMatch(/\brender[A-Z][a-zA-Z0-9]*\s*\??:/)
+
+    const slotPropsMatches = [...contractsSrc.matchAll(/export interface ([A-Za-z0-9_]+SlotProps)\s*\{([\s\S]*?)\n\}/g)]
+    expect(slotPropsMatches.length).toBeGreaterThanOrEqual(8)
+    const widePropOffenders: string[] = []
+    for (const match of slotPropsMatches) {
+      const name = match[1]!
+      const body = match[2]!
+      const fieldCount = body
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => /^(?:readonly\s+)?[a-zA-Z_][a-zA-Z0-9_]*\??\s*:/.test(line)).length
+      if (fieldCount > 8) {
+        widePropOffenders.push(`${name} has ${fieldCount} fields (max 8 — move shared state into Context or ObservableStore)`)
+      }
+    }
+    expect(widePropOffenders).toEqual([])
   })
 
   it("Guard 4: Strict one-way kernel DAG, browser-safe meshcall everywhere, and mobile-embed bundle isolation", () => {
@@ -269,8 +295,23 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(seenIds.size).toBeGreaterThanOrEqual(20)
     const viewKeys = desktopKernel.slots.getEntries("sidepanel.view").map((e) => e.key).sort()
     expect(viewKeys).toEqual(["blank", "browser", "diff", "file", "files", "subagent", "terminal"])
-    const drillKeys = desktopKernel.slots.getEntries("sidebar.drill.pane").map((e) => e.key).sort()
-    expect(drillKeys).toEqual(["admin", "device", "orches"])
+    const drillEntries = desktopKernel.slots.getEntries("sidebar.drill.pane")
+    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device", "orches"])
+    for (const entry of drillEntries) {
+      expect(typeof entry.meta.matchRoute).toBe("function")
+      expect(typeof entry.meta.isAvailable).toBe("function")
+    }
+    expect(desktopKernel.slots.getEntries("sidebar.nav.top").map((e) => e.id)).toEqual([
+      "new-conversation",
+      "orches",
+      "drive",
+      "mobile-connect",
+    ])
+    expect(desktopKernel.slots.getEntries("sidebar.item").map((e) => e.key)).toEqual([
+      "session",
+      "project",
+      "device",
+    ])
     expect(desktopKernel.slots.getEntries("shell.overlays").length).toBeGreaterThanOrEqual(3)
     expect(desktopKernel.slots.getEntries("settings.general.groups").length).toBeGreaterThanOrEqual(2)
     expect(desktopKernel.slots.getEntries("sidebar.footer.indicator").length).toBeGreaterThanOrEqual(1)
@@ -333,7 +374,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     // Pre-existing legacy files > 1,000 lines are frozen below; lower or remove entries as each is refactored!
     const NEW_FILE_MAX_LINES = 1000
     const legacyCeilings = new Map<string, number>([
-      ["components/workbench/workbench-sidebar.tsx", 3600],
+      ["components/workbench/workbench-sidebar.tsx", 2010],
       ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 3300],
       ["lib/state/assistant-context.tsx", 3250],
       ["lib/state/workbench-provider.tsx", 3200],
