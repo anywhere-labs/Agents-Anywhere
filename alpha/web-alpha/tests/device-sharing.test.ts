@@ -177,7 +177,10 @@ describe("Device sharing core helpers & UX invariants", () => {
     expect(statusSrc).toContain('data-shared={shared ? "true" : undefined}')
     expect(statusSrc).toContain("preferences.deviceColors?.[device.id] ?? device.color")
 
-    const sidebarSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    const sidebarSrc =
+      fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8") +
+      "\n" +
+      fs.readFileSync(path.join(ROOT, "components/workbench/sidebar/sidebar-detail-panes.tsx"), "utf8")
     expect(sidebarSrc).toContain("isSharedDevice(d)")
     expect(sidebarSrc).toContain("isIsolatedDrill")
     expect(sidebarSrc).toContain("devices.sharedOnline")

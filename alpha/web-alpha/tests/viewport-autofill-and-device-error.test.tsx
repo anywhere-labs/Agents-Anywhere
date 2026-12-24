@@ -126,11 +126,19 @@ describe("Device error aggregation and trailing error icon", () => {
   })
 
   it("renders DeviceProblemIcon after device names in sidebar and device pickers", () => {
-    const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    const sidebarDevicesSrc = readFileSync(
+      path.join(root, "components/workbench/sidebar/sidebar-devices-section.tsx"),
+      "utf8"
+    )
+    const sidebarDetailSrc = readFileSync(
+      path.join(root, "components/workbench/sidebar/sidebar-detail-panes.tsx"),
+      "utf8"
+    )
     const newConvSrc = readFileSync(path.join(root, "components/workbench/new-conversation.tsx"), "utf8")
     const projectDlgSrc = readFileSync(path.join(root, "components/workbench/project-dialog.tsx"), "utf8")
     const previewsSrc = readFileSync(path.join(root, "app/(workbench)/previews/page.tsx"), "utf8")
-    expect(sidebarSrc).toContain("<DeviceProblemIcon device={dev} />")
+    expect(sidebarDevicesSrc).toContain("<DeviceProblemIcon device={dev} />")
+    expect(sidebarDetailSrc).toContain("<DeviceProblemIcon device={dev} />")
     expect(newConvSrc).toContain("<DeviceProblemIcon device={device} withTooltip={false} />")
     expect(newConvSrc).toContain("<DeviceProblemIcon device={d} withTooltip={false} />")
     expect(projectDlgSrc).toContain("<DeviceProblemIcon device={d} withTooltip={false} />")

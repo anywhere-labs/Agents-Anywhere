@@ -84,37 +84,40 @@ describe("Desktop single-device resolution", () => {
 
 describe("Desktop single-device & bottom-left footer wiring", () => {
   const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+  const footerSrc = readFileSync(path.join(root, "components/workbench/sidebar/sidebar-footer.tsx"), "utf8")
   const shellSrc = readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
   const newConvSrc = readFileSync(path.join(root, "components/workbench/new-conversation.tsx"), "utf8")
 
   it("always renders the sidebar Devices section even with a single Desktop device, while keeping footer Open device settings single-line and second-to-last", () => {
-    expect(sidebarSrc).toContain("{devicesSection(false)}")
-    expect(sidebarSrc).not.toContain("{!isDesktopSingleDevice && devicesSection(false)}")
-    expect(sidebarSrc).toContain('data-sidebar-device-settings=""')
-    expect(sidebarSrc).toContain('t("shell.openDeviceSettings")')
-    expect(sidebarSrc).not.toContain('t("shell.openDeviceSettingsHint")')
+    expect(sidebarSrc).toContain("{renderDevicesSection(false)}")
+    expect(sidebarSrc).not.toContain("{!isDesktopSingleDevice &&")
+    expect(footerSrc).toContain('data-sidebar-device-settings=""')
+    expect(footerSrc).toContain('t("shell.openDeviceSettings")')
+    expect(footerSrc).not.toContain('t("shell.openDeviceSettingsHint")')
 
-    // In the signed-in footer menu, "Open device settings" must appear AFTER Settings/OpenWebApp
-    // and BEFORE the final Add account / Sign out section (second-to-last section).
-    const signedInFooter = sidebarSrc.slice(sidebarSrc.indexOf("{activeAccount && ("))
-    const openWebIdx = signedInFooter.indexOf('t("shell.openWebApp")')
-    const devSettingsIdx = signedInFooter.indexOf('t("shell.openDeviceSettings")')
-    const addAccountIdx = signedInFooter.indexOf('t("shell.addAccount")')
-    expect(openWebIdx).toBeGreaterThan(-1)
-    expect(devSettingsIdx).toBeGreaterThan(openWebIdx)
-    expect(addAccountIdx).toBeGreaterThan(devSettingsIdx)
+    // In the offline Desktop footer menu (`if (!activeAccount)`), "Open device settings" is second-to-last
+    // (between Settings and Sign in); in the signed-in footer return below it, it appears AFTER OpenWebApp
+    // and BEFORE Add account / Sign out.
+    const offlineStart = footerSrc.indexOf("if (!activeAccount)")
+    const signedInStart = footerSrc.indexOf('<SidebarFooter className="p-2">')
+    expect(offlineStart).toBeGreaterThan(-1)
+    expect(signedInStart).toBeGreaterThan(offlineStart)
 
-    // In the offline Desktop footer menu, "Open device settings" is also second-to-last (between Settings and Sign in).
-    const offlineFooter = sidebarSrc.slice(
-      sidebarSrc.indexOf("{!activeAccount && ("),
-      sidebarSrc.indexOf("{activeAccount && (")
-    )
+    const offlineFooter = footerSrc.slice(offlineStart, signedInStart)
     const offSettingsIdx = offlineFooter.indexOf('t("shell.navSettings")')
     const offDevSettingsIdx = offlineFooter.indexOf('t("shell.openDeviceSettings")')
     const offSignInIdx = offlineFooter.indexOf('data-sidebar-signin=""')
     expect(offSettingsIdx).toBeGreaterThan(-1)
     expect(offDevSettingsIdx).toBeGreaterThan(offSettingsIdx)
     expect(offSignInIdx).toBeGreaterThan(offDevSettingsIdx)
+
+    const signedInFooter = footerSrc.slice(signedInStart)
+    const openWebIdx = signedInFooter.indexOf('t("shell.openWebApp")')
+    const devSettingsIdx = signedInFooter.indexOf('t("shell.openDeviceSettings")')
+    const addAccountIdx = signedInFooter.indexOf('t("shell.addAccount")')
+    expect(openWebIdx).toBeGreaterThan(-1)
+    expect(devSettingsIdx).toBeGreaterThan(openWebIdx)
+    expect(addAccountIdx).toBeGreaterThan(devSettingsIdx)
   })
 
   it("renders a bottom-left This Device Settings shortcut with ArrowUpRightIcon inside SettingsDialog on Desktop", () => {

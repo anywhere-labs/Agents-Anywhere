@@ -498,18 +498,35 @@ describe("mobile/PWA single-entry history guard", () => {
     expect(drawerSrc).toContain("data-ending-style:pointer-events-none")
 
     const wbSidebarSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(wbSidebarSrc).toContain("const canDragRow = Boolean(\n      !isMobile &&")
-    expect(wbSidebarSrc).toContain("draggable={canDragRow}")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && canReorderProject}")
-    expect(wbSidebarSrc).toContain("const canReorderDevices = !isMobile && devices.length > 1")
-    expect(wbSidebarSrc).toContain("draggable={canReorderDevices}")
+    const sessionRowSrc = readFileSync(
+      path.join(rootDir, "components/workbench/sidebar/sidebar-session-row.tsx"),
+      "utf8"
+    )
+    const projectItemSrc = readFileSync(
+      path.join(rootDir, "components/workbench/sidebar/sidebar-project-item.tsx"),
+      "utf8"
+    )
+    const devicesSectionSrc = readFileSync(
+      path.join(rootDir, "components/workbench/sidebar/sidebar-devices-section.tsx"),
+      "utf8"
+    )
+    const dialogsSrc = readFileSync(
+      path.join(rootDir, "components/workbench/sidebar/sidebar-dialogs.tsx"),
+      "utf8"
+    )
+    expect(sessionRowSrc).toContain("const canDragRow = !isMobile && canReorderRow")
+    expect(sessionRowSrc).toContain("draggable={canDragRow}")
+    expect(projectItemSrc).toContain("draggable={!isMobile && canReorderProject}")
+    expect(devicesSectionSrc).toContain("const canReorderDevices = !isMobile && devices.length > 1")
+    expect(devicesSectionSrc).toContain("draggable={canReorderDevices}")
     // All sidebar dialogs must be rendered as siblings outside <Sidebar> (never nested inside mobile <Drawer modal>).
     const sidebarCloseIdx = wbSidebarSrc.lastIndexOf("</Sidebar>")
     expect(sidebarCloseIdx).toBeGreaterThan(0)
     const afterSidebarClose = wbSidebarSrc.slice(sidebarCloseIdx)
-    expect(afterSidebarClose).toContain("<ProjectDialog")
-    expect(afterSidebarClose).toContain("<PairDeviceDialog")
-    expect(afterSidebarClose).toContain('id="sidebar-rename"')
+    expect(afterSidebarClose).toContain("<SidebarDialogs")
+    expect(dialogsSrc).toContain("<ProjectDialog")
+    expect(dialogsSrc).toContain("<PairDeviceDialog")
+    expect(dialogsSrc).toContain('id="sidebar-rename"')
   })
 })
 

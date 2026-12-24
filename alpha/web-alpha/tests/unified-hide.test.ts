@@ -17,6 +17,8 @@ import {
   sessionKey,
 } from "@/lib/workbench/tree"
 
+import { readSidebarModuleBundle } from "./helpers/read-module-bundle"
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -180,7 +182,7 @@ describe("Unified Hide visibility rules", () => {
   })
 
   it("removes archive/delete actions on device projects and sessions in favor of unified Hide + Device Settings recovery", () => {
-    const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    const sidebarSrc = readSidebarModuleBundle(root)
     const deviceSrc = readFileSync(path.join(root, "app/(workbench)/devices/[deviceId]/page.tsx"), "utf8")
     const headerSrc = readFileSync(path.join(root, "components/conversation/conversation-header.tsx"), "utf8")
     const sessionSrc = readFileSync(
