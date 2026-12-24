@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it, vi } from "vitest"
 
 import { validatePortRange } from "@/lib/workbench/port-range"
@@ -101,22 +98,5 @@ describe("resolvePreviewOpenUrl", () => {
     expect(url).toBe(
       "https://p-priv.preview.v3.agents-anywhere.com/__aa/auth?code=abc12345678&next=%2F"
     )
-  })
-})
-
-describe("SidePanel and SideBrowserView edge-to-edge geometry", () => {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-
-  it("removes dead outer px-3 pb-3 gutters on SidePanel body and SideBrowserView viewport", () => {
-    const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    const sidePanelSlotsSrc = readFileSync(path.join(root, "lib/plugins/builtin-sidepanel-slots.tsx"), "utf8")
-    const browserSrc = readFileSync(path.join(root, "components/conversation/side-browser-view.tsx"), "utf8")
-
-    expect(sidePanelSrc).not.toContain("overflow-hidden px-3 pb-3")
-    expect(sidePanelSlotsSrc).toMatch(/<FileBrowser[\s\S]*?\bflush\b/)
-    expect(sidePanelSlotsSrc).toMatch(/<FilePreview[\s\S]*?\bflush\b/)
-    expect(browserSrc).not.toContain('flex-col gap-2 px-3 pt-2 pb-2')
-    expect(browserSrc).not.toContain('hasLoadedPage && "rounded-2xl bg-card"')
-    expect(browserSrc).toContain('data-slot="side-browser-viewport"')
   })
 })

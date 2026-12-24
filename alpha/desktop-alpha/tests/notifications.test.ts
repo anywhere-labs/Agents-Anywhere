@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   ActiveNotificationTracker,
@@ -15,8 +12,6 @@ import {
   sanitizeNotificationRoute,
   type TrackableNotification,
 } from "../src/main/notifications.js";
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 test("sanitizeNotificationRoute allows workbench routes and rejects external or traversal paths", () => {
   assert.equal(sanitizeNotificationRoute("/"), "/");
@@ -143,20 +138,6 @@ test("ActiveNotificationTracker strongly retains notifications until click/close
   n4.emit("failed");
   assert.equal(tracker.size, 0);
   assert.deepEqual(clicked, ["n2"]);
-});
-
-test("main process retains active Notification instances and does not reset deep-link readiness on subframe did-start-loading", () => {
-  const mainSrc = [
-    readFileSync(path.join(REPO_ROOT, "src/main/main.ts"), "utf8"),
-    readFileSync(path.join(REPO_ROOT, "src/main/cordis/window-service.ts"), "utf8"),
-    readFileSync(path.join(REPO_ROOT, "src/main/cordis/notifications-plugin.ts"), "utf8"),
-  ].join("\n");
-  assert.ok(mainSrc.includes("activeNotifications.track("), "Notifications must be strongly retained against GC");
-  assert.ok(mainSrc.includes("activeNotifications.claimPayload(payload)"), "Notifications must deduplicate by eventId/tag");
-  assert.ok(mainSrc.includes("isDesktopWindowFocused(mainWindow, sideBrowser)"), "Focus checks must include embedded sideBrowser");
-  assert.ok(!mainSrc.includes('on("did-start-loading"'), "did-start-loading must not reset rendererReadyForDeepLinks on subframe loads");
-  assert.ok(mainSrc.includes("isLoadingMainFrame()"), "showWindow should check isLoadingMainFrame() instead of subframe isLoading()");
-  assert.ok(mainSrc.includes('on("did-finish-load"'), "did-finish-load should flush queued deep links when renderer is ready");
 });
 
 test("sanitizeNotificationPayload preserves optional tag, eventId, and silent flags for #1263", () => {

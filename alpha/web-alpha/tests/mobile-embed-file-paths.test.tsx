@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
@@ -10,8 +7,6 @@ import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-s
 import { FilePreview } from "@/components/workbench/file-browser"
 import { resolveMarkdownLinkTarget, resolveOpenTarget } from "@/lib/file-refs"
 import { resolveRelativeDevicePath } from "@/lib/workbench/file-preview-utils"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("resolveOpenTarget (relative, Windows, POSIX, file://, and external URLs)", () => {
   it("resolves Windows relative file and url targets against Windows session cwd", () => {
@@ -247,31 +242,5 @@ describe("FilePreview historical relative-path self-healing and SidePanel status
     )
     expect(html).toContain('title="D:\\proj\\docs\\回归测试文档.md"')
     expect(html).toContain("回归测试文档.md")
-  })
-
-  it("wires mobile-embed chat, panel, file preview, and drive views with the full relative-path and tab fixes", () => {
-    const chatSrc = readFileSync(path.join(root, "components/mobile-embed/embed-chat-view.tsx"), "utf8")
-    expect(chatSrc).toContain("resolveOpenTarget(target, sessionMetaCwd)")
-    expect(chatSrc).toContain("resolveDevicePath(path, sessionMetaCwd)")
-
-    const panelSrc = readFileSync(path.join(root, "components/mobile-embed/embed-panel-view.tsx"), "utf8")
-    expect(panelSrc).toContain("sessionCwdRef.current = { key: panelSessionKey, cwd: nextCwd }")
-    expect(panelSrc).toContain("const resolved = resolveDevicePath(fileRef ? fileRef.path : route.path, getActiveSessionCwd())")
-    expect(panelSrc).toContain("if (isNativeExternalDocumentPath(resolved))")
-    expect(panelSrc).toContain("resolveOpenTarget(target, getActiveSessionCwd())")
-    expect(panelSrc).toContain("cwdPending={cwdPending}")
-
-    const fileBrowserSrc = readFileSync(path.join(root, "components/workbench/file-browser.tsx"), "utf8")
-    expect(fileBrowserSrc).toContain("const effectivePath = useMemo(() => resolveDevicePath(path, cwd), [cwd, path])")
-    expect(fileBrowserSrc).toContain("const waitingForCwd = Boolean(cwdPending && effectivePath && !isAbsoluteDevicePath(effectivePath))")
-    expect(fileBrowserSrc).toContain("if (!tunnelManager || !device || !effectivePath || waitingForCwd) return")
-
-    const driveSrc = readFileSync(path.join(root, "components/mobile-embed/embed-drive-view.tsx"), "utf8")
-    expect(driveSrc).toContain("setOpenFileId(null)")
-    expect(driveSrc).toContain("setTab(next)")
-
-    const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanelSrc).toContain("panelStatusCapsuleClass(activeTab?.kind, slotRegistry)")
-    expect(sidePanelSrc).toContain("<ScopedStatusCapsule className={activeCapsuleClass} />")
   })
 })

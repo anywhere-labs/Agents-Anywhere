@@ -1,13 +1,8 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { partitionSidebarSessions, sessionKey } from "@/lib/workbench/tree"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function makeSessions(count: number) {
   return Array.from({ length: count }, (_, idx) => ({
@@ -101,43 +96,5 @@ describe("partitionSidebarSessions", () => {
     expect(part.beforeActive).toEqual([])
     expect(part.afterActive).toEqual([])
     expect(part.overflowCount).toBe(0)
-  })
-})
-
-describe("WorkbenchSidebar active project actions & smooth section disclosure", () => {
-  const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
-  const sharedSrc = readFileSync(path.join(root, "components/workbench/sidebar-shared.tsx"), "utf8")
-  const projectRowSrc = readFileSync(path.join(root, "components/workbench/sidebar-project-row.tsx"), "utf8")
-  const sessionRowSrc = readFileSync(path.join(root, "components/workbench/sidebar-session-row.tsx"), "utf8")
-  const allSidebarSrc = `${sidebarSrc}\n${sharedSrc}\n${projectRowSrc}\n${sessionRowSrc}`
-
-  it("keeps project action buttons persistently visible and reserves padding when project contains active session", () => {
-    expect(projectRowSrc).toContain("const keepActionsVisible = containsActiveSession || menuOpen")
-    expect(projectRowSrc).toContain('keepActionsVisible && "pr-15"')
-    expect(projectRowSrc).toContain('data-project-actions=""')
-    expect(projectRowSrc).toContain('keepActionsVisible && "pointer-events-auto opacity-100"')
-  })
-
-  it("rotates a single chevron in SectionHeader next to section actions and uses EllipsisIcon for project filters", () => {
-    expect(allSidebarSrc).not.toContain("ChevronDownIcon")
-    expect(allSidebarSrc).not.toContain("<ListFilterIcon")
-    expect(sharedSrc).toContain('open && "rotate-90"')
-    expect(sharedSrc).toContain('data-slot="section-collapse-toggle"')
-    expect(sidebarSrc).toContain('data-slot="sidebar-projects-filter"')
-    expect(sidebarSrc).toContain("<EllipsisIcon")
-  })
-
-  it("eliminates all two-line project/session rows in favor of colored device dots (including pinned sessions)", () => {
-    expect(projectRowSrc).toContain("(sb.duplicateProjectNames.has(displayName) || Boolean(project.pinned))")
-    expect(projectRowSrc).toContain('data-slot="project-device-dot"')
-    expect(sessionRowSrc).toContain('data-slot="session-device-dot"')
-    expect(allSidebarSrc).not.toContain("identityLine")
-    expect(allSidebarSrc).not.toContain("identityParts")
-  })
-
-  it("shows the matching running spinner on collapsed project rows that contain a running session", () => {
-    expect(projectRowSrc).toContain("!isExpanded && project.sessions.some((s) => s.state === \"running\")")
-    expect(projectRowSrc).toContain('data-slot="project-running-indicator"')
-    expect(projectRowSrc).toContain('<SessionStatus state="running" unread={false} />')
   })
 })

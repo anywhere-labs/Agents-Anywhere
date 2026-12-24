@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
@@ -16,8 +13,6 @@ import {
   findHiddenParentProject,
   sessionKey,
 } from "@/lib/workbench/tree"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
   return {
@@ -177,52 +172,5 @@ describe("Unified Hide visibility rules", () => {
       pinned: false,
     })
     expect(patched.byDevice["dev-1"]?.sessions[0]).toMatchObject({ archived: true, pinned: false })
-  })
-
-  it("removes archive/delete actions on device projects and sessions in favor of unified Hide + Device Settings recovery", () => {
-    const sidebarSrc = [
-      readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8"),
-      readFileSync(path.join(root, "components/workbench/sidebar-project-row.tsx"), "utf8"),
-      readFileSync(path.join(root, "components/workbench/sidebar-session-row.tsx"), "utf8"),
-    ].join("\n")
-    const deviceSrc = readFileSync(path.join(root, "app/(workbench)/devices/[deviceId]/page.tsx"), "utf8")
-    const headerSrc = readFileSync(path.join(root, "components/conversation/conversation-header.tsx"), "utf8")
-    const sessionSrc = readFileSync(
-      path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"),
-      "utf8"
-    )
-    const settingsSrc = readFileSync(path.join(root, "components/workbench/device-settings-dialog.tsx"), "utf8")
-
-    expect(sidebarSrc).toContain('t("projects.hide")')
-    expect(sidebarSrc).toContain('t("conv.hide")')
-    expect(sidebarSrc).not.toContain('t("projects.archive")')
-    expect(sidebarSrc).not.toContain("tunnelManager.deleteSession")
-
-    expect(deviceSrc).toContain('t("projects.hide")')
-    expect(deviceSrc).toContain('t("conv.hide")')
-    expect(deviceSrc).not.toContain('t("projects.archive")')
-    expect(deviceSrc).not.toContain('t("projects.delete")')
-    expect(deviceSrc).not.toContain('t("projects.archivedSection")')
-    expect(deviceSrc).not.toContain("tunnelManager.deleteSession")
-
-    expect(headerSrc).toContain('t("conv.hide")')
-    expect(headerSrc).not.toContain('t("conv.delete")')
-    expect(sessionSrc).not.toContain("tunnelManager.deleteSession")
-
-    const embedDeviceSrc = readFileSync(path.join(root, "components/mobile-embed/embed-device-view.tsx"), "utf8")
-    expect(embedDeviceSrc).toContain('t("projects.hide")')
-    expect(embedDeviceSrc).toContain('t("conv.hide")')
-    expect(embedDeviceSrc).toContain("filterVisibleSessions(")
-    expect(embedDeviceSrc).not.toContain('t("projects.archive")')
-    expect(embedDeviceSrc).not.toContain('t("projects.delete")')
-    expect(embedDeviceSrc).not.toContain('t("projects.archivedSection")')
-    expect(embedDeviceSrc).not.toContain("deleteDeviceProject")
-    expect(embedDeviceSrc).not.toContain("tunnelManager.deleteSession")
-    expect(embedDeviceSrc).not.toContain('t("conv.deleteTitle")')
-
-    expect(settingsSrc).toContain('id: "hidden"')
-    expect(settingsSrc).toContain('data-slot="device-hidden-panel"')
-    expect(settingsSrc).toContain('data-slot="hidden-project-row"')
-    expect(settingsSrc).toContain('data-slot="hidden-session-row"')
   })
 })

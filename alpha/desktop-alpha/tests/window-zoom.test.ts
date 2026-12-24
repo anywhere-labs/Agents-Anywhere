@@ -89,20 +89,7 @@ describe("Desktop window zoom lock", () => {
     assert.equal(zoomFactorCalls, 4);
   });
 
-  it("removes resetZoom/zoomIn/zoomOut menu roles and locks mainWindow zoom in main process", () => {
-    const mainDir = path.resolve(import.meta.dirname, "..", "..", "src", "main");
-    const sources = [
-      fs.readFileSync(path.join(mainDir, "main.ts"), "utf8"),
-      fs.readFileSync(path.join(mainDir, "cordis", "window-service.ts"), "utf8"),
-      fs.readFileSync(path.join(mainDir, "cordis", "tray-menu-plugin.ts"), "utf8"),
-    ].join("\n");
-    assert.ok(sources.includes("lockWindowZoom(win.webContents)"));
-    assert.equal(sources.includes('role: "zoomIn"'), false);
-    assert.equal(sources.includes('role: "zoomOut"'), false);
-    assert.equal(sources.includes('role: "resetZoom"'), false);
-  });
-
-  it("persists allowDevTools in SettingsStore and wires tray/menu DevTools launch in main process", () => {
+  it("persists allowDevTools in SettingsStore", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-devtools-setting-"));
     try {
       const file = path.join(tmpDir, "settings.json");
@@ -120,14 +107,5 @@ describe("Desktop window zoom lock", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-
-    const mainDir = path.resolve(import.meta.dirname, "..", "..", "src", "main");
-    const sources = [
-      fs.readFileSync(path.join(mainDir, "cordis", "window-service.ts"), "utf8"),
-      fs.readFileSync(path.join(mainDir, "cordis", "tray-menu-plugin.ts"), "utf8"),
-    ].join("\n");
-    assert.ok(sources.includes("openMainWindowDevTools"));
-    assert.ok(sources.includes('tr("打开浏览器调试工具", "Open DevTools")'));
-    assert.ok(sources.includes("Boolean(settings.get().allowDevTools)"));
   });
 });

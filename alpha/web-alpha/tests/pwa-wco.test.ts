@@ -159,16 +159,4 @@ describe("Desktop PWA Window Controls Overlay (macOS + Windows)", () => {
     syncPwaThemeColorMeta(doc, false)
     expect(metas).toEqual([{ name: "theme-color", content: "#ffffff" }])
   })
-
-  it("includes synchronous WCO bootstrap in layout.tsx and CSS inset rules in globals.css", () => {
-    const layoutSrc = readFileSync(path.join(root, "app/layout.tsx"), "utf8")
-    expect(layoutSrc).toContain("windowControlsOverlay")
-    expect(layoutSrc).toContain("dataset.pwaWco")
-
-    const cssSrc = readFileSync(path.join(root, "app/globals.css"), "utf8")
-    expect(cssSrc).toContain('html[data-pwa-wco-left="true"] .desktop-mac-sidebar-header')
-    expect(cssSrc).toContain('html[data-pwa-wco-right="true"] .desktop-win-header-end')
-    expect(cssSrc).toContain('html[data-pwa-wco-right="true"] .desktop-win-tablist-end')
-    expect(cssSrc).toContain('html[data-pwa-wco="true"] .desktop-top-drag-strip')
-  })
 })

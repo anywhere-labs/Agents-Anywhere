@@ -10,6 +10,7 @@
  */
 
 import { act, StrictMode, useState, type ReactNode } from "react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Context } from "cordis"
@@ -391,5 +392,24 @@ describe("Phase 0 #4: SidePanel registry isolation & SlotErrorBoundary same-id r
     expect(view.container.textContent).toBe("recovered")
     view.unmount()
     errSpy.mockRestore()
+  })
+
+  it("supports interactive @testing-library/react render + fireEvent on happy-dom with ObservableStore", () => {
+    const store = new ObservableStore({ count: 0 })
+    function Counter() {
+      const count = useStore(store, (s) => s.count)
+      return (
+        <button type="button" onClick={() => store.setState((s) => ({ count: s.count + 1 }))}>
+          clicks:{count}
+        </button>
+      )
+    }
+
+    render(<Counter />)
+    const button = screen.getByRole("button")
+    expect(button.textContent).toBe("clicks:0")
+    fireEvent.click(button)
+    expect(button.textContent).toBe("clicks:1")
+    cleanup()
   })
 })

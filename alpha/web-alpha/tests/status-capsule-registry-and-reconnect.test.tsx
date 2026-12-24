@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
@@ -10,8 +7,6 @@ import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { PairingError } from "@/lib/mesh/pairing"
 import { isTerminalStreamError } from "@/lib/platform/reconnect-policy"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("StatusCapsuleRegistry", () => {
   it("orders notices by source priority then severity and deduplicates by id", () => {
@@ -108,40 +103,5 @@ describe("StatusCapsule responsive container sizing & scoped wiring", () => {
     )
     expect(html).toContain("@container/capsule")
     expect(html).toContain("100cqi")
-  })
-
-  it("wires auto-reconnect and scoped floating status capsules across side panel, device page, and logs", () => {
-    const panelNewTab = readFileSync(path.join(root, "components/conversation/panel-new-tab.tsx"), "utf8")
-    expect(panelNewTab).toContain("sleepAbortableWithWake")
-    expect(panelNewTab).toContain('useStatusCapsuleNotice("panel-slots"')
-    expect(panelNewTab).not.toContain("border-destructive/25 bg-destructive/5")
-
-    const devicePage = readFileSync(path.join(root, "app/(workbench)/devices/[deviceId]/page.tsx"), "utf8")
-    expect(devicePage).toContain("sleepAbortableWithWake")
-    expect(devicePage).toContain('useStatusCapsuleNotice("device-page"')
-    expect(devicePage).not.toContain("border-destructive/25 bg-destructive/5")
-
-    const logsPanel = readFileSync(path.join(root, "components/workbench/device-logs-panel.tsx"), "utf8")
-    expect(logsPanel).toContain("sleepAbortableWithWake")
-    expect(logsPanel).toContain('useStatusCapsuleNotice("device-logs"')
-
-    const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanel).toContain("<StatusCapsuleScope>")
-    expect(sidePanel).toContain("panelStatusCapsuleClass(activeTab?.kind, slotRegistry)")
-    expect(sidePanel).toContain("<ScopedStatusCapsule className={activeCapsuleClass} />")
-
-    const shell = readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
-    expect(shell).toContain("<StatusCapsuleScope>")
-  })
-
-  it("removes redundant inline loading/starting text hints on NewConversation and routes offline/unpaired notices to StatusCapsule", () => {
-    const newConv = readFileSync(path.join(root, "components/workbench/new-conversation.tsx"), "utf8")
-    expect(newConv).not.toContain('t("newConv.loadingAgents")')
-    expect(newConv).not.toContain('t("common.loading")')
-    expect(newConv).toContain('t("statusCapsule.deviceOffline")')
-    expect(newConv).toContain('t("statusCapsule.deviceUnpaired")')
-    // Only Composer placeholder references newConv.starting (no duplicate spinner paragraph below Composer).
-    const startingMatches = newConv.match(/t\("newConv\.starting"\)/g) ?? []
-    expect(startingMatches).toHaveLength(1)
   })
 })

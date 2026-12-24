@@ -20,10 +20,11 @@ import {
   DesktopUpdatesService,
 } from "../src/main/cordis/core-services.js";
 import { SettingsStore } from "../src/main/settings-store.js";
-import type {
-  DesktopLocalConnection,
-  DesktopStateSnapshot,
-  DesktopUpdateState,
+import {
+  IPC,
+  type DesktopLocalConnection,
+  type DesktopStateSnapshot,
+  type DesktopUpdateState,
 } from "../src/shared/bridge.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -310,4 +311,35 @@ test("Desktop Cordis architectural guardrails: no #private on Service subclasses
       `${rel} grew to ${lines} lines (ratchet cap ${cap}) — extract a focused Cordis service/module instead`,
     );
   }
+
+  // 6. Cross-boundary CJS preload <-> ESM shared bridge IPC contract parity
+  const preloadSrc = readFileSync(path.join(DESKTOP_ROOT, "src", "preload", "preload.cts"), "utf8");
+  const ipcMatch = /const IPC = \{([\s\S]*?)\} as const;/u.exec(preloadSrc);
+  assert.ok(ipcMatch, "preload.cts must declare `const IPC = { ... } as const;`");
+  const pairs = [...ipcMatch[1]!.matchAll(/(\w+):\s*"([^"]+)"/gu)].map((m) => [m[1]!, m[2]!]);
+  const preloadIpc = Object.fromEntries(pairs);
+  assert.deepEqual(preloadIpc, IPC);
+  assert.ok("connectorRestart" in IPC);
+  assert.ok(!("connectorStop" in IPC));
+
+  // 7. Guard 7: Forbid business tests from reading Desktop src/ source files for string/regex assertions.
+  // Only static architecture/contract guards belong in desktop-cordis.test.ts (temporary whitelist: 0).
+  const testFiles = walkTs(path.join(DESKTOP_ROOT, "tests")).filter((f) => f.endsWith(".test.ts"));
+  assert.ok(testFiles.length >= 15, "expected >= 15 Desktop test files scanned by Guard 7");
+  const exemptGuardTests = new Set(["tests/desktop-cordis.test.ts"]);
+  const sourceGrepOffenders: string[] = [];
+  const srcPathRefRe = /["'`](?:src\/(?:main|preload|shared)\/|main\.ts|window-service\.ts|tray-menu-plugin\.ts|notifications-plugin\.ts|side-browser\.ts|preload\.cts)["'`]|["'`]src["'`]\s*,\s*["'`](?:main|preload|shared)["'`]/;
+  for (const file of testFiles) {
+    const rel = path.relative(DESKTOP_ROOT, file).replace(/\\/g, "/");
+    if (exemptGuardTests.has(rel)) continue;
+    const raw = readFileSync(file, "utf8");
+    const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    if (!/\breadFile(?:Sync)?\s*\(/.test(stripped)) continue;
+    if (srcPathRefRe.test(stripped)) {
+      sourceGrepOffenders.push(
+        `${rel}: business test reads Desktop src/ source code via readFileSync — test runtime behavior via exported APIs or Cordis services instead`,
+      );
+    }
+  }
+  assert.deepEqual(sourceGrepOffenders, []);
 });
