@@ -1,0 +1,114 @@
+/**
+ * React-free immutable `ObservableStore<T>` for Cordis Web Kernel services, plus a thin
+ * `useStore` selector hook built on React 19's `useSyncExternalStore`.
+ */
+
+import { useRef, useSyncExternalStore } from "react"
+
+export type StoreListener = () => void
+
+export interface ReadonlyObservableStore<T> {
+  getSnapshot(): T
+  subscribe(listener: StoreListener): () => void
+}
+
+export class ObservableStore<T> implements ReadonlyObservableStore<T> {
+  private _state: T
+  private readonly _listeners = new Set<StoreListener>()
+
+  constructor(initial: T) {
+    this._state = initial
+  }
+
+  getSnapshot = (): T => this._state
+
+  subscribe = (listener: StoreListener): (() => void) => {
+    this._listeners.add(listener)
+    return () => {
+      this._listeners.delete(listener)
+    }
+  }
+
+  setState(next: T | ((prev: T) => T)): T {
+    const resolved =
+      typeof next === "function" ? (next as (prev: T) => T)(this._state) : next
+    if (Object.is(resolved, this._state)) return this._state
+    this._state = resolved
+    for (const listener of [...this._listeners]) {
+      try {
+        listener()
+      } catch (err) {
+        console.error("[web-kernel] ObservableStore listener error:", err)
+      }
+    }
+    return this._state
+  }
+
+  patch(partial: Partial<T>): T {
+    if (typeof this._state !== "object" || this._state === null) {
+      throw new Error("ObservableStore.patch requires an object state")
+    }
+    const keys = Object.keys(partial) as Array<keyof T>
+    let changed = false
+    for (const key of keys) {
+      if (!Object.is(this._state[key], partial[key])) {
+        changed = true
+        break
+      }
+    }
+    if (!changed) return this._state
+    return this.setState({ ...this._state, ...partial })
+  }
+}
+
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) {
+    return false
+  }
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (
+      !Object.prototype.hasOwnProperty.call(b, key) ||
+      !Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Subscribe to a slice of an `ObservableStore` via React 19 `useSyncExternalStore`.
+ * Memoizes the selected slice using `isEqual` (default `Object.is`) so returning derived
+ * objects/arrays with `shallowEqual` never triggers infinite re-render loops.
+ */
+export function useStore<T, S = T>(
+  store: ReadonlyObservableStore<T>,
+  selector: (state: T) => S = (state) => state as unknown as S,
+  isEqual: (a: S, b: S) => boolean = Object.is,
+): S {
+  const cacheRef = useRef<{ hasValue: boolean; state: T; selected: S }>({
+    hasValue: false,
+    state: undefined as unknown as T,
+    selected: undefined as unknown as S,
+  })
+
+  const getSelectedSnapshot = (): S => {
+    const nextState = store.getSnapshot()
+    if (cacheRef.current.hasValue && Object.is(cacheRef.current.state, nextState)) {
+      return cacheRef.current.selected
+    }
+    const nextSelected = selector(nextState)
+    if (cacheRef.current.hasValue && isEqual(cacheRef.current.selected, nextSelected)) {
+      cacheRef.current.state = nextState
+      return cacheRef.current.selected
+    }
+    cacheRef.current = { hasValue: true, state: nextState, selected: nextSelected }
+    return nextSelected
+  }
+
+  return useSyncExternalStore(store.subscribe, getSelectedSnapshot, getSelectedSnapshot)
+}
