@@ -17,9 +17,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
-  ArrowRightIcon,
   ArrowUpIcon,
-  BarChart3Icon,
   BookOpenIcon,
   CheckCheckIcon,
   CheckIcon,
@@ -37,15 +35,12 @@ import {
   LoaderCircleIcon,
   LockIcon,
   LogOutIcon,
-  MegaphoneIcon,
   PanelLeftIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
   QrCodeIcon,
-  RadioIcon,
-  ScrollTextIcon,
   SearchIcon,
   SettingsIcon,
   ShieldIcon,
@@ -54,27 +49,16 @@ import {
   SquarePenIcon,
   Trash2Icon,
   UserPlusIcon,
-  UsersIcon,
   WifiIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
-import { isActivePath } from "@/components/console/nav"
 import { SectionSwitcher, type SectionDestination } from "@/components/console/section-switcher"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { rememberHelpReturnPath } from "@/components/help/help-return"
-import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
-import {
-  ADMIN_ANNOUNCEMENTS,
-  ADMIN_AUDIT,
-  ADMIN_DEVICES,
-  ADMIN_DRIVE,
-  ADMIN_HOME,
-  ADMIN_PREVIEWS,
-  ADMIN_SETTINGS,
-  ADMIN_USERS,
-} from "@/lib/admin/paths"
+import { ADMIN_HOME } from "@/lib/admin/paths"
+import { KeyedSlot, Slot } from "@/lib/kernel"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -113,10 +97,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import {
-  DesktopUpdateFooterIndicator,
-  useDesktopUpdateIndicatorVisible,
-} from "@/components/desktop/desktop-update-provider"
+import { useDesktopUpdateIndicatorVisible } from "@/components/desktop/desktop-update-provider"
 import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceProblemIcon, DeviceStatusIcon, resolveDeviceColor } from "@/components/workbench/device-status"
@@ -2296,68 +2277,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return { visible, hiddenCount: regularProjects.length - visible.length }
   }, [activeSessionKey, regularProjects, showAllProjects])
 
-  const renderAdminDetail = () => (
-    <>
-      <SidebarGroup className="pt-0 pb-0">
-        <SidebarGroupContent>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                className="text-muted-foreground"
-                onClick={() => closeDrill(onAdminRoute)}
-              >
-                <ArrowLeftIcon />
-                <span>{t("admin.backToWorkbench")}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
-      <SidebarGroup>
-        <SidebarGroupLabel>{t("admin.navGroup")}</SidebarGroupLabel>
-        <SidebarGroupContent>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                render={<Link href={ADMIN_HOME} scroll={false} onClick={closeOnMobile} />}
-                isActive={isActivePath(pathname, ADMIN_HOME, ADMIN_HOME)}
-              >
-                <BarChart3Icon />
-                <span className="min-w-0 flex-1 truncate">{t("admin.nav.overview")}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
-      <SidebarGroup>
-        <SidebarGroupLabel>{t("admin.navManageGroup")}</SidebarGroupLabel>
-        <SidebarGroupContent>
-          <SidebarMenu>
-            {[
-              { title: t("admin.nav.users"), href: ADMIN_USERS, icon: UsersIcon },
-              { title: t("admin.nav.devices"), href: ADMIN_DEVICES, icon: LaptopIcon },
-              { title: t("admin.nav.drive"), href: ADMIN_DRIVE, icon: CloudIcon },
-              { title: t("admin.nav.previews"), href: ADMIN_PREVIEWS, icon: RadioIcon },
-              { title: t("admin.nav.announcements"), href: ADMIN_ANNOUNCEMENTS, icon: MegaphoneIcon },
-              { title: t("admin.nav.audit"), href: ADMIN_AUDIT, icon: ScrollTextIcon },
-              { title: t("admin.nav.settings"), href: ADMIN_SETTINGS, icon: SlidersHorizontalIcon },
-            ].map((item) => (
-              <SidebarMenuItem key={item.href}>
-                <SidebarMenuButton
-                  render={<Link href={item.href} scroll={false} onClick={closeOnMobile} />}
-                  isActive={isActivePath(pathname, item.href, ADMIN_HOME)}
-                >
-                  <item.icon />
-                  <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            ))}
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
-    </>
-  )
-
   const renderClassicOrchesDetail = () => (
     <>
       <SidebarGroup className="pt-0 pb-0">
@@ -3093,17 +3012,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           ? "orches"
           : `${assistantPrimary ? "dev" : "enc"}:${renderedTarget.id}`
 
-  let detailPaneContent: React.ReactNode = null
-  if (renderedTarget?.kind === "admin") {
-    detailPaneContent = renderAdminDetail()
-  } else if (renderedTarget?.kind === "orches") {
-    detailPaneContent = renderClassicOrchesDetail()
-  } else if (renderedTarget?.kind === "device") {
-    const dev = devices.find((d) => d.id === renderedTarget.id) ?? null
-    if (dev) {
-      detailPaneContent = renderDeviceDetail(dev, assistantPrimary ? "assistant" : "classic-encrypted")
-    }
-  }
+  const detailPaneContent: React.ReactNode = renderedTarget ? (
+    <KeyedSlot
+      name="sidebar.drill.pane"
+      entryKey={renderedTarget.kind}
+      props={{
+        target: renderedTarget,
+        pathname,
+        onAdminRoute,
+        closeDrill,
+        closeOnMobile,
+        renderOrchesDetail: renderClassicOrchesDetail,
+        renderDeviceDetail: (deviceId) => {
+          const dev = devices.find((d) => d.id === deviceId) ?? null
+          return dev
+            ? renderDeviceDetail(dev, assistantPrimary ? "assistant" : "classic-encrypted")
+            : null
+        },
+      }}
+    />
+  ) : null
 
   return (
     <>
@@ -3147,30 +3075,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       {/* Bottom Footer Account Switcher (or Offline Desktop Menu) */}
       {!activeAccount && (
         <SidebarFooter className="gap-1.5 p-2">
-          {desktopMode && (
-            <button
-              type="button"
-              data-sidebar-continue-mobile=""
-              onClick={() => {
-                closeOnMobile()
-                openSignIn()
-              }}
-              className="group flex w-full items-center gap-2.5 rounded-[16px] bg-sidebar-accent/70 px-3 py-2.5 text-left ring-1 ring-border/60 transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-            >
-              <div className="flex min-w-0 flex-1 flex-col leading-tight">
-                <span className="truncate text-sm font-medium text-sidebar-foreground">
-                  {t("sidebar.continueOnMobile")}
-                </span>
-                <span className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {t("sidebar.continueOnMobileDesc")}
-                </span>
-              </div>
-              <ArrowRightIcon
-                className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
-                aria-hidden="true"
-              />
-            </button>
-          )}
+          <Slot name="sidebar.footer.offline.banner" props={{ closeOnMobile, openSignIn }} />
           <div className="flex items-center gap-1">
             <div className="relative min-w-0 flex-1">
               <DropdownMenu>
@@ -3262,35 +3167,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <DesktopUpdateFooterIndicator className="absolute top-1/2 right-9 z-10 -translate-y-1/2" />
+              <Slot
+                name="sidebar.footer.indicator"
+                props={{ className: "absolute top-1/2 right-9 z-10 -translate-y-1/2" }}
+              />
             </div>
-            {desktopMode && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      data-sidebar-lan-qr=""
-                      disabled={!localDeviceId}
-                      aria-label={t("sidebar.localDirectQr")}
-                      className="size-9 shrink-0 rounded-[16px] text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-                      onClick={() => {
-                        if (!localDeviceId) return
-                        closeOnMobile()
-                        go(buildDeviceSettingsDeepLink(localDeviceId, "lan"))
-                      }}
-                    />
-                  }
-                >
-                  <QrCodeIcon className="size-4" />
-                </TooltipTrigger>
-                <TooltipContent side="top" align="end">
-                  {t("sidebar.localDirectQr")}
-                </TooltipContent>
-              </Tooltip>
-            )}
+            <Slot
+              name="sidebar.footer.offline.actions"
+              props={{ localDeviceId, closeOnMobile, navigate: go }}
+            />
           </div>
         </SidebarFooter>
       )}
@@ -3458,7 +3343,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          <DesktopUpdateFooterIndicator className="absolute top-1/2 right-9 z-10 -translate-y-1/2" />
+          <Slot
+            name="sidebar.footer.indicator"
+            props={{ className: "absolute top-1/2 right-9 z-10 -translate-y-1/2" }}
+          />
           </div>
         </SidebarFooter>
       )}

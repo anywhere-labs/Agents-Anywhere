@@ -12,8 +12,18 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { WebContextMenuHost } from "@/components/ui/web-context-menu-host"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
+import { useHostEnv, useKernelPlugin, WebKernelProvider } from "@/lib/kernel"
+import { registerBuiltinWebSlots } from "@/lib/plugins/builtin-web-slots"
+import { DesktopHostPlugin } from "@/lib/plugins/desktop-host-plugin"
 import { AssistantProvider } from "@/lib/state/assistant-context"
 import { WorkbenchProvider } from "@/lib/state/workbench-provider"
+
+/** Mounts `DesktopHostPlugin` post-hydration from the kernel's unified `hostEnv` truth source (zero SSR mismatch). */
+function DesktopHostPluginMount() {
+  const { isDesktop } = useHostEnv()
+  useKernelPlugin(DesktopHostPlugin, isDesktop)
+  return null
+}
 
 export function WebProviders({ children }: { children: ReactNode }) {
   const pathname = usePathname()
@@ -27,7 +37,7 @@ export function WebProviders({ children }: { children: ReactNode }) {
             staleTime: 15_000,
           },
         },
-      })
+      }),
   )
 
   // Allow local `/embed` browser preview inside `next dev` without spinning up the full web WorkbenchProvider.
@@ -36,27 +46,30 @@ export function WebProviders({ children }: { children: ReactNode }) {
   }
 
   return (
-    <ThemeProvider
-      attribute="class"
-      defaultTheme="dark"
-      enableSystem
-      disableTransitionOnChange
-    >
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <WorkbenchProvider>
-            <DriveTransfersProvider>
-              <AssistantProvider>
-                <HtmlLang />
-                <DesktopHostSync />
-                {children}
-                <WebContextMenuHost />
-                <Toaster position="bottom-right" />
-              </AssistantProvider>
-            </DriveTransfersProvider>
-          </WorkbenchProvider>
-        </TooltipProvider>
-      </QueryClientProvider>
-    </ThemeProvider>
+    <WebKernelProvider mode="web" registerStaticSlots={registerBuiltinWebSlots}>
+      <DesktopHostPluginMount />
+      <ThemeProvider
+        attribute="class"
+        defaultTheme="dark"
+        enableSystem
+        disableTransitionOnChange
+      >
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <WorkbenchProvider>
+              <DriveTransfersProvider>
+                <AssistantProvider>
+                  <HtmlLang />
+                  <DesktopHostSync />
+                  {children}
+                  <WebContextMenuHost />
+                  <Toaster position="bottom-right" />
+                </AssistantProvider>
+              </DriveTransfersProvider>
+            </WorkbenchProvider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </WebKernelProvider>
   )
 }

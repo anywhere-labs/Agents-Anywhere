@@ -295,3 +295,97 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
     );
   }
 });
+
+test("Connector Cordis architectural guardrails: no #private on Service subclasses, DAG direction, and file-size ratchets", async () => {
+  const { readdirSync, readFileSync, statSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const connectorRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+  const walk = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir)) {
+      if (entry === "generated" || entry === "node_modules") continue;
+      const full = path.join(dir, entry);
+      if (statSync(full).isDirectory()) out.push(...walk(full));
+      else if (full.endsWith(".ts")) out.push(full);
+    }
+    return out;
+  };
+
+  // 1. Repo-wide Cordis Service Proxy safety (zero ES #private on any extends Service class)
+  const allSrcFiles = walk(path.join(connectorRoot, "src"));
+  assert.ok(allSrcFiles.length >= 60, "expected >= 60 Connector src files scanned");
+
+  let serviceFileCount = 0;
+  for (const file of allSrcFiles) {
+    const src = readFileSync(file, "utf8");
+    if (/\bextends\s+Service\b/.test(src)) {
+      serviceFileCount += 1;
+      assert.doesNotMatch(
+        src,
+        /(?:^\s*(?:readonly\s+)?#[a-zA-Z_]|this\.#[a-zA-Z_])/m,
+        `${path.relative(connectorRoot, file)}: Cordis Service subclass must use TypeScript private _ (ES #private fails under Cordis Proxy)`,
+      );
+    }
+  }
+  assert.ok(serviceFileCount >= 10, "expected >= 10 Cordis Service subclasses scanned");
+
+  // 2. Strict one-way DAG & Cordis plugin caps under src/host/cordis/ and src/runtime/agents/drivers/
+  const hostCordisFiles = walk(path.join(connectorRoot, "src", "host", "cordis"));
+  const driverFiles = walk(path.join(connectorRoot, "src", "runtime", "agents", "drivers"));
+  assert.ok(hostCordisFiles.length >= 10, "expected >= 10 host Cordis modules scanned");
+  assert.ok(driverFiles.length >= 4, "expected >= 4 agent driver modules scanned");
+
+  for (const file of hostCordisFiles) {
+    const rel = path.relative(connectorRoot, file).replace(/\\/g, "/");
+    const src = readFileSync(file, "utf8");
+    assert.doesNotMatch(
+      src,
+      /\bfrom\s+["']\.\.\/connector-host(?:\.js)?["']/,
+      `${rel} must not back-import ../connector-host — inject services via Cordis ctx/hostBus instead`,
+    );
+    const lines = src.split("\n").length;
+    assert.ok(lines <= 750, `${rel} grew to ${lines} lines (host Cordis plugin cap 750)`);
+  }
+  for (const file of driverFiles) {
+    const rel = path.relative(connectorRoot, file).replace(/\\/g, "/");
+    const lines = readFileSync(file, "utf8").split("\n").length;
+    assert.ok(lines <= 450, `${rel} grew to ${lines} lines (agent driver module cap 450)`);
+  }
+
+  // 3. Refactored caps + global "no new mega-file" ratchet across src/ (new files <= 1,200 lines)
+  const agentProcLines = readFileSync(path.join(connectorRoot, "src", "runtime", "agents", "agent-process.ts"), "utf8").split("\n").length;
+  assert.ok(agentProcLines <= 500, `agent-process.ts grew to ${agentProcLines} lines (cap 500)`);
+
+  const legacyCeilings = new Map<string, number>([
+    ["src/runtime/agents/multi-agent-aap-hub.ts", 3850],
+    ["src/services/agents-service.ts", 3650],
+    ["src/cli/orches-cli.ts", 2700],
+    ["src/storage/state-db.ts", 2500],
+    ["src/runtime/mcp/local-mcp-server.ts", 2500],
+    ["src/runtime/agents/cc-switch.ts", 2450],
+    ["src/cli/cli-runner.ts", 2450],
+    ["src/services/device-service.ts", 2250],
+    ["src/runtime/terminal/terminal-manager.ts", 2000],
+    ["src/runtime/agents/workbuddy/adapter.ts", 2000],
+    ["src/runtime/agents/agent-updater.ts", 1850],
+    ["src/runtime/device/device-ops.ts", 1850],
+    ["src/cli/orches-client.ts", 1750],
+    ["src/services/local-admin-service.ts", 1750],
+    ["src/cli/orches-installer.ts", 1600],
+    ["src/common/network-proxy.ts", 1550],
+    ["src/runtime/agents/agent-catalog.ts", 1350],
+    ["src/host/connector-host.ts", 1300],
+    ["src/runtime/agents/dsh-bridge.ts", 1300],
+    ["src/security/device-gate.ts", 1250],
+  ]);
+  for (const file of allSrcFiles) {
+    const rel = path.relative(connectorRoot, file).replace(/\\/g, "/");
+    const lines = readFileSync(file, "utf8").split("\n").length;
+    const cap = legacyCeilings.get(rel) ?? 1200;
+    assert.ok(
+      lines <= cap,
+      `${rel} grew to ${lines} lines (ratchet cap ${cap}) — extract a focused sibling module or Cordis plugin instead`,
+    );
+  }
+});

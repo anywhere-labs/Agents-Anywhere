@@ -27,7 +27,12 @@ describe("proxy settings UI & validation", () => {
       path.join(WEB_ROOT, "components/workbench/settings-dialog.tsx"),
       "utf8"
     )
-    expect(settingsSrc).toContain("DesktopServiceProxyGroup")
+    const desktopPluginSrc = readFileSync(
+      path.join(WEB_ROOT, "lib/plugins/desktop-host-plugin.tsx"),
+      "utf8"
+    )
+    expect(settingsSrc).toContain('<Slot name="settings.general.groups"')
+    expect(desktopPluginSrc).toContain("DesktopServiceProxyGroup")
 
     const desktopProxySrc = readFileSync(
       path.join(WEB_ROOT, "components/desktop/desktop-service-proxy-group.tsx"),

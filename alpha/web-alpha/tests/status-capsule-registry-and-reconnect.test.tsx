@@ -127,7 +127,8 @@ describe("StatusCapsule responsive container sizing & scoped wiring", () => {
 
     const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
     expect(sidePanel).toContain("<StatusCapsuleScope>")
-    expect(sidePanel).toContain("<ScopedStatusCapsule className={panelStatusCapsuleClass(activeTab?.kind)} />")
+    expect(sidePanel).toContain("panelStatusCapsuleClass(activeTab?.kind, slotRegistry)")
+    expect(sidePanel).toContain("<ScopedStatusCapsule className={activeCapsuleClass} />")
 
     const shell = readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
     expect(shell).toContain("<StatusCapsuleScope>")

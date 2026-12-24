@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -220,3 +220,88 @@ test(
     assert.equal(existsSync(path.join(connectorDataDir, "connector.lock")), false);
   },
 );
+
+test("Desktop Cordis architectural guardrails: no #private on Service subclasses, Electron-free core services, DAG direction, and file-size ratchets", () => {
+  const walkTs = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir)) {
+      if (entry === "generated" || entry === "node_modules") continue;
+      const full = path.join(dir, entry);
+      if (statSync(full).isDirectory()) out.push(...walkTs(full));
+      else if (full.endsWith(".ts") || full.endsWith(".cts")) out.push(full);
+    }
+    return out;
+  };
+
+  // 1. Repo-wide Cordis Service Proxy safety (zero ES #private fields on any extends Service class)
+  const allSrcFiles = walkTs(path.join(DESKTOP_ROOT, "src"));
+  assert.ok(allSrcFiles.length >= 30, "expected >= 30 Desktop src files scanned");
+  const serviceFiles: string[] = [];
+  for (const file of allSrcFiles) {
+    const src = readFileSync(file, "utf8");
+    if (/\bextends\s+Service\b/.test(src)) {
+      const rel = path.relative(DESKTOP_ROOT, file);
+      serviceFiles.push(rel);
+      assert.doesNotMatch(
+        src,
+        /(?:^\s*(?:readonly\s+)?#[a-zA-Z_]|this\.#[a-zA-Z_])/m,
+        `${rel}: Cordis Service subclass must use TypeScript private _ (ES #private fails under Cordis Proxy)`,
+      );
+    }
+  }
+  assert.ok(serviceFiles.length >= 6, "expected >= 6 Cordis Service subclasses scanned");
+
+  // 2. Strict one-way DAG & Cordis plugin size caps under src/main/cordis/
+  const cordisDir = path.join(DESKTOP_ROOT, "src", "main", "cordis");
+  const cordisFiles = readdirSync(cordisDir).filter((f) => f.endsWith(".ts")).sort();
+  assert.ok(cordisFiles.length >= 9, "expected all desktop Cordis modules to be scanned");
+  for (const file of cordisFiles) {
+    const src = readFileSync(path.join(cordisDir, file), "utf8");
+    assert.doesNotMatch(
+      src,
+      /\bfrom\s+["']\.\.\/main(?:\.js)?["']/,
+      `src/main/cordis/${file} must not back-import ../main`,
+    );
+    const lines = src.split("\n").length;
+    assert.ok(lines <= 700, `src/main/cordis/${file} grew to ${lines} lines (Cordis module cap 700)`);
+  }
+
+  // 3. Electron-free headless core modules must remain importable in plain Node
+  for (const coreFile of [
+    "desktop-bus.ts",
+    "core-services.ts",
+    "connector-process.ts",
+    "connector-session.ts",
+  ]) {
+    const src = readFileSync(path.join(cordisDir, coreFile), "utf8");
+    assert.doesNotMatch(
+      src,
+      /\bfrom\s+["']electron["']/,
+      `${coreFile} must remain Electron-free for headless testing`,
+    );
+  }
+
+  // 4. main.ts stays a thin bootstrap orchestrator (no direct BrowserWindow/Tray/Notification/ipcMain.handle)
+  const mainSrc = readFileSync(path.join(DESKTOP_ROOT, "src", "main", "main.ts"), "utf8");
+  assert.doesNotMatch(mainSrc, /\bnew\s+(?:BrowserWindow|Tray|Notification)\b/);
+  assert.doesNotMatch(mainSrc, /\bipcMain\.handle\(/);
+
+  // 5. Refactored caps + global "no new mega-file" ratchet across src/ (new files <= 800 lines)
+  const mainLines = mainSrc.split("\n").length;
+  assert.ok(mainLines <= 600, `main.ts grew to ${mainLines} lines (cap 600)`);
+
+  const legacyCeilings = new Map<string, number>([
+    ["src/main/update-service.ts", 2750],
+    ["src/main/cli-installer.ts", 1300],
+    ["src/main/connector-supervisor.ts", 1200],
+  ]);
+  for (const file of allSrcFiles) {
+    const rel = path.relative(DESKTOP_ROOT, file).replace(/\\/g, "/");
+    const lines = readFileSync(file, "utf8").split("\n").length;
+    const cap = legacyCeilings.get(rel) ?? 800;
+    assert.ok(
+      lines <= cap,
+      `${rel} grew to ${lines} lines (ratchet cap ${cap}) — extract a focused Cordis service/module instead`,
+    );
+  }
+});

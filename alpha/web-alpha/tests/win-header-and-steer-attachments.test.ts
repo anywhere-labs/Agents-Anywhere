@@ -24,8 +24,9 @@ describe("Windows titlebar clearance & steer attachments regressions", () => {
     expect(orchesWs).toContain("clearWinTitlebar={!isMobile}")
 
     const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
+    const sidePanelSlots = readFileSync(path.join(root, "lib/plugins/builtin-sidepanel-slots.tsx"), "utf8")
     expect(sidePanel).toContain('clearWinTitlebar && "desktop-win-tablist-end"')
-    expect(sidePanel).toContain('clearWinTitlebar && "desktop-win-floating-end"')
+    expect(sidePanelSlots).toContain('clearWinTitlebar && "desktop-win-floating-end"')
 
     const orchesSidePanel = readFileSync(path.join(root, "components/orches/orches-side-panel.tsx"), "utf8")
     expect(orchesSidePanel).toContain('clearWinTitlebar && "desktop-win-tablist-end"')

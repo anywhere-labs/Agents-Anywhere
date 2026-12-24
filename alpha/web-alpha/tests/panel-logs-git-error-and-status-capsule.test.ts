@@ -26,21 +26,23 @@ describe("Panel command logs, Git failure disclosure, and floating status capsul
 
   it("prevents side-panel tab-bar horizontal shift and new-tab remount jitter across tab switches", () => {
     const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
+    const sidePanelSlotsSrc = readFileSync(path.join(root, "lib/plugins/builtin-sidepanel-slots.tsx"), "utf8")
     const orchesPanelSrc = readFileSync(path.join(root, "components/orches/orches-side-panel.tsx"), "utf8")
     const virtualSrc = readFileSync(path.join(root, "components/conversation/virtual.tsx"), "utf8")
     // Keep the 5px tab divider mounted and toggle color only so switching tabs never shifts neighbors by 5px.
     expect(sidePanelSrc).toContain('divider ? "bg-border" : "bg-transparent"')
     expect(orchesPanelSrc).toContain('divider ? "bg-border" : "bg-transparent"')
     // Keep PanelNewTab / ChangesTab / SubagentPanelView mounted while hidden so git status, slots, and scroll stay stable.
-    expect(sidePanelSrc).toContain("<PanelNewTab {...newTabPageProps} currentTabId={tab.id} active={active} />")
-    expect(sidePanelSrc).toContain("active={active}")
+    expect(sidePanelSlotsSrc).toContain("<PanelNewTab")
+    expect(sidePanelSlotsSrc).toContain("currentTabId={tab.id}")
+    expect(sidePanelSlotsSrc).toContain("active={active}")
     expect(sidePanelSrc).not.toContain("if (!active) return null")
     // Virtual list observer ignores synthetic 0x0 rootBounds fired while a mounted tab is hidden via display: none.
     expect(virtualSrc).toContain("e.rootBounds.width === 0 && e.rootBounds.height === 0")
   })
 
   it("checks gitStatus.is_repo before gitDiff and renders collapsible Git failure details", () => {
-    const src = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
+    const src = readFileSync(path.join(root, "components/conversation/side-panel-changes.tsx"), "utf8")
     expect(src).toContain("const statusRes = await tunnelManager.gitStatus(device, activeCwd)")
     expect(src).toContain("if (!statusRes?.is_repo)")
     expect(src).toContain('t("panel.gitFailedTitle")')

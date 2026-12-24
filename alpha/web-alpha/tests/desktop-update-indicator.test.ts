@@ -104,9 +104,12 @@ describe("Desktop sidebar footer update indicator & release notes", () => {
 
   it("places the compact update indicator inside the sidebar account footer row instead of a separate banner", () => {
     const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(sidebarSrc).toContain("DesktopUpdateFooterIndicator")
+    const desktopPluginSrc = readFileSync(path.join(root, "lib/plugins/desktop-host-plugin.tsx"), "utf8")
+    expect(sidebarSrc).toContain('name="sidebar.footer.indicator"')
     expect(sidebarSrc).toContain("useDesktopUpdateIndicatorVisible")
     expect(sidebarSrc).not.toContain("DesktopUpdateBanner")
+    expect(desktopPluginSrc).toContain("DesktopUpdateFooterIndicator")
+    expect(desktopPluginSrc).toContain('"sidebar.footer.indicator"')
   })
 
   it("removes the cursive BrandWordmark from the Help Center top bar", () => {
