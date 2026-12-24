@@ -103,7 +103,10 @@ describe("Desktop sidebar footer update indicator & release notes", () => {
   })
 
   it("places the compact update indicator inside the sidebar account footer row instead of a separate banner", () => {
-    const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    const sidebarSrc =
+      readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8") +
+      "\n" +
+      readFileSync(path.join(root, "components/workbench/sidebar/sidebar-footer.tsx"), "utf8")
     expect(sidebarSrc).toContain("DesktopUpdateFooterIndicator")
     expect(sidebarSrc).toContain("useDesktopUpdateIndicatorVisible")
     expect(sidebarSrc).not.toContain("DesktopUpdateBanner")

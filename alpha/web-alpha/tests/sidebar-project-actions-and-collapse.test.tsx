@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { partitionSidebarSessions, sessionKey } from "@/lib/workbench/tree"
 
+import { readSidebarModuleBundle } from "./helpers/read-module-bundle"
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function makeSessions(count: number) {
@@ -105,7 +107,7 @@ describe("partitionSidebarSessions", () => {
 })
 
 describe("WorkbenchSidebar active project actions & smooth section disclosure", () => {
-  const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+  const sidebarSrc = readSidebarModuleBundle(root)
 
   it("keeps project action buttons persistently visible and reserves padding when project contains active session", () => {
     expect(sidebarSrc).toContain("const keepActionsVisible = containsActiveSession || menuOpen")

@@ -78,11 +78,13 @@ Hierarchy comes from a few steps used the same way everywhere, then weight and c
   - Decoupled transport & RPC facades: `lib/mesh/tunnel/{types,lan-relay,mappers,sas-pairing,sessions-api,device-api,agents-api}.ts` behind `TunnelRpcHost` (reduced `lib/mesh/device-tunnel.ts` from 3437L to 1275L).
   - Layered feature modules: `lib/drive/*` + `components/drive/*` — pure domain logic cleanly separated from React views.
 - **Anti-patterns (do NOT keep expanding)**:
-  - `components/workbench/workbench-sidebar.tsx` (3578L)
-  - `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx` (3002L)
-  - `lib/state/workbench-provider.tsx` (2909L) & `lib/state/assistant-context.tsx` (2890L)
-- **Populated drawer**: `lib/mesh/tunnel/`
-  - Now holds transport/LAN relay helpers, SAS pairing glue, pure mappers, and per-domain RPC facades (`sessions-api`, `device-api`, `agents-api`). Add new device-tunnel RPC helpers or protocol mappers inside `lib/mesh/tunnel/<unit>.ts` rather than expanding `lib/mesh/device-tunnel.ts`.
+  - `components/workbench/file-browser.tsx` & `components/conversation/side-panel.tsx` (split new feature slices into sibling modules rather than growing monoliths)
+- **Populated drawers**:
+  - `lib/mesh/tunnel/` — transport/LAN relay helpers, SAS pairing glue, pure mappers, and per-domain RPC facades (`sessions-api`, `device-api`, `agents-api`).
+  - `lib/state/workbench/` — `WorkbenchProvider` domain hooks (`helpers`, `use-desktop-bridge`, `use-workbench-auth`, `use-workbench-mesh`, `use-projects-and-mutations`, `use-device-watchers`, `use-encrypted-pairing`). Add new workbench state slices here instead of expanding `lib/state/workbench-provider.tsx`.
+  - `lib/state/assistant/` — `AssistantProvider` domain hooks (`types`, `use-assistant-vfs`, `use-assistant-tokens`, `use-assistant-providers-and-encryption`, `use-assistant-conversations`, `use-assistant-runner`).
+  - `components/workbench/sidebar/` — modular sidebar sections, rows, detail panes, reorder hook, footer, and dialogs (`shared`, `use-sidebar-reorder`, `sidebar-session-row`, `sidebar-project-item`, `sidebar-devices-section`, `sidebar-detail-panes`, `sidebar-footer`, `sidebar-dialogs`). Add new sidebar sections/menus here instead of expanding `components/workbench/workbench-sidebar.tsx`.
+  - `components/conversation/session-page/` — conversation session page hooks, selectors, composer dock, dialogs, and empty/status views (`use-session-watch`, `use-session-history-scroll`, `use-session-actions`, `use-session-lock-recovery`, `use-session-messaging`, `use-session-side-panel`, `use-session-thread-env`, `timeline-selectors`, `session-composer-dock`, `session-dialogs`, etc.). Add new session page logic here instead of expanding `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx`.
 - **Touch-and-move rule**: Any PR modifying >50 lines in a `>1500`-line file should move the touched slice into a focused sibling module.
 - **Hard wall — no vacuous guard tests**: File-scanning guard tests (such as `tests/design-discipline.test.ts`) MUST assert that their scanned target set is non-empty (`> 0`). Never keep a regex/AST guard that silently matches 0 call sites and passes vacuously.
 

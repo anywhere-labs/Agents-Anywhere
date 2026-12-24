@@ -331,13 +331,16 @@ describe("Help Center documentation completeness & contracts", () => {
   })
 
   it("wires Help entry links in sidebar bottom-left menus, sign-in page, sign-in dialog, and ⌘K palette", () => {
-    const sidebar = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    const sidebarFooter = fs.readFileSync(
+      path.join(ROOT, "components/workbench/sidebar/sidebar-footer.tsx"),
+      "utf8"
+    )
     const signInPage = fs.readFileSync(path.join(ROOT, "app/sign-in/page.tsx"), "utf8")
     const signInDialog = fs.readFileSync(path.join(ROOT, "components/workbench/sign-in-dialog.tsx"), "utf8")
     const palette = fs.readFileSync(path.join(ROOT, "components/workbench/command-palette.tsx"), "utf8")
 
     // Both offline and signed-in sidebar footers expose the Help menu item.
-    expect(sidebar.match(/data-sidebar-help=""/g)?.length).toBe(2)
+    expect(sidebarFooter.match(/data-sidebar-help=""/g)?.length).toBe(2)
     expect(signInPage).toContain('href="/help"')
     expect(signInDialog).toContain('href="/help"')
     expect(palette).toContain('router.push("/help")')
