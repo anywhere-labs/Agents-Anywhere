@@ -102,5 +102,6 @@ export * from "./runtime/mcp/local-mcp-server.js";
 export * from "./runtime/lan/index.js";
 export * from "./runtime/telemetry/telemetry-reporter.js";
 export * from "./services/agents-service.js";
+export * from "./host/cordis/index.js";
 export * from "./host/connector-host.js";
 export * from "../generated/clients/index.js";
