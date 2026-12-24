@@ -17340,6 +17340,9 @@
                     "$ref": "#/$defs/LanEndpointSpec"
                   }
                 },
+                "sidebar_order": {
+                  "$ref": "#/$defs/SidebarOrderState"
+                },
                 "lan_relay_enabled": {
                   "type": "boolean"
                 }
@@ -17484,6 +17487,52 @@
                     "host",
                     "port",
                     "kind"
+                  ]
+                },
+                "SidebarOrderState": {
+                  "type": "object",
+                  "properties": {
+                    "devices": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "pinned_projects": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "projects": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "pinned_sessions": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    }
+                  }
+                },
+                "SidebarOrderPartition": {
+                  "type": "object",
+                  "properties": {
+                    "ids": {
+                      "maxItems": 1000,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "watermark": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ids",
+                    "watermark",
+                    "revision",
+                    "updated_at"
                   ]
                 }
               }
@@ -17828,6 +17877,150 @@
           "duplex_reason": null
         },
         {
+          "name": "set_sidebar_order",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceSetSidebarOrderRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "order": {
+                  "$ref": "#/$defs/SidebarOrderState"
+                },
+                "scoped_device_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "order"
+              ],
+              "$defs": {
+                "SidebarOrderState": {
+                  "type": "object",
+                  "properties": {
+                    "devices": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "pinned_projects": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "projects": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "pinned_sessions": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    }
+                  }
+                },
+                "SidebarOrderPartition": {
+                  "type": "object",
+                  "properties": {
+                    "ids": {
+                      "maxItems": 1000,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "watermark": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ids",
+                    "watermark",
+                    "revision",
+                    "updated_at"
+                  ]
+                }
+              }
+            }
+          },
+          "parameters": [
+            "order",
+            "scoped_device_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "SidebarOrderState",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "devices": {
+                  "$ref": "#/$defs/SidebarOrderPartition"
+                },
+                "pinned_projects": {
+                  "$ref": "#/$defs/SidebarOrderPartition"
+                },
+                "projects": {
+                  "$ref": "#/$defs/SidebarOrderPartition"
+                },
+                "pinned_sessions": {
+                  "$ref": "#/$defs/SidebarOrderPartition"
+                }
+              },
+              "$defs": {
+                "SidebarOrderPartition": {
+                  "type": "object",
+                  "properties": {
+                    "ids": {
+                      "maxItems": 1000,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "watermark": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ids",
+                    "watermark",
+                    "revision",
+                    "updated_at"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Merge and persist owner sidebar ordering partitions across this Connector using monotonic (revision, updated_at) and optional scoped slot-preserving merge.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "ensure_project",
           "stream": "unary",
           "request": {
@@ -17842,6 +18035,14 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "insert_at": {
+                  "type": "string",
+                  "enum": [
+                    "start",
+                    "chronological",
+                    "end"
+                  ]
                 }
               },
               "required": [
@@ -17851,7 +18052,8 @@
           },
           "parameters": [
             "cwd",
-            "name"
+            "name",
+            "insert_at"
           ],
           "response": {
             "module": "typescript",
@@ -18045,6 +18247,13 @@
                       "type": "null"
                     }
                   ]
+                },
+                "ordered_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               },
               "required": [
@@ -18055,7 +18264,8 @@
           "parameters": [
             "id",
             "prev_id",
-            "next_id"
+            "next_id",
+            "ordered_ids"
           ],
           "response": {
             "module": "typescript",
@@ -18110,7 +18320,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Reorder a project within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+          "description": "Reorder a project within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -18411,6 +18621,13 @@
                       "type": "null"
                     }
                   ]
+                },
+                "ordered_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               },
               "required": [
@@ -18421,7 +18638,8 @@
           "parameters": [
             "session_id",
             "prev_id",
-            "next_id"
+            "next_id",
+            "ordered_ids"
           ],
           "response": {
             "module": "typescript",
@@ -18589,7 +18807,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+          "description": "Reorder a workbench session within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -24181,6 +24399,9 @@
                         "$ref": "#/$defs/LanEndpointSpec"
                       }
                     },
+                    "sidebar_order": {
+                      "$ref": "#/$defs/SidebarOrderState"
+                    },
                     "lan_relay_enabled": {
                       "type": "boolean"
                     }
@@ -24325,6 +24546,52 @@
                     "host",
                     "port",
                     "kind"
+                  ]
+                },
+                "SidebarOrderState": {
+                  "type": "object",
+                  "properties": {
+                    "devices": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "pinned_projects": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "projects": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    },
+                    "pinned_sessions": {
+                      "$ref": "#/$defs/SidebarOrderPartition"
+                    }
+                  }
+                },
+                "SidebarOrderPartition": {
+                  "type": "object",
+                  "properties": {
+                    "ids": {
+                      "maxItems": 1000,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "watermark": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ids",
+                    "watermark",
+                    "revision",
+                    "updated_at"
                   ]
                 },
                 "ProjectRecord": {

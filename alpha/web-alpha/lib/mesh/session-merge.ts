@@ -443,6 +443,44 @@ export function patchDeviceSessionMeta(
   }
 }
 
+/**
+ * Optimistically assign strictly ordered temporary `sort_key`s for `orderedSessionIds` on one device
+ * so dragging a conversation inside a project updates at 0ms without snapping back before RPC commit.
+ */
+export function reorderDeviceSessionsOptimistic(
+  state: SessionMergeState,
+  deviceId: string,
+  orderedSessionIds: readonly string[]
+): SessionMergeState {
+  const prev = state.byDevice[deviceId]
+  if (!prev || orderedSessionIds.length === 0) return state
+  const rank = new Map<string, string>()
+  for (let i = 0; i < orderedSessionIds.length; i += 1) {
+    const id = orderedSessionIds[i]
+    if (!id || rank.has(id)) continue
+    // Zero-padded ASCII keys strictly ordered by index (`00001`, `00002`, ...) matching `compareSortKey`.
+    rank.set(id, String(i + 1).padStart(5, "0"))
+  }
+  if (rank.size === 0) return state
+  let changed = false
+  const sessions = prev.sessions.map((s) => {
+    const nextKey = rank.get(s.id)
+    if (!nextKey || s.sort_key === nextKey) return s
+    changed = true
+    return { ...s, sort_key: nextKey }
+  })
+  if (!changed) return state
+  return {
+    byDevice: {
+      ...state.byDevice,
+      [deviceId]: {
+        ...prev,
+        sessions,
+      },
+    },
+  }
+}
+
 function compareAscii(a: string, b: string): number {
   if (a < b) return -1
   if (a > b) return 1

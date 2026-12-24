@@ -99,6 +99,48 @@ public struct LanEndpointSpec: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceInfoSidebarOrderState: Codable, Sendable, Hashable {
+    public var devices: SidebarOrderPartition?
+    public var pinnedProjects: SidebarOrderPartition?
+    public var projects: SidebarOrderPartition?
+    public var pinnedSessions: SidebarOrderPartition?
+
+    public init(devices: SidebarOrderPartition? = nil, pinnedProjects: SidebarOrderPartition? = nil, projects: SidebarOrderPartition? = nil, pinnedSessions: SidebarOrderPartition? = nil) {
+        self.devices = devices
+        self.pinnedProjects = pinnedProjects
+        self.projects = projects
+        self.pinnedSessions = pinnedSessions
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case devices
+        case pinnedProjects = "pinned_projects"
+        case projects
+        case pinnedSessions = "pinned_sessions"
+    }
+}
+
+public struct SidebarOrderPartition: Codable, Sendable, Hashable {
+    public var ids: [String]
+    public var watermark: String
+    public var revision: Int
+    public var updatedAt: String
+
+    public init(ids: [String], watermark: String, revision: Int, updatedAt: String) {
+        self.ids = ids
+        self.watermark = watermark
+        self.revision = revision
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ids
+        case watermark
+        case revision
+        case updatedAt = "updated_at"
+    }
+}
+
 public struct DeviceInfo: Codable, Sendable, Hashable {
     public var deviceID: String
     public var deviceName: String
@@ -118,9 +160,10 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
     public var lanEndpoints: [LanEndpointSpec]?
+    public var sidebarOrder: DeviceInfoSidebarOrderState?
     public var lanRelayEnabled: Bool?
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings, lanEndpoints: [LanEndpointSpec]? = nil, lanRelayEnabled: Bool? = nil) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings, lanEndpoints: [LanEndpointSpec]? = nil, sidebarOrder: DeviceInfoSidebarOrderState? = nil, lanRelayEnabled: Bool? = nil) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -139,6 +182,7 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         self.scratchRoot = scratchRoot
         self.settings = settings
         self.lanEndpoints = lanEndpoints
+        self.sidebarOrder = sidebarOrder
         self.lanRelayEnabled = lanRelayEnabled
     }
 
@@ -161,6 +205,7 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         case scratchRoot = "scratch_root"
         case settings
         case lanEndpoints = "lan_endpoints"
+        case sidebarOrder = "sidebar_order"
         case lanRelayEnabled = "lan_relay_enabled"
     }
 
@@ -184,6 +229,7 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
         try container.encodeIfPresent(lanEndpoints, forKey: .lanEndpoints)
+        try container.encodeIfPresent(sidebarOrder, forKey: .sidebarOrder)
         try container.encodeIfPresent(lanRelayEnabled, forKey: .lanRelayEnabled)
     }
 }
@@ -340,13 +386,57 @@ public struct ProjectsListResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceSetSidebarOrderRequest: Codable, Sendable, Hashable {
+    public var order: DeviceInfoSidebarOrderState
+    public var scopedDeviceIds: [String]?
+
+    public init(order: DeviceInfoSidebarOrderState, scopedDeviceIds: [String]? = nil) {
+        self.order = order
+        self.scopedDeviceIds = scopedDeviceIds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case order
+        case scopedDeviceIds = "scoped_device_ids"
+    }
+}
+
+public struct SidebarOrderState: Codable, Sendable, Hashable {
+    public var devices: SidebarOrderPartition?
+    public var pinnedProjects: SidebarOrderPartition?
+    public var projects: SidebarOrderPartition?
+    public var pinnedSessions: SidebarOrderPartition?
+
+    public init(devices: SidebarOrderPartition? = nil, pinnedProjects: SidebarOrderPartition? = nil, projects: SidebarOrderPartition? = nil, pinnedSessions: SidebarOrderPartition? = nil) {
+        self.devices = devices
+        self.pinnedProjects = pinnedProjects
+        self.projects = projects
+        self.pinnedSessions = pinnedSessions
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case devices
+        case pinnedProjects = "pinned_projects"
+        case projects
+        case pinnedSessions = "pinned_sessions"
+    }
+}
+
 public struct DeviceServiceEnsureProjectRequest: Codable, Sendable, Hashable {
     public var cwd: String
     public var name: String?
+    public var insertAt: String?
 
-    public init(cwd: String, name: String? = nil) {
+    public init(cwd: String, name: String? = nil, insertAt: String? = nil) {
         self.cwd = cwd
         self.name = name
+        self.insertAt = insertAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case cwd
+        case name
+        case insertAt = "insert_at"
     }
 }
 
@@ -404,17 +494,20 @@ public struct DeviceServiceReorderProjectRequest: Codable, Sendable, Hashable {
     public var id: String
     public var prevID: String?
     public var nextID: String?
+    public var orderedIds: [String]?
 
-    public init(id: String, prevID: String? = nil, nextID: String? = nil) {
+    public init(id: String, prevID: String? = nil, nextID: String? = nil, orderedIds: [String]? = nil) {
         self.id = id
         self.prevID = prevID
         self.nextID = nextID
+        self.orderedIds = orderedIds
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case prevID = "prev_id"
         case nextID = "next_id"
+        case orderedIds = "ordered_ids"
     }
 }
 
@@ -574,17 +667,20 @@ public struct DeviceServiceReorderSessionRequest: Codable, Sendable, Hashable {
     public var sessionID: String
     public var prevID: String?
     public var nextID: String?
+    public var orderedIds: [String]?
 
-    public init(sessionID: String, prevID: String? = nil, nextID: String? = nil) {
+    public init(sessionID: String, prevID: String? = nil, nextID: String? = nil, orderedIds: [String]? = nil) {
         self.sessionID = sessionID
         self.prevID = prevID
         self.nextID = nextID
+        self.orderedIds = orderedIds
     }
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
         case prevID = "prev_id"
         case nextID = "next_id"
+        case orderedIds = "ordered_ids"
     }
 }
 
@@ -2166,9 +2262,10 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
     public var lanEndpoints: [LanEndpointSpec]?
+    public var sidebarOrder: DeviceInfoSidebarOrderState?
     public var lanRelayEnabled: Bool?
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings, lanEndpoints: [LanEndpointSpec]? = nil, lanRelayEnabled: Bool? = nil) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings, lanEndpoints: [LanEndpointSpec]? = nil, sidebarOrder: DeviceInfoSidebarOrderState? = nil, lanRelayEnabled: Bool? = nil) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -2187,6 +2284,7 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         self.scratchRoot = scratchRoot
         self.settings = settings
         self.lanEndpoints = lanEndpoints
+        self.sidebarOrder = sidebarOrder
         self.lanRelayEnabled = lanRelayEnabled
     }
 
@@ -2209,6 +2307,7 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         case scratchRoot = "scratch_root"
         case settings
         case lanEndpoints = "lan_endpoints"
+        case sidebarOrder = "sidebar_order"
         case lanRelayEnabled = "lan_relay_enabled"
     }
 
@@ -2232,6 +2331,7 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
         try container.encodeIfPresent(lanEndpoints, forKey: .lanEndpoints)
+        try container.encodeIfPresent(sidebarOrder, forKey: .sidebarOrder)
         try container.encodeIfPresent(lanRelayEnabled, forKey: .lanRelayEnabled)
     }
 }
@@ -2300,11 +2400,18 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "list_projects", DeviceServiceListProjectsRequest(includeArchived: includeArchived, sortMode: sortMode), as: ProjectsListResponse.self, options: options)
     }
 
-    /// Register or retrieve the persistent project entity corresponding to a normalized absolute directory path.
-    public func ensureProject(cwd: String, name: String? = nil, options: CallOptions = CallOptions()) async throws -> ProjectRecord {
+    /// Merge and persist owner sidebar ordering partitions across this Connector using monotonic (revision, updated_at) and optional scoped slot-preserving merge.
+    public func setSidebarOrder(order: DeviceInfoSidebarOrderState, scopedDeviceIds: [String]? = nil, options: CallOptions = CallOptions()) async throws -> SidebarOrderState {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "ensure_project", DeviceServiceEnsureProjectRequest(cwd: cwd, name: name), as: ProjectRecord.self, options: options)
+        return try await rpc.unary(Self.serviceName, "set_sidebar_order", DeviceServiceSetSidebarOrderRequest(order: order, scopedDeviceIds: scopedDeviceIds), as: SidebarOrderState.self, options: options)
+    }
+
+    /// Register or retrieve the persistent project entity corresponding to a normalized absolute directory path.
+    public func ensureProject(cwd: String, name: String? = nil, insertAt: String? = nil, options: CallOptions = CallOptions()) async throws -> ProjectRecord {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "ensure_project", DeviceServiceEnsureProjectRequest(cwd: cwd, name: name, insertAt: insertAt), as: ProjectRecord.self, options: options)
     }
 
     /// Update a project's display name, pinned status, or archived state.
@@ -2314,11 +2421,11 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "update_project", DeviceServiceUpdateProjectRequest(id: id, name: name, pinned: pinned, archived: archived), as: ProjectRecord.self, options: options)
     }
 
-    /// Reorder a project within its pinned or unpinned partition using fractional indexing between prev_id and next_id.
-    public func reorderProject(id: String, prevID: String? = nil, nextID: String? = nil, options: CallOptions = CallOptions()) async throws -> ProjectRecord {
+    /// Reorder a project within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.
+    public func reorderProject(id: String, prevID: String? = nil, nextID: String? = nil, orderedIds: [String]? = nil, options: CallOptions = CallOptions()) async throws -> ProjectRecord {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "reorder_project", DeviceServiceReorderProjectRequest(id: id, prevID: prevID, nextID: nextID), as: ProjectRecord.self, options: options)
+        return try await rpc.unary(Self.serviceName, "reorder_project", DeviceServiceReorderProjectRequest(id: id, prevID: prevID, nextID: nextID, orderedIds: orderedIds), as: ProjectRecord.self, options: options)
     }
 
     /// Permanently delete a project record from device state.
@@ -2335,11 +2442,11 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "set_session_pinned", DeviceServiceSetSessionPinnedRequest(sessionID: sessionID, pinned: pinned), as: WorkbenchSessionMeta.self, options: options)
     }
 
-    /// Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id.
-    public func reorderSession(sessionID: String, prevID: String? = nil, nextID: String? = nil, options: CallOptions = CallOptions()) async throws -> WorkbenchSessionMeta {
+    /// Reorder a workbench session within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.
+    public func reorderSession(sessionID: String, prevID: String? = nil, nextID: String? = nil, orderedIds: [String]? = nil, options: CallOptions = CallOptions()) async throws -> WorkbenchSessionMeta {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "reorder_session", DeviceServiceReorderSessionRequest(sessionID: sessionID, prevID: prevID, nextID: nextID), as: WorkbenchSessionMeta.self, options: options)
+        return try await rpc.unary(Self.serviceName, "reorder_session", DeviceServiceReorderSessionRequest(sessionID: sessionID, prevID: prevID, nextID: nextID, orderedIds: orderedIds), as: WorkbenchSessionMeta.self, options: options)
     }
 
     /// Mark a workbench session as read (or explicitly toggle its unread badge) in local device state.

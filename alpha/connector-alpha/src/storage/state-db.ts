@@ -21,12 +21,24 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { midpoint } from "../common/fractional-index.js";
 import {
+  applySlotPreservingOrder,
+  mergeSidebarOrderPartition,
+  migrateSidebarOrderDeviceId,
+  normalizeSidebarOrderState,
+  SIDEBAR_ORDER_PARTITION_NAMES,
+  type SidebarOrderState,
+} from "../common/sidebar-order.js";
+import {
+  COMPACT_DEGENERATE_SORT_KEYS_MIGRATION,
+  MAX_SORT_KEY_LENGTH,
   REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION,
   REPAIR_TAIL_SORT_KEYS_MIGRATION,
+  canonicalSessionGroupCwd,
+  compactDegenerateSortKeyPartitions,
   computeChronologicalProjectSortKey,
   computeChronologicalSessionSortKey,
-  normalizeProjectPartitionSortKeys,
-  normalizeSessionPartitionSortKeys,
+  rebalanceProjectPartition,
+  rebalanceSessionPartition,
   repairDegenerateTailProjectSortKeys,
   repairDegenerateTailSessionSortKeys,
 } from "./session-sort-keys.js";
@@ -575,6 +587,12 @@ export class StateDb {
         this.setKv(REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION, true);
       });
     }
+    if (!this.getKv<boolean>(COMPACT_DEGENERATE_SORT_KEYS_MIGRATION)) {
+      this.transaction(() => {
+        compactDegenerateSortKeyPartitions(this.db);
+        this.setKv(COMPACT_DEGENERATE_SORT_KEYS_MIGRATION, true);
+      });
+    }
   }
 
   private normalizeStoredWindowsPaths(): void {
@@ -690,6 +708,118 @@ export class StateDb {
 
   setActiveProfileId(profileId: string | null): void {
     this.setKv("active_profile_id", profileId);
+  }
+
+  getEffectiveSelfDeviceId(): string {
+    const activeProfileId = this.getActiveProfileId();
+    const activeProfile = activeProfileId ? this.getProfile(activeProfileId) : null;
+    return activeProfile?.binding?.deviceId ?? this.getMachineId();
+  }
+
+  getSidebarOrder(): SidebarOrderState {
+    const raw = this.getKv<unknown>("sidebar_order");
+    const normalized = normalizeSidebarOrderState(raw);
+    const machineId = this.getMachineId();
+    const selfDeviceId = this.getEffectiveSelfDeviceId();
+    if (selfDeviceId !== machineId) {
+      const migrated = migrateSidebarOrderDeviceId(normalized, machineId, selfDeviceId);
+      if (migrated.changed) {
+        this.setKv("sidebar_order", migrated.state);
+        return migrated.state;
+      }
+    }
+    return normalized;
+  }
+
+  mergeSidebarOrder(
+    patch: SidebarOrderState,
+    opts?: { scopedDeviceIds?: readonly string[] },
+  ): { state: SidebarOrderState; changed: boolean } {
+    return this.transaction(() => {
+      const current = this.getSidebarOrder();
+      const scopedSet =
+        opts?.scopedDeviceIds && opts.scopedDeviceIds.length > 0
+          ? new Set(opts.scopedDeviceIds)
+          : undefined;
+      const next: SidebarOrderState = { ...current };
+      let changed = false;
+      for (const name of SIDEBAR_ORDER_PARTITION_NAMES) {
+        const incoming = patch[name];
+        if (!incoming) continue;
+        const merged = mergeSidebarOrderPartition(
+          name,
+          current[name],
+          incoming,
+          scopedSet ? { scopedDeviceIds: scopedSet } : undefined,
+        );
+        if (merged.changed) {
+          next[name] = merged.partition;
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.setKv("sidebar_order", next);
+      }
+      return { state: next, changed };
+    });
+  }
+
+  /**
+   * Keeps this device's own relative entries inside `sidebar_order` aligned when a single-device
+   * reorder (`reorderProject` / pinned `reorderSession`) arrives from a remote drill-down or mobile
+   * client that did not separately push `set_sidebar_order`. Returns true only when relative order
+   * actually changed (zero extra revision bump when `set_sidebar_order` already applied the move).
+   */
+  syncSelfDeviceInSidebarOrder(
+    partitionName: "projects" | "pinned_projects" | "pinned_sessions",
+    selfOrderedKeys: readonly string[],
+  ): boolean {
+    if (selfOrderedKeys.length === 0) return false;
+    const current = this.getSidebarOrder();
+    const existing = current[partitionName];
+    if (!existing || existing.ids.length === 0) return false;
+    const selfDeviceId = this.getEffectiveSelfDeviceId();
+    const selfPrefix = `${selfDeviceId}:`;
+    const orderedSet = new Set(selfOrderedKeys);
+    const existingSelfOverlapping = existing.ids.filter(
+      (k) => k.startsWith(selfPrefix) && orderedSet.has(k),
+    );
+    const targetOverlapping = selfOrderedKeys.filter((k) => existing.ids.includes(k));
+    if (
+      existingSelfOverlapping.length === targetOverlapping.length &&
+      existingSelfOverlapping.every((k, i) => k === targetOverlapping[i])
+    ) {
+      return false;
+    }
+    const nextIds = applySlotPreservingOrder(existing.ids, selfOrderedKeys);
+    const now = nowIso();
+    const nextPart = {
+      ids: nextIds,
+      watermark: existing.watermark && existing.watermark >= now ? existing.watermark : now,
+      revision: existing.revision + 1,
+      updated_at: now,
+    };
+    this.setKv("sidebar_order", { ...current, [partitionName]: nextPart });
+    return true;
+  }
+
+  /** Strips this Connector's own device keys from `sidebar_order.projects` (e.g. when switching back to `recent` mode). */
+  clearSelfDeviceProjectsFromSidebarOrder(): boolean {
+    const current = this.getSidebarOrder();
+    const existing = current.projects;
+    if (!existing || existing.ids.length === 0) return false;
+    const selfPrefix = `${this.getEffectiveSelfDeviceId()}:`;
+    const nextIds = existing.ids.filter((k) => !k.startsWith(selfPrefix));
+    if (nextIds.length === existing.ids.length) return false;
+    const now = nowIso();
+    const nextPart = {
+      ids: nextIds,
+      watermark: existing.watermark && existing.watermark >= now ? existing.watermark : now,
+      revision: existing.revision + 1,
+      updated_at: now,
+    };
+    this.setKv("sidebar_order", { ...current, projects: nextPart });
+    return true;
   }
 
   getSettings(): GlobalSettings {
@@ -1131,6 +1261,18 @@ export class StateDb {
     return row ? String(row.sort_key) : null;
   }
 
+  private computeHeadProjectSortKey(pinned: boolean): string {
+    let firstKey = this.firstProjectSortKey(pinned);
+    if (!firstKey) return midpoint(null, null);
+    let candidate = midpoint(null, firstKey);
+    if (candidate.length > MAX_SORT_KEY_LENGTH) {
+      rebalanceProjectPartition(this.db, pinned, { recentBaseline: false });
+      firstKey = this.firstProjectSortKey(pinned);
+      candidate = midpoint(null, firstKey);
+    }
+    return candidate;
+  }
+
   private lastProjectSortKey(pinned: boolean): string | null {
     const row = this.db
       .prepare("SELECT sort_key FROM projects WHERE pinned = ? ORDER BY sort_key DESC LIMIT 1")
@@ -1192,7 +1334,9 @@ export class StateDb {
       } else if (shouldPromoteAuto) {
         const firstKey = this.firstProjectSortKey(false);
         const nextSortKey =
-          firstKey && existing.sort_key !== firstKey ? midpoint(null, firstKey) : existing.sort_key;
+          firstKey && existing.sort_key !== firstKey
+            ? this.computeHeadProjectSortKey(false)
+            : existing.sort_key;
         const nextUpdatedAt = shouldBumpTime && incomingUpdatedAt ? incomingUpdatedAt : existing.updated_at;
         if (nextSortKey !== existing.sort_key || nextUpdatedAt !== existing.updated_at) {
           this.db
@@ -1217,7 +1361,7 @@ export class StateDb {
     const insertAt = opts?.insertAt ?? (explicitUpdatedAt ? "chronological" : "start");
     const sortKey =
       insertAt === "start"
-        ? midpoint(null, this.firstProjectSortKey(false))
+        ? this.computeHeadProjectSortKey(false)
         : insertAt === "end"
           ? midpoint(this.lastProjectSortKey(false), null)
           : computeChronologicalProjectSortKey(this.db, false, updatedAt);
@@ -1283,10 +1427,10 @@ export class StateDb {
     let nextSortKey = patch.sortKey ?? existing.sort_key;
     if (patch.sortKey === undefined) {
       if (restoringFromArchive) {
-        nextSortKey = midpoint(null, this.firstProjectSortKey(nextPinned));
+        nextSortKey = this.computeHeadProjectSortKey(nextPinned);
       } else if (nextPinned !== existing.pinned) {
         nextSortKey = nextPinned
-          ? midpoint(null, this.firstProjectSortKey(true))
+          ? this.computeHeadProjectSortKey(true)
           : computeChronologicalProjectSortKey(this.db, false, updatedAt);
       }
     }
@@ -1310,44 +1454,81 @@ export class StateDb {
     };
   }
 
-  private normalizeProjectPartitionSortKeys(pinned: boolean): void {
-    normalizeProjectPartitionSortKeys(this.db, pinned);
-  }
-
   reorderProject(
     id: string,
     prevId: string | null,
     nextId: string | null,
+    orderedIds?: readonly string[],
   ): ProjectRecord | null {
-    const target = this.getProject(id);
-    if (!target) return null;
-    let prev = prevId ? this.getProject(prevId) : null;
-    let next = nextId ? this.getProject(nextId) : null;
-    if (prevId && !prev) throw new RangeError(`Unknown prev project: ${prevId}`);
-    if (nextId && !next) throw new RangeError(`Unknown next project: ${nextId}`);
-    if (prev && prev.pinned !== target.pinned) {
-      throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
-    }
-    if (next && next.pinned !== target.pinned) {
-      throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
-    }
-    if (
-      (prev && next && prev.sort_key >= next.sort_key) ||
-      (prev && !prev.sort_key) ||
-      (next && !next.sort_key)
-    ) {
-      this.normalizeProjectPartitionSortKeys(target.pinned);
-      prev = prevId ? this.getProject(prevId) : null;
-      next = nextId ? this.getProject(nextId) : null;
-    }
-    const prevKey = prev?.sort_key ?? null;
-    const nextKey = next?.sort_key ?? null;
-    const sortKey =
-      prevKey !== null && nextKey !== null && prevKey >= nextKey
-        ? midpoint(prevKey, null)
-        : midpoint(prevKey, nextKey);
-    this.db.prepare("UPDATE projects SET sort_key = ?, manual = 1 WHERE id = ?").run(sortKey, id);
-    return { ...target, sort_key: sortKey, manual: true };
+    return this.transaction(() => {
+      const target = this.getProject(id);
+      if (!target) return null;
+      const prev = prevId ? this.getProject(prevId) : null;
+      const next = nextId ? this.getProject(nextId) : null;
+      if (prevId && !prev) throw new RangeError(`Unknown prev project: ${prevId}`);
+      if (nextId && !next) throw new RangeError(`Unknown next project: ${nextId}`);
+      if (prev && prev.pinned !== target.pinned) {
+        throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
+      }
+      if (next && next.pinned !== target.pinned) {
+        throw new RangeError("Cannot reorder project across pinned/unpinned partitions");
+      }
+
+      const hasOrderedIds = Boolean(orderedIds && orderedIds.length > 0 && orderedIds.includes(id));
+      const isRecentToManual = !target.pinned && this.getSettings().sortMode === "recent";
+      const hasOrderConflict =
+        (prev !== null && next !== null && prev.sort_key >= next.sort_key) ||
+        (prev !== null && !prev.sort_key) ||
+        (next !== null && !next.sort_key);
+
+      let needsFullRebalance = hasOrderedIds || isRecentToManual || hasOrderConflict;
+      let fastKey: string | null = null;
+      if (!needsFullRebalance) {
+        fastKey = midpoint(prev?.sort_key ?? null, next?.sort_key ?? null);
+        if (fastKey.length > MAX_SORT_KEY_LENGTH) {
+          needsFullRebalance = true;
+        }
+      }
+
+      if (needsFullRebalance) {
+        if (hasOrderedIds && orderedIds) {
+          rebalanceProjectPartition(this.db, target.pinned, {
+            orderedIds,
+            recentBaseline: false,
+          });
+        } else {
+          // Legacy (prevId, nextId) without orderedIds:
+          // - In `recent` mode (unpinned), freeze current chronological order before moving target.
+          // - In `manual` mode or pinned partition, STRICTLY preserve existing `sort_key ASC` order
+          //   (never wipe manual order with `updated_at DESC`!).
+          const baselineOrder = isRecentToManual
+            ? "ORDER BY updated_at DESC, id ASC"
+            : "ORDER BY CASE WHEN sort_key != '' THEN 0 ELSE 1 END ASC, sort_key ASC, updated_at DESC, id ASC";
+          const rows = this.db
+            .prepare(`SELECT id FROM projects WHERE pinned = ? ${baselineOrder}`)
+            .all(target.pinned ? 1 : 0) as SqlRow[];
+          const without = rows.map((r) => String(r.id)).filter((rowId) => rowId !== id);
+          let insertAt = 0;
+          if (prevId) {
+            const pIdx = without.indexOf(prevId);
+            insertAt = pIdx >= 0 ? pIdx + 1 : without.length;
+          } else if (nextId) {
+            const nIdx = without.indexOf(nextId);
+            insertAt = nIdx >= 0 ? nIdx : 0;
+          }
+          const nextSeq = [...without.slice(0, insertAt), id, ...without.slice(insertAt)];
+          rebalanceProjectPartition(this.db, target.pinned, {
+            orderedIds: nextSeq,
+            recentBaseline: false,
+          });
+        }
+        this.db.prepare("UPDATE projects SET manual = 1 WHERE id = ?").run(id);
+        return this.getProject(id);
+      }
+
+      this.db.prepare("UPDATE projects SET sort_key = ?, manual = 1 WHERE id = ?").run(fastKey!, id);
+      return { ...target, sort_key: fastKey!, manual: true };
+    });
   }
 
   deleteProject(id: string): boolean {
@@ -1411,13 +1592,35 @@ export class StateDb {
     return { ...existing, title: trimmed };
   }
 
-  private firstSessionSortKey(pinned: boolean): string | null {
+  private firstSessionSortKey(pinned: boolean, cwd?: string): string | null {
+    if (!pinned && cwd) {
+      const canonical = canonicalSessionGroupCwd(cwd);
+      const rows = this.db
+        .prepare(
+          "SELECT cwd, sort_key FROM sessions_meta WHERE pinned = 0 AND archived = 0 AND hidden = 0 AND sort_key != '' ORDER BY sort_key ASC, id ASC",
+        )
+        .all() as SqlRow[];
+      const hit = rows.find((r) => canonicalSessionGroupCwd(String(r.cwd ?? "")) === canonical);
+      if (hit) return String(hit.sort_key);
+    }
     const row = this.db
       .prepare(
         "SELECT sort_key FROM sessions_meta WHERE pinned = ? AND archived = 0 AND hidden = 0 AND sort_key != '' ORDER BY sort_key ASC LIMIT 1",
       )
       .get(pinned ? 1 : 0) as SqlRow | undefined;
     return row ? String(row.sort_key) : null;
+  }
+
+  private computeHeadSessionSortKey(pinned: boolean, cwd?: string): string {
+    let firstKey = this.firstSessionSortKey(pinned, cwd);
+    if (!firstKey) return midpoint(null, null);
+    let candidate = midpoint(null, firstKey);
+    if (candidate.length > MAX_SORT_KEY_LENGTH) {
+      rebalanceSessionPartition(this.db, pinned, pinned ? undefined : cwd, { recentBaseline: false });
+      firstKey = this.firstSessionSortKey(pinned, cwd);
+      candidate = midpoint(null, firstKey);
+    }
+    return candidate;
   }
 
   private lastSessionSortKey(pinned: boolean): string | null {
@@ -1487,12 +1690,12 @@ export class StateDb {
       let sortKey = existing.sort_key;
       if (input.pinned !== undefined && input.pinned !== existing.pinned) {
         sortKey = nextPinned
-          ? midpoint(null, this.firstSessionSortKey(true))
+          ? this.computeHeadSessionSortKey(true)
           : computeChronologicalSessionSortKey(this.db, false, normalizedCwd, nextUpdatedAt);
       } else if (input.insertAt === "start") {
-        const firstKey = this.firstSessionSortKey(nextPinned);
+        const firstKey = this.firstSessionSortKey(nextPinned, normalizedCwd);
         if (firstKey && existing.sort_key !== firstKey) {
-          sortKey = midpoint(null, firstKey);
+          sortKey = this.computeHeadSessionSortKey(nextPinned, normalizedCwd);
         }
       }
       let nextCreatedAt = existing.created_at || incomingCreatedAt || nextUpdatedAt;
@@ -1545,7 +1748,7 @@ export class StateDb {
     const createdAt = incomingCreated && incomingCreated <= updatedAt ? incomingCreated : updatedAt;
     const sortKey =
       input.insertAt === "start"
-        ? midpoint(null, this.firstSessionSortKey(pinned))
+        ? this.computeHeadSessionSortKey(pinned, normalizedCwd)
         : input.insertAt === "end"
           ? midpoint(this.lastSessionSortKey(pinned), null)
           : computeChronologicalSessionSortKey(this.db, pinned, normalizedCwd, updatedAt);
@@ -1665,10 +1868,10 @@ export class StateDb {
         : existing.updated_at);
     let sortKey = existing.sort_key;
     if (restoringFromHidden) {
-      sortKey = midpoint(null, this.firstSessionSortKey(nextPinned));
+      sortKey = this.computeHeadSessionSortKey(nextPinned, existing.cwd);
     } else if (nextPinned !== existing.pinned) {
       sortKey = nextPinned
-        ? midpoint(null, this.firstSessionSortKey(true))
+        ? this.computeHeadSessionSortKey(true)
         : computeChronologicalSessionSortKey(this.db, false, existing.cwd, nextUpdatedAt);
     }
     const updated: WorkbenchSessionMeta = {
@@ -1702,44 +1905,81 @@ export class StateDb {
     return updated;
   }
 
-  private normalizeSessionPartitionSortKeys(pinned: boolean, cwd?: string): void {
-    normalizeSessionPartitionSortKeys(this.db, pinned, cwd);
-  }
-
   reorderSession(
     id: string,
     prevId: string | null,
     nextId: string | null,
+    orderedIds?: readonly string[],
   ): WorkbenchSessionMeta | null {
-    const target = this.getSessionMeta(id);
-    if (!target) return null;
-    let prev = prevId ? this.getSessionMeta(prevId) : null;
-    let next = nextId ? this.getSessionMeta(nextId) : null;
-    if (prevId && !prev) throw new RangeError(`Unknown prev session: ${prevId}`);
-    if (nextId && !next) throw new RangeError(`Unknown next session: ${nextId}`);
-    if (prev && prev.pinned !== target.pinned) {
-      throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
-    }
-    if (next && next.pinned !== target.pinned) {
-      throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
-    }
-    if (
-      (prev && next && prev.sort_key >= next.sort_key) ||
-      (prev && !prev.sort_key) ||
-      (next && !next.sort_key)
-    ) {
-      this.normalizeSessionPartitionSortKeys(target.pinned, target.cwd);
-      prev = prevId ? this.getSessionMeta(prevId) : null;
-      next = nextId ? this.getSessionMeta(nextId) : null;
-    }
-    const prevKey = prev?.sort_key ?? null;
-    const nextKey = next?.sort_key ?? null;
-    const sortKey =
-      prevKey !== null && nextKey !== null && prevKey >= nextKey
-        ? midpoint(prevKey, null)
-        : midpoint(prevKey, nextKey);
-    this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run(sortKey, id);
-    return { ...target, sort_key: sortKey };
+    return this.transaction(() => {
+      const target = this.getSessionMeta(id);
+      if (!target) return null;
+      const prev = prevId ? this.getSessionMeta(prevId) : null;
+      const next = nextId ? this.getSessionMeta(nextId) : null;
+      if (prevId && !prev) throw new RangeError(`Unknown prev session: ${prevId}`);
+      if (nextId && !next) throw new RangeError(`Unknown next session: ${nextId}`);
+      if (prev && prev.pinned !== target.pinned) {
+        throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
+      }
+      if (next && next.pinned !== target.pinned) {
+        throw new RangeError("Cannot reorder session across pinned/unpinned partitions");
+      }
+
+      const hasOrderedIds = Boolean(orderedIds && orderedIds.length > 0 && orderedIds.includes(id));
+      const isRecentToManual = !target.pinned && this.getSettings().sortMode === "recent";
+      const hasOrderConflict =
+        (prev !== null && next !== null && prev.sort_key >= next.sort_key) ||
+        (prev !== null && !prev.sort_key) ||
+        (next !== null && !next.sort_key);
+
+      let needsFullRebalance = hasOrderedIds || isRecentToManual || hasOrderConflict;
+      let fastKey: string | null = null;
+      if (!needsFullRebalance) {
+        fastKey = midpoint(prev?.sort_key ?? null, next?.sort_key ?? null);
+        if (fastKey.length > MAX_SORT_KEY_LENGTH) {
+          needsFullRebalance = true;
+        }
+      }
+
+      if (needsFullRebalance) {
+        const scopeCwd = target.pinned ? undefined : target.cwd;
+        if (hasOrderedIds && orderedIds) {
+          rebalanceSessionPartition(this.db, target.pinned, scopeCwd, {
+            orderedIds,
+            recentBaseline: false,
+          });
+        } else {
+          const baselineOrder = isRecentToManual
+            ? "ORDER BY updated_at DESC, id ASC"
+            : "ORDER BY CASE WHEN sort_key != '' THEN 0 ELSE 1 END ASC, sort_key ASC, updated_at DESC, id ASC";
+          const canonicalCwd = !target.pinned && scopeCwd ? canonicalSessionGroupCwd(scopeCwd) : null;
+          const allRows = this.db
+            .prepare(`SELECT id, cwd FROM sessions_meta WHERE pinned = ? ${baselineOrder}`)
+            .all(target.pinned ? 1 : 0) as SqlRow[];
+          const scopedRows = canonicalCwd
+            ? allRows.filter((r) => canonicalSessionGroupCwd(String(r.cwd ?? "")) === canonicalCwd)
+            : allRows;
+          const without = scopedRows.map((r) => String(r.id)).filter((rowId) => rowId !== id);
+          let insertAt = 0;
+          if (prevId) {
+            const pIdx = without.indexOf(prevId);
+            insertAt = pIdx >= 0 ? pIdx + 1 : without.length;
+          } else if (nextId) {
+            const nIdx = without.indexOf(nextId);
+            insertAt = nIdx >= 0 ? nIdx : 0;
+          }
+          const nextSeq = [...without.slice(0, insertAt), id, ...without.slice(insertAt)];
+          rebalanceSessionPartition(this.db, target.pinned, scopeCwd, {
+            orderedIds: nextSeq,
+            recentBaseline: false,
+          });
+        }
+        return this.getSessionMeta(id);
+      }
+
+      this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run(fastKey!, id);
+      return { ...target, sort_key: fastKey! };
+    });
   }
 
   deleteSessionMeta(id: string): boolean {

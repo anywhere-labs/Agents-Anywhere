@@ -51,6 +51,12 @@ import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import {
+  buildDeviceCanonicalMap,
+  bumpToTopWithOrderState,
+  canonicalProjectOrderKey,
+  computeNextOrderWatermark,
+} from "@/lib/workbench/drag-reorder"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import { getDesktopSingleDevice, resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
@@ -87,6 +93,8 @@ function NewConversationInner() {
     ensureDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    sidebarOrder,
+    commitSidebarOrder,
     sessions,
     refreshSessions,
     prependLocalSession,
@@ -416,6 +424,20 @@ function NewConversationInner() {
         ensureDeviceProject,
         reorderDeviceProject,
         reorderDeviceSession,
+        onBumpProjectOrder: (projectCwd, pinned) => {
+          const canonMap = buildDeviceCanonicalMap(devices)
+          const key = canonicalProjectOrderKey(deviceId, projectCwd, canonMap)
+          const partition = pinned ? sidebarOrder.pinned_projects : sidebarOrder.projects
+          const nextPart = bumpToTopWithOrderState(
+            partition,
+            partition?.ids ?? [],
+            key,
+            computeNextOrderWatermark([session.updated_at])
+          )
+          if (nextPart) {
+            commitSidebarOrder(pinned ? { pinned_projects: nextPart } : { projects: nextPart })
+          }
+        },
       })
       void refreshSessions(deviceId)
       router.push(sessionHref(deviceId, session.id))

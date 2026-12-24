@@ -72,6 +72,7 @@ import {
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import { removeDeviceFromOrderPartition } from "@/lib/workbench/drag-reorder"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
 import {
@@ -91,6 +92,7 @@ type TunnelDevice = Pick<
   | "owner_display_name"
   | "share_id"
   | "is_lan"
+  | "lan_cloud_device_id"
   | "lan_via_cloud"
   | "lan_relay_host_id"
   | "lan_relay_host_name"
@@ -175,6 +177,8 @@ export function DeviceSettingsDialog({
     refreshDeviceProjects,
     refreshDesktopState,
     refreshDevices,
+    sidebarOrder,
+    commitSidebarOrder,
   } = useWorkbench()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
@@ -797,8 +801,17 @@ export function DeviceSettingsDialog({
                                   sort_mode: nextSortMode,
                                 })
                               )
-                              if (nextSortMode === "recent" && (prefs.projectOrder?.length ?? 0) > 0) {
-                                setPrefs({ projectOrder: [] })
+                              if (nextSortMode === "recent") {
+                                const canonId = device.lan_cloud_device_id?.trim() || device.id
+                                const nextProjPart = removeDeviceFromOrderPartition(
+                                  sidebarOrder.projects,
+                                  canonId
+                                )
+                                if (nextProjPart) {
+                                  commitSidebarOrder({ projects: nextProjPart })
+                                } else if ((prefs.projectOrder?.length ?? 0) > 0) {
+                                  setPrefs({ projectOrder: [] })
+                                }
                               }
                               void refreshDeviceProjects(device.id)
                             }, t("common.saved"))

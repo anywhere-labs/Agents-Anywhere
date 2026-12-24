@@ -1017,16 +1017,35 @@ export class DeviceTunnelManager {
     return deviceApi.listProjects(this.rpcHost, device, includeArchived, sortMode)
   }
 
-  ensureProject(device: TunnelDeviceRef, cwd: string, name?: string) {
-    return deviceApi.ensureProject(this.rpcHost, device, cwd, name)
+  ensureProject(
+    device: TunnelDeviceRef,
+    cwd: string,
+    name?: string,
+    insertAt?: "start" | "chronological" | "end"
+  ) {
+    return deviceApi.ensureProject(this.rpcHost, device, cwd, name, insertAt)
   }
 
   updateProject(device: TunnelDeviceRef, id: string, patch: { name?: string; pinned?: boolean; archived?: boolean }) {
     return deviceApi.updateProject(this.rpcHost, device, id, patch)
   }
 
-  reorderProject(device: TunnelDeviceRef, id: string, prevId?: string | null, nextId?: string | null) {
-    return deviceApi.reorderProject(this.rpcHost, device, id, prevId, nextId)
+  reorderProject(
+    device: TunnelDeviceRef,
+    id: string,
+    prevId?: string | null,
+    nextId?: string | null,
+    orderedIds?: readonly string[]
+  ) {
+    return deviceApi.reorderProject(this.rpcHost, device, id, prevId, nextId, orderedIds)
+  }
+
+  setSidebarOrder(
+    device: TunnelDeviceRef,
+    order: import("@/lib/workbench/drag-reorder").SidebarOrderState,
+    scopedDeviceIds?: readonly string[]
+  ) {
+    return deviceApi.setSidebarOrder(this.rpcHost, device, order, scopedDeviceIds)
   }
 
   deleteProject(device: TunnelDeviceRef, id: string) {
@@ -1085,8 +1104,14 @@ export class DeviceTunnelManager {
     return deviceApi.reorderSessionTabs(this.rpcHost, device, sessionId, orderedTabIds, options)
   }
 
-  reorderSession(device: TunnelDeviceRef, sessionId: string, prevId?: string | null, nextId?: string | null) {
-    return deviceApi.reorderSession(this.rpcHost, device, sessionId, prevId, nextId)
+  reorderSession(
+    device: TunnelDeviceRef,
+    sessionId: string,
+    prevId?: string | null,
+    nextId?: string | null,
+    orderedIds?: readonly string[]
+  ) {
+    return deviceApi.reorderSession(this.rpcHost, device, sessionId, prevId, nextId, orderedIds)
   }
 
   markSessionRead(device: TunnelDeviceRef, sessionId: string, unread = false) {

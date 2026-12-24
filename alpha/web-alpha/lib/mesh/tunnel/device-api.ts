@@ -20,6 +20,7 @@ import {
   type SessionLayout,
   type SessionLayoutTab,
   type SessionLayoutTabPatch,
+  type SidebarOrderState as WireSidebarOrderState,
   type WorkbenchSessionMeta,
 } from "@/lib/generated/device"
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
@@ -36,6 +37,7 @@ import {
   mapGeneratedTerminalFrame,
   mapGeneratedTerminalInfo,
 } from "@/lib/mesh/tunnel/mappers"
+import type { SidebarOrderState } from "@/lib/workbench/drag-reorder"
 import type {
   CreateTerminalOptions,
   FetchDriveFilePayload,
@@ -326,15 +328,30 @@ export function listProjects(
   )
 }
 
-export function ensureProject(
+function isInvalidArgumentFallback(err: unknown): boolean {
+  const info = inspectRpcError(err)
+  return info.code === "invalid_argument" || /invalid_argument|unrecognized key/i.test(info.message)
+}
+
+export async function ensureProject(
   host: TunnelRpcHost,
   device: TunnelDeviceRef,
   cwd: string,
-  name?: string
+  name?: string,
+  insertAt?: "start" | "chronological" | "end"
 ): Promise<ProjectRecord> {
-  return host.withRefresh(device, (mesh) =>
-    new DeviceClient(mesh, device.id).ensure_project(cwd, name)
-  )
+  try {
+    return await host.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).ensure_project(cwd, name, insertAt)
+    )
+  } catch (err) {
+    if (insertAt !== undefined && isInvalidArgumentFallback(err)) {
+      return host.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).ensure_project(cwd, name)
+      )
+    }
+    throw err
+  }
 }
 
 export function updateProject(
@@ -348,16 +365,61 @@ export function updateProject(
   )
 }
 
-export function reorderProject(
+export async function reorderProject(
   host: TunnelRpcHost,
   device: TunnelDeviceRef,
   id: string,
   prevId?: string | null,
-  nextId?: string | null
+  nextId?: string | null,
+  orderedIds?: readonly string[]
 ): Promise<ProjectRecord> {
-  return host.withRefresh(device, (mesh) =>
-    new DeviceClient(mesh, device.id).reorder_project(id, prevId, nextId)
-  )
+  const wireOrdered = orderedIds && orderedIds.length > 0 ? [...orderedIds] : undefined
+  try {
+    return await host.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).reorder_project(id, prevId, nextId, wireOrdered)
+    )
+  } catch (err) {
+    if (wireOrdered && isInvalidArgumentFallback(err)) {
+      return host.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).reorder_project(id, prevId, nextId)
+      )
+    }
+    throw err
+  }
+}
+
+export type SetSidebarOrderCallResult =
+  | { supported: true; order: SidebarOrderState }
+  | { supported: false }
+
+export async function setSidebarOrder(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  order: SidebarOrderState,
+  scopedDeviceIds?: readonly string[]
+): Promise<SetSidebarOrderCallResult> {
+  const wireScoped =
+    scopedDeviceIds && scopedDeviceIds.length > 0 ? [...scopedDeviceIds] : undefined
+  try {
+    const saved = await host.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).set_sidebar_order(
+        order as WireSidebarOrderState,
+        wireScoped
+      )
+    )
+    return { supported: true, order: saved as SidebarOrderState }
+  } catch (err) {
+    const info = inspectRpcError(err)
+    if (
+      isMethodNotFound(err) ||
+      info.reason === "collaborator_forbidden" ||
+      info.reason === "lan_scope_forbidden" ||
+      /unknown (?:unary |stream )?method|method.+not found|unimplemented/i.test(info.message)
+    ) {
+      return { supported: false }
+    }
+    throw err
+  }
 }
 
 export function deleteProject(
@@ -567,16 +629,27 @@ export async function reorderSessionTabs(
   }
 }
 
-export function reorderSession(
+export async function reorderSession(
   host: TunnelRpcHost,
   device: TunnelDeviceRef,
   sessionId: string,
   prevId?: string | null,
-  nextId?: string | null
+  nextId?: string | null,
+  orderedIds?: readonly string[]
 ): Promise<WorkbenchSessionMeta> {
-  return host.withRefresh(device, (mesh) =>
-    new DeviceClient(mesh, device.id).reorder_session(sessionId, prevId, nextId)
-  )
+  const wireOrdered = orderedIds && orderedIds.length > 0 ? [...orderedIds] : undefined
+  try {
+    return await host.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).reorder_session(sessionId, prevId, nextId, wireOrdered)
+    )
+  } catch (err) {
+    if (wireOrdered && isInvalidArgumentFallback(err)) {
+      return host.withRefresh(device, (mesh) =>
+        new DeviceClient(mesh, device.id).reorder_session(sessionId, prevId, nextId)
+      )
+    }
+    throw err
+  }
 }
 
 export function markSessionRead(

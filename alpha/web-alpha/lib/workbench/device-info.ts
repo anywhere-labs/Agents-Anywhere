@@ -23,6 +23,7 @@ import type {
   DriveQuotaView,
 } from "@/lib/types/v3"
 import { isInstalled } from "@/lib/workbench/agents"
+import type { SidebarOrderState } from "@/lib/workbench/drag-reorder"
 import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
 export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
@@ -35,12 +36,20 @@ export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> &
 export interface DeviceInfoState {
   status: DeviceStatus | null
   settings: DeviceSettings | null
+  sidebarOrder: SidebarOrderState | null
   remoteUpdate: DeviceRemoteUpdateState | null
   loading: boolean
   error: { code: string; message: string } | null
 }
 
-const EMPTY: DeviceInfoState = { status: null, settings: null, remoteUpdate: null, loading: false, error: null }
+const EMPTY: DeviceInfoState = {
+  status: null,
+  settings: null,
+  sidebarOrder: null,
+  remoteUpdate: null,
+  loading: false,
+  error: null,
+}
 
 /** How long a failed status read is trusted before the next page that asks reads it again. */
 const RETRY_AFTER_MS = 5_000
@@ -229,9 +238,13 @@ class DeviceInfoCache {
         current.status.allow_cloud_mcp === nextStatus?.allow_cloud_mcp &&
         current.status.connector_version === nextStatus?.connector_version &&
         current.status.scratch_root === nextStatus?.scratch_root)
-    if (settingsSame && statusSame) return
+    const nextSidebarOrder =
+      info.sidebar_order !== undefined ? (info.sidebar_order as SidebarOrderState) : current.sidebarOrder
+    const sidebarOrderSame = JSON.stringify(current.sidebarOrder) === JSON.stringify(nextSidebarOrder)
+    if (settingsSame && statusSame && sidebarOrderSame) return
     this.set(manager, deviceId, {
       settings: nextSettings,
+      sidebarOrder: nextSidebarOrder,
       ...(nextStatus ? { status: nextStatus } : {}),
     })
   }

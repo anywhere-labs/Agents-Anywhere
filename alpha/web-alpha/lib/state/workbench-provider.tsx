@@ -67,6 +67,7 @@ import {
   patchDeviceSessionMeta,
   prependDeviceSession,
   removeDeviceSessions,
+  reorderDeviceSessionsOptimistic,
   retainDeviceSessions,
   type SessionMergeState,
 } from "@/lib/mesh/session-merge"
@@ -100,6 +101,12 @@ import {
   deviceInfoCache,
   invalidateDriveQuota,
 } from "@/lib/workbench/device-info"
+import {
+  migrateLegacySidebarOrder,
+  type SidebarOrderState,
+} from "@/lib/workbench/drag-reorder"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { SidebarOrderSyncCoordinator } from "@/lib/workbench/sidebar-order-sync"
 import {
   classifyDeviceUpsertTransition,
   mergeCloudDeviceUpsert,
@@ -239,6 +246,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const lastVisibilityProjectsRefreshRef = useRef(0)
 
   const projectsStateRef = useRef<DeviceProjectsState>(createDeviceProjectsState(OFFLINE_ACCOUNT_ID))
+  const sidebarOrderSyncRef = useRef<SidebarOrderSyncCoordinator>(new SidebarOrderSyncCoordinator())
 
   const updateProjectsState = useCallback(
     (updater: (prev: DeviceProjectsState) => DeviceProjectsState) => {
@@ -473,6 +481,22 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [desktopMode, desktopState?.localConnection?.deviceId, localLanStatusSig, refreshLanPeers])
 
   const hasLocalStatus = Boolean(desktopState?.status)
+  const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const sidebarOrder = useMemo<SidebarOrderState>(
+    () =>
+      migrateLegacySidebarOrder({
+        sidebarOrder: localPrefs.sidebarOrder,
+        deviceOrder: preferences.deviceOrder,
+        projectOrder: localPrefs.projectOrder,
+        pinnedProjectOrder: localPrefs.pinnedProjectOrder,
+      }),
+    [localPrefs.pinnedProjectOrder, localPrefs.projectOrder, localPrefs.sidebarOrder, preferences.deviceOrder]
+  )
+  const sidebarOrderRef = useRef<SidebarOrderState>(sidebarOrder)
+  useIsomorphicLayoutEffect(() => {
+    sidebarOrderRef.current = sidebarOrder
+  }, [sidebarOrder])
+
   const devices = useMemo<DeviceRecord[]>(() => {
     const merged: DeviceRecord[] = []
     const knownIds = new Set<string>()
@@ -558,8 +582,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         })
       }
     }
-    return sortWorkbenchDevices(merged, preferences.deviceOrder)
-  }, [cloudDevices, cloudRelayedPeersByHost, hasLocalStatus, lanPeers, localDevice, preferences.deviceOrder])
+    return sortWorkbenchDevices(merged, sidebarOrder.devices ?? preferences.deviceOrder)
+  }, [cloudDevices, cloudRelayedPeersByHost, hasLocalStatus, lanPeers, localDevice, preferences.deviceOrder, sidebarOrder.devices])
 
   const devicesRef = useRef<DeviceRecord[]>([])
   useIsomorphicLayoutEffect(() => {
@@ -1089,6 +1113,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const abort = new AbortController()
     if (!ready || !clientIdentity || (!activeAccount && !desktopMode)) {
+      sidebarOrderSyncRef.current.reset()
       updateProjectsState((prev) => resetDeviceProjectsAccount(prev, OFFLINE_ACCOUNT_ID))
       queueMicrotask(() => {
         if (abort.signal.aborted) return
@@ -1131,6 +1156,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (projectsStateRef.current.accountId !== effectiveAccountId) {
       // Preserve local device's cached projects when transitioning to offline Desktop for the same machine,
       // while resetting account scope so snapshots from the prior cloud account can never land here.
+      sidebarOrderSyncRef.current.reset()
       updateProjectsState((prev) =>
         resetDeviceProjectsAccount(prev, effectiveAccountId, {
           preserveDeviceId: !acct ? localConnRef.current?.deviceId : null,
@@ -1838,6 +1864,35 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
                 const info = ev.info
                 deviceInfoCache.patchFromDeviceInfo(tunnelManager, dev.id, info, dev.mode_hint)
+                if (info.sidebar_order !== undefined && !isSharedDevice(dev)) {
+                  const reconciled = sidebarOrderSyncRef.current.reconcileFromDevice({
+                    sourceDevice: dev,
+                    remoteOrder: info.sidebar_order as SidebarOrderState,
+                    localState: sidebarOrderRef.current,
+                    allDevices: devicesRef.current,
+                    tunnelManager,
+                    isLocalDevice,
+                    hasTrust: (id) => Boolean(deviceTrustsRef.current[id]),
+                  })
+                  if (reconciled.changed) {
+                    sidebarOrderRef.current = reconciled.nextState
+                    setLocalPrefs({
+                      sidebarOrder: reconciled.nextState,
+                      ...(reconciled.nextState.projects
+                        ? { projectOrder: reconciled.nextState.projects.ids }
+                        : {}),
+                      ...(reconciled.nextState.pinned_projects
+                        ? { pinnedProjectOrder: reconciled.nextState.pinned_projects.ids }
+                        : {}),
+                    })
+                    if (reconciled.nextState.devices) {
+                      void vault
+                        .updatePreferences({ deviceOrder: reconciled.nextState.devices.ids })
+                        .then((next) => setPreferences(next))
+                        .catch(() => undefined)
+                    }
+                  }
+                }
                 if (ev.type === "settings_updated") {
                   const nextName = info.device_name?.trim() || undefined
                   const nextColor = info.device_color ?? info.settings.device_color ?? null
@@ -2224,8 +2279,45 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     return dev
   }, [])
 
+  const commitSidebarOrder = useCallback(
+    (patch: SidebarOrderState) => {
+      const next: SidebarOrderState = {
+        ...sidebarOrderRef.current,
+        ...(patch.devices !== undefined ? { devices: patch.devices } : {}),
+        ...(patch.pinned_projects !== undefined ? { pinned_projects: patch.pinned_projects } : {}),
+        ...(patch.projects !== undefined ? { projects: patch.projects } : {}),
+        ...(patch.pinned_sessions !== undefined ? { pinned_sessions: patch.pinned_sessions } : {}),
+      }
+      sidebarOrderRef.current = next
+      setLocalPrefs({
+        sidebarOrder: next,
+        ...(patch.projects ? { projectOrder: patch.projects.ids } : {}),
+        ...(patch.pinned_projects ? { pinnedProjectOrder: patch.pinned_projects.ids } : {}),
+      })
+      if (patch.devices) {
+        void vault
+          .updatePreferences({ deviceOrder: patch.devices.ids })
+          .then((saved) => setPreferences(saved))
+          .catch(() => undefined)
+      }
+      const tunnels = tunnelsRef.current
+      if (tunnels) {
+        void sidebarOrderSyncRef.current.fanOut(next, devicesRef.current, tunnels, {
+          isLocalDevice,
+          hasTrust: (id) => Boolean(deviceTrustsRef.current[id]),
+        })
+      }
+    },
+    [isLocalDevice, setLocalPrefs]
+  )
+
   const ensureDeviceProject = useCallback(
-    async (deviceId: string, cwd: string, name?: string) => {
+    async (
+      deviceId: string,
+      cwd: string,
+      name?: string,
+      insertAt?: "start" | "chronological" | "end"
+    ) => {
       const tunnels = tunnelsRef.current
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
@@ -2235,7 +2327,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         token = started.token
         return started.state
       })
-      const created = await tunnels.ensureProject(dev, cwd, name)
+      const created = await tunnels.ensureProject(dev, cwd, name, insertAt)
       updateProjectsState((prev) => commitProjectMutation(prev, { token, project: created }))
       return created
     },
@@ -2276,26 +2368,33 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   )
 
   const reorderDeviceProject = useCallback(
-    async (deviceId: string, projectId: string, prevId?: string | null, nextId?: string | null) => {
-      const tunnels = tunnelsRef.current
-      if (!tunnels) throw new Error("Not connected")
-      const dev = findOnlineDevice(deviceId)
-      let token!: ReturnType<typeof beginProjectMutation>["token"]
-      updateProjectsState((prev) => {
-        const started = beginProjectMutation(prev, deviceId, { kind: "reorder", projectId })
-        token = started.token
-        return started.state
-      })
-      try {
-        const updated = await tunnels.reorderProject(dev, projectId, prevId, nextId)
-        updateProjectsState((prev) => commitProjectMutation(prev, { token, project: updated }))
-        void refreshDeviceProjects(deviceId)
-        return updated
-      } catch (err) {
-        updateProjectsState((prev) => rollbackProjectMutation(prev, token))
-        throw err
-      }
-    },
+    (
+      deviceId: string,
+      projectId: string,
+      prevId?: string | null,
+      nextId?: string | null,
+      orderedIds?: readonly string[]
+    ) =>
+      sidebarOrderSyncRef.current.enqueueDeviceTask(deviceId, async () => {
+        const tunnels = tunnelsRef.current
+        if (!tunnels) throw new Error("Not connected")
+        const dev = findOnlineDevice(deviceId)
+        let token!: ReturnType<typeof beginProjectMutation>["token"]
+        updateProjectsState((prev) => {
+          const started = beginProjectMutation(prev, deviceId, { kind: "reorder", projectId })
+          token = started.token
+          return started.state
+        })
+        try {
+          const updated = await tunnels.reorderProject(dev, projectId, prevId, nextId, orderedIds)
+          updateProjectsState((prev) => commitProjectMutation(prev, { token, project: updated }))
+          void refreshDeviceProjects(deviceId)
+          return updated
+        } catch (err) {
+          updateProjectsState((prev) => rollbackProjectMutation(prev, token))
+          throw err
+        }
+      }),
     [findOnlineDevice, refreshDeviceProjects, updateProjectsState]
   )
 
@@ -2322,12 +2421,28 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   )
 
   const reorderDeviceSession = useCallback(
-    async (deviceId: string, sessionId: string, prevId?: string | null, nextId?: string | null) => {
-      const tunnels = tunnelsRef.current
-      if (!tunnels) throw new Error("Not connected")
-      const dev = findOnlineDevice(deviceId)
-      await tunnels.reorderSession(dev, sessionId, prevId, nextId)
-      await refreshSessions(deviceId)
+    (
+      deviceId: string,
+      sessionId: string,
+      prevId?: string | null,
+      nextId?: string | null,
+      orderedIds?: readonly string[]
+    ) => {
+      if (orderedIds && orderedIds.length > 0) {
+        setMergeState((prev) => reorderDeviceSessionsOptimistic(prev, deviceId, orderedIds))
+      }
+      return sidebarOrderSyncRef.current.enqueueDeviceTask(deviceId, async () => {
+        const tunnels = tunnelsRef.current
+        if (!tunnels) throw new Error("Not connected")
+        const dev = findOnlineDevice(deviceId)
+        try {
+          await tunnels.reorderSession(dev, sessionId, prevId, nextId, orderedIds)
+          await refreshSessions(deviceId)
+        } catch (err) {
+          await refreshSessions(deviceId).catch(() => undefined)
+          throw err
+        }
+      })
     },
     [findOnlineDevice, refreshSessions]
   )
@@ -3037,6 +3152,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       reorderDeviceProject,
       deleteDeviceProject,
       reorderDeviceSession,
+      sidebarOrder,
+      commitSidebarOrder,
       setDeviceSessionHidden,
       startSasPairing,
       pollSasPairingStatus,
@@ -3101,6 +3218,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       reorderDeviceProject,
       deleteDeviceProject,
       reorderDeviceSession,
+      sidebarOrder,
+      commitSidebarOrder,
       setDeviceSessionHidden,
       startSasPairing,
       pollSasPairingStatus,

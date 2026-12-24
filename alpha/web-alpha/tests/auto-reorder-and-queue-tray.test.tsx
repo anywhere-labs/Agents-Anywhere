@@ -86,9 +86,12 @@ describe("auto-reorder conversation & project on send", () => {
       autoReorderProject: true,
     })
     expect(plan.sessionNextId).toBe("s_1")
+    expect(plan.sessionOrderedIds).toEqual(["s_3", "s_1", "s_2"])
     expect(plan.projectMove).toEqual({
       target: { id: "p_b", cwd: "/repo/b", name: "b" },
       next: { id: "p_a", cwd: "/repo/a", name: "a" },
+      pinned: false,
+      orderedIds: ["p_a", "p_c"],
     })
   })
 
@@ -118,6 +121,8 @@ describe("auto-reorder conversation & project on send", () => {
     expect(pinnedProjPlan.projectMove).toEqual({
       target: { id: "p_pin2", cwd: "/repo/pinned2", name: "pinned2" },
       next: { id: "p_pin", cwd: "/repo/pinned", name: "pinned" },
+      pinned: true,
+      orderedIds: ["p_pin"],
     })
   })
 
@@ -131,7 +136,11 @@ describe("auto-reorder conversation & project on send", () => {
       autoReorderSession: true,
       autoReorderProject: false,
     })
-    expect(onlySession).toEqual({ sessionNextId: "s_1", projectMove: null })
+    expect(onlySession).toEqual({
+      sessionNextId: "s_1",
+      sessionOrderedIds: ["s_3", "s_1", "s_2"],
+      projectMove: null,
+    })
 
     const onlyProject = planAutoReorderOnSend({
       deviceId: "dev_1",
@@ -188,6 +197,8 @@ describe("auto-reorder conversation & project on send", () => {
     expect(plan.projectMove).toEqual({
       target: { cwd: "/repo/brand-new", name: "brand-new" },
       next: { id: "p_a", cwd: "/repo/a", name: "a" },
+      pinned: false,
+      orderedIds: ["p_a", "p_b", "p_c"],
     })
   })
 
@@ -198,6 +209,7 @@ describe("auto-reorder conversation & project on send", () => {
     const reorderDeviceProject = vi.fn(async (_d: string, id: string) => makeProject(id, "/repo/brand-new"))
     const reorderDeviceSession = vi.fn(async () => undefined)
 
+    const onBumpProjectOrder = vi.fn()
     await applyAutoReorderOnSend({
       deviceId: "dev_1",
       sessionId: "s_3",
@@ -209,13 +221,16 @@ describe("auto-reorder conversation & project on send", () => {
       ensureDeviceProject,
       reorderDeviceProject,
       reorderDeviceSession,
+      onBumpProjectOrder,
     })
 
-    expect(reorderDeviceSession).toHaveBeenCalledWith("dev_1", "s_3", null, "s_1")
-    expect(reorderDeviceProject).toHaveBeenCalledWith("dev_1", "p_b", null, "p_a")
+    expect(reorderDeviceSession).toHaveBeenCalledWith("dev_1", "s_3", null, "s_1", ["s_3", "s_1", "s_2"])
+    expect(reorderDeviceProject).toHaveBeenCalledWith("dev_1", "p_b", null, "p_a", ["p_b", "p_a", "p_c"])
+    expect(onBumpProjectOrder).toHaveBeenCalledWith("/repo/b", false)
     expect(ensureDeviceProject).not.toHaveBeenCalled()
 
     reorderDeviceProject.mockClear()
+    onBumpProjectOrder.mockClear()
     await applyAutoReorderOnSend({
       deviceId: "dev_1",
       sessionId: "s_new",
@@ -229,10 +244,17 @@ describe("auto-reorder conversation & project on send", () => {
       ensureDeviceProject,
       reorderDeviceProject,
       reorderDeviceSession,
+      onBumpProjectOrder,
     })
 
-    expect(ensureDeviceProject).toHaveBeenCalledWith("dev_1", "/repo/brand-new", "brand-new")
-    expect(reorderDeviceProject).toHaveBeenCalledWith("dev_1", "ensured_brand-new", null, "p_a")
+    expect(ensureDeviceProject).toHaveBeenCalledWith("dev_1", "/repo/brand-new", "brand-new", "chronological")
+    expect(reorderDeviceProject).toHaveBeenCalledWith("dev_1", "ensured_brand-new", null, "p_a", [
+      "ensured_brand-new",
+      "p_a",
+      "p_b",
+      "p_c",
+    ])
+    expect(onBumpProjectOrder).toHaveBeenCalledWith("/repo/brand-new", false)
   })
 })
 

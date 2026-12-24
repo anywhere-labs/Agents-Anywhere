@@ -18,6 +18,14 @@ import os from "node:os";
 import { MeshCallError, mutates, query, service, stream, z, type DuplexChannel, type RpcContext } from "meshcall";
 
 import {
+  SidebarOrderPartitionSchema,
+  SidebarOrderStateSchema,
+  type SidebarOrderPartition,
+  type SidebarOrderState,
+} from "../common/sidebar-order.js";
+export { SidebarOrderPartitionSchema, SidebarOrderStateSchema };
+export type { SidebarOrderPartition, SidebarOrderState };
+import {
   getOrchesSetupStatus,
   installOrchesCli,
   installOrchesSkillsOnHost,
@@ -198,6 +206,8 @@ export const DeviceInfoSchema = z
     settings: DeviceSettingsSchema,
     /** Optional advertised LAN/VPN endpoints for clients connected over `LanMesh` (v3.0.0-beta.9+). */
     lan_endpoints: z.array(LanEndpointSpecSchema).optional(),
+    /** Replicated owner sidebar order state (omitted for collaborators, MCP, and control plane). */
+    sidebar_order: SidebarOrderStateSchema.optional(),
     /** Optional flag indicating whether this host allows 1-hop LAN jump relay (v3.0.0-beta.9+). */
     lan_relay_enabled: z.boolean().optional(),
   })
@@ -647,6 +657,10 @@ export class DeviceService {
       ...(isLan || (caller?.surface === "remote" && caller.role !== "collaborator")
         ? { lan_relay_enabled: lanSettings.allowJumpRelay }
         : {}),
+      ...(!caller ||
+      (caller.kind !== "mcp" && caller.kind !== "control_plane" && caller.role !== "collaborator")
+        ? { sidebar_order: this.stateDb.getSidebarOrder() }
+        : {}),
     };
   }
 
@@ -759,6 +773,9 @@ export class DeviceService {
         ...(normalizedTerminalProxy !== undefined ? { terminalProxy: normalizedTerminalProxy } : {}),
         ...(telemetry_enabled !== undefined ? { telemetryEnabled: telemetry_enabled } : {}),
       });
+      if (sort_mode === "recent") {
+        this.stateDb.clearSelfDeviceProjectsFromSidebarOrder();
+      }
       this.notifySettingsChanged();
       if (this.onSettingsChanged) {
         await this.onSettingsChanged({
@@ -806,22 +823,54 @@ export class DeviceService {
 
   @mutates({
     description:
+      "Merge and persist owner sidebar ordering partitions across this Connector using monotonic (revision, updated_at) and optional scoped slot-preserving merge.",
+    idempotent: true,
+    input: {
+      order: SidebarOrderStateSchema,
+      scoped_device_ids: z.array(z.string().min(1)).optional(),
+    },
+    output: SidebarOrderStateSchema,
+  })
+  async set_sidebar_order(
+    order: SidebarOrderState,
+    scoped_device_ids: string[] | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertOwnerWriteAllowed(ctx, "set_sidebar_order");
+    const { state, changed } = this.stateDb.mergeSidebarOrder(
+      order,
+      scoped_device_ids && scoped_device_ids.length > 0 ? { scopedDeviceIds: scoped_device_ids } : undefined,
+    );
+    if (changed) {
+      this.notifySettingsChanged();
+    }
+    return state;
+  }
+
+  @mutates({
+    description:
       "Register or retrieve the persistent project entity corresponding to a normalized absolute directory path.",
     idempotent: true,
     input: {
       cwd: z.string().min(1),
       name: z.string().optional(),
+      insert_at: z.enum(["start", "chronological", "end"]).optional(),
     },
     output: ProjectRecordSchema,
   })
-  async ensure_project(cwd: string, name: string | undefined, ctx: RpcContext) {
+  async ensure_project(
+    cwd: string,
+    name: string | undefined,
+    insert_at: "start" | "chronological" | "end" | undefined,
+    ctx: RpcContext,
+  ) {
     this.assertWriteAllowed(ctx);
     try {
       const resolved = canonicalizePath(resolveUserPath(cwd));
       const record = this.stateDb.ensureProjectForCwd(resolved, name, {
         unarchive: true,
         manual: true,
-        insertAt: "start",
+        insertAt: insert_at ?? "start",
       });
       this.notifyProjectsChanged();
       if (this.onProjectsChanged) {
@@ -872,12 +921,13 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Reorder a project within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+      "Reorder a project within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.",
     idempotent: true,
     input: {
       id: z.string().min(1),
       prev_id: z.string().min(1).nullable().optional(),
       next_id: z.string().min(1).nullable().optional(),
+      ordered_ids: z.array(z.string().min(1)).optional(),
     },
     output: ProjectRecordSchema,
   })
@@ -885,11 +935,12 @@ export class DeviceService {
     id: string,
     prev_id: string | null | undefined,
     next_id: string | null | undefined,
+    ordered_ids: string[] | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
     try {
-      const updated = this.stateDb.reorderProject(id, prev_id ?? null, next_id ?? null);
+      const updated = this.stateDb.reorderProject(id, prev_id ?? null, next_id ?? null, ordered_ids);
       if (!updated) {
         throw new MeshCallError("not_found", `Project not found: ${id}`, {
           retryable: false,
@@ -901,10 +952,19 @@ export class DeviceService {
         this.stateDb.updateSettings({ sortMode: "manual" }, { markCloudSync: false });
         sortFlipped = true;
       }
+      const selfDevId = this.stateDb.getEffectiveSelfDeviceId();
+      const partitionKeys = this.stateDb
+        .listProjects({ sortMode: "manual" })
+        .filter((p) => p.pinned === updated.pinned)
+        .map((p) => `${selfDevId}:${p.cwd}`);
+      const sidebarOrderChanged = this.stateDb.syncSelfDeviceInSidebarOrder(
+        updated.pinned ? "pinned_projects" : "projects",
+        partitionKeys,
+      );
       this.notifyProjectsChanged();
-      if (sortFlipped) {
+      if (sortFlipped || sidebarOrderChanged) {
         this.notifySettingsChanged();
-        if (this.onSettingsChanged) {
+        if (sortFlipped && this.onSettingsChanged) {
           await this.onSettingsChanged({});
         }
       }
@@ -963,12 +1023,13 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id.",
+      "Reorder a workbench session within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.",
     idempotent: true,
     input: {
       session_id: z.string().min(1),
       prev_id: z.string().min(1).nullable().optional(),
       next_id: z.string().min(1).nullable().optional(),
+      ordered_ids: z.array(z.string().min(1)).optional(),
     },
     output: WorkbenchSessionMetaSchema,
   })
@@ -976,21 +1037,35 @@ export class DeviceService {
     session_id: string,
     prev_id: string | null | undefined,
     next_id: string | null | undefined,
+    ordered_ids: string[] | undefined,
     ctx: RpcContext,
   ) {
     this.assertWriteAllowed(ctx);
     try {
-      const updated = this.stateDb.reorderSession(session_id, prev_id ?? null, next_id ?? null);
+      const updated = this.stateDb.reorderSession(session_id, prev_id ?? null, next_id ?? null, ordered_ids);
       if (!updated) {
         throw new MeshCallError("not_found", `Session not found: ${session_id}`, {
           retryable: false,
           details: { reason: "session_not_found", session_id },
         });
       }
+      let sortFlipped = false;
       if (!updated.pinned && this.stateDb.getSettings().sortMode === "recent") {
         this.stateDb.updateSettings({ sortMode: "manual" }, { markCloudSync: false });
+        sortFlipped = true;
+      }
+      let sidebarOrderChanged = false;
+      if (updated.pinned) {
+        const selfDevId = this.stateDb.getEffectiveSelfDeviceId();
+        const pinnedKeys = this.stateDb
+          .listSessionsMeta({ sortMode: "manual", excludeHidden: true })
+          .filter((s) => s.pinned && !s.archived)
+          .map((s) => `${selfDevId}:${s.id}`);
+        sidebarOrderChanged = this.stateDb.syncSelfDeviceInSidebarOrder("pinned_sessions", pinnedKeys);
+      }
+      if (sortFlipped || sidebarOrderChanged) {
         this.notifySettingsChanged();
-        if (this.onSettingsChanged) {
+        if (sortFlipped && this.onSettingsChanged) {
           await this.onSettingsChanged({});
         }
       }

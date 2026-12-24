@@ -30,6 +30,20 @@ export interface LanEndpointSpec {
   interface_name?: string;
 }
 
+export interface DeviceInfoSidebarOrderState {
+  devices?: SidebarOrderPartition;
+  pinned_projects?: SidebarOrderPartition;
+  projects?: SidebarOrderPartition;
+  pinned_sessions?: SidebarOrderPartition;
+}
+
+export interface SidebarOrderPartition {
+  ids: Array<string>;
+  watermark: string;
+  revision: number;
+  updated_at: string;
+}
+
 export interface DeviceInfo {
   device_id: string;
   device_name: string;
@@ -49,6 +63,7 @@ export interface DeviceInfo {
   scratch_root: string;
   settings: DeviceInfoDeviceSettings;
   lan_endpoints?: Array<LanEndpointSpec>;
+  sidebar_order?: DeviceInfoSidebarOrderState;
   lan_relay_enabled?: boolean;
 }
 
@@ -132,6 +147,9 @@ export const DeviceInfoSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/LanEndpointSpec"
       }
+    },
+    "sidebar_order": {
+      "$ref": "#/$defs/SidebarOrderState"
     },
     "lan_relay_enabled": {
       "type": "boolean"
@@ -277,6 +295,52 @@ export const DeviceInfoSchema: JsonSchema = {
         "host",
         "port",
         "kind"
+      ]
+    },
+    "SidebarOrderState": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        },
+        "pinned_projects": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        },
+        "projects": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        },
+        "pinned_sessions": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        }
+      }
+    },
+    "SidebarOrderPartition": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "watermark": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids",
+        "watermark",
+        "revision",
+        "updated_at"
       ]
     }
   }
@@ -480,9 +544,71 @@ export const ProjectsListResponseSchema: JsonSchema = {
   }
 };
 
+export interface DeviceServiceSetSidebarOrderRequest {
+  order: DeviceInfoSidebarOrderState;
+  scoped_device_ids?: Array<string>;
+}
+
+export interface SidebarOrderState {
+  devices?: SidebarOrderPartition;
+  pinned_projects?: SidebarOrderPartition;
+  projects?: SidebarOrderPartition;
+  pinned_sessions?: SidebarOrderPartition;
+}
+
+export const SidebarOrderStateSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "devices": {
+      "$ref": "#/$defs/SidebarOrderPartition"
+    },
+    "pinned_projects": {
+      "$ref": "#/$defs/SidebarOrderPartition"
+    },
+    "projects": {
+      "$ref": "#/$defs/SidebarOrderPartition"
+    },
+    "pinned_sessions": {
+      "$ref": "#/$defs/SidebarOrderPartition"
+    }
+  },
+  "$defs": {
+    "SidebarOrderPartition": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "watermark": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids",
+        "watermark",
+        "revision",
+        "updated_at"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceEnsureProjectRequest {
   cwd: string;
   name?: string;
+  insert_at?: "start" | "chronological" | "end";
 }
 
 export interface ProjectRecord {
@@ -552,6 +678,7 @@ export interface DeviceServiceReorderProjectRequest {
   id: string;
   prev_id?: string | null;
   next_id?: string | null;
+  ordered_ids?: Array<string>;
 }
 
 export interface DeviceServiceDeleteProjectRequest {
@@ -781,6 +908,7 @@ export interface DeviceServiceReorderSessionRequest {
   session_id: string;
   prev_id?: string | null;
   next_id?: string | null;
+  ordered_ids?: Array<string>;
 }
 
 export interface DeviceServiceMarkSessionReadRequest {
@@ -3031,6 +3159,7 @@ export interface DeviceWatchEventDeviceInfo {
   scratch_root: string;
   settings: DeviceInfoDeviceSettings;
   lan_endpoints?: Array<LanEndpointSpec>;
+  sidebar_order?: DeviceInfoSidebarOrderState;
   lan_relay_enabled?: boolean;
 }
 
@@ -3158,6 +3287,9 @@ export const DeviceWatchEventSchema: JsonSchema = {
           "items": {
             "$ref": "#/$defs/LanEndpointSpec"
           }
+        },
+        "sidebar_order": {
+          "$ref": "#/$defs/SidebarOrderState"
         },
         "lan_relay_enabled": {
           "type": "boolean"
@@ -3303,6 +3435,52 @@ export const DeviceWatchEventSchema: JsonSchema = {
         "host",
         "port",
         "kind"
+      ]
+    },
+    "SidebarOrderState": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        },
+        "pinned_projects": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        },
+        "projects": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        },
+        "pinned_sessions": {
+          "$ref": "#/$defs/SidebarOrderPartition"
+        }
+      }
+    },
+    "SidebarOrderPartition": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "watermark": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids",
+        "watermark",
+        "revision",
+        "updated_at"
       ]
     },
     "ProjectRecord": {
@@ -3604,11 +3782,31 @@ export class DeviceClient {
   }
 
   /**
+   * Merge and persist owner sidebar ordering partitions across this Connector using monotonic (revision, updated_at) and optional scoped slot-preserving merge.
+   */
+  public set_sidebar_order(
+    order: DeviceInfoSidebarOrderState,
+    scoped_device_ids?: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<SidebarOrderState> {
+    return this.rpc.unary<DeviceServiceSetSidebarOrderRequest, SidebarOrderState>(
+      "aa.v3.Device",
+      "set_sidebar_order",
+      {
+        order: order,
+        scoped_device_ids: scoped_device_ids,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: SidebarOrderStateSchema },
+    );
+  }
+
+  /**
    * Register or retrieve the persistent project entity corresponding to a normalized absolute directory path.
    */
   public ensure_project(
     cwd: string,
     name?: string,
+    insert_at?: "start" | "chronological" | "end",
     options?: Omit<CallOptions, "instance">,
   ): Promise<ProjectRecord> {
     return this.rpc.unary<DeviceServiceEnsureProjectRequest, ProjectRecord>(
@@ -3617,6 +3815,7 @@ export class DeviceClient {
       {
         cwd: cwd,
         name: name,
+        insert_at: insert_at,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: ProjectRecordSchema },
     );
@@ -3646,12 +3845,13 @@ export class DeviceClient {
   }
 
   /**
-   * Reorder a project within its pinned or unpinned partition using fractional indexing between prev_id and next_id.
+   * Reorder a project within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.
    */
   public reorder_project(
     id: string,
     prev_id?: string | null,
     next_id?: string | null,
+    ordered_ids?: Array<string>,
     options?: Omit<CallOptions, "instance">,
   ): Promise<ProjectRecord> {
     return this.rpc.unary<DeviceServiceReorderProjectRequest, ProjectRecord>(
@@ -3661,6 +3861,7 @@ export class DeviceClient {
         id: id,
         prev_id: prev_id,
         next_id: next_id,
+        ordered_ids: ordered_ids,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: ProjectRecordSchema },
     );
@@ -3703,12 +3904,13 @@ export class DeviceClient {
   }
 
   /**
-   * Reorder a workbench session within its pinned or unpinned partition using fractional indexing between prev_id and next_id.
+   * Reorder a workbench session within its pinned or unpinned partition using fractional indexing or lossless slot-preserving ordered_ids rebalance.
    */
   public reorder_session(
     session_id: string,
     prev_id?: string | null,
     next_id?: string | null,
+    ordered_ids?: Array<string>,
     options?: Omit<CallOptions, "instance">,
   ): Promise<WorkbenchSessionMeta> {
     return this.rpc.unary<DeviceServiceReorderSessionRequest, WorkbenchSessionMeta>(
@@ -3718,6 +3920,7 @@ export class DeviceClient {
         session_id: session_id,
         prev_id: prev_id,
         next_id: next_id,
+        ordered_ids: ordered_ids,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: WorkbenchSessionMetaSchema },
     );
