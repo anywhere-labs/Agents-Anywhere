@@ -593,6 +593,17 @@ export interface FsReadResult {
   mtime: string;
 }
 
+/** Drops a UTF-8 character cut off at the end of a chunk, but never the whole chunk. */
+function dropPartialUtf8Tail(bytes: Buffer): Buffer {
+  for (let back = 1; back <= 3 && back < bytes.byteLength; back++) {
+    const byte = bytes[bytes.byteLength - back]!;
+    if ((byte & 0xc0) === 0x80) continue;
+    const charLength = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return charLength > back ? bytes.subarray(0, -back) : bytes;
+  }
+  return bytes;
+}
+
 export async function fsRead(
   filePath: string,
   maxBytes?: number,
@@ -645,10 +656,11 @@ export async function fsRead(
     }
   }
 
-  const slice = buffer.subarray(0, bytesRead);
+  const read = buffer.subarray(0, bytesRead);
+  const slice = offset + bytesRead < stat.size ? dropPartialUtf8Tail(read) : read;
   // Chunk reads after byte 0 are always encoded as base64 so binary/UTF-8 multi-byte chunk boundaries stay lossless.
   const utf8 = offset === 0 ? decodeUtf8Text(slice) : null;
-  const endOffset = offset + bytesRead;
+  const endOffset = offset + slice.byteLength;
   const eof = endOffset >= stat.size;
   return {
     path: target,
@@ -656,7 +668,7 @@ export async function fsRead(
     content: utf8 ?? slice.toString("base64"),
     size_bytes: stat.size,
     offset_bytes: offset,
-    bytes_read: bytesRead,
+    bytes_read: slice.byteLength,
     truncated: !eof,
     eof,
     mtime: stat.mtime.toISOString(),

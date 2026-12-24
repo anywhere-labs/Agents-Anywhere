@@ -17,7 +17,7 @@ import {
 } from "meshcall";
 
 import type { CallerIdentity } from "../src/common/caller.js";
-import { MAX_ATTACHMENT_BYTES, MAX_FS_READ_BYTES, pushDriveFile } from "../src/runtime/device/device-ops.js";
+import { fsRead, MAX_ATTACHMENT_BYTES, MAX_FS_READ_BYTES, pushDriveFile } from "../src/runtime/device/device-ops.js";
 import { isTelemetryDisabledByEnv } from "../src/runtime/telemetry/telemetry-reporter.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { LogsService } from "../src/services/logs-service.js";
@@ -430,6 +430,43 @@ test("DeviceService symmetrical FS: list, write, chunked 5 MiB read, fs_mkdir, a
   });
   assert.ok(savedWorkspaceAttachment.path.startsWith(path.join(fsDir, ".agents-anywhere", "attachments", "sess-1")));
   assert.equal(savedWorkspaceAttachment.size_bytes, 14);
+});
+
+test("fs_read ends a partial chunk on a UTF-8 character boundary and stays lossless for any bytes", async (t) => {
+  const dir = makeTempDir(t, "aa-s2b-utf8-");
+  const readChunks = async (name: string, data: Buffer, maxBytes: number) => {
+    const file = path.join(dir, name);
+    writeFileSync(file, data);
+    const chunks: Array<{ encoding: string; bytes: Buffer }> = [];
+    let offset = 0;
+    let eof = false;
+    while (!eof) {
+      const res = await fsRead(file, maxBytes, offset);
+      assert.ok(res.bytes_read > 0, `no progress at offset ${offset}`);
+      const bytes = Buffer.from(res.content, res.encoding);
+      assert.equal(bytes.byteLength, res.bytes_read);
+      assert.equal(res.truncated, !res.eof);
+      chunks.push({ encoding: res.encoding, bytes });
+      offset += res.bytes_read;
+      eof = res.eof;
+    }
+    assert.deepEqual(Buffer.concat(chunks.map((c) => c.bytes)), data);
+    return chunks;
+  };
+
+  const strict = new TextDecoder("utf-8", { fatal: true });
+  for (const char of ["é", "中", "😀"]) {
+    for (const prefix of ["", "a", "ab", "abc"]) {
+      const chunks = await readChunks("text.txt", Buffer.from(prefix + char.repeat(50)), 32);
+      assert.equal(chunks[0]!.encoding, "utf8", `${prefix}${char}`);
+      for (const chunk of chunks) strict.decode(chunk.bytes);
+    }
+  }
+
+  // A limit smaller than the character still makes progress, and non-UTF-8 bytes are not lost.
+  await readChunks("tiny.txt", Buffer.from("中文"), 2);
+  const binary = await readChunks("binary.dat", Buffer.from(Array.from({ length: 256 }, (_, i) => 255 - i)), 32);
+  assert.equal(binary[0]!.encoding, "base64");
 });
 
 test("DeviceService Git status & diff (staged, unstaged, and non-repo dirs)", { timeout: 20_000 }, async (t) => {
