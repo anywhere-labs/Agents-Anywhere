@@ -209,10 +209,42 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
     expect(webKernel.slots.getKeyed("sidepanel.view", "file")?.meta.capsuleTopClass).toBe("top-[3.25rem]")
     expect(webKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe("default-web")
 
-    // Built-in left sidebar drill panes
-    expect(webKernel.slots.getEntries("sidebar.drill.pane").map((p) => p.key)).toEqual([
-      "admin",
+    // Built-in left sidebar drill panes (with declarative route matching & availability)
+    const drillPanes = webKernel.slots.getEntries("sidebar.drill.pane")
+    expect(drillPanes.map((p) => p.key)).toEqual(["admin", "orches", "device"])
+    const baseRouteCtx = {
+      pathname: "/",
+      prevTarget: null,
+      isAdmin: true,
+      onAdminRoute: false,
+      orchesAssistantEnabled: true,
+      assistantPrimary: false,
+      devices: [],
+      isIsolatedDrill: () => false,
+    }
+    const matchDrill = (overrides: Partial<typeof baseRouteCtx>) => {
+      const ctx = { ...baseRouteCtx, ...overrides }
+      for (const pane of drillPanes) {
+        const hit = pane.meta.matchRoute(ctx)
+        if (hit) return hit
+      }
+      return null
+    }
+    expect(matchDrill({ pathname: "/admin/users", onAdminRoute: true })).toEqual({ kind: "admin" })
+    expect(matchDrill({ pathname: "/orches" })).toEqual({ kind: "orches" })
+    expect(matchDrill({ pathname: "/sessions/dev-enc/s1" })).toEqual({ kind: "device", id: "dev-enc" })
+    expect(matchDrill({ pathname: "/" })).toBeNull()
+
+    // Built-in left sidebar top-nav and list item open slots
+    expect(webKernel.slots.getEntries("sidebar.nav.top").map((e) => e.id)).toEqual([
+      "new-conversation",
       "orches",
+      "drive",
+      "mobile-connect",
+    ])
+    expect(webKernel.slots.getEntries("sidebar.item").map((e) => e.key)).toEqual([
+      "session",
+      "project",
       "device",
     ])
 

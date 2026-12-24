@@ -500,10 +500,13 @@ describe("mobile/PWA single-entry history guard", () => {
     expect(drawerSrc).toContain("data-ending-style:pointer-events-none")
 
     const wbSidebarSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && Boolean(orderCtx?.online) && !isSharedDeviceId(s.device_id)}")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && canReorderProject}")
-    expect(wbSidebarSrc).toContain("const canReorderDevices = !isMobile && devices.length > 1")
-    expect(wbSidebarSrc).toContain("draggable={canReorderDevices}")
+    const sessionRowSrc = readFileSync(path.join(rootDir, "components/workbench/sidebar-session-row.tsx"), "utf8")
+    const projectRowSrc = readFileSync(path.join(rootDir, "components/workbench/sidebar-project-row.tsx"), "utf8")
+    const deviceRowSrc = readFileSync(path.join(rootDir, "components/workbench/sidebar-device-row.tsx"), "utf8")
+    expect(sessionRowSrc).toContain("draggable={!sb.isMobile && Boolean(orderCtx?.online) && !sb.isSharedDeviceId(s.device_id)}")
+    expect(projectRowSrc).toContain("draggable={!sb.isMobile && canReorderProject}")
+    expect(deviceRowSrc).toContain("const canReorderDevices = !sb.isMobile && devices.length > 1")
+    expect(deviceRowSrc).toContain("draggable={canReorderDevices}")
     // All sidebar dialogs must be rendered as siblings outside <Sidebar> (never nested inside mobile <Drawer modal>).
     const sidebarCloseIdx = wbSidebarSrc.lastIndexOf("</Sidebar>")
     expect(sidebarCloseIdx).toBeGreaterThan(0)

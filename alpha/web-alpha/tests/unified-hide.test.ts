@@ -180,7 +180,11 @@ describe("Unified Hide visibility rules", () => {
   })
 
   it("removes archive/delete actions on device projects and sessions in favor of unified Hide + Device Settings recovery", () => {
-    const sidebarSrc = readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    const sidebarSrc = [
+      readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8"),
+      readFileSync(path.join(root, "components/workbench/sidebar-project-row.tsx"), "utf8"),
+      readFileSync(path.join(root, "components/workbench/sidebar-session-row.tsx"), "utf8"),
+    ].join("\n")
     const deviceSrc = readFileSync(path.join(root, "app/(workbench)/devices/[deviceId]/page.tsx"), "utf8")
     const headerSrc = readFileSync(path.join(root, "components/conversation/conversation-header.tsx"), "utf8")
     const sessionSrc = readFileSync(

@@ -16,6 +16,7 @@ import type { Context } from "cordis"
 import { SparklesIcon } from "lucide-react"
 
 import { panelStatusCapsuleClass, SidePanel, type PanelTabSpec } from "@/components/conversation/side-panel"
+import { useSidePanelSession } from "@/components/conversation/side-panel-context"
 import {
   ObservableStore,
   shallowEqual,
@@ -297,6 +298,13 @@ describe("Phase 0 #4: SidePanel registry isolation & SlotErrorBoundary same-id r
   it("resolves panelStatusCapsuleClass from the active SlotRegistry without bypassing to global singleton", () => {
     const customRegistry = new SlotRegistry()
     registerBuiltinSidePanelSlots(customRegistry)
+    let observedPropKeys: string[] = []
+    function CustomFilesSlotView(props: { tab: PanelTabSpec; active: boolean }) {
+      observedPropKeys = Object.keys(props).sort()
+      const session = useSidePanelSession()
+      return <div>{`custom-files:${session.sessionId}:${session.cwd ?? ""}`}</div>
+    }
+
     customRegistry.register(
       {
         name: "sidepanel.view",
@@ -308,14 +316,15 @@ describe("Phase 0 #4: SidePanel registry isolation & SlotErrorBoundary same-id r
           capsuleTopClass: "top-24",
         },
       },
-      () => <div>custom-files</div>,
+      CustomFilesSlotView,
     )
 
     // Passing customRegistry observes the overridden metadata; default fallback stays untouched.
     expect(panelStatusCapsuleClass("files", customRegistry)).toBe("top-24")
     expect(panelStatusCapsuleClass("files")).toBe("top-12")
 
-    // SidePanel itself renders ScopedStatusCapsule with the local provider's capsuleTopClass.
+    // SidePanel itself renders ScopedStatusCapsule with the local provider's capsuleTopClass,
+    // provides SidePanelSessionContext, and passes only the 5 slim tab-level fields.
     const tabs: PanelTabSpec[] = [{ id: "tab:files", kind: "files" }]
     const view = mountInContainer(
       <SlotRegistryContext.Provider value={customRegistry}>
@@ -323,6 +332,7 @@ describe("Phase 0 #4: SidePanel registry isolation & SlotErrorBoundary same-id r
           tunnelManager={null}
           device={null}
           sessionId="sess-1"
+          cwd="/workspace/demo"
           messages={[]}
           control={null}
           tabs={tabs}
@@ -338,7 +348,14 @@ describe("Phase 0 #4: SidePanel registry isolation & SlotErrorBoundary same-id r
         />
       </SlotRegistryContext.Provider>,
     )
-    expect(view.container.innerHTML).toContain("custom-files")
+    expect(view.container.innerHTML).toContain("custom-files:sess-1:/workspace/demo")
+    expect(observedPropKeys).toEqual([
+      "active",
+      "activeFileEditVersion",
+      "browserReloadNonce",
+      "tab",
+      "tabReloadNonce",
+    ])
     view.unmount()
   })
 

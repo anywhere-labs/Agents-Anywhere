@@ -1,24 +1,27 @@
 /**
  * Central compile-time `SlotMap` declarations across the 5 Agents Anywhere Web Slot domains:
  *   1. `shell.*`        — Workbench shell global overlays & host dialogs
- *   2. `sidebar.*`      — Left sidebar drill panes, footer indicators & offline actions
- *   3. `sidepanel.*`    — Right conversation side-panel views (with tab metadata), toolbar & new-tab cards
+ *   2. `sidebar.*`      — Left sidebar top nav, drill panes (with declarative routing), items & footer
+ *   3. `sidepanel.*`    — Right conversation side-panel views (with tab metadata) & toolbar
  *   4. `settings.*`     — Settings dialog appearance/general/advanced host rows & groups
  *   5. `conversation.*` — Conversation timeline step renderers (`keyed`) & tool cards (`chain`)
+ *
+ * Contract discipline (machine-enforced by `tests/architecture-guard.test.ts`):
+ * - Pure TypeScript types only (zero runtime component imports or React Hooks).
+ * - Every `*SlotProps` interface stays <= 8 fields; shared shell/session state lives in dedicated
+ *   lightweight contexts (`SidePanelSessionContext`, `SidebarContext`) or `ObservableStore`.
+ * - Zero `render*` callback pass-through closures — slot entries own their own rendering.
  */
 
-import type { ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 
-import type { ThreadEnv } from "@/components/conversation/env"
-import type { DetailMode, StepContext } from "@/components/conversation/steps"
+import type { StepContext } from "@/components/conversation/steps"
 import type { Step } from "@/components/conversation/turns"
 import type { MessageKey } from "@/lib/i18n"
 import type { SlotDefinition } from "@/lib/kernel"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { Control, DeviceRecord, Message, ToolPart } from "@/lib/types/v3"
+import type { DeviceRecord, SessionSummary, ToolPart } from "@/lib/types/v3"
 import type { PanelTabSpec, PanelViewKind } from "@/lib/workbench/panel-tabs"
-import type { DiffFile } from "@/lib/workbench/unified-diff"
+import type { CrossDeviceProjectGroup } from "@/lib/workbench/tree"
 
 // ── 1. Shell Overlays ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -33,21 +36,75 @@ export interface ShellOverlaysSlotProps {
 
 // ── 2. Left Sidebar ──────────────────────────────────────────────────────────────────────────────────────────────
 
-export type SidebarDrillKind = "admin" | "orches" | "device"
+/** Open-set drill pane identifier (built-ins: `"admin"`, `"orches"`, `"device"`, plus plugins). */
+export type SidebarDrillKind = string
 
-export type SidebarDrillTarget =
-  | { readonly kind: "device"; readonly id: string }
-  | { readonly kind: "orches" }
-  | { readonly kind: "admin" }
+export interface SidebarDrillTarget {
+  readonly kind: SidebarDrillKind
+  readonly id?: string
+}
+
+export interface SidebarDrillRouteContext {
+  readonly pathname: string
+  readonly prevTarget: SidebarDrillTarget | null
+  readonly isAdmin: boolean
+  readonly onAdminRoute: boolean
+  readonly orchesAssistantEnabled: boolean
+  readonly assistantPrimary: boolean
+  readonly devices: readonly DeviceRecord[]
+  readonly isIsolatedDrill: (dev: DeviceRecord) => boolean
+}
+
+export interface SidebarDrillPaneSlotMeta {
+  /** Declarative route matcher evaluated in ascending `order` to derive the active drill target. */
+  readonly matchRoute: (ctx: SidebarDrillRouteContext) => SidebarDrillTarget | null
+  /** Availability predicate; returning `false` automatically closes a stale drill target. */
+  readonly isAvailable: (target: SidebarDrillTarget, ctx: SidebarDrillRouteContext) => boolean
+}
 
 export interface SidebarDrillPaneSlotProps {
   readonly target: SidebarDrillTarget
   readonly pathname: string
-  readonly onAdminRoute: boolean
   readonly closeDrill: (shouldGoHome: boolean) => void
   readonly closeOnMobile: () => void
-  readonly renderOrchesDetail: () => ReactNode
-  readonly renderDeviceDetail: (deviceId: string) => ReactNode
+}
+
+export interface SidebarNavTopSlotProps {
+  readonly pathname: string
+  readonly assistantPrimary: boolean
+  readonly closeOnMobile: () => void
+}
+
+export interface SidebarSessionOrderContext {
+  readonly projectKey: string
+  readonly list: SessionSummary[]
+  readonly index: number
+  readonly online: boolean
+}
+
+export type SidebarItemEntry =
+  | {
+      readonly kind: "session"
+      readonly session: SessionSummary
+      readonly showAge?: boolean
+      readonly orderCtx?: SidebarSessionOrderContext
+      readonly hideDeviceDot?: boolean
+    }
+  | {
+      readonly kind: "project"
+      readonly project: CrossDeviceProjectGroup
+      readonly sectionList: readonly CrossDeviceProjectGroup[]
+      readonly hideDeviceName?: boolean
+    }
+  | {
+      readonly kind: "device"
+      readonly device: DeviceRecord
+      readonly index: number
+      readonly assistantMode: boolean
+    }
+
+export interface SidebarItemSlotProps {
+  readonly item: SidebarItemEntry
 }
 
 export interface SidebarFooterIndicatorSlotProps {
@@ -80,34 +137,13 @@ export interface SidePanelViewSlotMeta {
   readonly showInNewTab?: boolean
 }
 
+/** Tab-level props passed to every `sidepanel.view` slot; session state comes from `useSidePanelSession()`. */
 export interface SidePanelViewSlotProps {
   readonly tab: PanelTabSpec
   readonly active: boolean
-  readonly tunnelManager: DeviceTunnelManager | null
-  readonly device: SidePanelTunnelDevice | null
-  readonly resolvedDeviceName?: string
-  readonly sessionId: string
-  readonly cwd?: string
-  readonly cwdPending: boolean
-  readonly messages: Message[]
-  readonly control: Control | null
-  readonly edits: readonly DiffFile[]
-  readonly threadEnv?: ThreadEnv
-  readonly detail: DetailMode
-  readonly tabs: readonly PanelTabSpec[]
-  readonly activeTabId: string | null
-  readonly activeFileEditVersion: number
   readonly tabReloadNonce: number
   readonly browserReloadNonce: number
-  readonly onActivateTab: (id: string) => void
-  readonly onCloseTab: (id: string) => void
-  readonly onOpenView: (kind: PanelViewKind) => void
-  readonly onOpenPath: (path: string, line?: number) => void
-  readonly onOpenSubagent: (subagentId: string, title?: string) => void
-  readonly onOpenBrowserUrl?: (url: string) => void
-  readonly onBrowserMeta?: (tabId: string, patch: { url?: string; title?: string }) => void
-  readonly onTerminal: (tabId: string, terminalId: string | null) => void
-  readonly onMissingCwd?: (cwd: string) => void
+  readonly activeFileEditVersion: number
 }
 
 export interface SidePanelToolbarSlotProps {
@@ -152,13 +188,20 @@ declare module "@/lib/kernel/slots/types" {
     "shell.overlays": SlotDefinition<"list", ShellOverlaysSlotProps>
 
     // 2. Left Sidebar
+    "sidebar.nav.top": SlotDefinition<"list", SidebarNavTopSlotProps>
+    "sidebar.item": SlotDefinition<
+      "keyed",
+      SidebarItemSlotProps,
+      Record<string, never>,
+      string
+    >
     "sidebar.footer.indicator": SlotDefinition<"list", SidebarFooterIndicatorSlotProps>
     "sidebar.footer.offline.banner": SlotDefinition<"list", SidebarFooterOfflineBannerSlotProps>
     "sidebar.footer.offline.actions": SlotDefinition<"list", SidebarFooterOfflineActionsSlotProps>
     "sidebar.drill.pane": SlotDefinition<
       "keyed",
       SidebarDrillPaneSlotProps,
-      Record<string, never>,
+      SidebarDrillPaneSlotMeta,
       SidebarDrillKind
     >
 
