@@ -9,18 +9,20 @@ on:
     paths:
       - "alpha/**"
       - "scripts/alpha-sync*"
+      - ".github/workflows/alpha-ci.yml"
   push:
     branches:
       - main
     paths:
       - "alpha/**"
       - "scripts/alpha-sync*"
+      - ".github/workflows/alpha-ci.yml"
   workflow_dispatch:
     inputs:
       scope:
         description: Checks to execute
         type: choice
-        options: [all, sync-only, ios-alpha]
+        options: [all, sync-only, android-alpha, ios-alpha]
         default: all
       include_ios:
         description: Run macOS iOS Alpha checks (manual opt-in only)
@@ -69,6 +71,7 @@ jobs:
       web_alpha: ${{ steps.paths.outputs.web_alpha }}
       desktop_alpha: ${{ steps.paths.outputs.desktop_alpha }}
       server_alpha: ${{ steps.paths.outputs.server_alpha }}
+      android_alpha: ${{ steps.paths.outputs.android_alpha }}
       orches_cli_alpha: ${{ steps.paths.outputs.orches_cli_alpha }}
       codex_bridge_alpha: ${{ steps.paths.outputs.codex_bridge_alpha }}
       ios_alpha: ${{ steps.paths.outputs.ios_alpha }}
@@ -86,6 +89,7 @@ jobs:
           web_alpha=false
           desktop_alpha=false
           server_alpha=false
+          android_alpha=false
           orches_cli_alpha=false
           codex_bridge_alpha=false
           ios_alpha=false
@@ -96,16 +100,19 @@ jobs:
             web_alpha=true
             desktop_alpha=true
             server_alpha=true
+            android_alpha=true
             orches_cli_alpha=true
             codex_bridge_alpha=true
-            ios_alpha=true
           }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             if [[ "$CHECK_SCOPE" == ios-alpha ]]; then
               ios_alpha=true
+            elif [[ "$CHECK_SCOPE" == android-alpha ]]; then
+              android_alpha=true
             elif [[ "$CHECK_SCOPE" != sync-only ]]; then
               run_all_alpha "manual run"
+              ios_alpha=true
             fi
           elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
             run_all_alpha "no base commit"
@@ -114,10 +121,12 @@ jobs:
             git diff --name-only --no-renames "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-paths"
             while IFS= read -r path; do
               case "$path" in
+                .github/workflows/alpha-ci.yml)
+                  run_all_alpha "workflow file changed: $path" ;;
                 alpha/contracts/*)
-                  connector_alpha=true; web_alpha=true; desktop_alpha=true; server_alpha=true; ios_alpha=true; orches_cli_alpha=true ;;
+                  connector_alpha=true; web_alpha=true; desktop_alpha=true; server_alpha=true; android_alpha=true; orches_cli_alpha=true ;;
                 alpha/connector-alpha/generated/*)
-                  connector_alpha=true; web_alpha=true; desktop_alpha=true; ios_alpha=true ;;
+                  connector_alpha=true; web_alpha=true; desktop_alpha=true; android_alpha=true ;;
                 alpha/connector-alpha/*)
                   connector_alpha=true; web_alpha=true; desktop_alpha=true ;;
                 alpha/web-alpha/*)
@@ -125,15 +134,15 @@ jobs:
                 alpha/desktop-alpha/*)
                   desktop_alpha=true ;;
                 alpha/server-alpha/generated/*)
-                  server_alpha=true; ios_alpha=true ;;
+                  server_alpha=true; android_alpha=true ;;
                 alpha/server-alpha/*)
                   server_alpha=true ;;
+                alpha/android-alpha/*)
+                  android_alpha=true ;;
                 alpha/orches-cli-alpha/*)
                   orches_cli_alpha=true ;;
                 alpha/codex-bridge-alpha/*)
                   codex_bridge_alpha=true ;;
-                alpha/ios-alpha/*)
-                  ios_alpha=true ;;
               esac
             done < "$RUNNER_TEMP/changed-paths"
           fi
@@ -143,11 +152,12 @@ jobs:
           [[ -d alpha/web-alpha ]]          || web_alpha=false
           [[ -d alpha/desktop-alpha ]]      || desktop_alpha=false
           [[ -d alpha/server-alpha ]]       || server_alpha=false
+          [[ -d alpha/android-alpha ]]      || android_alpha=false
           [[ -d alpha/orches-cli-alpha ]]   || orches_cli_alpha=false
           [[ -d alpha/codex-bridge-alpha ]] || codex_bridge_alpha=false
           [[ -d alpha/ios-alpha ]]          || ios_alpha=false
 
-          for scope in connector_alpha web_alpha desktop_alpha server_alpha orches_cli_alpha codex_bridge_alpha ios_alpha; do
+          for scope in connector_alpha web_alpha desktop_alpha server_alpha android_alpha orches_cli_alpha codex_bridge_alpha ios_alpha; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -273,9 +283,36 @@ jobs:
           cache-dependency-glob: alpha/server-alpha/pyproject.toml
       - name: Lint, check contracts, and test Server Alpha
         run: |
-          uv run ruff check aa_control tests
+          uv run ruff check aa_control migrations scripts tests
           MESHCALL_STRICT=1 uv run python scripts/export_contracts.py --check
           MESHCALL_STRICT=1 uv run pytest -q
+
+  android-alpha:
+    name: Android Alpha core (JVM) checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.android_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: Clone MeshCall JVM SDK (v0.5.1)
+        shell: bash
+        run: |
+          rm -rf "${RUNNER_TEMP}/meshcall"
+          git clone --depth 1 --branch v0.5.1 https://github.com/t4wefan/meshcall.git "${RUNNER_TEMP}/meshcall"
+      - name: Run Android Alpha :core pure-JVM unit tests
+        working-directory: alpha/android-alpha
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+        run: ./gradlew :core:test --no-daemon
 
   orches-cli-alpha:
     name: Orches CLI Alpha (Go) checks
