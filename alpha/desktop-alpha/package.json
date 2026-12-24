@@ -32,8 +32,9 @@
     "dist:linux": "node scripts/dist-desktop.mjs linux"
   },
   "dependencies": {
+    "cordis": "4.0.0-rc.16",
     "electron-updater": "6.8.11",
-    "meshcall": "0.5.2"
+    "meshcall": "0.5.4"
   },
   "optionalDependencies": {
     "@corsair-dev/frpc-darwin-arm64": "0.1.117",
