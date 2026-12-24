@@ -1,4 +1,5 @@
 export * from "./host-bus.js";
+export * from "./host-lifecycle.js";
 export * from "./infra-plugin.js";
 export * from "./telemetry-plugin.js";
 export * from "./local-mcp-plugin.js";

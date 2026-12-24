@@ -19,7 +19,6 @@ import {
   AgentInstance,
   AgentSupervisorService,
   BuiltinAgentDriversPlugin,
-  type AgentHandle,
   type AgentHandlerFactory,
   type AgentInstanceConfig,
   type AgentProcessStatus,
@@ -47,14 +46,18 @@ export function createDefaultAgentHandlerFactory(
   deps: BuiltinAgentDriverDeps = {},
 ): AgentHandlerFactory {
   let ready: Promise<AgentHandlerFactory> | null = null;
+  let scopeFiber: Fiber | null = null;
   const ensureReady = (): Promise<AgentHandlerFactory> => {
     if (!ready) {
       ready = (async () => {
-        const ctx = new Context();
-        const registry = await ctx.use(AgentDriverRegistryService, {
+        const rootCtx = new Context();
+        const scope = rootCtx.use(() => {});
+        scopeFiber = scope;
+        await scope;
+        const registry = await scope.ctx.use(AgentDriverRegistryService, {
           ...(deps.detectSystemProxy ? { detectSystemProxy: deps.detectSystemProxy } : {}),
         });
-        await ctx.use(BuiltinAgentDriversPlugin, deps);
+        await scope.ctx.use(BuiltinAgentDriversPlugin, deps);
         return registry.createHandlerFactory();
       })();
     }
@@ -70,6 +73,14 @@ export function createDefaultAgentHandlerFactory(
     return inner.resolveStartupTimeoutMs
       ? inner.resolveStartupTimeoutMs(spec, defaultMs)
       : defaultMs;
+  };
+  factory.dispose = async () => {
+    const current = scopeFiber;
+    scopeFiber = null;
+    ready = null;
+    if (current) {
+      await current.dispose().catch(() => undefined);
+    }
   };
   return factory;
 }
@@ -117,6 +128,7 @@ export class AgentProcess {
   private readonly startupTimeoutMs: number;
   private readonly explicitStartupTimeout: boolean;
   private readonly sharedSupervisor: AgentSupervisorService | undefined;
+  private ownSupervisorScope: Fiber | null = null;
   private ownSupervisorPromise: Promise<AgentSupervisorService> | null = null;
 
   constructor(options: AgentProcessOptions) {
@@ -149,10 +161,24 @@ export class AgentProcess {
   private ensureSupervisor(): Promise<AgentSupervisorService> {
     if (this.sharedSupervisor) return Promise.resolve(this.sharedSupervisor);
     if (!this.ownSupervisorPromise) {
-      const ctx = new Context();
-      this.ownSupervisorPromise = Promise.resolve(ctx.use(AgentSupervisorService));
+      const rootCtx = new Context();
+      const scope = rootCtx.use(() => {});
+      this.ownSupervisorScope = scope;
+      this.ownSupervisorPromise = (async () => {
+        await scope;
+        return await scope.ctx.use(AgentSupervisorService);
+      })();
     }
     return this.ownSupervisorPromise;
+  }
+
+  private async disposeOwnSupervisor(): Promise<void> {
+    const scope = this.ownSupervisorScope;
+    this.ownSupervisorScope = null;
+    this.ownSupervisorPromise = null;
+    if (scope) {
+      await scope.dispose().catch(() => undefined);
+    }
   }
 
   private setStatus(next: AgentProcessStatus): void {
@@ -179,7 +205,6 @@ export class AgentProcess {
       initialCatalog?: InitialAgentCatalog;
       dshAutoStart?: boolean;
       startAbort?: AbortController;
-      preStarted?: Promise<AgentHandle>;
     },
   ): AgentInstanceConfig {
     return {
@@ -193,8 +218,6 @@ export class AgentProcess {
       ...(options?.initialCatalog ? { initialCatalog: options.initialCatalog } : {}),
       ...(options?.dshAutoStart !== undefined ? { dshAutoStart: options.dshAutoStart } : {}),
       ...(options?.startAbort ? { startSignal: options.startAbort.signal } : {}),
-      ...(options?.preStarted ? { preStarted: options.preStarted } : {}),
-      ...(options?.startAbort ? { abortPreStarted: () => options.startAbort?.abort() } : {}),
       onStderr: (line) => this.log("info", line, { stream: "stderr" }),
       onUnexpectedExit: (reason) => {
         if (generation !== this.generation) return;
@@ -239,41 +262,15 @@ export class AgentProcess {
     const startAbort = new AbortController();
     this.activeStartAbort = startAbort;
 
-    // When no async timeout resolver is needed, kick off `factory(...)` synchronously on tick 0
-    // so an immediate `stop()` aborts the caller's signal and closes any late handle reliably.
-    let preStarted: Promise<AgentHandle> | undefined;
-    if (this.explicitStartupTimeout || !this.factory.resolveStartupTimeoutMs) {
-      try {
-        preStarted = this.factory({
-          spec,
-          title: this.title,
-          defaultCwd: this.defaultCwd,
-          ...(options?.initialCatalog ? { initialCatalog: options.initialCatalog } : {}),
-          ...(options?.dshAutoStart !== undefined ? { dshAutoStart: options.dshAutoStart } : {}),
-          onStderr: (line) => this.log("info", line, { stream: "stderr" }),
-          signal: startAbort.signal,
-        });
-      } catch (syncErr) {
-        preStarted = Promise.reject(syncErr);
-      }
-      preStarted.catch(() => undefined);
-    }
-
     const run = (async () => {
       const supervisor = await this.ensureSupervisor();
       if (generation !== this.generation) {
-        if (preStarted) {
-          void preStarted
-            .then((late) => late.close().catch(() => undefined))
-            .catch(() => undefined);
-        }
         throw new AapError("cancelled", `agent ${this.agentId} was stopped while starting`);
       }
       const fiber = supervisor.spawnInstance(
         this.buildInstanceConfig(spec, generation, {
           ...(options ?? {}),
           startAbort,
-          ...(preStarted ? { preStarted } : {}),
         }),
       );
       this.activeFiber = fiber;
@@ -395,6 +392,7 @@ export class AgentProcess {
       }
     }
     if (pending) await pending.catch(() => undefined);
+    await this.disposeOwnSupervisor();
   }
 
   async restart(spec: AgentLaunchSpec): Promise<void> {

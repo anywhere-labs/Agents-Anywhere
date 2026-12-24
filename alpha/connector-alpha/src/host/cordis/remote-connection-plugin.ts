@@ -30,6 +30,7 @@ import {
 } from "../cloud-client.js";
 import { classifyCloudError } from "./account-plugin.js";
 import "./host-bus.js";
+import "./host-lifecycle.js";
 import "./infra-plugin.js";
 import "./local-mcp-coordinator-plugin.js";
 import "./local-mesh-plugin.js";
@@ -54,11 +55,6 @@ export interface RemoteConnectionConfig {
     entry: RouterTokenEntry,
     credentials: { token: () => Promise<string> },
   ) => Mesh;
-  readonly getActiveDeviceName: () => string;
-  readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
-  readonly isStopping: () => boolean;
-  readonly syncLocalInstance: () => Promise<void>;
-  readonly log: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
 }
 
 export class RemoteConnectionService extends Service {
@@ -68,6 +64,7 @@ export class RemoteConnectionService extends Service {
     "security",
     "rpcServices",
     "hostBus",
+    "hostLifecycle",
     "account",
     "localMesh",
     "localMcpCoordinator",
@@ -214,7 +211,7 @@ export class RemoteConnectionService extends Service {
     });
     stateDb.clearPendingCloudAppearanceSync();
     this.routerToken = null;
-    await this.config.syncLocalInstance();
+    await this.ctx.hostLifecycle.syncLocalInstance();
     await this.ctx.localMcpCoordinator.syncServer();
     this.ctx.hostBus.emit("device:settings_changed");
   }
@@ -235,7 +232,7 @@ export class RemoteConnectionService extends Service {
       if (
         trimmed.length > 0 &&
         !isPlaceholderDeviceName(trimmed) &&
-        (this.config.getActiveDeviceName() !== trimmed ||
+        (this.ctx.hostLifecycle.activeDeviceName() !== trimmed ||
           (binding !== null && binding.deviceName !== trimmed))
       ) {
         stateDb.updateSettings({ deviceName: trimmed }, { markCloudSync: false });
@@ -273,7 +270,7 @@ export class RemoteConnectionService extends Service {
   }
 
   async goOnline(input: { mode?: DeviceMode }): Promise<void> {
-    await this.config.exclusive(async () => {
+    await this.ctx.hostLifecycle.exclusive(async () => {
       const stateDb = this.ctx.storage.stateDb;
       try {
         let profile = this.ctx.account.requireProfile();
@@ -352,12 +349,12 @@ export class RemoteConnectionService extends Service {
           if (error instanceof CloudHttpError && error.status === 404) {
             bindingMissingOnServer = true;
           } else {
-            this.config.log("warn", `device name sync failed: ${String(error)}`);
+            this.ctx.hostLifecycle.log("warn", `device name sync failed: ${String(error)}`);
           }
         }
 
         if (bindingMissingOnServer) {
-          this.config.log(
+          this.ctx.hostLifecycle.log(
             "warn",
             "stored device record no longer exists on server; re-registering device",
           );
@@ -390,7 +387,7 @@ export class RemoteConnectionService extends Service {
           await this.connectInternal(true);
         } catch (error) {
           if (isRevokedDeviceCredentialsError(error)) {
-            this.config.log(
+            this.ctx.hostLifecycle.log(
               "warn",
               "stored device credentials were revoked on server; re-registering device",
             );
@@ -414,7 +411,7 @@ export class RemoteConnectionService extends Service {
   }
 
   async goOffline(): Promise<void> {
-    await this.config.exclusive(async () => {
+    await this.ctx.hostLifecycle.exclusive(async () => {
       const profile = this.ctx.account.requireProfile();
       await this.disconnectInternal();
       if (profile.binding) {
@@ -433,7 +430,7 @@ export class RemoteConnectionService extends Service {
   }
 
   async switchMode(mode: DeviceMode): Promise<void> {
-    await this.config.exclusive(async () => {
+    await this.ctx.hostLifecycle.exclusive(async () => {
       const stateDb = this.ctx.storage.stateDb;
       const profile = this.ctx.account.requireProfile();
       const binding = profile.binding;
@@ -464,7 +461,7 @@ export class RemoteConnectionService extends Service {
             modeHint: mode,
             ...(mode === "encrypted" ? { e2ePublicKeyHint: binding.e2ePublicKey } : {}),
           })
-          .catch((error) => this.config.log("warn", `device mode update failed: ${String(error)}`));
+          .catch((error) => this.ctx.hostLifecycle.log("warn", `device mode update failed: ${String(error)}`));
       }
       await this.ctx.localMcpCoordinator.syncServer();
       this.ctx.hostBus.emit("device:settings_changed");
@@ -495,7 +492,7 @@ export class RemoteConnectionService extends Service {
   async maybeAutoConnect(options?: { allowFullLogoutOnRevoked?: boolean }): Promise<void> {
     const profile = this.ctx.account.activeProfile();
     if (!profile?.auth || !profile.binding?.enrollOnline) return;
-    await this.config
+    await this.ctx.hostLifecycle
       .exclusive(async () => {
         if (this.isConnected) return;
         await this.connectInternal(false, options);
@@ -536,7 +533,7 @@ export class RemoteConnectionService extends Service {
   }
 
   private async performRemoteLogoutInternal(profile: ProfileRecord, reason: string): Promise<void> {
-    this.config.log(
+    this.ctx.hostLifecycle.log(
       "warn",
       "remote device credentials revoked or signed out remotely; destroying local credentials and returning offline",
       { reason, profile_id: profile.profileId },
@@ -552,7 +549,7 @@ export class RemoteConnectionService extends Service {
     this.ctx.account.clearPendingLogin();
     this.routerToken = null;
     this.ctx.account.bumpRemoteLogoutSeq();
-    await this.config.syncLocalInstance().catch(() => undefined);
+    await this.ctx.hostLifecycle.syncLocalInstance().catch(() => undefined);
     await this.ctx.localMcpCoordinator.syncServer().catch(() => undefined);
     this.setConnection("offline");
   }
@@ -562,9 +559,9 @@ export class RemoteConnectionService extends Service {
     generation: number,
     reason: string = "credentials_revoked",
   ): void {
-    void this.config
+    void this.ctx.hostLifecycle
       .exclusive(async () => {
-        if (this.config.isStopping() || generation !== this.remoteGeneration) return;
+        if (this.ctx.hostLifecycle.isStopping || generation !== this.remoteGeneration) return;
         const profile = this.ctx.account.activeProfile();
         if (!profile || profile.profileId !== profileId) return;
         await this.performRemoteLogoutInternal(profile, reason);
@@ -596,7 +593,7 @@ export class RemoteConnectionService extends Service {
     this.setConnection("connecting");
     try {
       const entries = await this.latestRouterTokens();
-      if (this.config.isStopping() || generation !== this.remoteGeneration) return;
+      if (this.ctx.hostLifecycle.isStopping || generation !== this.remoteGeneration) return;
       const fiber = this.ctx.use(RemoteMeshService, {
         profile,
         binding,
@@ -622,7 +619,7 @@ export class RemoteConnectionService extends Service {
         await fiber.dispose().catch(() => undefined);
         throw serveErr;
       }
-      if (this.config.isStopping() || generation !== this.remoteGeneration) {
+      if (this.ctx.hostLifecycle.isStopping || generation !== this.remoteGeneration) {
         if (this.remoteFiber === fiber) {
           this.remoteFiber = null;
           this.remoteService = null;
@@ -638,20 +635,20 @@ export class RemoteConnectionService extends Service {
         outcome: "ok",
         latencyMs: Date.now() - connectStartedAt,
       });
-      this.config.log("info", "remote mesh online", { mode: binding.mode });
+      this.ctx.hostLifecycle.log("info", "remote mesh online", { mode: binding.mode });
     } catch (error) {
       if (!throwOnError && isRevokedDeviceCredentialsError(error)) {
         if (options?.allowFullLogoutOnRevoked !== false) {
           await this.performRemoteLogoutInternal(profile, "credentials_revoked");
           return;
         }
-        this.config.log(
+        this.ctx.hostLifecycle.log(
           "warn",
           "stale device binding revoked before fresh login; clearing local binding for re-enrollment",
         );
         this.ctx.storage.stateDb.clearProfileBinding(profile.profileId);
         this.routerToken = null;
-        await this.config.syncLocalInstance().catch(() => undefined);
+        await this.ctx.hostLifecycle.syncLocalInstance().catch(() => undefined);
         await this.ctx.localMcpCoordinator.syncServer().catch(() => undefined);
         this.setConnection("offline");
         return;
@@ -664,14 +661,14 @@ export class RemoteConnectionService extends Service {
         errorCode: classifyRuntimeErrorCode(error),
       });
       this.setConnection("error", message);
-      this.config.log("warn", `remote connect failed: ${message}`);
+      this.ctx.hostLifecycle.log("warn", `remote connect failed: ${message}`);
       if (throwOnError) throw error;
       this.scheduleRetry();
     }
   }
 
   private scheduleRetry(): void {
-    if (this.retryTimer || this.config.isStopping()) return;
+    if (this.retryTimer || this.ctx.hostLifecycle.isStopping) return;
     const delay = this.retryDelay;
     this.retryDelay = Math.min(delay * 2, REMOTE_RETRY_MAX_MS);
     this.retryTimer = setTimeout(() => {

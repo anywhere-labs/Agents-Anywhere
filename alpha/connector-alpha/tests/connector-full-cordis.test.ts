@@ -270,6 +270,7 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
 
   for (const serviceName of [
     "hostBus",
+    "hostLifecycle",
     "storage",
     "security",
     "agentConfig",
@@ -353,7 +354,14 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
     assert.ok(lines <= 450, `${rel} grew to ${lines} lines (agent driver module cap 450)`);
   }
 
-  // 3. Refactored caps + global "no new mega-file" ratchet across src/ (new files <= 1,200 lines)
+  // 3. No dual timers/AbortControllers in hub-cordis.ts or preStarted bridge in agent-supervisor.ts
+  const hubCordisSrc = readFileSync(path.join(connectorRoot, "src", "runtime", "agents", "hub-cordis.ts"), "utf8");
+  assert.doesNotMatch(hubCordisSrc, /\bnew AbortController\b/, "hub-cordis.ts must use ctx.fiber.signal instead of dual AbortControllers");
+  assert.doesNotMatch(hubCordisSrc, /\bpendingTimer\b/, "AgentWatchHandle must not keep a duplicate pendingTimer");
+  const supervisorSrc = readFileSync(path.join(connectorRoot, "src", "runtime", "agents", "drivers", "agent-supervisor.ts"), "utf8");
+  assert.doesNotMatch(supervisorSrc, /\bpreStarted\b/, "AgentInstanceConfig must not carry dual-track preStarted bridges");
+
+  // 4. Refactored caps + global "no new mega-file" ratchet across src/ (new files <= 1,200 lines)
   const agentProcLines = readFileSync(path.join(connectorRoot, "src", "runtime", "agents", "agent-process.ts"), "utf8").split("\n").length;
   assert.ok(agentProcLines <= 500, `agent-process.ts grew to ${agentProcLines} lines (cap 500)`);
 
@@ -375,7 +383,6 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
     ["src/cli/orches-installer.ts", 1600],
     ["src/common/network-proxy.ts", 1550],
     ["src/runtime/agents/agent-catalog.ts", 1350],
-    ["src/host/connector-host.ts", 1300],
     ["src/runtime/agents/dsh-bridge.ts", 1300],
     ["src/security/device-gate.ts", 1250],
   ]);
@@ -388,4 +395,94 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
       `${rel} grew to ${lines} lines (ratchet cap ${cap}) — extract a focused sibling module or Cordis plugin instead`,
     );
   }
+});
+
+test("AgentWatchHandle single-lifecycle turnEndRefresh & standalone AgentProcess/factory Cordis disposal", async () => {
+  const { Context } = await import("cordis");
+  const { AgentWatchHandle } = await import("../src/runtime/agents/hub-cordis.js");
+  const { AgentProcess, createDefaultAgentHandlerFactory } = await import(
+    "../src/runtime/agents/agent-process.js"
+  );
+
+  // 1. AgentWatchHandle schedules turnEndRefresh cleanly on tick 0 and cancels via single fiber.dispose()
+  const ctx = new Context();
+  let refreshes = 0;
+  let watchAborted = false;
+  const watch = new AgentWatchHandle(ctx, {
+    agentId: "w1",
+    handler: makeStreamingMockHandler("w1", {
+      onWatchSessionsStarted: () => undefined,
+      onWatchSessionsAborted: () => {
+        watchAborted = true;
+      },
+      onWatchAgentsAborted: () => undefined,
+    }),
+    turnEndRefreshDelayMs: 25,
+    onSessionsEvent: () => undefined,
+    onAgentDescriptor: () => undefined,
+    onTurnEndRefresh: () => {
+      refreshes += 1;
+    },
+    onLog: () => undefined,
+  });
+  watch.scheduleTurnEndRefresh();
+  await waitFor(() => refreshes === 1, 2_000);
+  watch.scheduleTurnEndRefresh();
+  watch.dispose();
+  await waitFor(() => watchAborted && !watch.fiber.isLive, 2_000);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(refreshes, 1, "disposing AgentWatchHandle must cancel pending turnEndTimer");
+  await ctx.fiber.dispose();
+
+  // 2. Standalone AgentProcess disposes its self-owned fallback Cordis supervisor on stop(),
+  //    and createDefaultAgentHandlerFactory exposes a clean dispose() hook.
+  const defaultFactory = createDefaultAgentHandlerFactory();
+  await defaultFactory.resolveStartupTimeoutMs?.(
+    {
+      agentId: "custom",
+      name: "Custom",
+      protocol: "acp",
+      native: null,
+      command: "echo",
+      args: [],
+      env: {},
+      fingerprint: "fp-default",
+    },
+    5_000,
+  );
+  assert.equal(typeof defaultFactory.dispose, "function");
+  await defaultFactory.dispose?.();
+
+  let closed = false;
+  const proc = new AgentProcess({
+    agentId: "standalone",
+    title: "Standalone",
+    defaultCwd: process.cwd(),
+    factory: async () => ({
+      handler: makeStreamingMockHandler("standalone", {
+        onWatchSessionsStarted: () => undefined,
+        onWatchSessionsAborted: () => undefined,
+        onWatchAgentsAborted: () => undefined,
+      }),
+      protocolVersion: 2,
+      async close() {
+        closed = true;
+      },
+      onExit: () => () => undefined,
+    }),
+  });
+  await proc.start({
+    agentId: "standalone",
+    name: "Standalone",
+    protocol: "acp",
+    native: null,
+    command: "unused",
+    args: [],
+    env: {},
+    fingerprint: "fp-standalone",
+  });
+  assert.equal(proc.status, "running");
+  await proc.stop();
+  assert.equal(proc.status, "disabled");
+  assert.equal(closed, true);
 });

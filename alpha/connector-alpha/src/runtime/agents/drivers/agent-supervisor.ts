@@ -29,10 +29,6 @@ export interface AgentInstanceConfig {
   readonly dshAutoStart?: boolean;
   /** Optional external abort signal fired immediately when the supervisor disposes during startup. */
   readonly startSignal?: AbortSignal;
-  /** Optional pre-started launch promise started synchronously on tick 0 by `AgentProcess.start()`. */
-  readonly preStarted?: Promise<AgentHandle>;
-  /** Optional callback to abort a `preStarted` launch's `AbortController` if startup times out. */
-  readonly abortPreStarted?: () => void;
   readonly onStderr: (line: string) => void;
   readonly onUnexpectedExit: (reason: string) => void;
   readonly onCloseTimeout?: () => void;
@@ -64,16 +60,7 @@ export class AgentInstance {
       ? AbortSignal.any([fiberSignal, cfg.startSignal])
       : fiberSignal;
 
-    const closePreStartedLate = () => {
-      if (!cfg.preStarted) return;
-      void cfg.preStarted
-        .then((late) => late.close().catch(() => undefined))
-        .catch(() => undefined);
-    };
-
     if (cancelSignal.aborted) {
-      cfg.abortPreStarted?.();
-      closePreStartedLate();
       throw new AapError("cancelled", `agent ${cfg.agentId} was stopped while starting`);
     }
 
@@ -83,24 +70,20 @@ export class AgentInstance {
         : cfg.startupTimeoutMs;
 
     if (cancelSignal.aborted) {
-      cfg.abortPreStarted?.();
-      closePreStartedLate();
       throw new AapError("cancelled", `agent ${cfg.agentId} was stopped while starting`);
     }
 
     const timeoutAbort = new AbortController();
     const combinedSignal = AbortSignal.any([cancelSignal, timeoutAbort.signal]);
-    const started =
-      cfg.preStarted ??
-      cfg.factory({
-        spec: cfg.spec,
-        title: cfg.title,
-        defaultCwd: cfg.defaultCwd,
-        ...(cfg.initialCatalog ? { initialCatalog: cfg.initialCatalog } : {}),
-        ...(cfg.dshAutoStart !== undefined ? { dshAutoStart: cfg.dshAutoStart } : {}),
-        onStderr: cfg.onStderr,
-        signal: combinedSignal,
-      });
+    const started = cfg.factory({
+      spec: cfg.spec,
+      title: cfg.title,
+      defaultCwd: cfg.defaultCwd,
+      ...(cfg.initialCatalog ? { initialCatalog: cfg.initialCatalog } : {}),
+      ...(cfg.dshAutoStart !== undefined ? { dshAutoStart: cfg.dshAutoStart } : {}),
+      onStderr: cfg.onStderr,
+      signal: combinedSignal,
+    });
 
     let timer: NodeJS.Timeout | undefined;
     let onCancelAbort: (() => void) | undefined;
@@ -109,7 +92,6 @@ export class AgentInstance {
       timer = setTimeout(() => {
         timedOut = true;
         timeoutAbort.abort();
-        cfg.abortPreStarted?.();
         reject(
           new Error(
             `${cfg.title} did not finish starting in ${Math.round(effectiveTimeoutMs / 1000)}s`,
@@ -118,7 +100,6 @@ export class AgentInstance {
       }, effectiveTimeoutMs);
       onCancelAbort = () => {
         clearTimeout(timer);
-        cfg.abortPreStarted?.();
         if (!timedOut) {
           reject(new AapError("cancelled", `agent ${cfg.agentId} was stopped while starting`));
         }

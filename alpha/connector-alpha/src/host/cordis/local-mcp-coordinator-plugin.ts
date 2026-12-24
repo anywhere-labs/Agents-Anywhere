@@ -14,6 +14,7 @@ import { resolveDataDir } from "../../common/paths.js";
 import type { LocalAdminLocalMcpConfig } from "../../services/local-admin-service.js";
 import "./account-plugin.js";
 import "./host-bus.js";
+import "./host-lifecycle.js";
 import "./infra-plugin.js";
 import { LocalMcpService } from "./local-mcp-plugin.js";
 
@@ -25,16 +26,18 @@ export interface LocalMcpCoordinatorConfig {
   readonly mcpPort?: number;
   readonly skipLock?: boolean;
   readonly port?: number;
-  readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
-  readonly isStopping: () => boolean;
-  readonly getActiveInstanceId: () => string;
-  readonly getActiveDeviceName: () => string;
-  readonly log: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
 }
 
 export class LocalMcpCoordinatorService extends Service {
   static readonly name = "localMcpCoordinator";
-  static readonly inject = ["storage", "hostBus", "account", "terminals", "hub"] as const;
+  static readonly inject = [
+    "storage",
+    "hostBus",
+    "hostLifecycle",
+    "account",
+    "terminals",
+    "hub",
+  ] as const;
 
   private readonly config: LocalMcpCoordinatorConfig;
   private mcpFiber: Fiber<LocalMcpService> | null = null;
@@ -92,7 +95,7 @@ export class LocalMcpCoordinatorService extends Service {
   }
 
   async syncServer(): Promise<void> {
-    const shouldRun = !this.config.isStopping() && this.effectiveAllowLocalMcp();
+    const shouldRun = !this.ctx.hostLifecycle.isStopping && this.effectiveAllowLocalMcp();
     if (shouldRun) {
       if (!this.mcpFiber) {
         const fiber = this.ctx.use(LocalMcpService, {
@@ -102,14 +105,14 @@ export class LocalMcpCoordinatorService extends Service {
             stateDb: this.ctx.storage.stateDb,
             hub: this.ctx.hub.hub,
             terminals: this.ctx.terminals.manager,
-            getDeviceId: () => this.config.getActiveInstanceId(),
-            getDeviceName: () => this.config.getActiveDeviceName(),
+            getDeviceId: () => this.ctx.hostLifecycle.activeInstanceId(),
+            getDeviceName: () => this.ctx.hostLifecycle.activeDeviceName(),
             getMode: () => this.ctx.account.activeProfile()?.binding?.mode ?? null,
             isMcpAllowed: () => this.effectiveAllowLocalMcp(),
             getToken: () => this.ctx.storage.stateDb.getOrCreateLocalMcpToken(),
             httpCorsOrigins: this.config.httpCorsOrigins,
             preferredPort: this.resolveLocalMcpPort(),
-            onLog: this.config.log,
+            onLog: (level, message, fields) => this.ctx.hostLifecycle.log(level, message, fields),
           },
         });
         this.mcpFiber = fiber;
@@ -176,7 +179,7 @@ export class LocalMcpCoordinatorService extends Service {
     allowLocalMcp?: boolean;
     allowCloudMcp?: boolean;
   }): Promise<{ allowMcp: boolean; allowLocalMcp: boolean; allowCloudMcp: boolean }> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       const stateDb = this.ctx.storage.stateDb;
       const profile = this.ctx.account.activeProfile();
       const binding = profile?.binding ?? null;
@@ -229,7 +232,7 @@ export class LocalMcpCoordinatorService extends Service {
   }
 
   async getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       if (this.effectiveAllowLocalMcp() && !this.mcpService?.isRunning) {
         await this.syncServer();
       }
@@ -238,7 +241,7 @@ export class LocalMcpCoordinatorService extends Service {
   }
 
   async rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       this.ctx.storage.stateDb.rotateLocalMcpToken();
       if (this.effectiveAllowLocalMcp()) {
         await this.syncServer();

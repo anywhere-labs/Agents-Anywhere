@@ -46,6 +46,8 @@ export interface AgentHandlerFactory {
   (input: AgentHandlerFactoryInput): Promise<AgentHandle>;
   /** Optional per-spec startup timeout override when the caller did not pin an explicit timeout. */
   resolveStartupTimeoutMs?: (spec: AgentLaunchSpec, defaultMs: number) => Promise<number> | number;
+  /** Optional disposer releasing any standalone Cordis scope created for this factory. */
+  dispose?: () => Promise<void>;
 }
 
 /** Fully resolved launch context passed to an `AgentDriver.launch(...)` implementation. */

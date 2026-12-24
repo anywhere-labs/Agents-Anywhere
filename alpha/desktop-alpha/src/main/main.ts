@@ -256,12 +256,11 @@ if (!app.requestSingleInstanceLock()) {
     },
     performShutdown: async () => {
       quitting = true;
-      rootCtx.get("desktopSecrets")?.noticeGate.cancel();
-      rootCtx.get("notifications")?.clearActive();
-      rootCtx.get("trayMenu")?.destroyTray();
-      rootCtx.get("desktopWindow")?.destroyForQuit();
-      cleanupTempPreviewDir();
+      // Cordis reverse-order disposal automatically tears down ipcPlugin, protocolPlugin,
+      // trayMenu (destroyTray), notifications (clearActive), desktopSecrets (noticeGate.cancel),
+      // updates, connector, desktopWindow (destroyForQuit), networkPolicy, settings, and bus.
       await rootCtx.fiber.dispose().catch(() => undefined);
+      cleanupTempPreviewDir();
     },
     quitApp: () => app.quit(),
   });

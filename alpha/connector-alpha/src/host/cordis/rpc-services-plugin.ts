@@ -13,7 +13,6 @@ import type { AppChannel } from "../../common/channel.js";
 import { resolveOnlineDeviceName } from "../../common/device-name.js";
 import { createAapMeshServices } from "../../contracts/timeline-types.js";
 import { AGENT_CATALOG } from "../../runtime/agents/agent-catalog.js";
-import type { LanEndpointSpec } from "../../runtime/lan/index.js";
 import type { DeviceGate } from "../../security/device-gate.js";
 import { AgentsService } from "../../services/agents-service.js";
 import {
@@ -30,6 +29,7 @@ import { PreviewsService } from "../../services/previews-service.js";
 import { TerminalsService } from "../../services/terminals-service.js";
 import "./account-plugin.js";
 import "./host-bus.js";
+import "./host-lifecycle.js";
 import "./infra-plugin.js";
 import "./pairing-plugin.js";
 import "./remote-update-plugin.js";
@@ -43,14 +43,6 @@ export interface ConnectorRpcServicesConfig {
   readonly fetchImpl?: typeof fetch;
   readonly localAdminController: LocalAdminController;
   readonly deviceAdminController: DeviceAdminController;
-  readonly getInternalListeningPorts: () => number[];
-  readonly getAdvertisedLanEndpoints: () => LanEndpointSpec[];
-  readonly onDriveUploadProgress: (event: {
-    fileId: string;
-    transferredBytes: number;
-    totalBytes: number;
-    bytesPerSecond: number | null;
-  }) => void;
 }
 
 export class ConnectorRpcServicesService extends Service {
@@ -63,6 +55,7 @@ export class ConnectorRpcServicesService extends Service {
     "previews",
     "hub",
     "hostBus",
+    "hostLifecycle",
     "account",
     "pairing",
     "hostRemoteUpdate",
@@ -144,9 +137,9 @@ export class ConnectorRpcServicesService extends Service {
       },
       getRemoteUpdateState: () => ctx.hostRemoteUpdate.getState(),
       onRemoteUpdateCommand: (action) => ctx.hostRemoteUpdate.dispatchCommand(action),
-      onDriveUploadProgress: config.onDriveUploadProgress,
+      onDriveUploadProgress: (event) => ctx.hostLifecycle.reportDriveUploadProgress(event),
       lanPeers: ctx.pairing.lanPeers,
-      getLanEndpoints: config.getAdvertisedLanEndpoints,
+      getLanEndpoints: () => ctx.hostLifecycle.advertisedLanEndpoints(),
       getOrchesInstallerOptions: () => ({ channel: config.channel }),
       ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
     });
@@ -156,7 +149,7 @@ export class ConnectorRpcServicesService extends Service {
     const previews = new PreviewsService({
       previews: ctx.previews.manager,
       resolveCaller,
-      getExcludedPorts: config.getInternalListeningPorts,
+      getExcludedPorts: () => ctx.hostLifecycle.internalListeningPorts(),
     });
 
     this.businessServices = [aapAgents, aapSessions, agents, terminals, device, logs, previews];
