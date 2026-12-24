@@ -223,6 +223,11 @@ export class DeviceTunnelManager {
     return Boolean(conn && conn.deviceId === deviceId)
   }
 
+  /** Expose the tunnel transport host for Cordis per-device RPC sub-contexts (`meshcall/cordis/web`). */
+  getRpcHost(): TunnelRpcHost {
+    return this.rpcHost
+  }
+
   setLanPeerIds(peerIds: Iterable<string>): void {
     const next = new Set(peerIds)
     for (const prevId of this.lanPeerIds) {
