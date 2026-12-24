@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { flushTurns, makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 import {
   cap,
@@ -31,22 +30,6 @@ import { StateDb } from "../src/storage/state-db.js";
 const LOCAL_ADMIN = "aa.v3.LocalAdmin";
 const SERVER = "https://aa.example.test";
 
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function waitFor<T>(fn: () => T | Promise<T>, what: string, timeoutMs = 5000): Promise<NonNullable<T>> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (value) return value as NonNullable<T>;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
-
 const claudeProbe: ProbeBinary = async (programs) => {
   const hit = programs.includes("claude");
   return { path: hit ? "/usr/local/bin/claude" : undefined, version: hit ? "1.0.0" : null };
@@ -56,6 +39,8 @@ interface ControllableAgent {
   factory: AgentHandlerFactory;
   emitSessions: (ev: SessionsWatchEvent) => void;
   emitSlots: (sessionId: string, ev: SlotsWatchEvent) => void;
+  hasSessionsWatch: () => boolean;
+  hasSlotsWatch: (sessionId: string) => boolean;
   makeSession: (id: string, status: Session["status"], title?: string) => Session;
 }
 
@@ -299,7 +284,14 @@ function createControllableAgent(cwd: string): ControllableAgent {
     onExit: () => () => undefined,
   });
 
-  return { factory, emitSessions, emitSlots, makeSession };
+  return {
+    factory,
+    emitSessions,
+    emitSlots,
+    hasSessionsWatch: () => listeners.size > 0,
+    hasSlotsWatch: (sessionId: string) => (slotListeners.get(sessionId)?.size ?? 0) > 0,
+    makeSession,
+  };
 }
 
 test("MultiAgentAapHub emits live approval/activity/error notifications, skips snapshot & user interrupts, and reports presence summary", async (t) => {
@@ -358,7 +350,7 @@ test("MultiAgentAapHub emits live approval/activity/error notifications, skips s
 
   // Duplicate waiting_interaction upsert does not re-emit
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "waiting_interaction", "Deploy fix") });
-  await new Promise((r) => setTimeout(r, 30));
+  await flushTurns();
   assert.equal(events.length, 2);
 
   // Transition to idle emits activity (turn completed)
@@ -538,10 +530,11 @@ test("ConnectorHost forwards live notifications to aa.v3.Control/notify_push (no
 
   // Wait until the enabled agent is running and its child session stream is attached
   await waitFor(
-    async () => (await hostNormal.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
-    "claude runtime running (normal)",
+    async () =>
+      (await hostNormal.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready") &&
+      agentNormal.hasSessionsWatch(),
+    "claude runtime & session stream ready (normal)",
   );
-  await new Promise((r) => setTimeout(r, 60));
 
   agentNormal.emitSessions({ type: "session_upsert", session: agentNormal.makeSession("s_norm", "running", "Build release") });
   agentNormal.emitSessions({ type: "session_upsert", session: agentNormal.makeSession("s_norm", "waiting_interaction", "Build release") });
@@ -564,7 +557,7 @@ test("ConnectorHost forwards live notifications to aa.v3.Control/notify_push (no
 
   // Starting a quick follow-up turn with checklist progress resets terminal cooldown so the next completion is not swallowed
   agentNormal.emitSessions({ type: "session_upsert", session: agentNormal.makeSession("s_norm", "running", "Build release") });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agentNormal.hasSlotsWatch("s_norm"), "s_norm slots watcher attached");
   agentNormal.emitSlots("s_norm", {
     type: "slot_summary_upsert",
     slot: {
@@ -578,7 +571,7 @@ test("ConnectorHost forwards live notifications to aa.v3.Control/notify_push (no
       ext: { "aap/checklist_done": 1, "aap/checklist_total": 2, "aap/checklist_active": "Next turn" },
     },
   });
-  await new Promise((r) => setTimeout(r, 40));
+  await flushTurns();
   agentNormal.emitSessions({ type: "session_upsert", session: agentNormal.makeSession("s_norm", "idle", "Build release") });
   await waitFor(() => receivedPushes.length >= 3, "follow-up turn activity push after progress resets cooldown");
   assert.equal(receivedPushes[2]!.event_type, "activity");
@@ -618,10 +611,11 @@ test("ConnectorHost forwards live notifications to aa.v3.Control/notify_push (no
   const statusEnc = await adminEnc.unary<Record<string, never>, { device_id: string }>(LOCAL_ADMIN, "status", {});
 
   await waitFor(
-    async () => (await hostEnc.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
-    "claude runtime running (encrypted)",
+    async () =>
+      (await hostEnc.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready") &&
+      agentEnc.hasSessionsWatch(),
+    "claude runtime & session stream ready (encrypted)",
   );
-  await new Promise((r) => setTimeout(r, 60));
 
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_top_secret", "running", "TOP SECRET TITLE") });
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_top_secret", "waiting_interaction", "TOP SECRET TITLE") });
@@ -877,10 +871,11 @@ test("ConnectorHost forwards actor_role (normal + encrypted) and retries without
   await adminEnc.unary(LOCAL_ADMIN, "login_poll", {});
   await adminEnc.unary(LOCAL_ADMIN, "online", { mode: "encrypted" });
   await waitFor(
-    async () => (await hostEnc.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
+    async () =>
+      (await hostEnc.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready") &&
+      agentEnc.hasSessionsWatch(),
     "claude ready (enc)",
   );
-  await new Promise((r) => setTimeout(r, 60));
 
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_e1", "idle", "Secret Collab") });
   await waitFor(async () => (await hostEnc.hub.getSessions({}, {})).sessions.some((s) => s.id === "claude:s_e1"), "s_e1 listed");
@@ -945,8 +940,7 @@ test("MultiAgentAapHub watches checklist slots with throttling/dedup and cancels
   );
 
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_todo", "running", "Ship Live Activity") });
-  // Give hub's background watchSlots subscription a tick to attach.
-  await new Promise((r) => setTimeout(r, 30));
+  await waitFor(() => agent.hasSlotsWatch("s_todo"), "s_todo slots watcher attached");
 
   const makeChecklist = (done: number, total: number, active?: string): SlotSummary => ({
     id: "todos",
@@ -973,7 +967,7 @@ test("MultiAgentAapHub watches checklist slots with throttling/dedup and cancels
 
   // 2) Duplicate update with identical done/total/detail is ignored
   agent.emitSlots("s_todo", { type: "slot_summary_upsert", slot: makeChecklist(1, 4, "分析日志") });
-  await new Promise((r) => setTimeout(r, 40));
+  await flushTurns();
   assert.equal(events.length, 2);
 
   // 3) Burst updates within throttle window coalesce into one trailing emission with the latest state
@@ -1159,13 +1153,14 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   await adminNorm.unary(LOCAL_ADMIN, "login_poll", {});
   await adminNorm.unary(LOCAL_ADMIN, "online", { mode: "normal" });
   await waitFor(
-    async () => (await hostNorm.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
+    async () =>
+      (await hostNorm.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready") &&
+      agentNorm.hasSessionsWatch(),
     "claude ready (norm)",
   );
-  await new Promise((r) => setTimeout(r, 60));
 
   agentNorm.emitSessions({ type: "session_upsert", session: agentNorm.makeSession("s_n1", "running", "Deploy v3") });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agentNorm.hasSlotsWatch("s_n1"), "s_n1 slots watcher attached");
   agentNorm.emitSlots("s_n1", {
     type: "slot_summary_upsert",
     slot: {
@@ -1201,7 +1196,7 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   rejectedNewEventCount = 0;
   receivedPushes.length = 0;
   agentNorm.emitSessions({ type: "session_upsert", session: agentNorm.makeSession("s_n2", "running", "Legacy Test") });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agentNorm.hasSlotsWatch("s_n2"), "s_n2 slots watcher attached");
   agentNorm.emitSlots("s_n2", {
     type: "slot_summary_upsert",
     slot: {
@@ -1232,7 +1227,7 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   });
   await hostNorm.hub.interrupt({ session_id: "claude:s_n2" }, {});
   agentNorm.emitSessions({ type: "session_upsert", session: agentNorm.makeSession("s_n2", "idle", "Legacy Test") });
-  await new Promise((r) => setTimeout(r, 80));
+  await flushTurns(8);
   assert.equal(rejectedNewEventCount, 1, "subsequent progress/interrupted must not spam legacy server");
   // Normal activity completion on another turn still works fine
   agentNorm.emitSessions({ type: "session_upsert", session: agentNorm.makeSession("s_n3", "running", "Still Works") });
@@ -1279,13 +1274,14 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   await adminEnc.unary(LOCAL_ADMIN, "login_poll", {});
   await adminEnc.unary(LOCAL_ADMIN, "online", { mode: "encrypted" });
   await waitFor(
-    async () => (await hostEnc.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
-    "claude ready (enc)",
+    async () =>
+      (await hostEnc.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready") &&
+      agentEnc.hasSessionsWatch(),
+    "claude ready (enc la)",
   );
-  await new Promise((r) => setTimeout(r, 60));
 
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "running", "TOP SECRET") });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agentEnc.hasSlotsWatch("s_enc"), "s_enc slots watcher attached");
   agentEnc.emitSlots("s_enc", {
     type: "slot_summary_upsert",
     slot: {
@@ -1299,7 +1295,7 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
       ext: { "aap/checklist_done": 1, "aap/checklist_total": 2, "aap/checklist_active": "SECRET STEP" },
     },
   });
-  await new Promise((r) => setTimeout(r, 80));
+  await flushTurns(8);
   assert.equal(receivedPushes.length, 0, "encrypted device must never emit progress pushes");
 
   // Turn 1 completes -> Turn 2 progress (not uploaded in encrypted mode, still resets local cooldown) -> Turn 2 completes!
@@ -1308,7 +1304,7 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   assert.equal(receivedPushes[0]!.event_type, "activity");
 
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "running", "TOP SECRET") });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agentEnc.hasSlotsWatch("s_enc"), "s_enc turn 2 slots watcher attached");
   agentEnc.emitSlots("s_enc", {
     type: "slot_summary_upsert",
     slot: {
@@ -1322,14 +1318,14 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
       ext: { "aap/checklist_done": 2, "aap/checklist_total": 2, "aap/checklist_active": "SECRET STEP 2" },
     },
   });
-  await new Promise((r) => setTimeout(r, 60));
+  await flushTurns(8);
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "idle", "TOP SECRET") });
   await waitFor(() => receivedPushes.length >= 2, "encrypted turn 2 activity push after local progress reset");
   assert.equal(receivedPushes[1]!.event_type, "activity");
 
   receivedPushes.length = 0;
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "running", "TOP SECRET") });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agentEnc.hasSlotsWatch("s_enc"), "s_enc interrupt slots watcher attached");
   await hostEnc.hub.interrupt({ session_id: "claude:s_enc" }, {});
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "idle", "TOP SECRET") });
   await waitFor(() => receivedPushes.length >= 1, "encrypted interrupted push");
@@ -1491,10 +1487,11 @@ test("ConnectorHost coalesces queued progress under slow RPCs and drops stale pr
   await admin.unary(LOCAL_ADMIN, "login_poll", {});
   await admin.unary(LOCAL_ADMIN, "online", { mode: "normal" });
   await waitFor(
-    async () => (await host.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
+    async () =>
+      (await host.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready") &&
+      agent.hasSessionsWatch(),
     "claude ready",
   );
-  await new Promise((r) => setTimeout(r, 40));
 
   const emitTodo = (done: number, total: number, active: string) =>
     agent.emitSlots("s_coal", {
@@ -1512,7 +1509,7 @@ test("ConnectorHost coalesces queued progress under slow RPCs and drops stale pr
     });
 
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_coal", "running", "Coalesce") });
-  await new Promise((r) => setTimeout(r, 30));
+  await waitFor(() => agent.hasSlotsWatch("s_coal"), "s_coal slots watcher attached");
 
   // Progress #1 starts and blocks in flight; burst #2..#5 arrive while blocked, followed by terminal `activity`.
   emitTodo(1, 5, "Step 1");
@@ -1521,14 +1518,14 @@ test("ConnectorHost coalesces queued progress under slow RPCs and drops stale pr
   emitTodo(3, 5, "Step 3");
   emitTodo(4, 5, "Step 4");
   emitTodo(5, 5, "Step 5");
-  await new Promise((r) => setTimeout(r, 30));
+  await flushTurns(6);
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_coal", "idle", "Coalesce") });
-  await new Promise((r) => setTimeout(r, 30));
+  await flushTurns(6);
 
   // Release in-flight progress #1: obsolete queued progress #2..#5 must have been dropped so `activity` goes next!
   gate.release?.();
   await waitFor(() => receivedPushes.length >= 2, "progress #1 + immediate activity");
-  await new Promise((r) => setTimeout(r, 60));
+  await flushTurns(8);
   assert.deepEqual(
     receivedPushes.map((p) => p.event_type),
     ["progress", "activity"],

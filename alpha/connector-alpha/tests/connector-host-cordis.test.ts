@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 
 import { Context } from "cordis";
@@ -15,20 +12,10 @@ import {
   ConnectorHost,
   type HostSettingsChangedEvent,
 } from "../src/index.js";
+import { makeTempDir as makeSharedTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 function makeTempDir(t: test.TestContext): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-connector-cordis-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms`);
+  return makeSharedTempDir(t, "aa-connector-cordis-");
 }
 
 test("ConnectorHost Cordis Fibers: hostBus fan-out, LocalMcp & LanRuntime toggle, and full root teardown", async (t) => {
