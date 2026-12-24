@@ -12,16 +12,15 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { WebContextMenuHost } from "@/components/ui/web-context-menu-host"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
-import { useKernelPlugin, WebKernelProvider } from "@/lib/kernel"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { useHostEnv, useKernelPlugin, WebKernelProvider } from "@/lib/kernel"
 import { registerBuiltinWebSlots } from "@/lib/plugins/builtin-web-slots"
 import { DesktopHostPlugin } from "@/lib/plugins/desktop-host-plugin"
 import { AssistantProvider } from "@/lib/state/assistant-context"
 import { WorkbenchProvider } from "@/lib/state/workbench-provider"
 
-/** Mounts `DesktopHostPlugin` post-hydration only when `window.aaDesktop` is active (zero SSR mismatch). */
+/** Mounts `DesktopHostPlugin` post-hydration from the kernel's unified `hostEnv` truth source (zero SSR mismatch). */
 function DesktopHostPluginMount() {
-  const [isDesktop] = useState(() => isDesktopApp())
+  const { isDesktop } = useHostEnv()
   useKernelPlugin(DesktopHostPlugin, isDesktop)
   return null
 }

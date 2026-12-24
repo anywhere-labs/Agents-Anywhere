@@ -6,8 +6,11 @@ export {
   type StoreListener,
 } from "./store"
 export {
+  createInitialHostEnvSnapshot,
   HostEnvironmentService,
+  syncClientHostEnvStore,
   type HostEnvironmentServiceConfig,
+  type HostEnvSnapshot,
   type WebHostMode,
 } from "./host-env"
 export {
@@ -50,6 +53,7 @@ export type {
 } from "./slots/types"
 export {
   createWebKernel,
+  useHostEnv,
   useKernelPlugin,
   useOptionalWebKernel,
   useWebKernel,

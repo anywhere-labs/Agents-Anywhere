@@ -2,22 +2,44 @@
 
 /**
  * `WebKernel` & `WebKernelProvider`: mounts a Cordis v4 root `Context` alongside a synchronous
- * `SlotRegistry` so:
+ * `SlotRegistry` and `hostEnvStore` so:
  *   1. Universal built-in UI slots are immediately available during SSR / static export (zero flash,
  *      zero hydration mismatch).
- *   2. Runtime & host-specific Cordis plugins (`DesktopHostPlugin`, `MobileEmbedHostPlugin`,
- *      `AccountCloudPlugin`, etc.) mount and unmount cleanly via `useKernelPlugin(...)` or
- *      `plugins` prop inside React 19 `useEffect` (StrictMode-safe), with automatic Fiber-scoped
- *      cleanup of every registered slot and listener.
+ *   2. Runtime host detection (`window.aaDesktop`) upgrades `hostEnv` cleanly post-hydration on a
+ *      single `ObservableStore` truth source shared by `ctx.hostEnv` and `DesktopHostPlugin`.
+ *   3. Runtime & host-specific Cordis plugins mount via `useKernelPlugin(...)` with StrictMode-safe
+ *      cleanup and in-place Cordis v4 `fiber.update(config)` on config changes (no teardown/state loss).
+ *   4. Unmounting `WebKernelProvider` cleanly disposes the root Cordis Fiber while surviving React 19
+ *      StrictMode's synchronous unmount → remount cycle.
  */
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 
 import { Context, type Fiber } from "cordis"
 
-import { HostEnvironmentService, type WebHostMode } from "./host-env"
+import type { DesktopBridge } from "@/lib/platform/desktop"
+import {
+  createInitialHostEnvSnapshot,
+  HostEnvironmentService,
+  syncClientHostEnvStore,
+  type HostEnvSnapshot,
+  type WebHostMode,
+} from "./host-env"
 import { SlotRegistry, SlotRegistryService } from "./slots/registry"
 import { SlotRegistryContext } from "./slots/react"
+import {
+  ObservableStore,
+  shallowEqual,
+  useStore,
+  type ReadonlyObservableStore,
+} from "./store"
 
 export type WebKernelPlugin = Parameters<Context["use"]>[0]
 
@@ -29,13 +51,16 @@ export interface MountedPluginHandle {
 export interface WebKernel {
   readonly ctx: Context
   readonly slots: SlotRegistry
+  readonly hostEnvStore: ReadonlyObservableStore<HostEnvSnapshot>
   readonly ready: Promise<void>
+  syncHostEnv(overrideBridge?: DesktopBridge | null): HostEnvSnapshot
   usePlugin(plugin: WebKernelPlugin, config?: unknown): Promise<MountedPluginHandle>
   dispose(): Promise<void>
 }
 
 export interface CreateWebKernelOptions {
   readonly mode: WebHostMode
+  readonly desktopBridge?: DesktopBridge | null
   /** Synchronous bootstrap for universal built-in slots (SSR + first-paint safe). */
   readonly registerStaticSlots?: (registry: SlotRegistry) => void
 }
@@ -44,16 +69,34 @@ export function createWebKernel(options: CreateWebKernelOptions): WebKernel {
   const slots = new SlotRegistry()
   options.registerStaticSlots?.(slots)
 
-  const ctx = new Context()
+  const hostEnvStore = new ObservableStore<HostEnvSnapshot>(
+    createInitialHostEnvSnapshot(options.mode, options.desktopBridge),
+  )
+
+  // Mount the kernel inside a disposable child Fiber of a primordial Cordis root Context so
+  // `kernel.dispose()` transitions `kernel.ctx.fiber.isLive` to `false` and tears down every
+  // service and plugin Fiber cleanly.
+  const rootCtx = new Context()
+  const kernelScope = rootCtx.use(() => {})
+  const ctx = kernelScope.ctx
   const ready = (async () => {
-    await ctx.use(HostEnvironmentService, { mode: options.mode })
+    await kernelScope
+    await ctx.use(HostEnvironmentService, {
+      mode: options.mode,
+      desktopBridge: options.desktopBridge,
+      store: hostEnvStore,
+    })
     await ctx.use(SlotRegistryService, { registry: slots })
   })()
 
   return {
     ctx,
     slots,
+    hostEnvStore,
     ready,
+    syncHostEnv(overrideBridge?: DesktopBridge | null): HostEnvSnapshot {
+      return syncClientHostEnvStore(hostEnvStore, overrideBridge)
+    },
     async usePlugin(plugin: WebKernelPlugin, config?: unknown): Promise<MountedPluginHandle> {
       await ready
       const fiber = ctx.use(plugin, config)
@@ -66,7 +109,7 @@ export function createWebKernel(options: CreateWebKernelOptions): WebKernel {
       }
     },
     async dispose(): Promise<void> {
-      await ctx.fiber.dispose().catch(() => undefined)
+      await kernelScope.dispose().catch(() => undefined)
     },
   }
 }
@@ -85,10 +128,34 @@ export function useWebKernel(): WebKernel {
   return kernel
 }
 
+const fallbackHostEnvStore = new ObservableStore<HostEnvSnapshot>({
+  mode: "web",
+  desktopBridge: null,
+})
+
+/** Subscribes reactively to the active kernel's `HostEnvSnapshot` (single truth source with `ctx.hostEnv`). */
+export function useHostEnv(): HostEnvSnapshot & {
+  readonly isDesktop: boolean
+  readonly isMobileEmbed: boolean
+} {
+  const kernel = useOptionalWebKernel()
+  const snap = useStore(kernel?.hostEnvStore ?? fallbackHostEnvStore)
+  return {
+    mode: snap.mode,
+    desktopBridge: snap.desktopBridge,
+    isDesktop: snap.mode === "desktop" && snap.desktopBridge !== null,
+    isMobileEmbed: snap.mode === "mobile-embed",
+  }
+}
+
 /**
  * Mounts a Cordis plugin Fiber onto the active `WebKernel` while `active` is true, and
  * automatically disposes the Fiber (retracting all its registered slots & effects) when `active`
- * turns false or the component unmounts. Safe under React 19 StrictMode.
+ * turns false or the component unmounts.
+ *
+ * Inline object `config` values that remain shallowly equal are no-ops; genuine `config` changes
+ * invoke Cordis v4 `fiber.update(config)` in-place (plugins handle in-place updates via
+ * `ctx.on("internal/update", (nextConfig) => ...)`, otherwise Cordis reloads the Fiber cleanly).
  */
 export function useKernelPlugin(
   plugin: WebKernelPlugin,
@@ -96,17 +163,42 @@ export function useKernelPlugin(
   config?: unknown,
 ): void {
   const kernel = useOptionalWebKernel()
+  const fiberRef = useRef<Fiber | null>(null)
+  const latestConfigRef = useRef<unknown>(config)
+  const appliedConfigRef = useRef<{ hasValue: boolean; value: unknown }>({
+    hasValue: false,
+    value: undefined,
+  })
+
+  useEffect(() => {
+    latestConfigRef.current = config
+    const fiber = fiberRef.current
+    if (!fiber || !active) return
+    if (
+      appliedConfigRef.current.hasValue &&
+      shallowEqual(appliedConfigRef.current.value, config)
+    ) {
+      return
+    }
+    appliedConfigRef.current = { hasValue: true, value: config }
+    void fiber.update(config).catch((err) => {
+      if (fiberRef.current === fiber) {
+        console.error("[web-kernel] Failed to update plugin config:", err)
+      }
+    })
+  }, [active, config])
 
   useEffect(() => {
     if (!kernel || !active) return
     let cancelled = false
-    let fiber: Fiber | null = null
 
     void (async () => {
       await kernel.ready
       if (cancelled) return
-      const mounted = kernel.ctx.use(plugin, config)
-      fiber = mounted
+      const initialConfig = latestConfigRef.current
+      appliedConfigRef.current = { hasValue: true, value: initialConfig }
+      const mounted = kernel.ctx.use(plugin, initialConfig)
+      fiberRef.current = mounted
       try {
         await mounted
       } catch (err) {
@@ -115,19 +207,31 @@ export function useKernelPlugin(
         }
       }
       if (cancelled) {
+        if (fiberRef.current === mounted) fiberRef.current = null
         await mounted.dispose().catch(() => undefined)
+        return
+      }
+      const postMountConfig = latestConfigRef.current
+      if (!shallowEqual(appliedConfigRef.current.value, postMountConfig)) {
+        appliedConfigRef.current = { hasValue: true, value: postMountConfig }
+        void mounted.update(postMountConfig).catch((err) => {
+          if (!cancelled) {
+            console.error("[web-kernel] Failed to update plugin config:", err)
+          }
+        })
       }
     })()
 
     return () => {
       cancelled = true
-      const current = fiber
-      fiber = null
+      const current = fiberRef.current
+      fiberRef.current = null
+      appliedConfigRef.current = { hasValue: false, value: undefined }
       if (current) {
         void current.dispose().catch(() => undefined)
       }
     }
-  }, [kernel, plugin, active, config])
+  }, [kernel, plugin, active])
 }
 
 export interface WebKernelProviderProps {
@@ -149,6 +253,25 @@ export function WebKernelProvider({
   children,
 }: WebKernelProviderProps): ReactNode {
   const [kernel] = useState(() => createWebKernel({ mode, registerStaticSlots }))
+  const disposeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // Synchronize live Electron desktop host post-hydration (zero SSR mismatch) and dispose the root
+  // Cordis Fiber on genuine unmount while remaining safe across React 19 StrictMode remounts.
+  useEffect(() => {
+    if (disposeTimerRef.current !== null) {
+      clearTimeout(disposeTimerRef.current)
+      disposeTimerRef.current = null
+    }
+    if (mode !== "mobile-embed") {
+      kernel.syncHostEnv()
+    }
+    return () => {
+      disposeTimerRef.current = setTimeout(() => {
+        disposeTimerRef.current = null
+        void kernel.dispose()
+      }, 0)
+    }
+  }, [kernel, mode])
 
   useEffect(() => {
     if (!plugins || plugins.length === 0) return

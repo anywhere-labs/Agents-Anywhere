@@ -90,23 +90,53 @@ export function useStore<T, S = T>(
   selector: (state: T) => S = (state) => state as unknown as S,
   isEqual: (a: S, b: S) => boolean = Object.is,
 ): S {
-  const cacheRef = useRef<{ hasValue: boolean; state: T; selected: S }>({
+  const cacheRef = useRef<{
+    hasValue: boolean
+    store: ReadonlyObservableStore<T>
+    selector: (state: T) => S
+    state: T
+    selected: S
+  }>({
     hasValue: false,
+    store,
+    selector,
     state: undefined as unknown as T,
     selected: undefined as unknown as S,
   })
 
   const getSelectedSnapshot = (): S => {
     const nextState = store.getSnapshot()
-    if (cacheRef.current.hasValue && Object.is(cacheRef.current.state, nextState)) {
-      return cacheRef.current.selected
+    const cache = cacheRef.current
+    if (
+      cache.hasValue &&
+      Object.is(cache.store, store) &&
+      Object.is(cache.selector, selector) &&
+      Object.is(cache.state, nextState)
+    ) {
+      return cache.selected
     }
     const nextSelected = selector(nextState)
-    if (cacheRef.current.hasValue && isEqual(cacheRef.current.selected, nextSelected)) {
-      cacheRef.current.state = nextState
-      return cacheRef.current.selected
+    if (
+      cache.hasValue &&
+      Object.is(cache.store, store) &&
+      isEqual(cache.selected, nextSelected)
+    ) {
+      cacheRef.current = {
+        hasValue: true,
+        store,
+        selector,
+        state: nextState,
+        selected: cache.selected,
+      }
+      return cache.selected
     }
-    cacheRef.current = { hasValue: true, state: nextState, selected: nextSelected }
+    cacheRef.current = {
+      hasValue: true,
+      store,
+      selector,
+      state: nextState,
+      selected: nextSelected,
+    }
     return nextSelected
   }
 

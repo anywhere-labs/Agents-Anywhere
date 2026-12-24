@@ -27,6 +27,7 @@ import {
   SingleSlot,
   useSlotEntries,
   useSlotRegistry,
+  type SlotRegistry,
 } from "@/lib/kernel"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { isNativeMobileBridgeActive, nativeOpenLink } from "@/lib/mobile-embed/native-ui"
@@ -45,8 +46,6 @@ import {
   type PanelViewKind,
 } from "@/lib/workbench/panel-tabs"
 import { devicePathBaseName, resolveDevicePath } from "@/lib/workbench/tree"
-
-ensureDefaultSidePanelSlots()
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -75,10 +74,13 @@ export function computeHorizontalWheelDelta(
  * Reads the registered `sidepanel.view` Slot metadata so views with flush headers (`file`, `files`,
  * `browser`, `subagent`) push status pills cleanly beneath their toolbar.
  */
-export function panelStatusCapsuleClass(activeKind: PanelViewKind | null | undefined): string {
-  ensureDefaultSidePanelSlots()
+export function panelStatusCapsuleClass(
+  activeKind: PanelViewKind | null | undefined,
+  registry?: SlotRegistry,
+): string {
   if (!activeKind) return "top-2"
-  return getDefaultSlotRegistry().getKeyed("sidepanel.view", activeKind)?.meta.capsuleTopClass ?? "top-2"
+  const target = registry ?? (ensureDefaultSidePanelSlots(), getDefaultSlotRegistry())
+  return target.getKeyed("sidepanel.view", activeKind)?.meta.capsuleTopClass ?? "top-2"
 }
 
 export const SidePanel = memo(function SidePanel({
@@ -193,10 +195,7 @@ export const SidePanel = memo(function SidePanel({
   }
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
-  const activeCapsuleClass =
-    (activeTab
-      ? slotRegistry.getKeyed("sidepanel.view", activeTab.kind)?.meta.capsuleTopClass
-      : null) ?? panelStatusCapsuleClass(activeTab?.kind)
+  const activeCapsuleClass = panelStatusCapsuleClass(activeTab?.kind, slotRegistry)
 
   const [browserReloadNonces, setBrowserReloadNonces] = useState<Record<string, number>>({})
   const [tabReloadNonces, setTabReloadNonces] = useState<Record<string, number>>({})

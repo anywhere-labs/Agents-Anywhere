@@ -69,6 +69,12 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       ) {
         offenders.push(`${rel}: host plugins may only be imported/mounted in provider roots`)
       }
+      if (/^ensureDefault(?:SidePanel|Web)Slots\s*\(/m.test(src)) {
+        offenders.push(`${rel}: module-top-level ensureDefault*Slots() side effect is forbidden in UI modules`)
+      }
+      if (rel !== "components/conversation/side-panel.tsx" && /\bgetDefaultSlotRegistry\s*\(/.test(src)) {
+        offenders.push(`${rel}: UI components must use useSlotRegistry(), never bypass with getDefaultSlotRegistry()`)
+      }
     }
     expect(offenders).toEqual([])
   })

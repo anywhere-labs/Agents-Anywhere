@@ -60,6 +60,8 @@ export function useSlotEntries<K extends SlotName>(name: K): readonly ResolvedSl
 interface SlotErrorBoundaryProps {
   readonly slotName: string
   readonly entryId: string
+  /** Monotonic registration sequence so re-registering the same `entryId` resets a prior crash. */
+  readonly entrySeq?: number
   readonly fallback?: ReactNode
   readonly children: ReactNode
 }
@@ -89,7 +91,9 @@ export class SlotErrorBoundary extends Component<
   override componentDidUpdate(prevProps: SlotErrorBoundaryProps): void {
     if (
       this.state.failed &&
-      (prevProps.entryId !== this.props.entryId || prevProps.slotName !== this.props.slotName)
+      (prevProps.entryId !== this.props.entryId ||
+        prevProps.slotName !== this.props.slotName ||
+        prevProps.entrySeq !== this.props.entrySeq)
     ) {
       this.setState({ failed: false })
     }
@@ -138,6 +142,7 @@ export function Slot<K extends ListSlotName>(
           <SlotErrorBoundary
             slotName={name}
             entryId={entry.id}
+            entrySeq={entry.seq}
             fallback={errorFallback}
           >
             <EntryComponent {...ownerProps} />
@@ -173,7 +178,12 @@ export function SingleSlot<K extends SingleSlotName>(
 
   const WinnerComponent = winner.component
   return (
-    <SlotErrorBoundary slotName={name} entryId={winner.id} fallback={errorFallback}>
+    <SlotErrorBoundary
+      slotName={name}
+      entryId={winner.id}
+      entrySeq={winner.seq}
+      fallback={errorFallback}
+    >
       <WinnerComponent {...ownerProps} />
     </SlotErrorBoundary>
   )
@@ -200,7 +210,12 @@ export function KeyedSlot<K extends KeyedSlotName>(
 
   const EntryComponent = entry.component
   return (
-    <SlotErrorBoundary slotName={name} entryId={entry.id} fallback={errorFallback}>
+    <SlotErrorBoundary
+      slotName={name}
+      entryId={entry.id}
+      entrySeq={entry.seq}
+      fallback={errorFallback}
+    >
       <EntryComponent {...ownerProps} />
     </SlotErrorBoundary>
   )
@@ -229,6 +244,7 @@ export function ChainSlot<K extends ChainSlotName>(
     <SlotErrorBoundary
       slotName={name}
       entryId={resolved.entry.id}
+      entrySeq={resolved.entry.seq}
       fallback={errorFallback}
     >
       <EntryComponent {...ownerProps} matched={resolved.matched} />

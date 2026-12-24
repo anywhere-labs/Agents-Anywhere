@@ -59,7 +59,6 @@ import { UserAvatar } from "@/components/console/user-avatar"
 import { rememberHelpReturnPath } from "@/components/help/help-return"
 import { ADMIN_HOME } from "@/lib/admin/paths"
 import { KeyedSlot, Slot } from "@/lib/kernel"
-import { ensureDefaultWebSlots } from "@/lib/plugins/builtin-web-slots"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -155,8 +154,6 @@ const PROJECT_SESSION_PREVIEW = 8
 const RECENT_SESSION_PREVIEW = 8
 const PROJECT_PREVIEW = 10
 const OFFLINE_PREFS_KEY = "local::offline"
-
-ensureDefaultWebSlots()
 
 /** Derive the user-facing Web App URL from an account's control-plane URL (e.g. `https://host/api/control` -> `https://host`). */
 function webAppUrlForServer(serverUrl: string | undefined): string | null {

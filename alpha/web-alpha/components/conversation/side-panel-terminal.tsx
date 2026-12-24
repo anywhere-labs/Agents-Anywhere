@@ -146,11 +146,14 @@ export function ConversationTerminal({
       maybeAutoCreate()
       return
     }
-    setChecking(true)
-    void tunnelManager
-      .listTerminals(device)
+    void Promise.resolve()
+      .then(() => {
+        if (!alive) return null
+        setChecking(true)
+        return tunnelManager.listTerminals(device)
+      })
       .then((res) => {
-        if (!alive) return
+        if (!alive || !res) return
         const found = res.terminals.find((x) => x.id === saved && x.running)
         if (found) {
           window.sessionStorage.setItem(storageKey, found.id)

@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { panelStatusCapsuleClass, SidePanel, type PanelTabSpec } from "@/components/conversation/side-panel"
+import { SlotRegistry, SlotRegistryContext } from "@/lib/kernel"
+import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
 import { FilePreview } from "@/components/workbench/file-browser"
 import { resolveMarkdownLinkTarget, resolveOpenTarget } from "@/lib/file-refs"
 import { resolveRelativeDevicePath } from "@/lib/workbench/file-preview-utils"
@@ -218,26 +220,30 @@ describe("FilePreview historical relative-path self-healing and SidePanel status
     expect(panelStatusCapsuleClass("blank")).toBe("top-2")
     expect(panelStatusCapsuleClass(null)).toBe("top-2")
 
+    const localRegistry = new SlotRegistry()
+    registerBuiltinSidePanelSlots(localRegistry)
     const tabs: PanelTabSpec[] = [{ id: "tab:1", kind: "file", path: "docs/回归测试文档.md" }]
     const html = renderToStaticMarkup(
-      <SidePanel
-        tunnelManager={null}
-        device={null}
-        sessionId="sess-1"
-        cwd="D:\proj"
-        messages={[]}
-        control={null}
-        tabs={tabs}
-        activeId="tab:1"
-        onActivate={() => {}}
-        onCloseTab={() => {}}
-        onNewTab={() => {}}
-        onOpenView={() => {}}
-        onOpenPath={() => {}}
-        onOpenSubagent={() => {}}
-        onTerminal={() => {}}
-        onClose={() => {}}
-      />
+      <SlotRegistryContext.Provider value={localRegistry}>
+        <SidePanel
+          tunnelManager={null}
+          device={null}
+          sessionId="sess-1"
+          cwd="D:\proj"
+          messages={[]}
+          control={null}
+          tabs={tabs}
+          activeId="tab:1"
+          onActivate={() => {}}
+          onCloseTab={() => {}}
+          onNewTab={() => {}}
+          onOpenView={() => {}}
+          onOpenPath={() => {}}
+          onOpenSubagent={() => {}}
+          onTerminal={() => {}}
+          onClose={() => {}}
+        />
+      </SlotRegistryContext.Provider>
     )
     expect(html).toContain('title="D:\\proj\\docs\\回归测试文档.md"')
     expect(html).toContain("回归测试文档.md")
@@ -265,7 +271,7 @@ describe("FilePreview historical relative-path self-healing and SidePanel status
     expect(driveSrc).toContain("setTab(next)")
 
     const sidePanelSrc = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanelSrc).toContain("panelStatusCapsuleClass(activeTab?.kind)")
+    expect(sidePanelSrc).toContain("panelStatusCapsuleClass(activeTab?.kind, slotRegistry)")
     expect(sidePanelSrc).toContain("<ScopedStatusCapsule className={activeCapsuleClass} />")
   })
 })

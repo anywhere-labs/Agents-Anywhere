@@ -193,6 +193,7 @@ jobs:
         run: |
           corepack yarn test
           corepack yarn typecheck
+          corepack yarn lint:arch
           corepack yarn contracts:check
           corepack yarn changelog:check
 
