@@ -281,10 +281,16 @@ test("Desktop Cordis architectural guardrails: no #private on Service subclasses
     );
   }
 
-  // 4. main.ts stays a thin bootstrap orchestrator (no direct BrowserWindow/Tray/Notification/ipcMain.handle)
+  // 4. main.ts stays a thin bootstrap orchestrator (no direct BrowserWindow/Tray/Notification/ipcMain.handle
+  // and performShutdown delegates teardown to rootCtx.fiber.dispose() instead of naming services manually)
   const mainSrc = readFileSync(path.join(DESKTOP_ROOT, "src", "main", "main.ts"), "utf8");
   assert.doesNotMatch(mainSrc, /\bnew\s+(?:BrowserWindow|Tray|Notification)\b/);
   assert.doesNotMatch(mainSrc, /\bipcMain\.handle\(/);
+  const shutdownMatch = mainSrc.match(/performShutdown:\s*async\s*\(\)\s*=>\s*\{([\s\S]*?)\n\s*\},/);
+  assert.ok(shutdownMatch, "expected performShutdown block in main.ts");
+  const shutdownCode = shutdownMatch[1]!.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  assert.match(shutdownCode, /rootCtx\.fiber\.dispose\(\)/);
+  assert.doesNotMatch(shutdownCode, /destroyTray|clearActive|destroyForQuit|noticeGate\.cancel/);
 
   // 5. Refactored caps + global "no new mega-file" ratchet across src/ (new files <= 800 lines)
   const mainLines = mainSrc.split("\n").length;

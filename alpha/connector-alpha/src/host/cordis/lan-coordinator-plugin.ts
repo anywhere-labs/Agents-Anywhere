@@ -19,6 +19,7 @@ import {
 import { classifyRuntimeErrorCode } from "../../runtime/telemetry/telemetry-reporter.js";
 import "./account-plugin.js";
 import "./host-bus.js";
+import "./host-lifecycle.js";
 import "./infra-plugin.js";
 import { LanMdnsPlugin, LanRuntimeService } from "./lan-runtime-plugin.js";
 import "./rpc-services-plugin.js";
@@ -31,14 +32,18 @@ export interface LanCoordinatorConfig {
   readonly routerBinaryPath?: string;
   readonly disableMdns?: boolean;
   readonly allowPortFallback?: boolean;
-  readonly getActiveDeviceName: () => string;
-  readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
-  readonly log: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
 }
 
 export class LanCoordinatorService extends Service {
   static readonly name = "lanCoordinator";
-  static readonly inject = ["storage", "security", "rpcServices", "hostBus", "account"] as const;
+  static readonly inject = [
+    "storage",
+    "security",
+    "rpcServices",
+    "hostBus",
+    "hostLifecycle",
+    "account",
+  ] as const;
 
   private readonly config: LanCoordinatorConfig;
   private lanRuntimeFiber: Fiber<LanRuntimeService> | null = null;
@@ -110,10 +115,10 @@ export class LanCoordinatorService extends Service {
         const fiber = this.ctx.use(LanMdnsPlugin, {
           serviceType: this.config.channelProfile.lanMdnsServiceType,
           stateDb: this.ctx.storage.stateDb,
-          getDeviceName: this.config.getActiveDeviceName,
+          getDeviceName: () => this.ctx.hostLifecycle.activeDeviceName(),
           getDeviceColor: () => this.ctx.storage.stateDb.getSettings().deviceColor,
           getAdvertisedEndpoints: (portOverride) => this.advertisedEndpoints(portOverride),
-          onLog: this.config.log,
+          onLog: (level, message, fields) => this.ctx.hostLifecycle.log(level, message, fields),
         });
         this.lanMdnsFiber = fiber;
         try {
@@ -153,10 +158,10 @@ export class LanCoordinatorService extends Service {
         businessServices: this.ctx.rpcServices.lanBusinessServices,
         connectorVersion: this.config.connectorVersion,
         getCloudDeviceId: () => this.ctx.account.activeProfile()?.binding?.deviceId ?? null,
-        getDeviceName: this.config.getActiveDeviceName,
+        getDeviceName: () => this.ctx.hostLifecycle.activeDeviceName(),
         getDeviceColor: () => stateDb.getSettings().deviceColor,
         getAdvertisedEndpoints: (portOverride) => this.advertisedEndpoints(portOverride),
-        onLog: this.config.log,
+        onLog: (level, message, fields) => this.ctx.hostLifecycle.log(level, message, fields),
       });
       this.lanRuntimeFiber = fiber;
       try {
@@ -209,7 +214,7 @@ export class LanCoordinatorService extends Service {
     if (!settings.enabled) return;
     await this.startRuntime().catch((err) => {
       this.lanLastError = err instanceof Error ? err.message : String(err);
-      this.config.log("warn", "LAN service failed to start on boot", { error: this.lanLastError });
+      this.ctx.hostLifecycle.log("warn", "LAN service failed to start on boot", { error: this.lanLastError });
     });
   }
 
@@ -234,7 +239,7 @@ export class LanCoordinatorService extends Service {
       allow_jump_relay: settings.allowJumpRelay,
       allow_being_relayed: settings.allowBeingRelayed,
       device_id: identity.deviceId,
-      device_name: this.config.getActiveDeviceName(),
+      device_name: this.ctx.hostLifecycle.activeDeviceName(),
       device_color: stateDb.getSettings().deviceColor,
       e2e_public_key: identity.e2ePublicKey,
       endpoints,
@@ -255,7 +260,7 @@ export class LanCoordinatorService extends Service {
     allowJumpRelay?: boolean;
     allowBeingRelayed?: boolean;
   }): Promise<LanStatus> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       const stateDb = this.ctx.storage.stateDb;
       const defaultPort = this.config.channelProfile.defaultLanPort;
       const prev = stateDb.getLanSettings(defaultPort);

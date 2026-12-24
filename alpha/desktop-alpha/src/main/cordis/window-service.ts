@@ -116,9 +116,7 @@ export class DesktopWindowService extends Service {
       unsubSettings();
       nativeTheme.off("updated", onNativeThemeUpdated);
       this.clearBoundsSaveTimer();
-      this._splashOverlay?.destroy();
-      this._splashOverlay = null;
-      this._sideBrowser.disposeAll();
+      this.destroyForQuit();
     };
   }
 

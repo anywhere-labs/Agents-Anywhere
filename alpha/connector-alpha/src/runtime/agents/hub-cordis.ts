@@ -1,10 +1,10 @@
 /**
  * Cordis v4 primitives backing `MultiAgentAapHub`:
  *  - `HubEventBus`: single typed Cordis `EventEmitter` replacing 5 manual `Bus<T>` classes
- *  - `AgentWatchPlugin` / `AgentWatchHandle`: Cordis child Fiber owning a running agent's
- *    `watchSessions` + `watchAgents` streams and debounced `turnEndTimer`
- *  - `DshReconnectPlugin` / `DshReconnectHandle`: Cordis child Fiber owning DSH transient
- *    disconnect exponential-backoff reconnect attempts
+ *  - `AgentWatchInstance` / `AgentWatchHandle`: single-lifecycle Cordis child Fiber owning a
+ *    running agent's `watchSessions` + `watchAgents` streams and debounced `turnEndTimer`
+ *  - `DshReconnectInstance` / `DshReconnectHandle`: single-lifecycle Cordis child Fiber owning
+ *    DSH transient disconnect exponential-backoff reconnect attempts
  *  - `HubSchedulerPlugin`: Cordis Fiber owning the periodic `idleTick` + `refreshTick` interval
  */
 
@@ -75,7 +75,6 @@ export interface AgentWatchPluginConfig {
   readonly agentId: string;
   readonly handler: AapHandler;
   readonly turnEndRefreshDelayMs: number;
-  readonly abortController: AbortController;
   readonly onSessionsEvent: (ev: SessionsWatchEvent) => void;
   readonly onAgentDescriptor: (descriptor: AgentDescriptor) => void;
   readonly onTurnEndRefresh: () => void;
@@ -95,7 +94,7 @@ export class AgentWatchInstance {
 
   [Service.init](): Disposable<void> {
     const cfg = this.config;
-    const signal = AbortSignal.any([this.ctx.fiber.signal, cfg.abortController.signal]);
+    const signal = this.ctx.fiber.signal;
 
     const runWatch = async () => {
       try {
@@ -142,7 +141,6 @@ export class AgentWatchInstance {
 
     return () => {
       this.disposed = true;
-      cfg.abortController.abort();
       if (this.turnEndTimer) {
         clearTimeout(this.turnEndTimer);
         this.turnEndTimer = null;
@@ -151,10 +149,10 @@ export class AgentWatchInstance {
   }
 
   scheduleTurnEndRefresh(): void {
-    if (this.turnEndTimer || this.disposed || this.config.abortController.signal.aborted) return;
+    if (this.turnEndTimer || this.disposed || this.ctx.fiber.signal.aborted) return;
     this.turnEndTimer = setTimeout(() => {
       this.turnEndTimer = null;
-      if (this.disposed || this.config.abortController.signal.aborted) return;
+      if (this.disposed || this.ctx.fiber.signal.aborted) return;
       this.config.onTurnEndRefresh();
     }, this.config.turnEndRefreshDelayMs);
     this.turnEndTimer.unref?.();
@@ -162,33 +160,25 @@ export class AgentWatchInstance {
 }
 
 /**
- * Synchronous handle wrapping an `AgentWatchInstance` child Fiber so callers can
- * trigger `scheduleTurnEndRefresh()` or `dispose()` synchronously even on tick 0.
+ * Thin handle referencing a single `AgentWatchInstance` child Fiber.
+ * Owns zero duplicate timers or `AbortController`s — all lifecycle & cancellation live
+ * strictly inside `AgentWatchInstance` and `fiber.signal`.
  */
 export class AgentWatchHandle {
   readonly fiber: Fiber<AgentWatchInstance>;
-  private readonly abortController: AbortController;
-  private readonly turnEndRefreshDelayMs: number;
-  private readonly onTurnEndRefresh: () => void;
-  private pendingTimer: NodeJS.Timeout | null = null;
   private instance: AgentWatchInstance | null = null;
+  private pendingTurnEndRefresh = false;
   private disposed = false;
 
-  constructor(
-    ctx: Context,
-    config: Omit<AgentWatchPluginConfig, "abortController">,
-  ) {
-    this.abortController = new AbortController();
-    this.turnEndRefreshDelayMs = config.turnEndRefreshDelayMs;
-    this.onTurnEndRefresh = config.onTurnEndRefresh;
-    this.fiber = ctx.use(AgentWatchInstance, {
-      ...config,
-      abortController: this.abortController,
-    });
+  constructor(ctx: Context, config: AgentWatchPluginConfig) {
+    this.fiber = ctx.use(AgentWatchInstance, config);
     void this.fiber.then(
       (inst) => {
-        if (!this.disposed) {
-          this.instance = inst;
+        if (this.disposed) return;
+        this.instance = inst;
+        if (this.pendingTurnEndRefresh) {
+          this.pendingTurnEndRefresh = false;
+          inst.scheduleTurnEndRefresh();
         }
       },
       () => undefined,
@@ -196,29 +186,19 @@ export class AgentWatchHandle {
   }
 
   scheduleTurnEndRefresh(): void {
-    if (this.disposed || this.abortController.signal.aborted) return;
+    if (this.disposed) return;
     if (this.instance) {
       this.instance.scheduleTurnEndRefresh();
       return;
     }
-    if (this.pendingTimer) return;
-    this.pendingTimer = setTimeout(() => {
-      this.pendingTimer = null;
-      if (this.disposed || this.abortController.signal.aborted) return;
-      this.onTurnEndRefresh();
-    }, this.turnEndRefreshDelayMs);
-    this.pendingTimer.unref?.();
+    this.pendingTurnEndRefresh = true;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingTurnEndRefresh = false;
     this.instance = null;
-    this.abortController.abort();
-    if (this.pendingTimer) {
-      clearTimeout(this.pendingTimer);
-      this.pendingTimer = null;
-    }
     void this.fiber.dispose().catch(() => undefined);
   }
 }
@@ -226,7 +206,6 @@ export class AgentWatchHandle {
 export interface DshReconnectPluginConfig {
   readonly agentId: string;
   readonly backoffMs: readonly number[];
-  readonly abortController: AbortController;
   readonly canAttempt: () => boolean;
   readonly attemptReconnect: () => Promise<void>;
   readonly onReconnected: (attempt: number) => void;
@@ -245,7 +224,7 @@ export class DshReconnectInstance {
 
   [Service.init](): Disposable<void> {
     const cfg = this.config;
-    const signal = AbortSignal.any([this.ctx.fiber.signal, cfg.abortController.signal]);
+    const signal = this.ctx.fiber.signal;
 
     const scheduleAttempt = (attemptIdx: number) => {
       if (this.disposed || signal.aborted || attemptIdx >= cfg.backoffMs.length) return;
@@ -273,7 +252,6 @@ export class DshReconnectInstance {
 
     return () => {
       this.disposed = true;
-      cfg.abortController.abort();
       if (this.timer) {
         clearTimeout(this.timer);
         this.timer = null;
@@ -284,22 +262,16 @@ export class DshReconnectInstance {
 
 export class DshReconnectHandle {
   readonly fiber: Fiber<DshReconnectInstance>;
-  private readonly abortController: AbortController;
   private disposed = false;
 
-  constructor(ctx: Context, config: Omit<DshReconnectPluginConfig, "abortController">) {
-    this.abortController = new AbortController();
-    this.fiber = ctx.use(DshReconnectInstance, {
-      ...config,
-      abortController: this.abortController,
-    });
+  constructor(ctx: Context, config: DshReconnectPluginConfig) {
+    this.fiber = ctx.use(DshReconnectInstance, config);
     void this.fiber.then(() => undefined, () => undefined);
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.abortController.abort();
     void this.fiber.dispose().catch(() => undefined);
   }
 }

@@ -30,6 +30,7 @@ import type {
 import type { PairedClientRecord } from "../../storage/state-db.js";
 import "./account-plugin.js";
 import "./host-bus.js";
+import "./host-lifecycle.js";
 import "./infra-plugin.js";
 import "./telemetry-plugin.js";
 
@@ -37,13 +38,11 @@ export interface PairingAndLanPeersServiceConfig {
   readonly defaultLanPort: number;
   readonly lanMdnsServiceType: string;
   readonly disableMdns: boolean;
-  readonly getDeviceName: () => string;
-  readonly onLog: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
 }
 
 export class PairingAndLanPeersService extends Service {
   static readonly name = "pairing";
-  static readonly inject = ["storage", "security", "hostBus", "account"] as const;
+  static readonly inject = ["storage", "security", "hostBus", "hostLifecycle", "account"] as const;
 
   readonly lanPeers: LanPeerPool;
   private readonly config: PairingAndLanPeersServiceConfig;
@@ -52,6 +51,7 @@ export class PairingAndLanPeersService extends Service {
     super(ctx, "pairing");
     this.config = config;
     const stateDb = ctx.storage.stateDb;
+    const getDeviceName = () => ctx.hostLifecycle.activeDeviceName();
     this.lanPeers = new LanPeerPool({
       stateDb,
       getClientIdentity: () => stateDb.getOrCreateLanClientIdentity(),
@@ -66,14 +66,14 @@ export class PairingAndLanPeersService extends Service {
       },
       getSelfE2EPublicKey: () => stateDb.getOrCreateLanIdentity().e2ePublicKey,
       getSelfLanDeviceId: () => stateDb.getOrCreateLanIdentity().deviceId,
-      getSelfDeviceName: config.getDeviceName,
-      getDefaultClientLabel: config.getDeviceName,
+      getSelfDeviceName: getDeviceName,
+      getDefaultClientLabel: getDeviceName,
       defaultPort: config.defaultLanPort,
       onPeerChanged: () => {
         ctx.hostBus.emit("device:settings_changed");
         ctx.hostBus.emit("status:changed");
       },
-      onLog: config.onLog,
+      onLog: (level, message, fields) => ctx.hostLifecycle.log(level, message, fields),
     });
   }
 

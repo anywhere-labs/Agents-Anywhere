@@ -132,6 +132,7 @@ import {
   ConnectorRpcServicesService,
   ConnectorSecurityService,
   ConnectorStorageService,
+  HostLifecycleService,
   HostRemoteUpdateService,
   LanCoordinatorService,
   LocalMcpCoordinatorService,
@@ -297,6 +298,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   readonly #ctx = new Context();
   #hostBus: ConnectorHostBusService | null = null;
+  #hostLifecycle: HostLifecycleService | null = null;
   #storage: ConnectorStorageService | null = null;
   #security: ConnectorSecurityService | null = null;
   #hubService: AgentHubService | null = null;
@@ -314,7 +316,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #statusListeners = new Set<(s: LocalAdminStatus) => void>();
   #adminToken = "";
   #readyPayload: ConnectorReadyPayload | null = null;
-  #mutex: Promise<unknown> = Promise.resolve();
 
   constructor(options: ConnectorHostOptions) {
     this.options = options;
@@ -367,51 +368,25 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   #log(level: "info" | "warn", message: string, fields?: Record<string, unknown>): void {
-    this.#storage?.logStore.log(level, "connector", message, fields);
+    this.#hostLifecycle?.log(level, message, fields);
   }
 
   #exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.#mutex.then(fn, fn);
-    this.#mutex = run.catch(() => undefined);
-    return run;
+    return this.#hostLifecycle ? this.#hostLifecycle.exclusive(fn) : fn();
   }
 
   #activeInstanceId(): string {
-    return this.#accountService?.activeProfile()?.binding?.deviceId ?? this.stateDb.getMachineId();
+    return this.#hostLifecycle?.activeInstanceId() ?? this.stateDb.getMachineId();
   }
 
   #activeDeviceName(): string {
-    return resolveOnlineDeviceName({
-      localDeviceName: this.stateDb.getSettings().deviceName,
-      bindingDeviceName: this.#accountService?.activeProfile()?.binding?.deviceName,
-      optionDeviceName: this.options.deviceName,
-    });
-  }
-
-  #internalListeningPorts(): number[] {
-    const ports: number[] = [];
-    const urls = [
-      this.#localMeshService?.url,
-      this.#localMeshService?.httpUrl,
-      this.#localMcpCoordinator?.url,
-    ];
-    for (const raw of urls) {
-      if (!raw) continue;
-      try {
-        const parsed = new URL(raw);
-        if (parsed.port) {
-          const n = Number.parseInt(parsed.port, 10);
-          if (Number.isInteger(n) && n >= 1 && n <= 65535) ports.push(n);
-        }
-      } catch {
-        // ignore unparseable URLs
-      }
-    }
-    const lanPort = this.#lanCoordinator?.port;
-    if (lanPort) ports.push(lanPort);
-    const lanInternalPort = this.#lanCoordinator?.internalRouterPort;
-    if (lanInternalPort) ports.push(lanInternalPort);
-    return ports;
+    return (
+      this.#hostLifecycle?.activeDeviceName() ??
+      resolveOnlineDeviceName({
+        localDeviceName: this.stateDb.getSettings().deviceName,
+        optionDeviceName: this.options.deviceName,
+      })
+    );
   }
 
   // ── lifecycle ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -447,6 +422,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#storage = await this.#ctx.use(ConnectorStorageService, {
           dataDir: this.dataDir,
           hostMode: this.hostMode,
+        });
+        this.#hostLifecycle = await this.#ctx.use(HostLifecycleService, {
+          ...(this.options.deviceName !== undefined ? { optionDeviceName: this.options.deviceName } : {}),
         });
         const stateDb = this.#storage.stateDb;
 
@@ -484,28 +462,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
             : {}),
           channelDefaultCloudServerUrl: this.#channelProfile.defaultCloudServerUrl,
           ...(this.options.deviceName !== undefined ? { optionDeviceName: this.options.deviceName } : {}),
-          exclusive: (fn) => this.#exclusive(fn),
-          syncLocalInstance: async () => {
-            if (!this.#stopping && this.#localMeshService) {
-              await this.#localMeshService.syncBusinessInstance(this.#activeInstanceId());
-            }
-          },
-          syncLocalMcpServer: async () => {
-            await this.#localMcpCoordinator?.syncServer();
-          },
-          disconnectRemote: async () => {
-            await this.#remoteConnection?.disconnectInternal();
-          },
-          maybeAutoConnectRemote: async (opts) => {
-            await this.#remoteConnection?.maybeAutoConnect(opts);
-          },
-          clearRouterToken: () => {
-            this.#remoteConnection?.clearRouterToken();
-          },
-          setOfflineConnection: () => {
-            this.#remoteConnection?.setConnection("offline");
-          },
-          log: (level, message, fields) => this.#log(level, message, fields),
         });
 
         await this.#ctx.use(PreviewRuntimeService, {
@@ -574,8 +530,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           defaultLanPort: this.#channelProfile.defaultLanPort,
           lanMdnsServiceType: this.#channelProfile.lanMdnsServiceType,
           disableMdns: Boolean(this.options.lanOptions?.disableMdns),
-          getDeviceName: () => this.#activeDeviceName(),
-          onLog: (level, message, fields) => this.#log(level, message, fields),
         });
 
         // 3. RPC services, LocalMesh, LocalMcp, LAN, and RemoteConnection coordinators
@@ -587,11 +541,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           fetchImpl: serviceFetch,
           localAdminController: this,
           deviceAdminController: this,
-          getInternalListeningPorts: () => this.#internalListeningPorts(),
-          getAdvertisedLanEndpoints: () => this.#lanCoordinator?.advertisedEndpoints() ?? [],
-          onDriveUploadProgress: (ev) => {
-            this.#remoteConnection?.reportDriveUploadProgress(ev);
-          },
         });
 
         this.#localMeshService = await this.#ctx.use(LocalMeshService, {
@@ -615,11 +564,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.mcpPort !== undefined ? { mcpPort: this.options.mcpPort } : {}),
           ...(this.options.skipLock !== undefined ? { skipLock: this.options.skipLock } : {}),
           ...(this.options.port !== undefined ? { port: this.options.port } : {}),
-          exclusive: (fn) => this.#exclusive(fn),
-          isStopping: () => Boolean(this.#stopping),
-          getActiveInstanceId: () => this.#activeInstanceId(),
-          getActiveDeviceName: () => this.#activeDeviceName(),
-          log: (level, message, fields) => this.#log(level, message, fields),
         });
 
         this.#lanCoordinator = await this.#ctx.use(LanCoordinatorService, {
@@ -633,9 +577,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.lanOptions?.allowPortFallback !== undefined
             ? { allowPortFallback: this.options.lanOptions.allowPortFallback }
             : {}),
-          getActiveDeviceName: () => this.#activeDeviceName(),
-          exclusive: (fn) => this.#exclusive(fn),
-          log: (level, message, fields) => this.#log(level, message, fields),
         });
 
         this.#remoteConnection = await this.#ctx.use(RemoteConnectionService, {
@@ -643,15 +584,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.deviceName !== undefined ? { optionDeviceName: this.options.deviceName } : {}),
           cloud,
           ...(this.options.buildRemoteMesh ? { buildRemoteMesh: this.options.buildRemoteMesh } : {}),
-          getActiveDeviceName: () => this.#activeDeviceName(),
-          exclusive: (fn) => this.#exclusive(fn),
-          isStopping: () => Boolean(this.#stopping),
-          syncLocalInstance: async () => {
-            if (!this.#stopping && this.#localMeshService) {
-              await this.#localMeshService.syncBusinessInstance(this.#activeInstanceId());
-            }
-          },
-          log: (level, message, fields) => this.#log(level, message, fields),
         });
 
         // 4. Reactive remote plugins (auto-activate whenever `remoteMesh` mounts)
@@ -769,6 +701,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   /** Idempotent graceful teardown via Cordis root Fiber cascade. */
   stop(): Promise<void> {
     this.#stopRequested = true;
+    this.#hostLifecycle?.markStopping();
     this.#stopping ??= (async () => {
       if (this.#startInFlight) {
         await this.#startInFlight.catch(() => undefined);
@@ -780,6 +713,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async #doStop(): Promise<void> {
     if (!this.#started) return;
+    this.#hostLifecycle?.markStopping();
     const quiet = async (fn: () => unknown) => {
       try {
         await fn();
@@ -790,13 +724,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#accountService?.abortLoginWatchers();
     await quiet(() => this.#remoteConnection?.disconnectInternal());
     // Let any in-flight state-changing operation settle before services tear down.
-    await quiet(() => this.#mutex);
+    await quiet(() => this.#hostLifecycle?.drainExclusive());
     await quiet(() => this.#remoteConnection?.disconnectInternal());
-    // Dispose the Cordis root fiber: cascades in reverse dependency order across
-    // RemoteConnection -> RemoteMesh (+ Presence/Push/LinkMonitor/AppearanceSync),
-    // LanCoordinator -> LanMdns/LanRuntime, LocalMcpCoordinator -> LocalMcp,
-    // LocalMesh, RpcServices, Pairing, Account, Hub -> AgentSupervisor/Drivers,
-    // Terminals, Previews, Telemetry, Security, Storage (Logs/CacheDb/StateDb), HostBus.
+    // Dispose the Cordis root fiber: cascades in reverse dependency order across all services.
     await quiet(() => this.#ctx.fiber.dispose());
     this.#remoteConnection = null;
     this.#lanCoordinator = null;
@@ -808,6 +738,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#telemetryService = null;
     this.#hubService = null;
     this.#security = null;
+    this.#hostLifecycle = null;
     this.#storage = null;
     this.#hostBus = null;
     this.#releaseGlobalProxyAgents?.();

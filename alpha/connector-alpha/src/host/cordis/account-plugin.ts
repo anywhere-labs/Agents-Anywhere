@@ -25,6 +25,7 @@ import type {
 import type { ProfileRecord, StateDb } from "../../storage/state-db.js";
 import { CloudHttpError, type CloudClient } from "../cloud-client.js";
 import "./host-bus.js";
+import "./host-lifecycle.js";
 
 export const PENDING_LOGIN_KV_KEY = "pending_login";
 export const REMOTE_LOGOUT_SEQ_KV_KEY = "remote_logout_seq";
@@ -133,19 +134,11 @@ export interface AccountServiceConfig {
   readonly defaultServerUrl?: string;
   readonly channelDefaultCloudServerUrl: string;
   readonly optionDeviceName?: string;
-  readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
-  readonly syncLocalInstance: () => Promise<void>;
-  readonly syncLocalMcpServer: () => Promise<void>;
-  readonly disconnectRemote: () => Promise<void>;
-  readonly maybeAutoConnectRemote: (options?: { allowFullLogoutOnRevoked?: boolean }) => Promise<void>;
-  readonly clearRouterToken: () => void;
-  readonly setOfflineConnection: () => void;
-  readonly log: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
 }
 
 export class AccountService extends Service {
   static readonly name = "account";
-  static readonly inject = ["hostBus"] as const;
+  static readonly inject = ["hostBus", "hostLifecycle"] as const;
 
   private readonly config: AccountServiceConfig;
   private pendingLogin: PendingLogin | null = null;
@@ -258,7 +251,7 @@ export class AccountService extends Service {
       );
     } catch (err) {
       if (err instanceof CloudHttpError && (err.status === 401 || err.status === 403)) {
-        this.config.log("warn", "refresh token rejected by control plane; clearing stored auth", {
+        this.ctx.hostLifecycle.log("warn", "refresh token rejected by control plane; clearing stored auth", {
           status: err.status,
           profile_id: profile.profileId,
         });
@@ -315,7 +308,7 @@ export class AccountService extends Service {
     serverUrl?: string;
     accessLevel: LocalAdminAccessLevel;
   }): Promise<LocalAdminLoginStart> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       const rawServer =
         input.serverUrl !== undefined
           ? input.serverUrl
@@ -401,7 +394,7 @@ export class AccountService extends Service {
     userId: string;
     loginToken: string;
   }): Promise<LocalAdminLoginHandoffStart> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       let serverUrl = normalizeCliServerUrl(input.serverUrl);
       if (serverUrl === "") {
         throw new InvalidArgumentError("server_url is required", {
@@ -506,19 +499,19 @@ export class AccountService extends Service {
     });
     this.config.stateDb.setActiveProfileId(profileId);
     this.clearPendingLogin();
-    await this.config.syncLocalInstance();
+    await this.ctx.hostLifecycle.syncLocalInstance();
     const settled: LocalAdminLoginState = {
       status: "approved",
       interval_seconds: null,
       auth: this.getAuthStatus(),
     };
     this.ctx.hostBus.emit("status:changed");
-    void this.config.maybeAutoConnectRemote({ allowFullLogoutOnRevoked: false });
+    void this.ctx.get("remoteConnection")?.maybeAutoConnect({ allowFullLogoutOnRevoked: false });
     return settled;
   }
 
   async loginPoll(): Promise<LocalAdminLoginState> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       const pending = this.pendingLogin;
       if (!pending) {
         const auth = this.getAuthStatus();
@@ -589,7 +582,7 @@ export class AccountService extends Service {
   }
 
   async loginCancel(): Promise<{ cancelled: boolean }> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       const hadPending = this.pendingLogin !== null;
       this.clearPendingLogin();
       this.abortLoginWatchers();
@@ -631,7 +624,7 @@ export class AccountService extends Service {
   }
 
   async getAccessToken(input: { minValiditySeconds?: number }): Promise<LocalAdminAccessToken> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       try {
         let profile = this.requireProfile();
         if (!profile.auth) {
@@ -659,11 +652,11 @@ export class AccountService extends Service {
   }
 
   async logout(input: { unbind: boolean }): Promise<{ loggedOut: boolean; unbound: boolean }> {
-    return this.config.exclusive(async () => {
+    return this.ctx.hostLifecycle.exclusive(async () => {
       const initial = this.activeProfile();
       if (!initial) return { loggedOut: false, unbound: false };
       let profile: ProfileRecord = initial;
-      await this.config.disconnectRemote();
+      await this.ctx.get("remoteConnection")?.disconnectInternal();
       if (input.unbind && profile.auth && profile.binding) {
         const deviceId = profile.binding.deviceId;
         profile = await this.freshAuth(profile).catch(() => profile);
@@ -672,7 +665,7 @@ export class AccountService extends Service {
           await this.config.cloud
             .deleteDevice(profile.serverUrl, token, deviceId)
             .catch((error) =>
-              this.config.log("warn", `device delete during logout failed: ${String(error)}`),
+              this.ctx.hostLifecycle.log("warn", `device delete during logout failed: ${String(error)}`),
             );
         }
       }
@@ -690,10 +683,10 @@ export class AccountService extends Service {
         this.config.stateDb.setActiveProfileId(null);
       }
       this.clearPendingLogin();
-      this.config.clearRouterToken();
-      await this.config.syncLocalInstance();
-      await this.config.syncLocalMcpServer();
-      this.config.setOfflineConnection();
+      this.ctx.get("remoteConnection")?.clearRouterToken();
+      await this.ctx.hostLifecycle.syncLocalInstance();
+      await this.ctx.get("localMcpCoordinator")?.syncServer();
+      this.ctx.get("remoteConnection")?.setConnection("offline");
       return { loggedOut: true, unbound };
     });
   }
