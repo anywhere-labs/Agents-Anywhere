@@ -34,7 +34,8 @@
     "@anywhere-labs/aap-adapter-pi": "file:../../vendor/aap/anywhere-labs-aap-adapter-pi-0.1.0.tgz",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
-    "meshcall": "0.5.2"
+    "cordis": "4.0.0-rc.16",
+    "meshcall": "0.5.4"
   },
   "resolutions": {
     "@anywhere-labs/aap": "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz"
