@@ -271,6 +271,23 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(cordisGlueSrc).toContain('from "meshcall/cordis/web"')
     expect(cordisGlueSrc).not.toContain('from "meshcall/cordis"')
 
+    // Production consumption check (Phase 3): ObservableStore + useStore, HostEnvironmentService,
+    // and lib/generated/cordis.ts + meshcall/cordis/web MUST be wired into real non-test production code.
+    const kernelServiceFiles = walk(path.join(root, "lib/kernel/services"), [".ts", ".tsx"])
+    expect(kernelServiceFiles.length).toBeGreaterThanOrEqual(5)
+    const stateFiles = walk(path.join(root, "lib/state"), [".ts", ".tsx"])
+    expect(stateFiles.length).toBeGreaterThanOrEqual(3)
+    const prodDomainCorpus = [...kernelServiceFiles, ...stateFiles]
+      .map((f) => readFileSync(f, "utf8"))
+      .join("\n")
+    expect(prodDomainCorpus).toContain("ObservableStore")
+    expect(prodDomainCorpus).toContain("useStore")
+    expect(prodDomainCorpus).toContain("hostEnv")
+    expect(prodDomainCorpus).toContain('@/lib/generated/cordis')
+    expect(prodDomainCorpus).toContain('from "meshcall/cordis/web"')
+    expect(prodDomainCorpus).toContain("MeshCallRpcService")
+    expect(prodDomainCorpus).toContain("registerTargetedRpcPlugins")
+
     expect(offenders).toEqual([])
   })
 
@@ -377,7 +394,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       ["components/workbench/workbench-sidebar.tsx", 2010],
       ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 3300],
       ["lib/state/assistant-context.tsx", 3250],
-      ["lib/state/workbench-provider.tsx", 3200],
+      ["lib/state/workbench-provider.tsx", 2000],
       ["lib/api/control-http.ts", 2400],
       ["components/workbench/file-browser.tsx", 2300],
       ["app/(workbench)/devices/[deviceId]/page.tsx", 2300],

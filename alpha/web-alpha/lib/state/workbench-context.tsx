@@ -21,10 +21,18 @@ import type {
   UserView,
 } from "@/lib/types/v3"
 
-export interface EncryptedMeshState {
-  status: "idle" | "connecting" | "ready" | "error"
-  error?: string
-}
+import {
+  shallowEqual,
+  useStore,
+  type AuthDomainSnapshot,
+  type ConnectionDomainSnapshot,
+  type EncryptedMeshState,
+  type ProjectionDomainSnapshot,
+  type TopologyDomainSnapshot,
+  type WorkbenchDomainStores,
+} from "@/lib/kernel"
+
+export type { EncryptedMeshState }
 
 export interface WorkbenchContextValue {
   ready: boolean
@@ -132,6 +140,7 @@ export interface WorkbenchContextValue {
 }
 
 export const WorkbenchContext = createContext<WorkbenchContextValue | null>(null)
+export const WorkbenchDomainStoresContext = createContext<WorkbenchDomainStores | null>(null)
 
 export function useWorkbench(): WorkbenchContextValue {
   const ctx = useContext(WorkbenchContext)
@@ -141,4 +150,38 @@ export function useWorkbench(): WorkbenchContextValue {
 
 export function useOptionalWorkbench(): WorkbenchContextValue | null {
   return useContext(WorkbenchContext)
+}
+
+function useRequiredDomainStores(): WorkbenchDomainStores {
+  const stores = useContext(WorkbenchDomainStoresContext)
+  if (!stores) throw new Error("Workbench domain slice hooks must be used inside WorkbenchProvider")
+  return stores
+}
+
+export function useAuthSlice<S = AuthDomainSnapshot>(
+  selector?: (state: AuthDomainSnapshot) => S,
+  isEqual: (a: S, b: S) => boolean = shallowEqual,
+): S {
+  return useStore(useRequiredDomainStores().auth, selector, isEqual)
+}
+
+export function useTopologySlice<S = TopologyDomainSnapshot>(
+  selector?: (state: TopologyDomainSnapshot) => S,
+  isEqual: (a: S, b: S) => boolean = shallowEqual,
+): S {
+  return useStore(useRequiredDomainStores().topology, selector, isEqual)
+}
+
+export function useConnectionSlice<S = ConnectionDomainSnapshot>(
+  selector?: (state: ConnectionDomainSnapshot) => S,
+  isEqual: (a: S, b: S) => boolean = shallowEqual,
+): S {
+  return useStore(useRequiredDomainStores().connection, selector, isEqual)
+}
+
+export function useProjectionSlice<S = ProjectionDomainSnapshot>(
+  selector?: (state: ProjectionDomainSnapshot) => S,
+  isEqual: (a: S, b: S) => boolean = shallowEqual,
+): S {
+  return useStore(useRequiredDomainStores().projection, selector, isEqual)
 }
