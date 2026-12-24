@@ -21,36 +21,29 @@ import {
   type PollLanPeerPairingResult,
   type StartLanPeerPairingResult,
 } from "../../runtime/lan/index.js";
-import type { DeviceGate } from "../../security/device-gate.js";
 import type {
   SasPairingDecision,
   SasPairingListener,
-  SasPairingManager,
   SasPairingResolveResult,
   SasPairingView,
 } from "../../security/sas-pairing.js";
-import type { PairedClientRecord, ProfileRecord, StateDb } from "../../storage/state-db.js";
+import type { PairedClientRecord } from "../../storage/state-db.js";
+import "./account-plugin.js";
 import "./host-bus.js";
+import "./infra-plugin.js";
+import "./telemetry-plugin.js";
 
 export interface PairingAndLanPeersServiceConfig {
-  readonly stateDb: StateDb;
-  readonly sas: SasPairingManager;
-  readonly gate: DeviceGate;
   readonly defaultLanPort: number;
   readonly lanMdnsServiceType: string;
   readonly disableMdns: boolean;
-  readonly getActiveProfile: () => ProfileRecord | null;
-  readonly requireProfile: () => ProfileRecord;
   readonly getDeviceName: () => string;
-  readonly onNotifySettingsChanged: () => void;
-  readonly onNotifyPairedClientsChanged: () => void;
-  readonly onRecordLanPairingTelemetry: () => void;
   readonly onLog: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
 }
 
 export class PairingAndLanPeersService extends Service {
   static readonly name = "pairing";
-  static readonly inject = ["hostBus"] as const;
+  static readonly inject = ["storage", "security", "hostBus", "account"] as const;
 
   readonly lanPeers: LanPeerPool;
   private readonly config: PairingAndLanPeersServiceConfig;
@@ -58,26 +51,27 @@ export class PairingAndLanPeersService extends Service {
   constructor(ctx: Context, config: PairingAndLanPeersServiceConfig) {
     super(ctx, "pairing");
     this.config = config;
+    const stateDb = ctx.storage.stateDb;
     this.lanPeers = new LanPeerPool({
-      stateDb: config.stateDb,
-      getClientIdentity: () => config.stateDb.getOrCreateLanClientIdentity(),
+      stateDb,
+      getClientIdentity: () => stateDb.getOrCreateLanClientIdentity(),
       getSelfDeviceIds: () => {
         const ids = new Set<string>([
-          config.stateDb.getMachineId(),
-          config.stateDb.getOrCreateLanIdentity().deviceId,
+          stateDb.getMachineId(),
+          stateDb.getOrCreateLanIdentity().deviceId,
         ]);
-        const activeCloudId = config.getActiveProfile()?.binding?.deviceId;
+        const activeCloudId = ctx.account.activeProfile()?.binding?.deviceId;
         if (activeCloudId) ids.add(activeCloudId);
         return ids;
       },
-      getSelfE2EPublicKey: () => config.stateDb.getOrCreateLanIdentity().e2ePublicKey,
-      getSelfLanDeviceId: () => config.stateDb.getOrCreateLanIdentity().deviceId,
+      getSelfE2EPublicKey: () => stateDb.getOrCreateLanIdentity().e2ePublicKey,
+      getSelfLanDeviceId: () => stateDb.getOrCreateLanIdentity().deviceId,
       getSelfDeviceName: config.getDeviceName,
       getDefaultClientLabel: config.getDeviceName,
       defaultPort: config.defaultLanPort,
       onPeerChanged: () => {
-        config.onNotifySettingsChanged();
-        this.ctx.hostBus.emit("status:changed");
+        ctx.hostBus.emit("device:settings_changed");
+        ctx.hostBus.emit("status:changed");
       },
       onLog: config.onLog,
     });
@@ -90,10 +84,11 @@ export class PairingAndLanPeersService extends Service {
   }
 
   listPairings(includeTerminal: boolean): SasPairingView[] {
-    const lanPairings = this.config.sas.listPairings(LAN_PAIRING_PROFILE_ID, { includeTerminal });
-    const profile = this.config.getActiveProfile();
+    const sas = this.ctx.security.sas;
+    const lanPairings = sas.listPairings(LAN_PAIRING_PROFILE_ID, { includeTerminal });
+    const profile = this.ctx.account.activeProfile();
     const cloudPairings = profile
-      ? this.config.sas.listPairings(profile.profileId, { includeTerminal })
+      ? sas.listPairings(profile.profileId, { includeTerminal })
       : [];
     return [...lanPairings, ...cloudPairings].sort((a, b) =>
       b.created_at.localeCompare(a.created_at),
@@ -101,12 +96,13 @@ export class PairingAndLanPeersService extends Service {
   }
 
   watchPairings(listener: SasPairingListener): () => void {
-    return this.config.sas.watchPairings((event) => {
+    const stateDb = this.ctx.storage.stateDb;
+    return this.ctx.security.sas.watchPairings((event) => {
       if (event.profile_id === LAN_PAIRING_PROFILE_ID) {
         listener(event);
         return;
       }
-      const active = this.config.stateDb.getActiveProfileId();
+      const active = stateDb.getActiveProfileId();
       if (active && event.profile_id === active) listener(event);
     });
   }
@@ -116,41 +112,42 @@ export class PairingAndLanPeersService extends Service {
     decision: SasPairingDecision;
     expectedSasCode?: string;
   }): SasPairingResolveResult {
-    const lanMatch = this.config.sas
+    const sas = this.ctx.security.sas;
+    const lanMatch = sas
       .listPairings(LAN_PAIRING_PROFILE_ID, { includeTerminal: true })
       .some((p) => p.pairing_id === input.pairingId);
     if (lanMatch) {
-      const result = this.config.sas.resolvePairing({
+      const result = sas.resolvePairing({
         profileId: LAN_PAIRING_PROFILE_ID,
         pairingId: input.pairingId,
         decision: input.decision,
         ...(input.expectedSasCode !== undefined ? { expectedSasCode: input.expectedSasCode } : {}),
       });
       if (result.paired_client !== null) {
-        this.config.onRecordLanPairingTelemetry();
+        this.ctx.get("telemetry")?.reporter.recordFeatureUsed("lan_pairing");
         this.ctx.hostBus.emit("status:changed");
       }
       return result;
     }
-    const profile = this.config.requireProfile();
-    const result = this.config.sas.resolvePairing({
+    const profile = this.ctx.account.requireProfile();
+    const result = sas.resolvePairing({
       profileId: profile.profileId,
       pairingId: input.pairingId,
       decision: input.decision,
       ...(input.expectedSasCode !== undefined ? { expectedSasCode: input.expectedSasCode } : {}),
     });
     if (result.paired_client !== null) {
-      this.config.onNotifyPairedClientsChanged();
+      this.ctx.hostBus.emit("device:paired_clients_changed");
     }
     return result;
   }
 
   listClients(): { profileId: string | null; clients: PairedClientRecord[] } {
-    const profile = this.config.getActiveProfile();
+    const profile = this.ctx.account.activeProfile();
     if (!profile) return { profileId: null, clients: [] };
     return {
       profileId: profile.profileId,
-      clients: this.config.stateDb.listPairedClients(profile.profileId),
+      clients: this.ctx.storage.stateDb.listPairedClients(profile.profileId),
     };
   }
 
@@ -159,28 +156,28 @@ export class PairingAndLanPeersService extends Service {
     clientLabel: string;
     platform?: string;
   }): PairedClientRecord {
-    const profile = this.config.requireProfile();
-    const record = this.config.stateDb.upsertPairedClient({
+    const profile = this.ctx.account.requireProfile();
+    const record = this.ctx.storage.stateDb.upsertPairedClient({
       profileId: profile.profileId,
       clientPubKey: input.clientPubKey,
       clientLabel: input.clientLabel,
       ...(input.platform !== undefined ? { platform: input.platform } : {}),
     });
-    this.config.onNotifyPairedClientsChanged();
+    this.ctx.hostBus.emit("device:paired_clients_changed");
     return record;
   }
 
   revokeClient(clientPubKey: string): boolean {
-    const profile = this.config.requireProfile();
-    const revoked = this.config.gate.revokeClient(profile.profileId, clientPubKey);
+    const profile = this.ctx.account.requireProfile();
+    const revoked = this.ctx.security.gate.revokeClient(profile.profileId, clientPubKey);
     if (revoked) {
-      this.config.onNotifyPairedClientsChanged();
+      this.ctx.hostBus.emit("device:paired_clients_changed");
     }
     return revoked;
   }
 
   listLanPairedClients(): LanPairedClientInfo[] {
-    return this.config.stateDb.listLanPairedClients().map((c) => ({
+    return this.ctx.storage.stateDb.listLanPairedClients().map((c) => ({
       client_pub_key: c.clientPubKey,
       client_label: c.clientLabel,
       platform: c.platform,
@@ -195,7 +192,7 @@ export class PairingAndLanPeersService extends Service {
     allowRelayThrough?: boolean;
     clientLabel?: string;
   }): LanPairedClientInfo {
-    const updated = this.config.stateDb.updateLanPairedClient(input.clientPubKey, {
+    const updated = this.ctx.storage.stateDb.updateLanPairedClient(input.clientPubKey, {
       ...(input.allowRelayThrough !== undefined
         ? { allowRelayThrough: input.allowRelayThrough }
         : {}),
@@ -218,7 +215,7 @@ export class PairingAndLanPeersService extends Service {
   }
 
   revokeLanPairedClient(clientPubKey: string): boolean {
-    const revoked = this.config.gate.revokeLanClient(clientPubKey);
+    const revoked = this.ctx.security.gate.revokeLanClient(clientPubKey);
     if (revoked) this.ctx.hostBus.emit("status:changed");
     return revoked;
   }
@@ -227,11 +224,12 @@ export class PairingAndLanPeersService extends Service {
     timeoutMs?: number;
     knownDeviceIds?: string[];
   }): Promise<LanDiscoveredDevice[]> {
+    const stateDb = this.ctx.storage.stateDb;
     const selfIds = new Set<string>([
-      this.config.stateDb.getMachineId(),
-      this.config.stateDb.getOrCreateLanIdentity().deviceId,
+      stateDb.getMachineId(),
+      stateDb.getOrCreateLanIdentity().deviceId,
     ]);
-    const activeCloudId = this.config.getActiveProfile()?.binding?.deviceId;
+    const activeCloudId = this.ctx.account.activeProfile()?.binding?.deviceId;
     if (activeCloudId) selfIds.add(activeCloudId);
 
     const discovered = this.config.disableMdns
@@ -243,7 +241,7 @@ export class PairingAndLanPeersService extends Service {
         });
 
     const knownIds = new Set<string>(input.knownDeviceIds ?? []);
-    for (const peer of this.config.stateDb.listLanPeers()) {
+    for (const peer of stateDb.listLanPeers()) {
       knownIds.add(peer.peerDeviceId);
       if (peer.cloudDeviceId) knownIds.add(peer.cloudDeviceId);
     }
@@ -299,7 +297,8 @@ export class PairingAndLanPeersService extends Service {
     customEndpoints?: string[];
     name?: string;
   }): LanPeerInfo {
-    const existing = this.config.stateDb.getLanPeer(input.peerDeviceId);
+    const stateDb = this.ctx.storage.stateDb;
+    const existing = stateDb.getLanPeer(input.peerDeviceId);
     if (!existing) {
       throw new MeshCallError("not_found", `Unknown LAN peer: ${input.peerDeviceId}`, {
         retryable: false,
@@ -316,7 +315,7 @@ export class PairingAndLanPeersService extends Service {
       }
       nextEndpoints = dedupeEndpoints([...custom, ...nonCustom]);
     }
-    const updated = this.config.stateDb.upsertLanPeer({
+    const updated = stateDb.upsertLanPeer({
       ...existing,
       ...(input.name !== undefined ? { name: input.name.trim() || existing.name } : {}),
       ...(input.allowRelay !== undefined ? { allowRelay: input.allowRelay } : {}),
@@ -326,7 +325,7 @@ export class PairingAndLanPeersService extends Service {
     if (input.pinnedEndpoint !== undefined && input.pinnedEndpoint !== existing.pinnedEndpoint) {
       void this.lanPeers.disconnectPeer(input.peerDeviceId);
     }
-    this.config.onNotifySettingsChanged();
+    this.ctx.hostBus.emit("device:settings_changed");
     this.ctx.hostBus.emit("status:changed");
     return this.lanPeers.toPeerInfo(updated);
   }

@@ -530,7 +530,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
         this.#remoteUpdateService = await this.#ctx.use(HostRemoteUpdateService, {
           connectorVersion: this.connectorVersion,
-          onUpdateChanged: () => this.#hostBus?.emit("device:update_changed"),
         });
 
         this.#telemetryService = await this.#ctx.use(TelemetryService, {
@@ -572,23 +571,15 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
 
         this.#pairingService = await this.#ctx.use(PairingAndLanPeersService, {
-          stateDb,
-          sas: this.#security.sas,
-          gate: this.#security.gate,
           defaultLanPort: this.#channelProfile.defaultLanPort,
           lanMdnsServiceType: this.#channelProfile.lanMdnsServiceType,
           disableMdns: Boolean(this.options.lanOptions?.disableMdns),
-          getActiveProfile: () => this.#accountService?.activeProfile() ?? null,
-          requireProfile: () => this.#accountService!.requireProfile(),
           getDeviceName: () => this.#activeDeviceName(),
-          onNotifySettingsChanged: () => this.#hostBus?.emit("device:settings_changed"),
-          onNotifyPairedClientsChanged: () => this.#hostBus?.emit("device:paired_clients_changed"),
-          onRecordLanPairingTelemetry: () => this.telemetry?.recordFeatureUsed("lan_pairing"),
           onLog: (level, message, fields) => this.#log(level, message, fields),
         });
 
         // 3. RPC services, LocalMesh, LocalMcp, LAN, and RemoteConnection coordinators
-        const rpcServices = await this.#ctx.use(ConnectorRpcServicesService, {
+        await this.#ctx.use(ConnectorRpcServicesService, {
           dataDir: this.dataDir,
           connectorVersion: this.connectorVersion,
           channel: this.channel,
@@ -613,16 +604,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           },
           instanceNonce: this.instanceNonce,
           initialBusinessInstanceId: this.#activeInstanceId(),
-          localAdminService: rpcServices.localAdminService,
-          businessServices: rpcServices.businessServices,
-          gate: this.#security.gate,
-          onRouterStarted: (latencyMs) => {
-            this.telemetry?.recordConnectionResult({
-              connection: "local",
-              outcome: "ok",
-              latencyMs,
-            });
-          },
         });
         checkNotStopped();
 
@@ -652,7 +633,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.lanOptions?.allowPortFallback !== undefined
             ? { allowPortFallback: this.options.lanOptions.allowPortFallback }
             : {}),
-          getLanBusinessServices: () => rpcServices.lanBusinessServices,
           getActiveDeviceName: () => this.#activeDeviceName(),
           exclusive: (fn) => this.#exclusive(fn),
           log: (level, message, fields) => this.#log(level, message, fields),
@@ -663,8 +643,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.deviceName !== undefined ? { optionDeviceName: this.options.deviceName } : {}),
           cloud,
           ...(this.options.buildRemoteMesh ? { buildRemoteMesh: this.options.buildRemoteMesh } : {}),
-          getDeviceAdminService: () => rpcServices.deviceAdminService,
-          getBusinessServices: () => rpcServices.businessServices,
           getActiveDeviceName: () => this.#activeDeviceName(),
           exclusive: (fn) => this.#exclusive(fn),
           isStopping: () => Boolean(this.#stopping),

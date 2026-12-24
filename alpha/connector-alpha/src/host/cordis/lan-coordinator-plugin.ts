@@ -21,6 +21,7 @@ import "./account-plugin.js";
 import "./host-bus.js";
 import "./infra-plugin.js";
 import { LanMdnsPlugin, LanRuntimeService } from "./lan-runtime-plugin.js";
+import "./rpc-services-plugin.js";
 import "./telemetry-plugin.js";
 
 export interface LanCoordinatorConfig {
@@ -30,7 +31,6 @@ export interface LanCoordinatorConfig {
   readonly routerBinaryPath?: string;
   readonly disableMdns?: boolean;
   readonly allowPortFallback?: boolean;
-  readonly getLanBusinessServices: () => readonly object[];
   readonly getActiveDeviceName: () => string;
   readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
   readonly log: (level: "info" | "warn", message: string, fields?: Record<string, unknown>) => void;
@@ -38,7 +38,7 @@ export interface LanCoordinatorConfig {
 
 export class LanCoordinatorService extends Service {
   static readonly name = "lanCoordinator";
-  static readonly inject = ["storage", "security", "hostBus", "account"] as const;
+  static readonly inject = ["storage", "security", "rpcServices", "hostBus", "account"] as const;
 
   private readonly config: LanCoordinatorConfig;
   private lanRuntimeFiber: Fiber<LanRuntimeService> | null = null;
@@ -150,7 +150,7 @@ export class LanCoordinatorService extends Service {
         stateDb,
         sas: this.ctx.security.sas,
         gate: this.ctx.security.gate,
-        businessServices: this.config.getLanBusinessServices(),
+        businessServices: this.ctx.rpcServices.lanBusinessServices,
         connectorVersion: this.config.connectorVersion,
         getCloudDeviceId: () => this.ctx.account.activeProfile()?.binding?.deviceId ?? null,
         getDeviceName: this.config.getActiveDeviceName,

@@ -15,10 +15,12 @@ import type {
   LocalAdminLocalClientOptions,
   LocalAdminLocalToken,
   LocalAdminLocalTunnel,
-  LocalAdminService,
 } from "../../services/local-admin-service.js";
 import { LocalRouterHost, type LocalRouterHostOptions } from "../local-router-host.js";
 import "./host-bus.js";
+import "./infra-plugin.js";
+import "./rpc-services-plugin.js";
+import "./telemetry-plugin.js";
 
 interface LocalBusinessMountConfig {
   readonly router: LocalRouterHost;
@@ -61,15 +63,11 @@ export interface LocalMeshServiceConfig {
   readonly routerOptions: LocalRouterHostOptions;
   readonly instanceNonce: string;
   readonly initialBusinessInstanceId: string;
-  readonly localAdminService: LocalAdminService;
-  readonly businessServices: readonly object[];
-  readonly gate: DeviceGate;
-  readonly onRouterStarted?: (latencyMs: number) => void;
 }
 
 export class LocalMeshService extends Service {
   static readonly name = "localMesh";
-  static readonly inject = ["hostBus"] as const;
+  static readonly inject = ["security", "rpcServices", "hostBus"] as const;
 
   readonly router: LocalRouterHost;
 
@@ -100,7 +98,11 @@ export class LocalMeshService extends Service {
   async [Service.init](): Promise<Disposable<Promise<void>>> {
     const startedAt = Date.now();
     await this.router.start();
-    this.config.onRouterStarted?.(Date.now() - startedAt);
+    this.ctx.get("telemetry")?.reporter.recordConnectionResult({
+      connection: "local",
+      outcome: "ok",
+      latencyMs: Date.now() - startedAt,
+    });
 
     let adminMesh: Mesh | null = null;
     let adminServing: RunningServer | null = null;
@@ -109,11 +111,11 @@ export class LocalMeshService extends Service {
       adminMesh = new Mesh(new Router(this.router.url), {
         credentials: this.router.localServerCredentials(),
       });
-      adminMesh.mount(this.config.localAdminService, {
+      adminMesh.mount(this.ctx.rpcServices.localAdminService, {
         instanceId: adminInstanceId,
         accessLog: false,
         strict: true,
-        interceptors: [this.config.gate.createLocalInterceptor()],
+        interceptors: [this.ctx.security.gate.createLocalInterceptor()],
       });
       adminServing = await adminMesh.startServing({
         instanceId: adminInstanceId,
@@ -200,8 +202,8 @@ export class LocalMeshService extends Service {
     const fiber = this.ctx.use(LocalBusinessMeshPlugin, {
       router: this.router,
       instanceId,
-      businessServices: this.config.businessServices,
-      gate: this.config.gate,
+      businessServices: this.ctx.rpcServices.businessServices,
+      gate: this.ctx.security.gate,
     });
     this._businessFiber = fiber;
     try {

@@ -21,7 +21,6 @@ import "./host-bus.js";
 
 export interface HostRemoteUpdateServiceConfig {
   readonly connectorVersion: string;
-  readonly onUpdateChanged: () => void;
 }
 
 export class HostRemoteUpdateService extends Service {
@@ -62,7 +61,7 @@ export class HostRemoteUpdateService extends Service {
   reportState(state: DeviceRemoteUpdateState): DeviceRemoteUpdateState {
     const normalized: DeviceRemoteUpdateState = { ...state };
     this.state = normalized;
-    this.config.onUpdateChanged();
+    this.ctx.hostBus.emit("device:update_changed");
     for (const wake of [...this.stateWaiters]) {
       wake();
     }
@@ -76,7 +75,7 @@ export class HostRemoteUpdateService extends Service {
       this.watchers.delete(listener);
       if (this.watchers.size === 0) {
         this.state = null;
-        this.config.onUpdateChanged();
+        this.ctx.hostBus.emit("device:update_changed");
       }
     };
   }
@@ -123,7 +122,7 @@ export class HostRemoteUpdateService extends Service {
         error_detail: null,
       };
       this.state = nextState;
-      this.config.onUpdateChanged();
+      this.ctx.hostBus.emit("device:update_changed");
       const command: LocalAdminHostUpdateCommand = { command_id: randomUUID(), action: "install" };
       if (this.pendingInstallTimer) clearTimeout(this.pendingInstallTimer);
       // Defer emitting the install command briefly so the RPC reply flushes to the remote client

@@ -19,7 +19,6 @@ import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../../common/d
 import type { DeviceMode } from "../../contracts/timeline-types.js";
 import { devicePlatform } from "../../runtime/device/device-ops.js";
 import { classifyRuntimeErrorCode } from "../../runtime/telemetry/telemetry-reporter.js";
-import type { DeviceAdminService } from "../../services/device-admin-service.js";
 import type { LocalAdminStatus } from "../../services/local-admin-service.js";
 import type { ProfileRecord } from "../../storage/state-db.js";
 import {
@@ -35,6 +34,7 @@ import "./infra-plugin.js";
 import "./local-mcp-coordinator-plugin.js";
 import "./local-mesh-plugin.js";
 import { RemoteMeshService } from "./remote-mesh-plugin.js";
+import "./rpc-services-plugin.js";
 import "./telemetry-plugin.js";
 
 const REMOTE_RETRY_INITIAL_MS = 2_000;
@@ -54,8 +54,6 @@ export interface RemoteConnectionConfig {
     entry: RouterTokenEntry,
     credentials: { token: () => Promise<string> },
   ) => Mesh;
-  readonly getDeviceAdminService: () => DeviceAdminService;
-  readonly getBusinessServices: () => readonly object[];
   readonly getActiveDeviceName: () => string;
   readonly exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
   readonly isStopping: () => boolean;
@@ -68,6 +66,7 @@ export class RemoteConnectionService extends Service {
   static readonly inject = [
     "storage",
     "security",
+    "rpcServices",
     "hostBus",
     "account",
     "localMesh",
@@ -607,8 +606,8 @@ export class RemoteConnectionService extends Service {
         isRevokedCredentialsError: isRevokedDeviceCredentialsError,
         onRevoked: (profileId) => this.scheduleHandleRevoked(profileId, generation),
         ...(this.config.buildRemoteMesh ? { buildRemoteMesh: this.config.buildRemoteMesh } : {}),
-        deviceAdminService: this.config.getDeviceAdminService(),
-        businessServices: this.config.getBusinessServices(),
+        deviceAdminService: this.ctx.rpcServices.deviceAdminService,
+        businessServices: this.ctx.rpcServices.businessServices,
         gate: this.ctx.security.gate,
       });
       this.remoteFiber = fiber;

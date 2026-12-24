@@ -139,6 +139,14 @@ export class TerminalRuntimeService extends Service {
     this.manager = new TerminalManager();
   }
 
+  get activeCount(): number {
+    return this.manager.list().length;
+  }
+
+  list() {
+    return this.manager.list();
+  }
+
   [Service.init](): Disposable<Promise<void>> {
     return async () => {
       await this.manager.disposeAll().catch(() => undefined);
@@ -168,6 +176,14 @@ export class PreviewRuntimeService extends Service {
       getProxyUrl: config.getProxyUrl,
       ...(config.frpcRunner ? { frpcRunner: config.frpcRunner } : {}),
     });
+  }
+
+  get activeCount(): number {
+    return this.manager.list().length;
+  }
+
+  list() {
+    return this.manager.list();
   }
 
   [Service.init](): Disposable<Promise<void>> {
