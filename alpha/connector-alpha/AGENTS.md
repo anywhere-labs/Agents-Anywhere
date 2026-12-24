@@ -7,8 +7,8 @@
 | 目录 | 职责与边界 |
 | --- | --- |
 | `src/host/` | 宿主总装配（`connector-host.ts`）、嵌入式本机 Router（`local-router-host.ts`）与控制面 HTTP / Device Flow 客户端（`cloud-client.ts`）。 |
-| `src/services/` | 7 个 MeshCall 服务契约与处理器：`LocalAdmin`（仅 `LocalMesh`）、`DeviceAdmin`（仅 `RemoteMesh`）、`Agents`、`Device`（含单跳 LAN 中转）、`Terminals`、`Logs`、`Previews`。 |
-| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（19 款内置 + 自定义 Agent 复合会话路由）、`stream-coalescer.ts`（50ms 前置节流）、`timeline-budget.ts`（首帧/翻页字节预算）、`compact-diff.ts`、安装/更新/鉴权、原生 AAP 驱动与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器）。 |
+| `src/services/` | 7 个 MeshCall 服务契约与处理器：`LocalAdmin`（仅 `LocalMesh`）、`DeviceAdmin`（仅 `RemoteMesh`）、`Agents`（薄门面 + `agents/{schemas,install-runner,install-update-controller,auth-controller,providers-controller,config-and-integrations,usage-controller}.ts`）、`Device`（含单跳 LAN 中转）、`Terminals`、`Logs`、`Previews`。 |
+| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（薄编排门面 + `hub/{types,runtime-supervisor,sidecar-projector,notification-router,session-mutations,watch-streams}.ts`）、`stream-coalescer.ts`（50ms 前置节流）、`timeline-budget.ts`（首帧/翻页字节预算）、`compact-diff.ts`、安装/更新/鉴权、原生 AAP 驱动与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器）。 |
 | `src/runtime/agent-config/` | 零守护进程原生直写模型配置引擎（`engine.ts`、`backup-store.ts`、`profile-store.ts`、`vendor-models.ts`）与已抽离的 `vendor-drivers/`（15 文件，覆盖 13 可写 + 7 只读驱动）。 |
 | `src/runtime/lan/` | `LanMesh` 单端口网关、mDNS 广播/发现、Happy Eyeballs 探测、ECDH+HMAC 隧道证明与严格单跳中转。 |
 | `src/runtime/mcp/` | 本机回环 MCP HTTP 服务（`127.0.0.1:18940`）与 `anywhere-cli mcp serve` stdio 桥接。 |
@@ -24,17 +24,19 @@
 
 - **好例子（照着写）**：
   - 新建 MeshCall 服务 → 照 `src/services/previews-service.ts`（359 行）或 `src/services/logs-service.ts`（167 行）写：单一领域边界、清晰 Zod 契约、依赖通过构造函数显式注入。
+  - 服务领域控制器拆分 → 照 `src/services/agents/`（`schemas`、`install-update-controller`、`auth-controller`、`providers-controller`、`config-and-integrations`、`usage-controller`）与 `src/runtime/agents/hub/`（`types`、`runtime-supervisor`、`sidecar-projector`、`notification-router`、`session-mutations`、`watch-streams`）写：服务/Hub 主文件仅保留薄装配与契约入口，领域逻辑落各自控制器。
   - 纯配置 / 存储 / 规则模块 → 照 `src/runtime/agent-config/backup-store.ts`、`src/runtime/agent-config/vendor-models.ts` 写：与宿主解耦、易于纯单测覆盖。
   - 新增或维护 Agent 原生配置驱动 → 照 `src/runtime/agent-config/vendor-drivers/`（如 `claude.ts`、`codex.ts`、`omp.ts`、`opencode.ts`、`readonly.ts`）写：单 Agent 或紧密家族独立成文件，`src/runtime/agent-config/drivers.ts` 仅保留薄注册表门面。
 - **反例（历史大文件，禁止继续膨胀）**：
-  - `src/services/agents-service.ts`（3064 行）
-  - `src/runtime/agents/multi-agent-aap-hub.ts`（3180 行）
-  - `src/host/connector-host.ts`（3208 行）
+  - `src/host/connector-host.ts`（3238 行）
+  - `src/storage/state-db.ts`（2684 行）
 
 ## 预置抽屉与「碰了就搬一块」
 
-- **已落位抽屉**：`src/runtime/agent-config/vendor-drivers/`
-  - 全部内置 Agent 的原生配置驱动均已迁入 `src/runtime/agent-config/vendor-drivers/<agent>.ts`，`drivers.ts` 仅作为薄注册表门面。新增或修改单个 Agent 配置驱动时，直接在该目录下新增或编辑对应文件并在 `vendor-drivers/index.ts` 与 `drivers.ts` 注册。
+- **已落位抽屉**：
+  - `src/services/agents/`：`aa.v3.Agents` 的 Schema、安装/更新、鉴权、Provider、原生配置、桌面集成与用量控制器；新增 Agent RPC 子域直接落独立控制器并在 `agents-service.ts` 挂薄装饰器。
+  - `src/runtime/agents/hub/`：`MultiAgentAapHub` 的类型、进程/扫描/休眠监管、Sidecar 投影、通知路由、会话写操作幂等与流式 Watch 生成器。
+  - `src/runtime/agent-config/vendor-drivers/`：全部内置 Agent 的原生配置驱动均已迁入 `vendor-drivers/<agent>.ts`，`drivers.ts` 仅作为薄注册表门面。
 - **脚手架优先（W3）**：新建 MeshCall 服务或 Agent 驱动直接跑 `corepack yarn new:service <name>` / `corepack yarn new:agent <id>`（支持 `--readonly`、`--dry-run`），自动生成骨架、单测与注册指引。
 - **碰了就搬一块**：任何 PR 若在 `>1500` 行的文件里新增或修改超过 50 行，顺手把这段职责迁入独立子模块（可直接用 `node scripts/extract-module.mjs --from <src> --symbols <a,b> --to <dst>` 自动搬运声明并同步 import），不在原文件继续横向堆叠。
 
