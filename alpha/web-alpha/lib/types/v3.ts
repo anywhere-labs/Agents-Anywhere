@@ -695,6 +695,8 @@ export interface AgentEntry {
   agy_app_data_dir?: AgyAppDataDir | null
   /** Antigravity only: transport mode (`"acp"` default vs experimental `"native"`). */
   agy_transport?: AgyTransport
+  /** Antigravity only: whether native AAP attaches to Antigravity Desktop's Sidecar. */
+  agy_desktop_integration?: boolean
   /** Codex only: experimental local Go desktop bridge integration. */
   codex_desktop_bridge?: boolean
   /** Absent when the agent has no configurable title generator. */
@@ -1022,6 +1024,8 @@ export interface AgentUpdate {
   agy_app_data_dir?: AgyAppDataDir | null
   /** Antigravity only: transport mode (`null`: reset to default `"acp"`). */
   agy_transport?: AgyTransport | null
+  /** Antigravity only: whether native AAP attaches to Antigravity Desktop's Sidecar (`null`: reset to `false`). */
+  agy_desktop_integration?: boolean | null
   /** Codex only: experimental local Go desktop bridge integration (`null`: reset to `false`). */
   codex_desktop_bridge?: boolean | null
   auto_title?: boolean | null

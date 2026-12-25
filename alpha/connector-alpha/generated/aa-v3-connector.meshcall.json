@@ -7653,6 +7653,9 @@
                         "native"
                       ]
                     },
+                    "agy_desktop_integration": {
+                      "type": "boolean"
+                    },
                     "codex_desktop_bridge": {
                       "type": "boolean"
                     },
@@ -8029,6 +8032,9 @@
                         "native"
                       ]
                     },
+                    "agy_desktop_integration": {
+                      "type": "boolean"
+                    },
                     "codex_desktop_bridge": {
                       "type": "boolean"
                     },
@@ -8391,6 +8397,9 @@
                         "native"
                       ]
                     },
+                    "agy_desktop_integration": {
+                      "type": "boolean"
+                    },
                     "codex_desktop_bridge": {
                       "type": "boolean"
                     },
@@ -8745,6 +8754,9 @@
                     "native"
                   ]
                 },
+                "agy_desktop_integration": {
+                  "type": "boolean"
+                },
                 "codex_desktop_bridge": {
                   "type": "boolean"
                 },
@@ -8951,6 +8963,12 @@
                     "boolean",
                     "null"
                   ]
+                },
+                "agy_desktop_integration": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -9002,7 +9020,8 @@
             "proxy",
             "validate_command",
             "agy_transport",
-            "codex_desktop_bridge"
+            "codex_desktop_bridge",
+            "agy_desktop_integration"
           ],
           "response": {
             "module": "typescript",
@@ -9118,6 +9137,9 @@
                         "acp",
                         "native"
                       ]
+                    },
+                    "agy_desktop_integration": {
+                      "type": "boolean"
                     },
                     "codex_desktop_bridge": {
                       "type": "boolean"
@@ -9470,6 +9492,9 @@
                     "acp",
                     "native"
                   ]
+                },
+                "agy_desktop_integration": {
+                  "type": "boolean"
                 },
                 "codex_desktop_bridge": {
                   "type": "boolean"
@@ -9887,6 +9912,9 @@
                     "native"
                   ]
                 },
+                "agy_desktop_integration": {
+                  "type": "boolean"
+                },
                 "codex_desktop_bridge": {
                   "type": "boolean"
                 },
@@ -10247,6 +10275,9 @@
                     "native"
                   ]
                 },
+                "agy_desktop_integration": {
+                  "type": "boolean"
+                },
                 "codex_desktop_bridge": {
                   "type": "boolean"
                 },
@@ -10606,6 +10637,9 @@
                     "acp",
                     "native"
                   ]
+                },
+                "agy_desktop_integration": {
+                  "type": "boolean"
                 },
                 "codex_desktop_bridge": {
                   "type": "boolean"
@@ -15194,6 +15228,9 @@
                         "native"
                       ]
                     },
+                    "desktop_integration_enabled": {
+                      "type": "boolean"
+                    },
                     "plugin_state": {
                       "type": "string",
                       "enum": [
@@ -15378,6 +15415,9 @@
                         "acp",
                         "native"
                       ]
+                    },
+                    "desktop_integration_enabled": {
+                      "type": "boolean"
                     },
                     "plugin_state": {
                       "type": "string",

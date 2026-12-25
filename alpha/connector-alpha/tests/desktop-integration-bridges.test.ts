@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { AGENT_CATALOG, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
-import { resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
+import { resolveAgyDesktopIntegration, resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
 import {
   AGY_SIDECAR_EXPECTED_VERSION,
   resolveStandaloneNodeExecutable,
@@ -229,6 +229,10 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
     assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "native" }), "native");
     assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "native" }, "acp"), "acp");
     assert.equal(resolveAgyTransport({}, "native"), "native");
+    assert.equal(resolveAgyDesktopIntegration({}), false);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "1" }), true);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "true" }, false), false);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "0" }, true), true);
 
     const agyAcp = resolveAgentLaunchSpec({
       agentId: "antigravity",
@@ -242,8 +246,9 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
 
     db.upsertAgentConfig("antigravity", { agyTransport: "native" });
     assert.equal(db.getAgentConfig("antigravity")?.agyTransport, "native");
+    assert.equal(db.getAgentConfig("antigravity")?.agyDesktopIntegration, null);
 
-    const agyNative = resolveAgentLaunchSpec({
+    const agyNativeOnly = resolveAgentLaunchSpec({
       agentId: "antigravity",
       catalog: AGENT_CATALOG,
       config: db.getAgentConfig("antigravity"),
@@ -251,10 +256,27 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
       installed: true,
       program: "/usr/local/bin/agy",
     });
-    assert.equal(agyNative.ok, true);
-    if (agyAcp.ok && agyNative.ok) {
-      assert.equal(agyNative.spec.agyTransport, "native");
-      assert.notEqual(agyAcp.spec.fingerprint, agyNative.spec.fingerprint);
+    assert.equal(agyNativeOnly.ok, true);
+
+    db.upsertAgentConfig("antigravity", { agyDesktopIntegration: true });
+    assert.equal(db.getAgentConfig("antigravity")?.agyDesktopIntegration, true);
+
+    const agyNativeDesktop = resolveAgentLaunchSpec({
+      agentId: "antigravity",
+      catalog: AGENT_CATALOG,
+      config: db.getAgentConfig("antigravity"),
+      custom: null,
+      installed: true,
+      program: "/usr/local/bin/agy",
+    });
+    assert.equal(agyNativeDesktop.ok, true);
+    if (agyAcp.ok && agyNativeOnly.ok && agyNativeDesktop.ok) {
+      assert.equal(agyNativeOnly.spec.agyTransport, "native");
+      assert.equal(agyNativeOnly.spec.agyDesktopIntegration, undefined);
+      assert.equal(agyNativeDesktop.spec.agyTransport, "native");
+      assert.equal(agyNativeDesktop.spec.agyDesktopIntegration, true);
+      assert.notEqual(agyAcp.spec.fingerprint, agyNativeOnly.spec.fingerprint);
+      assert.notEqual(agyNativeOnly.spec.fingerprint, agyNativeDesktop.spec.fingerprint);
     }
 
     const codexOff = resolveAgentLaunchSpec({

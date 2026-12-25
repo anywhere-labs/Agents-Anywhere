@@ -171,6 +171,9 @@ export function mapGeneratedAgentToEntry(
     ...(settings?.agy_transport !== undefined || info.agy_transport !== undefined
       ? { agy_transport: settings?.agy_transport ?? info.agy_transport }
       : {}),
+    ...(settings?.agy_desktop_integration !== undefined || info.agy_desktop_integration !== undefined
+      ? { agy_desktop_integration: settings?.agy_desktop_integration ?? info.agy_desktop_integration }
+      : {}),
     ...(settings?.codex_desktop_bridge !== undefined || info.codex_desktop_bridge !== undefined
       ? { codex_desktop_bridge: settings?.codex_desktop_bridge ?? info.codex_desktop_bridge }
       : {}),

@@ -1,7 +1,9 @@
 "use client"
 
-// Experimental Desktop integration card inside `AgentSettingsDialog`:
-// - Antigravity: Native Connect RPC toggle (`agy_transport`) + Desktop Sidecar plugin status & one-click install/update.
+// Experimental protocol & Desktop integration cards inside `AgentSettingsDialog`:
+// - Antigravity (two distinct sections):
+//   1. Experimental protocol (`agy_transport`: `"native"` AAP vs `"acp"`).
+//   2. Desktop integration (`agy_desktop_integration`: independent opt-in toggle + Desktop Sidecar plugin status & install/update).
 // - Codex: Opt-in bundled Go `codex-bridge` toggle (`codex_desktop_bridge`) with explicit confirmation dialog,
 //   live bridge/config status, and one-click `config.toml` restore.
 // Gracefully hides itself when talking to older Connectors that do not expose `get_desktop_integration_status`.
@@ -104,10 +106,40 @@ export function AgentDesktopIntegrationCard({
   )
 
   if (loading && !status && !loadError) {
+    if (isAgy) {
+      return (
+        <>
+          <Group
+            title={t("agent.desktopBridge.agyProtocolTitle")}
+            description={t("agent.desktopBridge.agyProtocolDesc")}
+          >
+            <Card>
+              <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                <span className="sr-only">{t("common.loading")}</span>
+                <Skeleton className="h-4 w-44 rounded-full bg-foreground/10" />
+                <Skeleton className="h-5 w-9 rounded-full bg-foreground/10" />
+              </div>
+            </Card>
+          </Group>
+          <Group
+            title={t("agent.desktopBridge.sectionTitle")}
+            description={t("agent.desktopBridge.agyDesc")}
+          >
+            <Card>
+              <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
+                <span className="sr-only">{t("common.loading")}</span>
+                <Skeleton className="h-4 w-44 rounded-full bg-foreground/10" />
+                <Skeleton className="h-5 w-9 rounded-full bg-foreground/10" />
+              </div>
+            </Card>
+          </Group>
+        </>
+      )
+    }
     return (
       <Group
         title={t("agent.desktopBridge.sectionTitle")}
-        description={t(isAgy ? "agent.desktopBridge.agyDesc" : "agent.desktopBridge.codexDesc")}
+        description={t("agent.desktopBridge.codexDesc")}
       >
         <Card>
           <div role="status" aria-busy="true" className="flex items-center justify-between gap-3 py-3">
@@ -134,12 +166,18 @@ export function AgentDesktopIntegrationCard({
     )
   }
 
-  // ── Antigravity native Connect RPC & Desktop Sidecar ──
+  // ── Antigravity: (1) Experimental native AAP protocol & (2) Desktop integration ──
   if (isAgy) {
     const agy = status?.antigravity ?? null
     const nativeEnabled = (agy?.transport ?? entry.agy_transport ?? "acp") === "native"
+    const supportsDesktopToggle =
+      agy?.desktop_integration_enabled !== undefined || entry.agy_desktop_integration !== undefined
+    const desktopIntegrationEnabled = supportsDesktopToggle
+      ? (agy?.desktop_integration_enabled ?? entry.agy_desktop_integration ?? false)
+      : nativeEnabled
+    const desktopIntegrationActive = nativeEnabled && desktopIntegrationEnabled
 
-    const toggleAgyNative = async (checked: boolean) => {
+    const toggleAgyProtocol = async (checked: boolean) => {
       if (toggling || !online) return
       setToggling(true)
       try {
@@ -148,7 +186,36 @@ export function AgentDesktopIntegrationCard({
           restart_if_running: true,
         })
         if (updated) {
-          toast.success(t("agent.desktopBridge.agyModeUpdated"))
+          toast.success(
+            t(
+              checked
+                ? "agent.desktopBridge.agyProtocolEnabledToast"
+                : "agent.desktopBridge.agyProtocolDisabledToast"
+            )
+          )
+          await probe({ silent: true })
+        }
+      } finally {
+        setToggling(false)
+      }
+    }
+
+    const toggleAgyDesktopIntegration = async (checked: boolean) => {
+      if (toggling || !online || !nativeEnabled || !supportsDesktopToggle) return
+      setToggling(true)
+      try {
+        const updated = await onUpdate({
+          agy_desktop_integration: checked,
+          restart_if_running: true,
+        })
+        if (updated) {
+          toast.success(
+            t(
+              checked
+                ? "agent.desktopBridge.agyDesktopEnabledToast"
+                : "agent.desktopBridge.agyDesktopDisabledToast"
+            )
+          )
           await probe({ silent: true })
         }
       } finally {
@@ -188,11 +255,19 @@ export function AgentDesktopIntegrationCard({
     if (pluginState === "agy_missing") {
       pluginHint = t("agent.desktopBridge.agyPluginAgyMissing")
     } else if (pluginState === "installed") {
-      pluginHint = agy?.sidecar_connected
-        ? t("agent.desktopBridge.agyPluginInstalledConnected", { version: pluginVersion })
-        : agy?.desktop_running
-          ? t("agent.desktopBridge.agyPluginInstalledWaiting", { version: pluginVersion })
-          : t("agent.desktopBridge.agyPluginInstalledIdle", { version: pluginVersion })
+      if (desktopIntegrationActive) {
+        pluginHint = agy?.sidecar_connected
+          ? t("agent.desktopBridge.agyPluginInstalledConnected", { version: pluginVersion })
+          : agy?.desktop_running
+            ? t("agent.desktopBridge.agyPluginInstalledWaiting", { version: pluginVersion })
+            : t("agent.desktopBridge.agyPluginInstalledIdle", { version: pluginVersion })
+      } else {
+        pluginHint = agy?.sidecar_connected
+          ? t("agent.desktopBridge.agyPluginInstalledStandby", { version: pluginVersion })
+          : agy?.desktop_running
+            ? t("agent.desktopBridge.agyPluginInstalledWaiting", { version: pluginVersion })
+            : t("agent.desktopBridge.agyPluginInstalledDisabledIdle", { version: pluginVersion })
+      }
     } else if (pluginState === "outdated") {
       pluginHint = t("agent.desktopBridge.agyPluginOutdated", { version: pluginVersion })
     } else if (pluginState === "disabled") {
@@ -203,6 +278,12 @@ export function AgentDesktopIntegrationCard({
       pluginHint = t("agent.desktopBridge.agyPluginNotInstalled")
     }
 
+    const desktopToggleHint = !nativeEnabled
+      ? t("agent.desktopBridge.agyDesktopToggleHintNeedsAap")
+      : desktopIntegrationEnabled
+        ? t("agent.desktopBridge.agyDesktopToggleHintOn")
+        : t("agent.desktopBridge.agyDesktopToggleHintOff")
+
     const showInstallAction =
       pluginState === "not_installed" || pluginState === "outdated" || pluginState === "error"
     const canInstallPlugin =
@@ -212,28 +293,49 @@ export function AgentDesktopIntegrationCard({
       (agy?.node_available ?? true)
 
     return (
-      <Group
-        title={t("agent.desktopBridge.sectionTitle")}
-        description={t("agent.desktopBridge.agyDesc")}
-        action={refreshBtn}
-      >
-        <Card>
-          <Row
-            label={t("agent.desktopBridge.agyToggleLabel")}
-            hint={t(
-              nativeEnabled
-                ? "agent.desktopBridge.agyToggleHintOn"
-                : "agent.desktopBridge.agyToggleHintOff"
+      <>
+        <Group
+          title={t("agent.desktopBridge.agyProtocolTitle")}
+          description={t("agent.desktopBridge.agyProtocolDesc")}
+        >
+          <Card>
+            <Row
+              label={t("agent.desktopBridge.agyProtocolToggleLabel")}
+              hint={t(
+                nativeEnabled
+                  ? "agent.desktopBridge.agyProtocolToggleHintOn"
+                  : "agent.desktopBridge.agyProtocolToggleHintOff"
+              )}
+            >
+              <Switch
+                checked={nativeEnabled}
+                disabled={!online || toggling}
+                onCheckedChange={(checked) => void toggleAgyProtocol(Boolean(checked))}
+                aria-label={t("agent.desktopBridge.agyProtocolToggleLabel")}
+              />
+            </Row>
+            {nativeEnabled && agy && !agy.language_server_available && (
+              <div className="py-2 text-xs text-warning">
+                {t("agent.desktopBridge.agyPluginNoServer")}
+              </div>
             )}
-          >
-            <Switch
-              checked={nativeEnabled}
-              disabled={!online || toggling}
-              onCheckedChange={(checked) => void toggleAgyNative(checked)}
-              aria-label={t("agent.desktopBridge.agyToggleLabel")}
-            />
-          </Row>
-          {(nativeEnabled || pluginState === "installed" || pluginState === "outdated") && (
+          </Card>
+        </Group>
+
+        <Group
+          title={t("agent.desktopBridge.sectionTitle")}
+          description={t("agent.desktopBridge.agyDesc")}
+          action={refreshBtn}
+        >
+          <Card>
+            <Row label={t("agent.desktopBridge.agyDesktopToggleLabel")} hint={desktopToggleHint}>
+              <Switch
+                checked={desktopIntegrationEnabled}
+                disabled={!online || toggling || !nativeEnabled || !supportsDesktopToggle}
+                onCheckedChange={(checked) => void toggleAgyDesktopIntegration(Boolean(checked))}
+                aria-label={t("agent.desktopBridge.agyDesktopToggleLabel")}
+              />
+            </Row>
             <Row label={t("agent.desktopBridge.agyPluginLabel")} hint={pluginHint}>
               {showInstallAction ? (
                 <Button
@@ -258,23 +360,18 @@ export function AgentDesktopIntegrationCard({
                 <span
                   aria-hidden="true"
                   className={
-                    agy?.sidecar_connected
+                    desktopIntegrationActive && agy?.sidecar_connected
                       ? "size-2 rounded-full bg-success"
-                      : pluginState === "installed"
+                      : desktopIntegrationActive && pluginState === "installed"
                         ? "size-2 rounded-full bg-warning"
                         : "size-2 rounded-full bg-muted-foreground/40"
                   }
                 />
               )}
             </Row>
-          )}
-          {nativeEnabled && agy && !agy.language_server_available && (
-            <div className="py-2 text-xs text-warning">
-              {t("agent.desktopBridge.agyPluginNoServer")}
-            </div>
-          )}
-        </Card>
-      </Group>
+          </Card>
+        </Group>
+      </>
     )
   }
 

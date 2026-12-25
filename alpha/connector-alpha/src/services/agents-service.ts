@@ -144,6 +144,8 @@ const AgyTransportSchema = z.enum(["acp", "native"]);
 export const AgyNativeStatusSchema = z
   .object({
     transport: AgyTransportSchema,
+    /** Whether Antigravity Desktop Sidecar integration is enabled independently of native AAP transport. */
+    desktop_integration_enabled: z.boolean().optional(),
     plugin_state: z.enum(["installed", "outdated", "disabled", "not_installed", "agy_missing", "error"]),
     plugin_version: z.string().nullable(),
     expected_plugin_version: z.string(),
@@ -243,8 +245,10 @@ export const AgentSettingsSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
-    /** Antigravity only: transport mode (`"acp"` default vs `"native"` Connect RPC). Omitted on other agents. */
+    /** Antigravity only: transport mode (`"acp"` default vs `"native"` AAP). Omitted on other agents. */
     agy_transport: AgyTransportSchema.optional(),
+    /** Antigravity only: whether native AAP attaches to Antigravity Desktop's Sidecar. Omitted on other agents. */
+    agy_desktop_integration: z.boolean().optional(),
     /** Codex only: opt-in bundled Go `codex-bridge` desktop integration. Omitted on other agents. */
     codex_desktop_bridge: z.boolean().optional(),
     /** Omitted if this agent has no configurable first-turn title generator. */
@@ -334,8 +338,10 @@ export const AgentInfoSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
-    /** Antigravity only: transport mode (`"acp"` default vs `"native"` Connect RPC). Omitted on other agents. */
+    /** Antigravity only: transport mode (`"acp"` default vs `"native"` AAP). Omitted on other agents. */
     agy_transport: AgyTransportSchema.optional(),
+    /** Antigravity only: whether native AAP attaches to Antigravity Desktop's Sidecar. Omitted on other agents. */
+    agy_desktop_integration: z.boolean().optional(),
     /** Codex only: opt-in bundled Go `codex-bridge` desktop integration. Omitted on other agents. */
     codex_desktop_bridge: z.boolean().optional(),
     auto_title: z.boolean().optional(),
@@ -1230,6 +1236,9 @@ export class AgentsService {
       ...(this.hub.effectiveAgyTransport(agentId) !== undefined
         ? { agy_transport: this.hub.effectiveAgyTransport(agentId) }
         : {}),
+      ...(this.hub.effectiveAgyDesktopIntegration(agentId) !== undefined
+        ? { agy_desktop_integration: this.hub.effectiveAgyDesktopIntegration(agentId) }
+        : {}),
       ...(this.hub.effectiveCodexDesktopBridge(agentId) !== undefined
         ? { codex_desktop_bridge: this.hub.effectiveCodexDesktopBridge(agentId) }
         : {}),
@@ -1267,7 +1276,7 @@ export class AgentsService {
       agent_id: agentId,
       kind: "builtin" as const,
       name: catalogAgent?.name ?? agentId,
-      protocol: catalogAgent?.protocol ?? ("acp" as const),
+      protocol: this.hub.agentProtocol(agentId),
       enabled: config?.enabled ?? false,
       command: config?.command ?? null,
       args: supportsArgs ? (config?.args ?? null) : null,
@@ -1279,6 +1288,9 @@ export class AgentsService {
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
       ...(this.hub.effectiveAgyTransport(agentId) !== undefined
         ? { agy_transport: this.hub.effectiveAgyTransport(agentId) }
+        : {}),
+      ...(this.hub.effectiveAgyDesktopIntegration(agentId) !== undefined
+        ? { agy_desktop_integration: this.hub.effectiveAgyDesktopIntegration(agentId) }
         : {}),
       ...(this.hub.effectiveCodexDesktopBridge(agentId) !== undefined
         ? { codex_desktop_bridge: this.hub.effectiveCodexDesktopBridge(agentId) }
@@ -1427,6 +1439,7 @@ export class AgentsService {
       validate_command: z.boolean().optional(),
       agy_transport: AgyTransportSchema.nullable().optional(),
       codex_desktop_bridge: z.boolean().nullable().optional(),
+      agy_desktop_integration: z.boolean().nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -1445,6 +1458,7 @@ export class AgentsService {
     validate_command: boolean | undefined,
     agy_transport: AgyTransport | null | undefined,
     codex_desktop_bridge: boolean | null | undefined,
+    agy_desktop_integration: boolean | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -1472,6 +1486,9 @@ export class AgentsService {
     }
     if (agy_transport !== undefined && agy_transport !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_transport`, "agy_transport_unsupported");
+    }
+    if (agy_desktop_integration !== undefined && agy_desktop_integration !== null && agent_id !== "antigravity") {
+      throw invalid(`${agent_id} does not support agy_desktop_integration`, "agy_desktop_integration_unsupported");
     }
     if (codex_desktop_bridge !== undefined && codex_desktop_bridge !== null && agent_id !== "codex") {
       throw invalid(`${agent_id} does not support codex_desktop_bridge`, "codex_desktop_bridge_unsupported");
@@ -1545,6 +1562,7 @@ export class AgentsService {
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
           ...(agy_transport !== undefined ? { agyTransport: agy_transport } : {}),
+          ...(agy_desktop_integration !== undefined ? { agyDesktopIntegration: agy_desktop_integration } : {}),
           ...(codex_desktop_bridge !== undefined ? { codexDesktopBridge: codex_desktop_bridge } : {}),
           ...(auto_title !== undefined ? { autoTitle: auto_title } : {}),
           ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
@@ -1570,6 +1588,7 @@ export class AgentsService {
         touchesEnv ||
         normalizedProxy !== undefined ||
         agy_transport !== undefined ||
+        agy_desktop_integration !== undefined ||
         codex_desktop_bridge !== undefined;
       if (touchesEnv || normalizedProxy !== undefined) this.invalidateUsage(agent_id);
       const outcome = launchChanged
@@ -3462,9 +3481,11 @@ export class AgentsService {
     this.requireKnown(agent_id);
     if (agent_id === "antigravity") {
       const transport = this.hub.effectiveAgyTransport("antigravity") ?? "acp";
+      const desktopIntegrationEnabled = this.hub.effectiveAgyDesktopIntegration("antigravity") === true;
       const agyCommand = await this.agyCommandForProbe();
       const antigravity = await probeAgyNativeStatus({
         transport,
+        desktopIntegrationEnabled,
         agyCommand,
         env: this.hub.effectiveAgentEnv("antigravity"),
       });
@@ -3492,10 +3513,12 @@ export class AgentsService {
     this.assertAllowed(ctx);
     this.requireKnown("antigravity");
     const transport = this.hub.effectiveAgyTransport("antigravity") ?? "acp";
+    const desktopIntegrationEnabled = this.hub.effectiveAgyDesktopIntegration("antigravity") === true;
     const agyCommand = await this.agyCommandForProbe();
     try {
       return await installAgySidecarPlugin({
         transport,
+        desktopIntegrationEnabled,
         agyCommand,
         env: this.hub.effectiveAgentEnv("antigravity"),
       });

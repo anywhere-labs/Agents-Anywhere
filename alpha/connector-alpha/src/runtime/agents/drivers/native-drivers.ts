@@ -26,6 +26,7 @@ import { WorkBuddyAgentAdapter } from "../workbuddy/index.js";
 import {
   createExitChannel,
   defineAgentDriverPlugin,
+  resolveAgyDesktopIntegration,
   resolveAgyTransport,
   resolveClaudeExecutableForSpec,
 } from "./registry.js";
@@ -38,6 +39,7 @@ export const AgyDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:agy",
   async launch({ spec, title, defaultCwd, env, onStderr, signal }) {
     const exit = createExitChannel();
     const transport = resolveAgyTransport(env, spec.agyTransport);
+    const desktopIntegration = resolveAgyDesktopIntegration(env, spec.agyDesktopIntegration);
     const standaloneNode = transport === "native" ? resolveStandaloneNodeExecutable(env) : null;
     const adapter = await AgyAgentAdapter.connect({
       agentId: spec.agentId,
@@ -50,6 +52,7 @@ export const AgyDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:agy",
             native: {
               pluginDirectory: resolveAgyPluginDirectory(env),
               ...(standaloneNode ? { node: standaloneNode } : {}),
+              ...(!desktopIntegration ? { desktop: async () => undefined } : {}),
               idleMs: 60_000,
             },
           }

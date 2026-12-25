@@ -1182,6 +1182,7 @@ export class DeviceTunnelManager {
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
           update.agy_transport !== undefined ||
+          update.agy_desktop_integration !== undefined ||
           update.codex_desktop_bridge !== undefined ||
           update.auto_title !== undefined ||
           update.proxy !== undefined ||
@@ -1203,7 +1204,8 @@ export class DeviceTunnelManager {
             update.proxy,
             undefined,
             update.agy_transport,
-            update.codex_desktop_bridge
+            update.codex_desktop_bridge,
+            update.agy_desktop_integration
           )
           latestSettings = res.settings
         }

@@ -57,6 +57,7 @@ describe("AgentDesktopIntegrationCard", () => {
         onUpdate: async () => null,
       })
     )
+    expect(agyHtml).toContain("实验性协议")
     expect(agyHtml).toContain("桌面端联动")
     expect(agyHtml).toContain("Antigravity")
     expect(agyHtml).toContain('aria-busy="true"')
@@ -71,10 +72,17 @@ describe("AgentDesktopIntegrationCard", () => {
         onUpdate: async () => null,
       })
     )
+    expect(codexHtml).not.toContain("实验性协议")
     expect(codexHtml).toContain("桌面端联动")
     expect(codexHtml).toContain("Codex")
     expect(codexHtml).toContain('aria-busy="true"')
 
+    expect(messages["zh-CN"]["agent.desktopBridge.agyProtocolTitle"]).toBe("实验性协议")
+    expect(messages.en["agent.desktopBridge.agyProtocolTitle"]).toBe("Experimental protocol")
+    expect(messages["zh-CN"]["agent.desktopBridge.agyProtocolToggleLabel"]).toBe("使用原生 AAP 协议")
+    expect(messages.en["agent.desktopBridge.agyProtocolToggleLabel"]).toBe("Use native AAP protocol")
+    expect(messages["zh-CN"]["agent.desktopBridge.agyDesktopToggleLabel"]).toBe("启用桌面端联动")
+    expect(messages.en["agent.desktopBridge.agyDesktopToggleLabel"]).toBe("Enable desktop integration")
     expect(messages.en["agent.desktopBridge.sectionTitle"]).toContain("Desktop integration")
     expect(messages["zh-CN"]["agent.desktopBridge.codexConfirmAction"]).toBe("安装后台服务")
     expect(messages.en["agent.desktopBridge.codexConfirmAction"]).toBe("Install Service")
@@ -117,14 +125,17 @@ describe("AgentDesktopIntegrationCard", () => {
 
     const mappedLegacy = mapGeneratedAgentToEntry(legacyInfo)
     expect(mappedLegacy.agy_transport).toBeUndefined()
+    expect(mappedLegacy.agy_desktop_integration).toBeUndefined()
     expect(mappedLegacy.codex_desktop_bridge).toBeUndefined()
 
     const mappedModern = mapGeneratedAgentToEntry({
       ...legacyInfo,
       agy_transport: "native",
+      agy_desktop_integration: true,
       codex_desktop_bridge: true,
     })
     expect(mappedModern.agy_transport).toBe("native")
+    expect(mappedModern.agy_desktop_integration).toBe(true)
     expect(mappedModern.codex_desktop_bridge).toBe(true)
   })
 

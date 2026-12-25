@@ -118,7 +118,14 @@ import {
   type ProbeBinary,
   type ProbeTool,
 } from "./agent-catalog.js";
-import { AgentProcess, createDefaultAgentHandlerFactory, resolveAgyTransport, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import {
+  AgentProcess,
+  createDefaultAgentHandlerFactory,
+  resolveAgyDesktopIntegration,
+  resolveAgyTransport,
+  type AgentHandlerFactory,
+  type AgentProcessStatus,
+} from "./agent-process.js";
 import {
   AgentDriverRegistryService,
   AgentSupervisorService,
@@ -676,6 +683,9 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   agentProtocol(agentId: string): AgentProtocol {
+    if (agentId === "antigravity" && this.effectiveAgyTransport(agentId) === "native") {
+      return "aap";
+    }
     return this.customAgent(agentId)?.protocol ?? findCatalogAgent(this.catalog, agentId)?.protocol ?? "acp";
   }
 
@@ -751,12 +761,20 @@ export class MultiAgentAapHub implements AapHandler {
     return this.stateDb.getAgentConfig(agentId)?.agyAppDataDir ?? "antigravity-cli";
   }
 
-  /** Antigravity only: effective transport (`"acp"` default, or `"native"` Connect RPC). */
+  /** Antigravity only: effective transport (`"acp"` default, or `"native"` experimental AAP). */
   effectiveAgyTransport(agentId: string): "acp" | "native" | undefined {
     if (agentId !== "antigravity") return undefined;
     const cfg = this.stateDb.getAgentConfig(agentId);
     const mergedEnv = { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
     return resolveAgyTransport(mergedEnv, cfg?.agyTransport);
+  }
+
+  /** Antigravity only: whether native AAP attaches to Antigravity Desktop's Sidecar (`false` by default). */
+  effectiveAgyDesktopIntegration(agentId: string): boolean | undefined {
+    if (agentId !== "antigravity") return undefined;
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    const mergedEnv = { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
+    return resolveAgyDesktopIntegration(mergedEnv, cfg?.agyDesktopIntegration);
   }
 
   /** Codex only: whether experimental local Go desktop bridge integration is enabled. */

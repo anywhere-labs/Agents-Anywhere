@@ -50,6 +50,7 @@ public data class AgentsListResponseAgentInfo(
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
     @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("agy_desktop_integration") val agyDesktopIntegration: Boolean? = null,
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
@@ -135,6 +136,7 @@ public data class AgentSettings(
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
     @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("agy_desktop_integration") val agyDesktopIntegration: Boolean? = null,
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettings? = null,
@@ -164,6 +166,7 @@ public data class AgentsServiceUpdateSettingsRequest(
     @SerialName("validate_command") val validateCommand: Boolean? = null,
     @SerialName("agy_transport") val agyTransport: String? = null,
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
+    @SerialName("agy_desktop_integration") val agyDesktopIntegration: Boolean? = null,
 )
 
 @Serializable
@@ -182,6 +185,7 @@ public data class AgentSettingsResultAgentSettings(
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
     @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("agy_desktop_integration") val agyDesktopIntegration: Boolean? = null,
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettings? = null,
@@ -236,6 +240,7 @@ public data class AgentInfo(
     @SerialName("default_scratch_dirs") val defaultScratchDirs: List<String>,
     @SerialName("agy_app_data_dir") val agyAppDataDir: String?,
     @SerialName("agy_transport") val agyTransport: String? = null,
+    @SerialName("agy_desktop_integration") val agyDesktopIntegration: Boolean? = null,
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
@@ -840,6 +845,7 @@ public data class AgentsServiceGetDesktopIntegrationStatusRequest(
 @Serializable
 public data class AgyNativeStatus(
     val transport: String,
+    @SerialName("desktop_integration_enabled") val desktopIntegrationEnabled: Boolean? = null,
     @SerialName("plugin_state") val pluginState: String,
     @SerialName("plugin_version") val pluginVersion: String?,
     @SerialName("expected_plugin_version") val expectedPluginVersion: String,
@@ -963,13 +969,13 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
         rpc.future { getSettings(agentId, options) }
 
     /** Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true. */
-    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
-        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand, agyTransport = agyTransport, codexDesktopBridge = codexDesktopBridge), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
+    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, agyDesktopIntegration: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
+        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand, agyTransport = agyTransport, codexDesktopBridge = codexDesktopBridge, agyDesktopIntegration = agyDesktopIntegration), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
-        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, agyTransport, codexDesktopBridge, options) }
+    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, agyDesktopIntegration: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
+        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, agyTransport, codexDesktopBridge, agyDesktopIntegration, options) }
 
     /** Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true. */
     public suspend fun addCustom(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentInfo =
