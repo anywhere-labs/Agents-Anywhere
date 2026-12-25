@@ -1,14 +1,7 @@
 import { vibrator } from "@kit.SensorServiceKit";
 import { AppSymbol } from "./AppSymbol";
-import {
-  DEFAULT_EFFORT_LABELS,
-  ModelAndThinkingSheet,
-  ModelOptionItem,
-  PermissionOptionItem,
-  resolveModelOption,
-  resolvePermissionOption,
-} from "./ModelAndThinkingSheet";
-import { AppStore } from "../state/AppStore";
+import { buildDefaultSelectionGroups, ModelAndThinkingSheet } from "./ModelAndThinkingSheet";
+import { ChatSelectionChoice, ChatSelectionGroup } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { GlassCapsule } from "../uikit/GlassButtons";
 import { GlassKind, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
@@ -59,6 +52,8 @@ export struct ChatComposer {
   @Prop isDark: boolean = false;
   @Prop backdropSlot: string = "";
   @Prop surfaceLayerId: string = "";
+  @Prop selectionGroups: Array<ChatSelectionGroup> = [];
+  @Prop allowDefaultSelectionFallback: boolean = false;
   @StorageLink("aa_store_rev") storeRev: number = 0;
   @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
 
@@ -67,6 +62,7 @@ export struct ChatComposer {
   onScrollToBottom: () => void = () => {};
   onCompactContext: () => void = () => {};
   onAttachmentAction: (kind: string) => void = () => {};
+  onSelectOption: (groupId: string, value: string) => void = () => {};
 
   @State private editorFocused: boolean = false;
   @State private showInsertMenu: boolean = false;
@@ -110,20 +106,83 @@ export struct ChatComposer {
     return safeBase + 250;
   }
 
-  private currentModel(): ModelOptionItem {
-    const _r: number = this.storeRev;
-    return resolveModelOption(AppStore.getInstance().selectedModelId);
+  private effectiveSelectionGroups(): Array<ChatSelectionGroup> {
+    if (this.selectionGroups.length > 0) {
+      return this.selectionGroups;
+    }
+    if (this.allowDefaultSelectionFallback) {
+      return buildDefaultSelectionGroups();
+    }
+    return new Array<ChatSelectionGroup>();
   }
 
-  private currentEffortLabel(): string {
-    const _r: number = this.storeRev;
-    const idx: number = Math.max(0, Math.min(DEFAULT_EFFORT_LABELS.length - 1, AppStore.getInstance().selectedEffortIndex));
-    return DEFAULT_EFFORT_LABELS[idx];
+  private findSelectionGroup(roles: Array<string>, ids: Array<string>): ChatSelectionGroup | null {
+    const groups: Array<ChatSelectionGroup> = this.effectiveSelectionGroups();
+    for (let r = 0; r < roles.length; r++) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].role === roles[r]) {
+          return groups[i];
+        }
+      }
+    }
+    for (let d = 0; d < ids.length; d++) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].id === ids[d]) {
+          return groups[i];
+        }
+      }
+    }
+    return null;
   }
 
-  private currentPermission(): PermissionOptionItem {
-    const _r: number = this.storeRev;
-    return resolvePermissionOption(AppStore.getInstance().selectedPermissionMode);
+  private modelLabel(): string {
+    const group: ChatSelectionGroup | null = this.findSelectionGroup(["model"], ["model"]);
+    if (group === null) {
+      return "";
+    }
+    const cur: ChatSelectionChoice | null = group.currentChoice();
+    return cur === null ? "" : cur.shortLabel;
+  }
+
+  private effortLabel(): string {
+    const group: ChatSelectionGroup | null =
+      this.findSelectionGroup(["thought_level", "effort", "reasoning"], ["effort", "reasoning_effort", "thought_level", "thinking"]);
+    if (group === null) {
+      return "";
+    }
+    const cur: ChatSelectionChoice | null = group.currentChoice();
+    return cur === null ? "" : cur.shortLabel;
+  }
+
+  private modeChoice(): ChatSelectionChoice | null {
+    const group: ChatSelectionGroup | null = this.findSelectionGroup(["permission", "mode"], ["permission", "mode"]);
+    if (group === null) {
+      return null;
+    }
+    return group.currentChoice();
+  }
+
+  private permissionSymbol(): string {
+    const group: ChatSelectionGroup | null = this.findSelectionGroup(["permission", "mode"], ["permission", "mode"]);
+    if (group === null) {
+      return "checkmark.shield";
+    }
+    const value: string = group.current;
+    if (value.indexOf("bypass") >= 0 || value.indexOf("full") >= 0 || value.indexOf("yolo") >= 0) {
+      return "exclamationmark.shield";
+    }
+    if (value.indexOf("plan") >= 0 || value.indexOf("read") >= 0) {
+      return "doc.text";
+    }
+    if (value.indexOf("accept") >= 0 || value.indexOf("auto") >= 0 || value.indexOf("edit") >= 0) {
+      return "shield";
+    }
+    return "checkmark.shield";
+  }
+
+  private permissionWarning(): boolean {
+    const cur: ChatSelectionChoice | null = this.modeChoice();
+    return cur !== null && cur.warning;
   }
 
   private contextPercent(): number {
@@ -265,9 +324,9 @@ export struct ChatComposer {
       // Flush left 34×34 circular permission shield badge
       Column() {
         AppSymbol({
-          name: this.currentPermission().symbol,
+          name: this.permissionSymbol(),
           iconSize: 16,
-          iconColor: this.currentPermission().warning
+          iconColor: this.permissionWarning()
             ? AppTheme.STATUS_WARNING
             : AppTheme.primaryText(this.isDark),
         })
@@ -276,7 +335,7 @@ export struct ChatComposer {
       .height(34)
       .borderRadius(17)
       .backgroundColor(
-        this.currentPermission().warning
+        this.permissionWarning()
           ? (this.isDark ? "#2EFF9500" : "#1DFF9500")
           : (this.isDark ? "#17FFFFFF" : "#E0FFFFFF"),
       )
@@ -285,17 +344,30 @@ export struct ChatComposer {
 
       // Model + Effort + Chevron
       Row({ space: 5 }) {
-        Text(this.currentModel().shortLabel)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(AppTheme.primaryText(this.isDark))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 112 })
-        Text(this.currentEffortLabel())
-          .fontSize(14)
-          .fontColor(AppTheme.secondaryText(this.isDark))
-          .maxLines(1)
+        if (this.modelLabel().length > 0) {
+          Text(this.modelLabel())
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.primaryText(this.isDark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 112 })
+        }
+        if (this.effortLabel().length > 0) {
+          Text(this.effortLabel())
+            .fontSize(14)
+            .fontColor(AppTheme.secondaryText(this.isDark))
+            .maxLines(1)
+        }
+        if (this.modelLabel().length === 0 && this.effortLabel().length === 0) {
+          Text(this.agentLabel)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.primaryText(this.isDark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 112 })
+        }
         AppSymbol({
           name: "chevron.down",
           iconSize: 12,
@@ -326,9 +398,9 @@ export struct ChatComposer {
         // Collapsed permission shield indicator
         Column() {
           AppSymbol({
-            name: this.currentPermission().symbol,
+            name: this.permissionSymbol(),
             iconSize: 17,
-            iconColor: this.currentPermission().warning
+            iconColor: this.permissionWarning()
               ? AppTheme.STATUS_WARNING
               : AppTheme.secondaryText(this.isDark),
           })
@@ -564,6 +636,11 @@ export struct ChatComposer {
       contextLimitK: this.contextLimitK,
       canCompact: this.showContextRing,
       isDark: this.isDark,
+      selections: this.selectionGroups,
+      allowDefaultFallback: this.allowDefaultSelectionFallback,
+      onSelectOption: (groupId: string, value: string) => {
+        this.onSelectOption(groupId, value);
+      },
       onCompactContext: () => {
         this.onCompactContext();
       },

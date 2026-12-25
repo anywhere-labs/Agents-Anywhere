@@ -7,10 +7,15 @@ import {
   ListDevicesResponseDeviceRecord,
   NativeBarAction,
 } from "@aa/core";
-import { CallOptions, JsonValue } from "meshcall";
+import { CallOptions, JsonObject, JsonValue } from "meshcall";
 import { ChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
-import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
+import {
+  AppStore,
+  ChatSelectionGroup,
+  MainDestination,
+  MergedSessionItem,
+} from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
@@ -62,6 +67,7 @@ export struct MainShellPage {
   @StorageLink("aa_screen_corner_bl") screenCornerBL: number = 44;
   @StorageLink("aa_system_dark") @Watch("onThemeOrStoreChanged") systemDark: boolean = false;
   @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onCustomGlassChanged") customLiquidGlass: boolean = true;
+  @StorageLink("aa_pending_chat") @Watch("onPendingChatChanged") pendingChat: string = "";
 
   private readonly webBridge: EmbeddedWebController = new EmbeddedWebController();
 
@@ -129,6 +135,27 @@ export struct MainShellPage {
     }
   }
 
+  private onPendingChatChanged(): void {
+    this.consumePendingChat();
+  }
+
+  private consumePendingChat(): void {
+    const raw: string = this.pendingChat;
+    if (raw.length === 0 || !AppStore.getInstance().isSignedIn) {
+      return;
+    }
+    const parts: Array<string> = raw.split("|");
+    const deviceId: string = parts.length > 0 ? parts[0] : "";
+    const sessionId: string = parts.length > 1 ? parts[1] : "";
+    if (deviceId.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate<string>("aa_pending_chat", "");
+    this.navigateTo(sessionId.length > 0
+      ? MainDestination.chat(deviceId, sessionId)
+      : MainDestination.device(deviceId));
+  }
+
   aboutToAppear(): void {
     AppStore.getInstance().backHandler = (): boolean => this.handleBackPress();
     this.webBridge.onChromeTitle = (title: string, subtitle: string) => {
@@ -192,6 +219,7 @@ export struct MainShellPage {
     if (this.customLiquidGlass) {
       LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
     }
+    this.consumePendingChat();
   }
 
   aboutToDisappear(): void {
@@ -246,6 +274,11 @@ export struct MainShellPage {
     }
     this.isDraggingDrawer = false;
     const wasVisible: boolean = this.drawerProgress > 0.001 || this.drawerOpen;
+    // Pull fresh devices + sessions on open so conversations/projects created on another
+    // client show up without needing an app restart.
+    if (open && !this.drawerOpen) {
+      void AppStore.getInstance().refreshDevicesAndSessions();
+    }
     this.drawerOpen = open;
     this.drawerProgress = open ? 1.0 : 0.0;
     if (!open && wasVisible) {
@@ -276,6 +309,15 @@ export struct MainShellPage {
       return null;
     }
     return AppStore.getInstance().sessionByKey(dest.deviceId, dest.sessionId);
+  }
+
+  private activeChatSelections(): Array<ChatSelectionGroup> {
+    const _r: number = this.storeRev;
+    const dest: MainDestination = this.currentDestination();
+    if (dest.kind !== "chat") {
+      return new Array<ChatSelectionGroup>();
+    }
+    return AppStore.getInstance().chatSelectionsFor(dest.deviceId, dest.sessionId);
   }
 
   private resolvedHeaderTitle(): string {
@@ -444,10 +486,37 @@ export struct MainShellPage {
       this.chatDraft = "";
       this.pendingSendKey = "";
       this.pendingSendClientMsgId = "";
+      this.webBridge.refreshAapWatch(dest.deviceId, dest.sessionId);
+      this.webBridge.scrollToBottom();
     } catch (err) {
       store.showToast("发送失败：" + (err instanceof Error ? err.message : String(err)));
     } finally {
       this.chatSending = false;
+    }
+  }
+
+  /** Persists a composer selection (model / effort / permission) onto the live AAP session. */
+  private async applyChatSelection(groupId: string, value: string): Promise<void> {
+    const dest: MainDestination = this.currentDestination();
+    const store: AppStore = AppStore.getInstance();
+    if (dest.kind !== "chat" || store.tunnels === null || groupId.length === 0) {
+      return;
+    }
+    const values: JsonObject = new Map<string, JsonValue>();
+    values.set(groupId, JsonValue.fromString(value));
+    const req: JsonObject = new Map<string, JsonValue>();
+    req.set("session_id", JsonValue.fromString(dest.sessionId));
+    req.set("values", JsonValue.fromObject(values));
+    try {
+      await store.tunnels.rawUnary(
+        dest.deviceId,
+        AAP_SESSIONS_SERVICE,
+        "set_selections",
+        JsonValue.fromObject(req),
+        CallOptions.DEFAULT.withIdempotent(true),
+      );
+    } catch (err) {
+      store.showToast("切换失败：" + (err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -613,6 +682,10 @@ export struct MainShellPage {
             isDark: this.isDark(),
             backdropSlot: "detail",
             surfaceLayerId: "detail_unified",
+            selectionGroups: this.activeChatSelections(),
+            onSelectOption: (groupId: string, value: string) => {
+              this.applyChatSelection(groupId, value);
+            },
             onSend: () => {
               this.sendChatMessage();
             },

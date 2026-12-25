@@ -21,7 +21,12 @@ import {
   ProxyHttpResult,
 } from "@aa/core";
 import { JsonObject, JsonValue, ServerStream } from "meshcall";
-import { AppStore, MainDestination } from "../state/AppStore";
+import {
+  AppStore,
+  ChatSelectionChoice,
+  ChatSelectionGroup,
+  MainDestination,
+} from "../state/AppStore";
 import { AppTheme } from "../theme/AppTheme";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
@@ -128,6 +133,9 @@ export class EmbeddedWebController {
   private aapWatchStartedAtMs: number = 0;
   private aapWatchWatchdog: number = -1;
   private aapWatchRetried: boolean = false;
+  private aapWatchReconnectTimer: number = -1;
+  private aapWatchReconnectAttempt: number = 0;
+  private disposed: boolean = false;
   private readonly aapSnapshotCache: Map<string, CachedAapSnapshot> = new Map<string, CachedAapSnapshot>();
   private readonly aapSnapshotCacheKeys: Array<string> = [];
   private lastInsets: BridgeInsets = new BridgeInsets(100, 96, 0, 0);
@@ -373,10 +381,63 @@ export class EmbeddedWebController {
     this.aapWatchKey = "";
     this.aapWatchFirstFrame = false;
     this.clearAapWatchdog();
+    this.clearAapWatchReconnect();
     if (this.aapWatchStream !== null) {
       this.aapWatchStream.cancel();
       this.aapWatchStream = null;
     }
+  }
+
+  /**
+   * Called after the native composer sends a message: re-open the watch so a fresh snapshot paints
+   * the sent turn immediately, instead of waiting for (or missing) incremental frames and forcing
+   * the user to leave and re-enter the conversation.
+   */
+  public refreshAapWatch(deviceId: string, sessionId: string): void {
+    const key: string = deviceId + ":" + sessionId;
+    if (this.aapWatchKey !== key) {
+      return;
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch refresh after send %{public}s", key);
+    this.aapWatchRetried = false;
+    this.aapWatchReconnectAttempt = 0;
+    this.startAapWatchInternal(deviceId, sessionId, true);
+  }
+
+  private clearAapWatchReconnect(): void {
+    if (this.aapWatchReconnectTimer !== -1) {
+      clearTimeout(this.aapWatchReconnectTimer);
+      this.aapWatchReconnectTimer = -1;
+    }
+  }
+
+  private scheduleAapWatchReconnect(
+    deviceId: string,
+    sessionId: string,
+    key: string,
+    watchGen: number,
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    this.clearAapWatchReconnect();
+    const attempt: number = this.aapWatchReconnectAttempt;
+    if (attempt >= 6) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch giving up after %{public}d reconnect attempts %{public}s",
+        attempt, key);
+      return;
+    }
+    const delay: number = Math.min(1000 * Math.pow(2, attempt), 8000);
+    hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch reconnect in %{public}dms attempt=%{public}d %{public}s",
+      Math.round(delay), attempt + 1, key);
+    this.aapWatchReconnectTimer = setTimeout(() => {
+      this.aapWatchReconnectTimer = -1;
+      if (this.disposed || this.aapWatchGen !== watchGen || this.aapWatchKey !== key) {
+        return;
+      }
+      this.aapWatchReconnectAttempt = attempt + 1;
+      this.startAapWatchInternal(deviceId, sessionId, true);
+    }, delay);
   }
 
   private clearAapWatchdog(): void {
@@ -448,6 +509,7 @@ export class EmbeddedWebController {
     }
     if (!isRetry) {
       this.aapWatchRetried = false;
+      this.aapWatchReconnectAttempt = 0;
     }
     this.stopAapWatch();
     const watchGen: number = this.aapWatchGen;
@@ -525,11 +587,13 @@ export class EmbeddedWebController {
         frames += 1;
         if (!this.aapWatchFirstFrame) {
           this.aapWatchFirstFrame = true;
+          this.aapWatchReconnectAttempt = 0;
           this.clearAapWatchdog();
           hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch first frame +%{public}dms",
             Date.now() - this.aapWatchStartedAtMs);
         }
         this.cacheAapSnapshot(key, item);
+        this.applyChatSelectionsFromWatchFrame(deviceId, sessionId, item);
         const msg: JsonValue | null = mapAapWatchEventToBridgeMessage(deviceId, sessionId, item);
         if (msg !== null) {
           this.outbound.enqueue(msg);
@@ -544,11 +608,107 @@ export class EmbeddedWebController {
       if (localStream !== null && this.aapWatchStream === localStream) {
         this.aapWatchStream = null;
       }
+      // Tunnel blip / connector restart / server idle-drop: keep the transcript live instead of
+      // freezing until the user re-enters the conversation.
+      if (this.aapWatchGen === watchGen && this.aapWatchKey === key) {
+        this.aapWatchFirstFrame = false;
+        this.scheduleAapWatchReconnect(deviceId, sessionId, key, watchGen);
+      }
     }
   }
 
+  /** Extracts `session.selections` from a watch frame and caches it for the native composer sheet. */
+  private applyChatSelectionsFromWatchFrame(deviceId: string, sessionId: string, item: JsonValue): void {
+    const obj: JsonObject | undefined = item.asObject();
+    if (obj === undefined) {
+      return;
+    }
+    const type: string = obj.get("type")?.asString() ?? "";
+    let sessionObj: JsonObject | undefined = undefined;
+    if (type === "snapshot") {
+      sessionObj = obj.get("snapshot")?.asObject()?.get("session")?.asObject();
+    } else if (type === "session_upsert") {
+      sessionObj = obj.get("session")?.asObject();
+    }
+    if (sessionObj === undefined) {
+      return;
+    }
+    const selections: Array<JsonValue> | undefined = sessionObj.get("selections")?.asArray();
+    if (selections === undefined) {
+      return;
+    }
+    const groups: Array<ChatSelectionGroup> = [];
+    for (let i = 0; i < selections.length; i++) {
+      const sel: JsonObject | undefined = selections[i].asObject();
+      if (sel === undefined) {
+        continue;
+      }
+      const id: string = sel.get("id")?.asString() ?? "";
+      if (id.length === 0) {
+        continue;
+      }
+      const choices: Array<ChatSelectionChoice> = [];
+      const rawOptions: Array<JsonValue> | undefined = sel.get("options")?.asArray();
+      if (rawOptions !== undefined) {
+        for (let j = 0; j < rawOptions.length; j++) {
+          const opt: JsonObject | undefined = rawOptions[j].asObject();
+          if (opt === undefined) {
+            continue;
+          }
+          const value: string = EmbeddedWebController.selectionValueToString(opt.get("value"));
+          if (value.length === 0) {
+            continue;
+          }
+          const label: string = opt.get("label")?.asString() ?? value;
+          const shortLabel: string = opt.get("short_label")?.asString() ?? label;
+          const description: string = opt.get("description")?.asString() ?? "";
+          const tone: string = opt.get("tone")?.asString() ?? "";
+          const group: string = opt.get("group")?.asString() ?? "";
+          choices.push(new ChatSelectionChoice(value, label, shortLabel, description, tone === "warn" || tone === "warning" || tone === "danger", group));
+        }
+      }
+      if (choices.length === 0) {
+        continue;
+      }
+      groups.push(new ChatSelectionGroup(
+        id,
+        sel.get("label")?.asString() ?? id,
+        sel.get("role")?.asString() ?? "",
+        sel.get("kind")?.asString() ?? "select",
+        EmbeddedWebController.selectionValueToString(sel.get("value")),
+        choices,
+        sel.get("disabled")?.asBool() === true,
+      ));
+    }
+    if (groups.length === 0) {
+      return;
+    }
+    AppStore.getInstance().setChatSelections(deviceId, sessionId, groups);
+  }
+
+  private static selectionValueToString(value: JsonValue | undefined): string {
+    if (value === undefined) {
+      return "";
+    }
+    const asText: string | undefined = value.asString();
+    if (asText !== undefined) {
+      return asText;
+    }
+    const asBool: boolean | undefined = value.asBool();
+    if (asBool !== undefined) {
+      return asBool ? "true" : "false";
+    }
+    const asNum: number | undefined = value.asNumber();
+    if (asNum !== undefined) {
+      return asNum.toString();
+    }
+    return "";
+  }
+
   public dispose(): void {
+    this.disposed = true;
     this.stopAapWatch();
+    this.clearAapWatchReconnect();
     this.activeStreams.forEach((s: ServerStream<JsonValue>) => {
       s.cancel();
     });

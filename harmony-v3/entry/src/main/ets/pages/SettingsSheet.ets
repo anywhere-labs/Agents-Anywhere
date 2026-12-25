@@ -33,12 +33,16 @@ export struct AccountSettingsSheet {
 
   private readonly navStack: NavPathStack = new NavPathStack();
   @State private signingOut: boolean = false;
-  @State private notificationsEnabled: boolean = true;
+  @State private notificationsEnabled: boolean = false;
   @State private hapticsEnabled: boolean = true;
   @State private sendOnEnter: boolean = true;
   @State private defaultEffortIndex: number = 2;
 
   private readonly effortLabels: Array<string> = ["低", "中", "高", "极高"];
+
+  aboutToAppear(): void {
+    this.notificationsEnabled = AppStore.getInstance().notificationsEnabled;
+  }
 
   private isDark(): boolean {
     const _r: number = this.storeRev;
@@ -792,20 +796,23 @@ export struct AccountSettingsSheet {
 
         Scroll() {
           Column({ space: 14 }) {
-            GroupedSection({
-              footer: "当对话执行完毕、出错或需要你批准操作时，通过 HarmonyOS Push Kit 推送提醒。",
-              isDark: this.isDark(),
-            }) {
-              GroupedToggleRow({
-                title: "启用通知",
-                symbol: "bell",
-                checked: this.notificationsEnabled,
+              GroupedSection({
+                footer: "当对话执行完毕、出错或需要你批准操作时，在应用退到后台后发送系统提醒；端到端加密设备只提示有新动态。",
                 isDark: this.isDark(),
-                onToggle: (v: boolean) => {
-                  this.notificationsEnabled = v;
-                },
-              })
-            }
+              }) {
+                GroupedToggleRow({
+                  title: "启用通知",
+                  symbol: "bell",
+                  checked: this.notificationsEnabled,
+                  isDark: this.isDark(),
+                  onToggle: (v: boolean) => {
+                    this.notificationsEnabled = v;
+                    AppStore.getInstance().setNotificationsEnabled(v).then(() => {
+                      this.notificationsEnabled = AppStore.getInstance().notificationsEnabled;
+                    });
+                  },
+                })
+              }
           }
           .width("100%")
           .padding({ left: 16, right: 16, top: 8, bottom: 32 })

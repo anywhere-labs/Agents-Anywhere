@@ -55,7 +55,7 @@ function copyTextToPasteboard(text: string, toastLabel: string): void {
 }
 
 function projectBasename(cwd: string): string {
-  const parts: Array<string> = cwd.split("/");
+  const parts: Array<string> = cwd.split("\\").join("/").split("/");
   for (let i = parts.length - 1; i >= 0; i--) {
     if (parts[i].length > 0) {
       return parts[i];
@@ -764,7 +764,8 @@ export struct SidebarView {
             this.isSessionSelected(item) || item.unread ? FontWeight.Medium : FontWeight.Regular,
           )
           .fontColor(AppTheme.primaryText(this.isDark()))
-          .maxLines(1)
+          .maxLines(2)
+          .wordBreak(WordBreak.BREAK_ALL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 

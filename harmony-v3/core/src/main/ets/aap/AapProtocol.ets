@@ -7,7 +7,9 @@ export const AAP_SESSIONS_SERVICE: string = "aap.v1.Sessions";
 export const AAP_METHOD_CREATE: string = "create";
 export const AAP_METHOD_SEND: string = "send";
 export const AAP_METHOD_WATCH: string = "watch";
+export const AAP_METHOD_WATCH_SESSIONS: string = "watch_sessions";
 export const AAP_METHOD_INTERACT: string = "interact";
+export const AAP_METHOD_INSPECT_CONTEXT: string = "inspect_context";
 
 let aapClientIdSeq: number = 0;
 
@@ -54,6 +56,7 @@ export function buildAapCreateSessionRequest(
   initialPrompt: string,
   clientRequestId: string,
   initialClientMsgId?: string,
+  selections?: Map<string, string>,
 ): JsonValue {
   const stableRequestId: string =
     clientRequestId.trim().length > 0 ? clientRequestId.trim() : createAapClientId("req");
@@ -65,6 +68,13 @@ export function buildAapCreateSessionRequest(
   const trimmedCwd: string = cwd.trim();
   if (trimmedCwd.length > 0) {
     req.set("cwd", JsonValue.fromString(trimmedCwd));
+  }
+  if (selections !== undefined && selections.size > 0) {
+    const selObj: JsonObject = new Map<string, JsonValue>();
+    selections.forEach((value: string, key: string) => {
+      selObj.set(key, JsonValue.fromString(value));
+    });
+    req.set("selections", JsonValue.fromObject(selObj));
   }
   if (initialPrompt.trim().length > 0) {
     const resolvedMsgId: string =
@@ -169,6 +179,33 @@ export function buildAapWatchRequest(
       arr.push(JsonValue.fromString(slotKinds[i]));
     }
     req.set("slot_kinds", JsonValue.fromArray(arr));
+  }
+  return JsonValue.fromObject(req);
+}
+
+/**
+ * Builds an exact AAP v1 `aap.v1.Agents/inspect_context` payload so a not-yet-created conversation
+ * can list the selected agent's real model / thinking / permission `selections`.
+ */
+export function buildAapInspectContextRequest(
+  agentId: string,
+  cwd: string,
+  draftSelections?: Map<string, string>,
+): JsonValue {
+  const req: JsonObject = new Map<string, JsonValue>();
+  if (agentId.length > 0) {
+    req.set("agent", JsonValue.fromString(agentId));
+  }
+  const trimmedCwd: string = cwd.trim();
+  if (trimmedCwd.length > 0) {
+    req.set("cwd", JsonValue.fromString(trimmedCwd));
+  }
+  if (draftSelections !== undefined && draftSelections.size > 0) {
+    const draftObj: JsonObject = new Map<string, JsonValue>();
+    draftSelections.forEach((value: string, key: string) => {
+      draftObj.set(key, JsonValue.fromString(value));
+    });
+    req.set("draft_selections", JsonValue.fromObject(draftObj));
   }
   return JsonValue.fromObject(req);
 }

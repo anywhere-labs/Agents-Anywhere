@@ -1,13 +1,16 @@
 import { common } from "@kit.AbilityKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
+  AAP_AGENTS_SERVICE,
   AAP_METHOD_CREATE,
+  AAP_METHOD_INSPECT_CONTEXT,
   AAP_SESSIONS_SERVICE,
   AgentsClient,
   AgentsListResponseAgentInfo,
   AuthSession,
   AuthTokenResponse,
   buildAapCreateSessionRequest,
+  buildAapInspectContextRequest,
   ControlHttpClient,
   ControlPlaneClient,
   createAapClientId,
@@ -25,6 +28,8 @@ import {
   WatchDevicesEvent,
 } from "@aa/core";
 import { CallOptions, JsonValue, Mesh, ServerStream } from "meshcall";
+import { LocalNotificationCenter } from "../push/LocalNotifications";
+import { SessionAlertMonitor } from "../push/SessionAlertMonitor";
 import { isRunningOnEmulator, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
@@ -121,9 +126,81 @@ export class MergedSessionItem {
   }
 }
 
+export class ChatSelectionChoice {
+  public readonly value: string;
+  public readonly label: string;
+  public readonly shortLabel: string;
+  public readonly description: string;
+  public readonly warning: boolean;
+  public readonly group: string;
+
+  public constructor(
+    value: string,
+    label: string,
+    shortLabel: string,
+    description: string,
+    warning: boolean,
+    group: string = "",
+  ) {
+    this.value = value;
+    this.label = label;
+    this.shortLabel = shortLabel;
+    this.description = description;
+    this.warning = warning;
+    this.group = group;
+  }
+}
+
+export class ChatSelectionGroup {
+  public readonly id: string;
+  public readonly label: string;
+  public readonly role: string;
+  public readonly kind: string;
+  public readonly current: string;
+  public readonly choices: Array<ChatSelectionChoice>;
+  public readonly disabled: boolean;
+
+  public constructor(
+    id: string,
+    label: string,
+    role: string,
+    kind: string,
+    current: string,
+    choices: Array<ChatSelectionChoice>,
+    disabled: boolean,
+  ) {
+    this.id = id;
+    this.label = label;
+    this.role = role;
+    this.kind = kind;
+    this.current = current;
+    this.choices = choices;
+    this.disabled = disabled;
+  }
+
+  public currentChoice(): ChatSelectionChoice | null {
+    for (let i = 0; i < this.choices.length; i++) {
+      if (this.choices[i].value === this.current) {
+        return this.choices[i];
+      }
+    }
+    return this.choices.length > 0 ? this.choices[0] : null;
+  }
+
+  public currentIndex(): number {
+    for (let i = 0; i < this.choices.length; i++) {
+      if (this.choices[i].value === this.current) {
+        return i;
+      }
+    }
+    return 0;
+  }
+}
+
 const PREF_APPEARANCE: string = "aa_pref_appearance";
 const PREF_LOCALE: string = "aa_pref_locale";
 const PREF_CUSTOM_LIQUID_GLASS: string = "aa_pref_custom_liquid_glass";
+const PREF_NOTIFICATIONS: string = "aa_pref_notifications";
 
 export class AppStore {
   private static instance: AppStore | null = null;
@@ -150,6 +227,7 @@ export class AppStore {
   public appearance: AppearanceMode = "system";
   public locale: string = "zh-CN";
   public customLiquidGlass: boolean = true;
+  public notificationsEnabled: boolean = false;
 
   public devices: Array<ListDevicesResponseDeviceRecord> = [];
   public devicesLoaded: boolean = false;
@@ -174,11 +252,17 @@ export class AppStore {
   public selectedEffortIndex: number = 2; // 0:低 1:中 2:高 3:极高
   public selectedPermissionMode: string = "default"; // default | acceptEdits | plan | bypassPermissions
 
+  // Per-conversation selections parsed from the live AAP snapshot (`session.selections`), so the
+  // composer sheet always reflects the running agent instead of a hard-coded Claude/GPT list.
+  private chatSelectionsByKey: Map<string, Array<ChatSelectionGroup>> = new Map<string, Array<ChatSelectionGroup>>();
+
   // Toast message
   public toastText: string = "";
 
   private watchRunning: boolean = false;
   private watchStream: ServerStream<WatchDevicesEvent> | null = null;
+  private readonly agentListCache: Map<string, Array<AgentsListResponseAgentInfo>> =
+    new Map<string, Array<AgentsListResponseAgentInfo>>();
   private activeWatchLoopToken: number = 0;
   private accountEpoch: number = 0;
   private devicesMutationSeq: number = 0;
@@ -233,6 +317,7 @@ export class AppStore {
       } else if (savedLiquidGlass === "1") {
         this.customLiquidGlass = true;
       }
+      this.notificationsEnabled = this.secrets.getString(PREF_NOTIFICATIONS) === "1";
       if (isRunningOnEmulator()) {
         this.customLiquidGlass = false;
       }
@@ -446,6 +531,55 @@ export class AppStore {
     return null;
   }
 
+  private chatSelectionsKey(deviceId: string, sessionId: string): string {
+    return deviceId + ":" + sessionId;
+  }
+
+  /** Latest AAP `session.selections` for the conversation (empty until the first watch snapshot). */
+  public chatSelectionsFor(deviceId: string, sessionId: string): Array<ChatSelectionGroup> {
+    return this.chatSelectionsByKey.get(this.chatSelectionsKey(deviceId, sessionId)) ??
+      new Array<ChatSelectionGroup>();
+  }
+
+  public setChatSelections(
+    deviceId: string,
+    sessionId: string,
+    groups: Array<ChatSelectionGroup>,
+  ): void {
+    const key: string = this.chatSelectionsKey(deviceId, sessionId);
+    const prev: Array<ChatSelectionGroup> | undefined = this.chatSelectionsByKey.get(key);
+    if (prev !== undefined && AppStore.sameChatSelections(prev, groups)) {
+      return;
+    }
+    this.chatSelectionsByKey.set(key, groups);
+    this.bump();
+  }
+
+  private static sameChatSelections(
+    a: Array<ChatSelectionGroup>,
+    b: Array<ChatSelectionGroup>,
+  ): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      const ga: ChatSelectionGroup = a[i];
+      const gb: ChatSelectionGroup = b[i];
+      if (ga.id !== gb.id || ga.current !== gb.current || ga.label !== gb.label) {
+        return false;
+      }
+      if (ga.choices.length !== gb.choices.length) {
+        return false;
+      }
+      for (let j = 0; j < ga.choices.length; j++) {
+        if (ga.choices[j].value !== gb.choices[j].value || ga.choices[j].label !== gb.choices[j].label) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   public bump(): void {
     this.rev += 1;
     AppStorage.setOrCreate<number>("aa_store_rev", this.rev);
@@ -499,6 +633,37 @@ export class AppStore {
     this.locale = nextLocale;
     if (this.secrets !== null) {
       await this.secrets.setString(PREF_LOCALE, nextLocale);
+    }
+    this.bump();
+  }
+
+  public async setNotificationsEnabled(enabled: boolean): Promise<void> {
+    if (this.notificationsEnabled === enabled) {
+      return;
+    }
+    let granted: boolean = true;
+    if (enabled && this.abilityContext !== null) {
+      LocalNotificationCenter.getInstance().configure(this.abilityContext);
+      granted = await LocalNotificationCenter.getInstance().ensurePermission(this.abilityContext);
+    }
+    if (enabled && !granted) {
+      this.notificationsEnabled = false;
+      if (this.secrets !== null) {
+        await this.secrets.setString(PREF_NOTIFICATIONS, "0");
+      }
+      SessionAlertMonitor.getInstance().stop();
+      this.showToast("未开启通知权限，请在系统设置中允许通知。");
+      this.bump();
+      return;
+    }
+    this.notificationsEnabled = enabled;
+    if (this.secrets !== null) {
+      await this.secrets.setString(PREF_NOTIFICATIONS, enabled ? "1" : "0");
+    }
+    if (enabled) {
+      SessionAlertMonitor.getInstance().start(this);
+    } else {
+      SessionAlertMonitor.getInstance().stop();
     }
     this.bump();
   }
@@ -573,6 +738,7 @@ export class AppStore {
     this.isSignedIn = false;
     this.user = null;
     this.devices = [];
+    this.agentListCache.clear();
     this.devicesLoaded = false;
     this.devicesError = "";
     this.sessions = [];
@@ -593,11 +759,13 @@ export class AppStore {
     if (!this.watchRunning) {
       this.runWatchDevicesLoop();
     }
+    SessionAlertMonitor.getInstance().start(this);
   }
 
   public stopWorkspaceSync(): void {
     this.activeWatchLoopToken += 1;
     this.watchRunning = false;
+    SessionAlertMonitor.getInstance().stop();
     if (this.watchStream !== null) {
       this.watchStream.cancel();
       this.watchStream = null;
@@ -668,6 +836,7 @@ export class AppStore {
       this.devicesLoaded = true;
       this.devicesError = "";
       this.bump();
+      SessionAlertMonitor.getInstance().sync();
       await this.refreshSessions();
     } catch (err) {
       if (
@@ -770,6 +939,7 @@ export class AppStore {
       this.devicesLoaded = true;
       this.devicesError = "";
       this.bump();
+      SessionAlertMonitor.getInstance().sync();
       this.refreshSessions();
       return;
     }
@@ -793,6 +963,7 @@ export class AppStore {
       this.devicesLoaded = true;
       this.enrichDeviceNames([updated]);
       this.bump();
+      SessionAlertMonitor.getInstance().sync();
       return;
     }
     if (ev.typeValue === "delete" && ev.deviceId !== undefined) {
@@ -811,6 +982,7 @@ export class AppStore {
       }
       this.pruneRemovedDeviceState();
       this.bump();
+      SessionAlertMonitor.getInstance().sync();
       if (hadInFlightSessionsRefresh) {
         this.refreshSessions();
       }
@@ -1072,7 +1244,160 @@ export class AppStore {
     const mesh: Mesh = await this.tunnels.acquire(deviceId);
     const client: AgentsClient = new AgentsClient(mesh, deviceId);
     const resp = await client.list();
-    return resp.agents;
+    const usable: Array<AgentsListResponseAgentInfo> = AppStore.filterUsableAgents(resp.agents);
+    this.agentListCache.set(deviceId, usable);
+    return usable;
+  }
+
+  /** Last successfully fetched usable agent list for a device, for instant re-selection. */
+  public cachedAgentList(deviceId: string): Array<AgentsListResponseAgentInfo> | null {
+    const cached: Array<AgentsListResponseAgentInfo> | undefined = this.agentListCache.get(deviceId);
+    return cached === undefined ? null : cached;
+  }
+
+  /** Enabled + installed agents, falling back to the full list when none qualify. */
+  public static filterUsableAgents(
+    list: Array<AgentsListResponseAgentInfo>,
+  ): Array<AgentsListResponseAgentInfo> {
+    const enabled: Array<AgentsListResponseAgentInfo> = [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].enabled && list[i].installed) {
+        enabled.push(list[i]);
+      }
+    }
+    return enabled.length > 0 ? enabled : list;
+  }
+
+  /**
+   * Parses an AAP `selections` array (`[{id,label,role,kind,value,options,disabled}]`) into composer
+   * groups. Shared by the live watch path and the new-session `inspect_context` prefill so a
+   * DeepSeek conversation lists DeepSeek models instead of a hard-coded Claude/GPT set.
+   */
+  public static parseSelectionGroups(raw: JsonValue | undefined): Array<ChatSelectionGroup> {
+    const groups: Array<ChatSelectionGroup> = [];
+    if (raw === undefined) {
+      return groups;
+    }
+    const selections: Array<JsonValue> | undefined = raw.asArray();
+    if (selections === undefined) {
+      return groups;
+    }
+    for (let i = 0; i < selections.length; i++) {
+      const sel: Map<string, JsonValue> | undefined = selections[i].asObject();
+      if (sel === undefined) {
+        continue;
+      }
+      const id: string = sel.get("id")?.asString() ?? "";
+      if (id.length === 0) {
+        continue;
+      }
+      const choices: Array<ChatSelectionChoice> = [];
+      const rawOptions: Array<JsonValue> | undefined = sel.get("options")?.asArray();
+      if (rawOptions !== undefined) {
+        for (let j = 0; j < rawOptions.length; j++) {
+          const opt: Map<string, JsonValue> | undefined = rawOptions[j].asObject();
+          if (opt === undefined) {
+            continue;
+          }
+          const value: string = AppStore.selectionValueToString(opt.get("value"));
+          if (value.length === 0) {
+            continue;
+          }
+          const label: string = opt.get("label")?.asString() ?? value;
+          const shortLabel: string = opt.get("short_label")?.asString() ?? label;
+          const description: string = opt.get("description")?.asString() ?? "";
+          const tone: string = opt.get("tone")?.asString() ?? "";
+          const group: string = opt.get("group")?.asString() ?? "";
+          choices.push(new ChatSelectionChoice(
+            value,
+            label,
+            shortLabel,
+            description,
+            tone === "warn" || tone === "warning" || tone === "danger",
+            group,
+          ));
+        }
+      }
+      if (choices.length === 0) {
+        continue;
+      }
+      groups.push(new ChatSelectionGroup(
+        id,
+        sel.get("label")?.asString() ?? id,
+        sel.get("role")?.asString() ?? "",
+        sel.get("kind")?.asString() ?? "select",
+        AppStore.selectionValueToString(sel.get("value")),
+        choices,
+        sel.get("disabled")?.asBool() === true,
+      ));
+    }
+    return groups;
+  }
+
+  private static selectionValueToString(value: JsonValue | undefined): string {
+    if (value === undefined) {
+      return "";
+    }
+    const asText: string | undefined = value.asString();
+    if (asText !== undefined) {
+      return asText;
+    }
+    const asBool: boolean | undefined = value.asBool();
+    if (asBool !== undefined) {
+      return asBool ? "true" : "false";
+    }
+    const asNum: number | undefined = value.asNumber();
+    if (asNum !== undefined) {
+      return asNum.toString();
+    }
+    return "";
+  }
+
+  /** Rewrites one group's `current` value, returning a new array for state reactivity. */
+  public static withSelectionValue(
+    groups: Array<ChatSelectionGroup>,
+    groupId: string,
+    value: string,
+  ): Array<ChatSelectionGroup> {
+    const out: Array<ChatSelectionGroup> = [];
+    for (let i = 0; i < groups.length; i++) {
+      const g: ChatSelectionGroup = groups[i];
+      if (g.id === groupId) {
+        out.push(new ChatSelectionGroup(g.id, g.label, g.role, g.kind, value, g.choices, g.disabled));
+      } else {
+        out.push(g);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Fetches the selected agent's live conversation options (`aap.v1.Agents/inspect_context`) for a
+   * not-yet-created session. Mirrors iOS `NewSessionView.inspectContext`, including dependent-option
+   * refresh when `draftSelections` is supplied.
+   */
+  public async inspectContextSelections(
+    deviceId: string,
+    agentId: string,
+    cwd: string,
+    draftSelections?: Map<string, string>,
+  ): Promise<Array<ChatSelectionGroup>> {
+    if (this.tunnels === null) {
+      return new Array<ChatSelectionGroup>();
+    }
+    const req: JsonValue = buildAapInspectContextRequest(agentId, cwd, draftSelections);
+    const res: JsonValue = await this.tunnels.rawUnary(
+      deviceId,
+      AAP_AGENTS_SERVICE,
+      AAP_METHOD_INSPECT_CONTEXT,
+      req,
+      CallOptions.DEFAULT.withIdempotent(true),
+    );
+    const obj: Map<string, JsonValue> | undefined = res.asObject();
+    if (obj === undefined) {
+      return new Array<ChatSelectionGroup>();
+    }
+    return AppStore.parseSelectionGroups(obj.get("selections"));
   }
 
   public async createSessionAndSend(
@@ -1082,6 +1407,7 @@ export class AppStore {
     promptText: string,
     clientRequestId?: string,
     initialClientMsgId?: string,
+    selections?: Map<string, string>,
   ): Promise<string> {
     if (this.tunnels === null) {
       throw new Error("隧道池未初始化");
@@ -1096,6 +1422,7 @@ export class AppStore {
       promptText,
       stableRequestId,
       initialClientMsgId,
+      selections,
     );
     const created: JsonValue = await this.tunnels.rawUnary(
       deviceId,

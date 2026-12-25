@@ -23,6 +23,8 @@
 - 鸿蒙客户端登录流程改为在应用内浏览器完成授权与设备码确认，不再跳转到系统浏览器。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
 - 鸿蒙客户端会话页底部留白与 iOS、Android 对齐，最后一条消息与输入框的间距一致；关闭自研液态玻璃时顶部标题栏也会模糊遮住正文，不再透出文字。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
 - 鸿蒙客户端重新打开看过的会话时会先立即显示上次的内容，再在后台刷新，不会再每次都停在「加载中」等待连接返回。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
+- 鸿蒙客户端新增对话通知：应用退到后台时，对话回复完成、运行出错或等待你审批都会收到系统提醒，点按可直接打开对应对话；端到端加密设备只提示有新动态，不显示会话内容。可在「设置 › 通知」开启。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
+- 鸿蒙客户端现在打开侧栏或应用回到前台时会自动刷新设备和会话，在其它客户端新建的会话与项目也会及时出现；同时修复 Windows 路径的项目名被截断成「C:...」、无法区分不同项目的问题。（[#1294](https://github.com/anywhere-labs/Agents-Anywhere/pull/1294)）
 
 ## 3.0.1（2026-12-22）
 
