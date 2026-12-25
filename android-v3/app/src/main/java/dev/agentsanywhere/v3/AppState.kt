@@ -18,6 +18,7 @@ import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonExplicitNulls
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapAgentRef
 import dev.agentsanywhere.v3.core.aap.AapCapabilityState
@@ -62,7 +63,9 @@ import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
+import dev.agentsanywhere.v3.core.composer.ComposerSelectionDiff
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
+import dev.agentsanywhere.v3.core.bool
 import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.ExportContextFilters
@@ -106,15 +109,20 @@ import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRoute
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRouteResolver
 import dev.agentsanywhere.v3.core.push.AuthSessionPushRegistrar
-import dev.agentsanywhere.v3.core.push.LiveUpdateArbitrator
-import dev.agentsanywhere.v3.core.push.LiveUpdateCandidate
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
+import dev.agentsanywhere.v3.core.push.LiveUpdatePlanner
+import dev.agentsanywhere.v3.core.push.LiveUpdateProgressSnapshot
+import dev.agentsanywhere.v3.core.push.LiveUpdateSessionEntry
 import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
+import dev.agentsanywhere.v3.core.push.NotificationEventId
+import dev.agentsanywhere.v3.core.push.NotificationEventType
 import dev.agentsanywhere.v3.core.push.NotificationPolicy
+import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PushCoordinator
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.PushSyncState
+import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
@@ -125,22 +133,32 @@ import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
+import dev.agentsanywhere.v3.core.sync.DeviceProjectMutationCoordinator
+import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
+import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
+import dev.agentsanywhere.v3.core.sync.ProjectMutationResult
+import dev.agentsanywhere.v3.core.sync.SessionMetaField
+import dev.agentsanywhere.v3.core.sync.SessionMetaMutationCoordinator
+import dev.agentsanywhere.v3.core.sync.SessionMetaMutationResult
+import dev.agentsanywhere.v3.core.sync.SessionTargetKey
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.UsageFreshness
+import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
+import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import dev.agentsanywhere.v3.core.update.AppUpdateVersion
 import dev.agentsanywhere.v3.core.update.GitHubReleaseFeed
 import dev.agentsanywhere.v3.core.update.InstallChannel
 import dev.agentsanywhere.v3.core.update.InstallSourceClassification
-import dev.agentsanywhere.v3.core.update.UpdateCheckResult
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
+import dev.agentsanywhere.v3.platform.AndroidTelemetryHost
 import dev.agentsanywhere.v3.platform.ApkVerificationResult
 import dev.agentsanywhere.v3.platform.AppUpdateManager
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -149,6 +167,9 @@ import java.io.File
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.LiveUpdateManager
+import dev.agentsanywhere.v3.push.NotificationPrefsStore
+import dev.agentsanywhere.v3.push.PushRuntimeBridge
+import dev.agentsanywhere.v3.push.PushRuntimeSnapshot
 import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.MeshCallException
@@ -189,6 +210,9 @@ sealed interface PrimaryDestination {
     data object Orches : PrimaryDestination
 }
 
+internal fun PrimaryDestination.asSessionTargetKey(): SessionTargetKey? =
+    (this as? PrimaryDestination.Conversation)?.let { SessionTargetKey(it.deviceId, it.sessionId) }
+
 data class PanelSheetState(
     val deviceId: String,
     val sessionId: String,
@@ -210,6 +234,7 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
     ENCRYPTION("encryption", "远程与加密", "ShieldCheck"),
     PERMISSIONS("permissions", "外部控制", "Zap"),
     SHARING("sharing", "分享", "Users"),
+    TELEMETRY("telemetry", "用户体验改进计划", "ShieldCheck"),
     HIDDEN("hidden", "已隐藏", "EyeOff");
 
     companion object {
@@ -221,6 +246,7 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
                 "encryption", "remote", "security" -> ENCRYPTION
                 "permissions", "mcp", "external" -> PERMISSIONS
                 "sharing", "share", "collaborators" -> SHARING
+                "telemetry", "improvement", "diagnostics" -> TELEMETRY
                 "hidden", "archived" -> HIDDEN
                 else -> entries.firstOrNull { it.wire.equals(clean, ignoreCase = true) }
             }
@@ -345,6 +371,11 @@ class AppState(
     val liveUpdates = LiveUpdateManager(app)
 
     private val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
+    val telemetry = AndroidTelemetryHost(
+        app = app,
+        serverUrlProvider = { if (debugDemoActive) null else auth.serverUrl },
+        prefs = prefs,
+    )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
     private var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
@@ -401,6 +432,11 @@ class AppState(
         lanHttpClient = lanHttpClient,
         lanProber = lanProber,
         lanMeshHttpClient = lanMeshHttpClient,
+        onConnectionResult = { conn, outcome, latencyMs, err ->
+            if (!debugDemoActive) {
+                telemetry.recordConnectionResult(conn, outcome, latencyMs, err)
+            }
+        },
     )
 
     var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore)
@@ -447,6 +483,23 @@ class AppState(
     var unpairConfirmDeviceId by mutableStateOf<String?>(null); private set
     var unpairingDevice by mutableStateOf(false); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
+    private val projectsStore = DeviceProjectsStore(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
+    private val projectMutations = DeviceProjectMutationCoordinator(
+        store = projectsStore,
+        currentAccountScope = { currentProjectAccountScope() },
+        isDevicePresent = { devId -> devices.any { it.id == devId } },
+        onSnapshotChanged = { snapshot -> projectsByDevice = snapshot },
+    )
+    private val sessionMetaMutations = SessionMetaMutationCoordinator(
+        captureLifecycle = { devId -> projectMutations.captureLifecycle(devId) },
+        isLifecycleCurrent = { lifecycle -> projectMutations.isLifecycleCurrent(lifecycle) },
+        getMergeState = { mergeState },
+        setMergeState = { next -> mergeState = next },
+        activeConversationTarget = { destination.asSessionTargetKey() },
+        getActiveSession = { activeSession },
+        setActiveSession = { next -> activeSession = next },
+        onSliceMutated = { devId -> scheduleSlicePersist(devId) },
+    )
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); private set
@@ -462,13 +515,22 @@ class AppState(
     var sendWhileRunning by mutableStateOf(prefs.getString("send_while_running", "queue") ?: "queue")
     var mainHasActiveTerminals by mutableStateOf(false); private set
     var sheetHasActiveTerminals by mutableStateOf(false); private set
+    private val initialNotifPrefs: NotificationPreferences = NotificationPrefsStore.load(prefs)
     var backgroundKeepAliveEnabled by mutableStateOf(prefs.getBoolean("background_keep_alive", true)); private set
     var keepAliveServiceActive by mutableStateOf(LiveKeepAliveService.isRunning); private set
     var keepAliveTimedOut by mutableStateOf(false); private set
-    var pushEnabled by mutableStateOf(prefs.getBoolean("push_enabled", true))
+    var pushEnabled by mutableStateOf(initialNotifPrefs.pushEnabled)
+    var liveUpdatesEnabled by mutableStateOf(initialNotifPrefs.liveUpdatesEnabled); private set
+    var notifyOnApproval by mutableStateOf(initialNotifPrefs.notifyOnApproval); private set
+    var notifyOnQuestion by mutableStateOf(initialNotifPrefs.notifyOnQuestion); private set
+    var notifyOnComplete by mutableStateOf(initialNotifPrefs.notifyOnComplete); private set
+    var notifyOnError by mutableStateOf(initialNotifPrefs.notifyOnError); private set
+    var notifySound by mutableStateOf(initialNotifPrefs.notifySound); private set
+    var onlyWhenBackground by mutableStateOf(initialNotifPrefs.onlyWhenBackground); private set
     var notifySharedActivity by mutableStateOf(false); private set
-    var notifySharedActivitySaving by mutableStateOf(false); private set
+    var notificationPrefsSaving by mutableStateOf(false); private set
     var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
+    var onboardingCompleted by mutableStateOf(prefs.getBoolean("onboarding_v3_seen", false)); private set
     var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
     var connectivityEpoch by mutableIntStateOf(0); private set
@@ -488,6 +550,8 @@ class AppState(
     var activeConversationSyncPhase by mutableStateOf<ConversationSyncPhase>(ConversationSyncPhase.Live); private set
     var debugSyncPhaseOverride by mutableStateOf<ConversationSyncPhase?>(null); private set
     var activeConversationErrorBanner by mutableStateOf<String?>(null)
+    private var activeHasMore: Boolean = false
+    private var selectionUpdateSeq: Long = 0L
     var isSendingMessage by mutableStateOf(false); private set
     var isUploadingAttachment by mutableStateOf(false); private set
     var isContinuingWithProvider by mutableStateOf(false); private set
@@ -507,6 +571,8 @@ class AppState(
     var pendingSettingsSection by mutableStateOf<String?>(null)
     /** Active `SettingsSheet` navigation handler for embedded Model Gateway / Sync PIN routes. */
     var onSettingsWebNav: ((tab: String, path: String?, slotId: String?) -> Boolean)? = null
+    /** Active `DeviceSettingsSheet` navigation handler for embedded General actions (e.g. remote device sign-out). */
+    var onDeviceSettingsWebNav: ((tab: String) -> Boolean)? = null
     var updateSheetOpen by mutableStateOf(false)
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
@@ -535,26 +601,85 @@ class AppState(
     // In-app version check & direct-APK auto-updater state
     private val appStartedAtMs: Long = System.currentTimeMillis()
     private val installChannelClassification: InstallSourceClassification = AppUpdateManager.detectInstallChannel(app)
-    private val appUpdateClient: AppUpdateClient = AppUpdateClient()
-    private var appUpdateCheckJob: Job? = null
-    private var appUpdateDownloadJob: Job? = null
-    @Volatile private var pendingManualUpdateCheckFeedback: Boolean = false
-    var appUpdateState by mutableStateOf(
-        AppUpdateState(
-            currentVersion = BuildConfig.VERSION_NAME,
-            channel = installChannelClassification.channel,
-            installerPackage = installChannelClassification.installerPackage,
-            storeDisplayName = installChannelClassification.storeDisplayName,
-            storeWebUrlTemplate = installChannelClassification.storeWebUrlTemplate,
-            allowPrerelease = prefs.getBoolean(
+    private val appUpdateClient: AppUpdateClient = AppUpdateClient(alphaOnly = AppChannelConfig.current.isAlpha)
+    private val initialAppUpdateState: AppUpdateState = AppUpdateState(
+        currentVersion = BuildConfig.VERSION_NAME,
+        channel = installChannelClassification.channel,
+        installerPackage = installChannelClassification.installerPackage,
+        storeDisplayName = installChannelClassification.storeDisplayName,
+        storeWebUrlTemplate = installChannelClassification.storeWebUrlTemplate,
+        allowPrerelease = if (AppChannelConfig.current.isAlpha) {
+            true
+        } else {
+            prefs.getBoolean(
                 PREF_UPDATE_ALLOW_PRERELEASE,
                 AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
-            ),
-            autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
-            ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
-            lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
-        ),
-    ); private set
+            )
+        },
+        autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
+        ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
+        lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
+    )
+    var appUpdateState by mutableStateOf(initialAppUpdateState); private set
+    private val appUpdateController: AppUpdateController = AppUpdateController(
+        scope = scope,
+        initialState = initialAppUpdateState,
+        checkForUpdate = { currentVersion, allowPrerelease, requireDirectApkAsset ->
+            appUpdateClient.checkForUpdate(
+                currentVersion = currentVersion,
+                allowPrerelease = allowPrerelease,
+                requireDirectApkAsset = requireDirectApkAsset,
+            )
+        },
+        downloadAndVerifyApk = { downloadUrl, expectedSha256, targetFile, onProgress ->
+            appUpdateClient.downloadAndVerifyApk(
+                downloadUrl = downloadUrl,
+                expectedSha256 = expectedSha256,
+                targetFile = targetFile,
+                onProgress = onProgress,
+            )
+        },
+        apkFileForVersion = { version -> AppUpdateManager.apkFileForVersion(app, version) },
+        verifyExistingCachedApk = ::verifyExistingCachedApk,
+        verifyDownloadedApkSignature = { apkFile ->
+            when (
+                val verdict = withContext(Dispatchers.IO) {
+                    AppUpdateManager.verifyApkPackageAndSignature(app, apkFile)
+                }
+            ) {
+                ApkVerificationResult.Valid -> ApkSignatureVerdict.Valid
+                is ApkVerificationResult.Invalid -> ApkSignatureVerdict.Invalid(verdict.message)
+            }
+        },
+        onCleanupAfterReady = { currentVersion, downloadedFile ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    AppUpdateManager.cleanupStaleApks(
+                        context = app,
+                        currentVersion = currentVersion,
+                        keepFile = downloadedFile,
+                        deletePartFiles = false,
+                    )
+                }
+            }
+        },
+        onStateChanged = { next -> appUpdateState = next },
+        onPersistLastCheckedAtMs = { now -> prefs.edit().putLong(PREF_UPDATE_LAST_CHECKED_MS, now).apply() },
+        onPersistAllowPrerelease = { allow -> prefs.edit().putBoolean(PREF_UPDATE_ALLOW_PRERELEASE, allow).apply() },
+        onPersistAutoDownload = { enabled -> prefs.edit().putBoolean(PREF_UPDATE_AUTO_DOWNLOAD, enabled).apply() },
+        onPersistIgnoredVersion = { version ->
+            prefs.edit().apply {
+                if (version.isNullOrBlank()) remove(PREF_UPDATE_IGNORED_VERSION)
+                else putString(PREF_UPDATE_IGNORED_VERSION, version)
+            }.apply()
+        },
+        onShowToast = { msg, tone, actionLabel, onAction ->
+            showToast(message = msg, tone = tone, actionLabel = actionLabel, onAction = onAction)
+        },
+        onOpenUpdateSheet = { updateSheetOpen = true },
+        onCloseUpdateSheet = { updateSheetOpen = false },
+        isUpdateSheetOpen = { updateSheetOpen },
+    )
 
     // Pending OIDC state while Chrome Custom Tabs is active
     private var pendingOidcServerUrl: String? = null
@@ -579,7 +704,9 @@ class AppState(
     private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
     private val revokingDeviceIds = ConcurrentHashMap.newKeySet<String>()
     private val manualInterrupts = ManualInterruptTracker()
-    private val lastObservedSessionStates = ConcurrentHashMap<String, String>()
+    private val watchNotificationTracker = SessionWatchNotificationTracker()
+    private val liveSessionProgressByKey = ConcurrentHashMap<String, LiveUpdateProgressSnapshot>()
+    private val sessionLastOpenedAtByKey = ConcurrentHashMap<String, Double>()
     private var pushPrefSyncedScopeKey: String? = null
     private var tunnelRevokedUnsub: (() -> Unit)? = null
     private val syncStateMachine = ConversationSyncStateMachine()
@@ -618,6 +745,12 @@ class AppState(
         if ((authState as? AuthState.SignedIn)?.serverUrl == serverUrl) {
             serverWebOrigin = probed.webOrigin?.trim()?.takeIf { it.isNotEmpty() }
         }
+    }
+
+    fun completeOnboarding() {
+        if (onboardingCompleted) return
+        onboardingCompleted = true
+        prefs.edit().putBoolean("onboarding_v3_seen", true).apply()
     }
 
     fun resolveHelpCenterUrl(slug: String? = null): String {
@@ -708,6 +841,11 @@ class AppState(
         wireDeviceFileReader()
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
+        wirePushRuntimeBridge()
+        webPool.setOnRenderProcessCrash {
+            if (!debugDemoActive) telemetry.recordClientError("webview", "webview_crash")
+        }
+        telemetry.start()
         initAppUpdater()
         authResolved = true
         scope.launch {
@@ -791,7 +929,9 @@ class AppState(
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
                 sharedDeviceColors = emptyMap()
-                projectsByDevice = emptyMap()
+                projectsStore.switchAccount(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
+                projectsByDevice = projectsStore.snapshotMap()
+                sessionMetaMutations.resetAll()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 dismissedNormalFallbackIds = emptySet()
@@ -800,16 +940,18 @@ class AppState(
                 activatedEncryptedDevices.clear()
                 revokingDeviceIds.clear()
                 manualInterrupts.clearAll()
-                lastObservedSessionStates.clear()
+                watchNotificationTracker.clearAll()
+                liveSessionProgressByKey.clear()
                 pushPrefSyncedScopeKey = null
                 notifySharedActivity = false
-                notifySharedActivitySaving = false
+                notificationPrefsSaving = false
                 deviceWatchUnsupported.clear()
                 cloudLanListUnsupported.clear()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
                 destination = PrimaryDestination.NewSession()
                 liveUpdates.dismiss()
+                publishPushRuntimeSnapshot()
                 scope.launch {
                     control.close()
                     tunnelPool.closeAll()
@@ -862,7 +1004,9 @@ class AppState(
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
                 sharedDeviceColors = loadSharedDeviceColors(accountScope)
-                projectsByDevice = emptyMap()
+                projectsStore.switchAccount(accountScope)
+                projectsByDevice = projectsStore.snapshotMap()
+                sessionMetaMutations.resetAll()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 dismissedNormalFallbackIds = emptySet()
@@ -871,10 +1015,11 @@ class AppState(
                 activatedEncryptedDevices.clear()
                 revokingDeviceIds.clear()
                 manualInterrupts.clearAll()
-                lastObservedSessionStates.clear()
+                watchNotificationTracker.clearAll()
+                liveSessionProgressByKey.clear()
                 pushPrefSyncedScopeKey = null
-                notifySharedActivity = loadNotifySharedActivity(accountScope)
-                notifySharedActivitySaving = false
+                applyLocalNotificationPreferences(NotificationPrefsStore.load(prefs, accountScope))
+                notificationPrefsSaving = false
                 deviceWatchUnsupported.clear()
                 cloudLanListUnsupported.clear()
                 trustStoreRevision += 1
@@ -915,16 +1060,21 @@ class AppState(
                 syncAccountProfile(force = false)
                 syncPush()
                 syncPushPreferencesFromServer(force = true)
+                publishPushRuntimeSnapshot()
                 pendingShareInviteToken?.let { token ->
                     pendingShareInviteToken = null
                     shareAcceptToken = token
                 }
+                flushPendingPushDestinations()
             }
         }
     }
 
     private fun activateLanOnlyWorkspaceScope() {
         activeAccountScopeKey = LAN_ONLY_CACHE_SCOPE
+        projectsStore.switchAccount(LAN_ONLY_CACHE_SCOPE)
+        projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.resetAll()
         accountCacheStore = FileCacheStore(app, LAN_ONLY_CACHE_SCOPE)
         trustStore = TrustStore(secureStore, LAN_ONLY_CACHE_SCOPE)
         cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
@@ -949,6 +1099,8 @@ class AppState(
             mergeState = SessionMerge.createState(slices)
         }
         connectAllLanDirectPeers(forceRefresh = false)
+        publishPushRuntimeSnapshot()
+        flushPendingPushDestinations()
     }
 
     private fun wireMainBridge() {
@@ -1039,7 +1191,7 @@ class AppState(
             webPool.releaseSheet(hasActiveTerminal = false)
             evaluateBackgroundKeepAlive()
         }
-        if (targetDeviceId != null) {
+        if (targetDeviceId != null && devices.any { it.id == targetDeviceId }) {
             scope.launch { refreshDeviceProjects(targetDeviceId) }
         }
     }
@@ -1070,12 +1222,14 @@ class AppState(
 
     private fun currentKeepAliveSnapshot(): KeepAliveSnapshot {
         val activeRunning = activeSession?.status == "running"
-        val activeWaiting = activeInteractions.any { it.blocking } || activeSession?.status == "waiting_interaction"
+        val activeWaiting = activeInteractions.any { it.blocking || it.role.equals("question", ignoreCase = true) } ||
+            activeSession?.status == "waiting_interaction"
         val mergedRunning = visibleMergedSessions.any {
             it.state == "running" && !isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
         }
         val mergedWaiting = visibleMergedSessions.any {
-            (it.state == "waiting" || it.state == "waiting_interaction") &&
+            (it.state == "waiting" || it.state == "waiting_interaction" ||
+                it.pendingInteractions.any { p -> p.blocking || p.role.equals("question", ignoreCase = true) }) &&
                 !isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
         }
         return KeepAliveSnapshot(
@@ -1124,7 +1278,11 @@ class AppState(
                         val recheck = currentKeepAliveSnapshot()
                         if (BackgroundKeepAlivePolicy.evaluate(recheck) != KeepAliveDecision.START_OR_KEEP_FOREGROUND) {
                             LiveKeepAliveService.stop(app)
-                            liveUpdates.dismiss()
+                            if (liveUpdatesEnabled) {
+                                syncLiveUpdateFromMerged()
+                            } else {
+                                liveUpdates.dismiss()
+                            }
                             if (!isAppForegrounded && !debugDemoActive) {
                                 closeBackgroundSocketsNow()
                             }
@@ -1137,7 +1295,11 @@ class AppState(
                 keepAliveGraceStopJob = null
                 if (LiveKeepAliveService.isActive) {
                     LiveKeepAliveService.stop(app)
-                    liveUpdates.dismiss()
+                    if (liveUpdatesEnabled && isAppForegrounded) {
+                        syncLiveUpdateFromMerged()
+                    } else {
+                        liveUpdates.dismiss()
+                    }
                 }
                 if (!isAppForegrounded && !debugDemoActive && backgroundIdleCloseJob?.isActive != true) {
                     scheduleBackgroundIdleClose()
@@ -1189,10 +1351,12 @@ class AppState(
 
     fun onForeground() {
         isAppForegrounded = true
+        publishPushRuntimeSnapshot()
         keepAliveTimedOut = false
         backgroundIdleCloseJob?.cancel()
         backgroundIdleCloseJob = null
         if (debugDemoActive) return
+        telemetry.onForeground()
         resumePendingApkInstallIfPermitted(webPool.currentActivityOrApp)
         if (hasEnteredBackground) {
             maybeRunPeriodicUpdateCheckOnForeground()
@@ -1271,9 +1435,11 @@ class AppState(
 
     fun onBackground() {
         isAppForegrounded = false
+        publishPushRuntimeSnapshot()
         hasEnteredBackground = true
         backgroundedAtMs = System.currentTimeMillis()
         if (debugDemoActive) return
+        telemetry.onBackground()
         // Always stop low-priority device settings/projects watchers in background.
         val devJobs = deviceWatchers.values.toList()
         deviceWatchers.clear()
@@ -1303,11 +1469,12 @@ class AppState(
     }
 
     suspend fun enterSignedInWorkspace() {
+        completeOnboarding()
         auth.activateStoredSession()
     }
 
     suspend fun prepareOidcAuthorizeUrl(serverUrl: String): String {
-        val started = auth.startOidc(serverUrl, AuthSession.DEFAULT_OIDC_REDIRECT_URI)
+        val started = auth.startOidc(serverUrl, AppChannelConfig.current.oidcRedirectUri)
         pendingOidcServerUrl = serverUrl
         pendingOidcState = started.state
         return started.authorizeUrl
@@ -1328,7 +1495,7 @@ class AppState(
             openShareInvite(parsed.token, parsed.serverOrigin)
             return
         }
-        if (uri.scheme == "agents-anywhere" && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
+        if (AppChannelConfig.current.acceptsUrlScheme(uri.scheme) && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
             val code = uri.getQueryParameter("code") ?: return
             val state = uri.getQueryParameter("state") ?: return
             val serverUrl = pendingOidcServerUrl ?: return
@@ -1338,7 +1505,7 @@ class AppState(
             }
             scope.launch {
                 try {
-                    auth.completeOidc(serverUrl, code, state, AuthSession.DEFAULT_OIDC_REDIRECT_URI)
+                    auth.completeOidc(serverUrl, code, state, AppChannelConfig.current.oidcRedirectUri)
                     pendingOidcServerUrl = null
                     pendingOidcState = null
                 } catch (err: Throwable) {
@@ -1349,9 +1516,22 @@ class AppState(
     }
 
     fun handlePushDestination(dest: PushNotificationDestination) {
-        if (!canEnterWorkspace) return
+        if (!canEnterWorkspace) {
+            PushRuntimeBridge.pendingDestinations.enqueue(dest)
+            return
+        }
+        navigateToPushDestination(dest)
+    }
+
+    private fun flushPendingPushDestinations() {
+        val pending = PushRuntimeBridge.pendingDestinations.drainIfReady(canEnterWorkspace)
+        val latest = pending.lastOrNull() ?: return
+        navigateToPushDestination(latest)
+    }
+
+    private fun navigateToPushDestination(dest: PushNotificationDestination) {
         val sid = dest.sessionId
-        if (!dest.encryptedDevice && sid != null) {
+        if (!dest.encryptedDevice && !sid.isNullOrBlank()) {
             openConversation(dest.deviceId, sid)
         } else {
             openDevice(dest.deviceId)
@@ -1384,6 +1564,9 @@ class AppState(
 
     fun signOut() {
         debugDemoActive = false
+        drawerOpen = false
+        PushRuntimeBridge.pendingDestinations.clear()
+        completeOnboarding()
         scope.launch {
             auth.clientId?.let { runCatching { pushCoordinator.unregister(it) } }
             auth.signOut()
@@ -1403,6 +1586,21 @@ class AppState(
 
     fun isLanDevice(deviceId: String): Boolean =
         isLanDirectDevice(deviceId) || isLanRelayedDevice(deviceId)
+
+    /** True for direct LAN or local 1-hop LAN relayed devices (never routed through cloud servers). */
+    fun isLocalLanDevice(deviceId: String): Boolean =
+        isLanDirectDevice(deviceId) || (isLanRelayedDevice(deviceId) && !isCloudRelayedLanDevice(deviceId))
+
+    /**
+     * True only for Cloud E2EE devices requiring zero-plaintext redaction.
+     * LAN-direct local notifications & local live updates show real titles/details and session deep links.
+     */
+    fun requiresCloudE2eeRedaction(deviceId: String): Boolean =
+        NotificationPolicy.requiresCloudE2eeRedaction(
+            isLanDirect = isLanDirectDevice(deviceId),
+            isLocalLanRelay = isLanRelayedDevice(deviceId) && !isCloudRelayedLanDevice(deviceId),
+            requiresTunnelE2ee = tunnelPool.requiresE2ee(deviceId),
+        )
 
     fun lanDeviceMeta(deviceId: String): LanDeviceMeta? {
         lanDirectPeers.firstOrNull { it.peerDeviceId == deviceId }?.let { rec ->
@@ -1457,6 +1655,7 @@ class AppState(
         val previousHostIds = lanDirectPeers.map { it.peerDeviceId }
         val previousRelayedIds = lanRelayedPeers.map { it.peerDeviceId }
         lanOnlyMode = false
+        completeOnboarding()
         prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, false).apply()
         settingsOpen = false
         deviceSettingsRequest = null
@@ -1968,7 +2167,10 @@ class AppState(
         }
         if (notifyWebViews && changed) {
             pushDevicesToActiveWebViews()
+            publishPushRuntimeSnapshot()
             refreshLiveUpdatesForDeviceChange()
+        } else if (changed) {
+            publishPushRuntimeSnapshot()
         }
     }
 
@@ -2225,7 +2427,9 @@ class AppState(
         }
 
         mergeState = SessionMerge.retainDevices(mergeState, retainedIds)
-        projectsByDevice = projectsByDevice.filterKeys { it in retainedIds }
+        projectsStore.retainDevices(currentProjectAccountScope(), retainedIds)
+        projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.retainDevices(retainedIds)
         deviceInfoById = deviceInfoById.filterKeys { it in retainedIds }
         sortModeByDevice = sortModeByDevice.filterKeys { it in retainedIds }
         encryptedConnectionErrorByDevice = nextErrMap
@@ -2309,7 +2513,9 @@ class AppState(
         deviceInfoById = deviceInfoById - deviceId
         deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
-        projectsByDevice = projectsByDevice - deviceId
+        projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
+        projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.onDeviceRemoved(deviceId)
         sortModeByDevice = sortModeByDevice - deviceId
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
         activatedEncryptedDevices.remove(deviceId)
@@ -2317,13 +2523,15 @@ class AppState(
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
         removeSessionSliceAsync(deviceId)
         if (deviceSettingsRequest?.deviceId == deviceId) {
-            deviceSettingsRequest = null
+            closeDeviceSettingsSheet()
         }
         val conv = destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
             stopConversationWatch(clearState = true)
             destination = PrimaryDestination.NewSession()
-        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
+        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId ||
+            (destination as? PrimaryDestination.NewSession)?.deviceId == deviceId
+        ) {
             destination = PrimaryDestination.NewSession()
         }
     }
@@ -2368,6 +2576,7 @@ class AppState(
             deviceSessionWatchers.remove(id)?.cancel()
             deviceWatchers.remove(id)?.cancel()
             scope.launch { tunnelPool.invalidate(id) }
+            sessionMetaMutations.onDeviceDisconnected(id)
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             deviceInfoById[id]?.let { existing ->
                 deviceInfoById = deviceInfoById + (id to existing.clearError())
@@ -2393,7 +2602,9 @@ class AppState(
             deviceInfoById = deviceInfoById - id
             deviceUsageSupportedAgents = deviceUsageSupportedAgents - id
             deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - id
-            projectsByDevice = projectsByDevice - id
+            projectsStore.removeDevice(currentProjectAccountScope(), id)
+            projectsByDevice = projectsStore.snapshotMap()
+            sessionMetaMutations.onDeviceRemoved(id)
             sortModeByDevice = sortModeByDevice - id
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             mergeState = SessionMerge.removeDevice(mergeState, id)
@@ -2413,6 +2624,7 @@ class AppState(
             deviceSessionWatchers.remove(id)?.cancel()
             deviceWatchers.remove(id)?.cancel()
             scope.launch { tunnelPool.invalidate(id) }
+            sessionMetaMutations.onDeviceDisconnected(id)
             if (hasTrust) {
                 // Anti-downgrade invariant: NEVER silently downgrade a pinned E2EE device to plaintext!
                 dismissedNormalFallbackIds = dismissedNormalFallbackIds - id
@@ -2497,19 +2709,21 @@ class AppState(
     }
 
     private fun restartWatchersForDevice(deviceId: String) {
-        if (debugDemoActive || !isAppForegrounded) return
+        if (debugDemoActive || !shouldKeepSessionWatchersAlive) return
         val dev = devices.firstOrNull { it.id == deviceId } ?: return
         if (!isDeviceAccessible(dev)) return
         deviceSessionWatchers.remove(deviceId)?.cancel()
-        deviceWatchers.remove(deviceId)?.cancel()
         deviceSessionWatchers[deviceId] = scope.launch { runDeviceSessionsWatchLoop(deviceId) }
-        if (deviceId !in deviceWatchUnsupported) {
-            deviceWatchers[deviceId] = scope.launch { runDeviceWatchLoop(deviceId) }
+        if (isAppForegrounded) {
+            deviceWatchers.remove(deviceId)?.cancel()
+            if (deviceId !in deviceWatchUnsupported) {
+                deviceWatchers[deviceId] = scope.launch { runDeviceWatchLoop(deviceId) }
+            }
         }
     }
 
     private fun syncDeviceWatchers(forceRebuild: Boolean) {
-        if (debugDemoActive || !isAppForegrounded) return
+        if (debugDemoActive || !shouldKeepSessionWatchersAlive) return
         val desired = devices.filter(::isDeviceAccessible).map { it.id }.toSet()
         for (existingId in deviceSessionWatchers.keys.toList()) {
             if (forceRebuild || existingId !in desired) {
@@ -2517,7 +2731,7 @@ class AppState(
             }
         }
         for (existingId in deviceWatchers.keys.toList()) {
-            if (forceRebuild || existingId !in desired) {
+            if (!isAppForegrounded || forceRebuild || existingId !in desired) {
                 deviceWatchers.remove(existingId)?.cancel()
             }
         }
@@ -2527,7 +2741,7 @@ class AppState(
                     runDeviceSessionsWatchLoop(deviceId)
                 }
             }
-            if (deviceId !in deviceWatchUnsupported && deviceWatchers[deviceId]?.isActive != true) {
+            if (isAppForegrounded && deviceId !in deviceWatchUnsupported && deviceWatchers[deviceId]?.isActive != true) {
                 deviceWatchers[deviceId] = scope.launch {
                     runDeviceWatchLoop(deviceId)
                 }
@@ -2535,9 +2749,12 @@ class AppState(
         }
     }
 
+    private val shouldKeepSessionWatchersAlive: Boolean
+        get() = isAppForegrounded || LiveKeepAliveService.isActive
+
     private suspend fun runDeviceSessionsWatchLoop(deviceId: String) {
         var attempt = 0
-        while (scope.isActive && canEnterWorkspace && isAppForegrounded) {
+        while (scope.isActive && canEnterWorkspace && shouldKeepSessionWatchersAlive) {
             val dev = devices.firstOrNull { it.id == deviceId }
             if (dev == null || !isDeviceAccessible(dev)) return
             val streamStartedAt = System.currentTimeMillis()
@@ -2554,8 +2771,7 @@ class AppState(
                         attempt = 0
                     }
                     observeWatchSessionNotification(deviceId, ev)
-                    val res = SessionMerge.applyWatchEventTracked(mergeState, deviceId, ev)
-                    mergeState = res.state
+                    val res = sessionMetaMutations.applySessionsWatchEvent(deviceId, ev)
                     if (res.changed) {
                         scheduleSlicePersist(deviceId)
                         syncLiveUpdateFromMerged()
@@ -2580,7 +2796,7 @@ class AppState(
                 Log.w(TAG, "watch_sessions($deviceId) dropped: ${err.message}")
                 tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
             }
-            if (!scope.isActive || !canEnterWorkspace || !isAppForegrounded) return
+            if (!scope.isActive || !canEnterWorkspace || !shouldKeepSessionWatchersAlive) return
             if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
                 attempt = 0
             }
@@ -2605,6 +2821,7 @@ class AppState(
             if (dev == null || !isDeviceAccessible(dev)) return
             val streamStartedAt = System.currentTimeMillis()
             var tunnelId: String? = null
+            val watchToken = projectsStore.beginWatchStream(currentProjectAccountScope(), deviceId)
             try {
                 val (openedTunnelId, flow) = tunnelPool.openDeviceWatchStream(deviceId)
                 tunnelId = openedTunnelId
@@ -2613,13 +2830,22 @@ class AppState(
                     encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
                 }
                 flow.collect { ev ->
+                    if (!projectsStore.isCurrentDeviceLifecycle(watchToken)) return@collect
                     if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
                         attempt = 0
                     }
                     when (ev.type) {
                         "snapshot", "projects_updated" -> {
                             ev.projects?.let { list ->
-                                projectsByDevice = projectsByDevice + (deviceId to list.map(SidebarProjectInput::fromRecord))
+                                val mapped = list.map(SidebarProjectInput::fromRecord)
+                                val applied = if (ev.type == "snapshot") {
+                                    projectsStore.applyWatchSnapshot(watchToken, mapped)
+                                } else {
+                                    projectsStore.applyWatchProjectsUpdated(watchToken, mapped)
+                                }
+                                if (applied) {
+                                    projectsByDevice = projectsStore.snapshotMap()
+                                }
                             }
                             if (ev.type == "snapshot") {
                                 ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
@@ -2902,6 +3128,36 @@ class AppState(
         refreshLiveUpdatesForDeviceChange()
     }
 
+    suspend fun refreshDeviceTelemetryInfo(deviceId: String) {
+        if (debugDemoActive) return
+        val info = tunnelPool.withDeviceClient(deviceId) { it.info() }
+        val dev = devices.firstOrNull { it.id == deviceId }
+        val prev = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+        deviceInfoById = deviceInfoById + (deviceId to prev.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
+    }
+
+    suspend fun updateDeviceTelemetry(deviceId: String, enabled: Boolean) {
+        val prev = deviceInfoById[deviceId]
+        val optimistic = (prev ?: CachedDeviceInfoState()).patchTelemetry(telemetryEnabled = enabled)
+        deviceInfoById = deviceInfoById + (deviceId to optimistic)
+        if (debugDemoActive) return
+        try {
+            val updated = tunnelPool.withDeviceClient(deviceId) {
+                it.updateSettings(telemetryEnabled = enabled)
+            }
+            val current = deviceInfoById[deviceId] ?: optimistic
+            deviceInfoById = deviceInfoById + (
+                deviceId to current.patchTelemetry(
+                    telemetryEnabled = updated.telemetryEnabled ?: enabled,
+                    telemetryEnvDisabled = updated.telemetryEnvDisabled,
+                )
+            )
+        } catch (err: Throwable) {
+            deviceInfoById = if (prev != null) deviceInfoById + (deviceId to prev) else deviceInfoById - deviceId
+            throw err
+        }
+    }
+
     private fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
         val targetCache = cache
         devicesPersistJob?.cancel()
@@ -3025,13 +3281,20 @@ class AppState(
         }
     }
 
+    private fun currentProjectAccountScope(): String =
+        activeAccountScopeKey
+            ?: if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE else DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
+
     suspend fun refreshDeviceProjects(deviceId: String) {
         if (debugDemoActive) return
+        val refreshToken = projectsStore.beginRefresh(currentProjectAccountScope(), deviceId)
         runCatching {
             val resp = tunnelPool.withDeviceClient(deviceId) { it.listProjects(includeArchived = true) }
-            projectsByDevice = projectsByDevice + (deviceId to resp.projects.map(SidebarProjectInput::fromRecord))
+            if (projectsStore.commitRefresh(refreshToken, resp.projects.map(SidebarProjectInput::fromRecord))) {
+                projectsByDevice = projectsStore.snapshotMap()
+            }
             val info = runCatching { tunnelPool.withDeviceClient(deviceId) { it.info() } }.getOrNull()
-            if (info != null) {
+            if (info != null && projectsStore.isCurrentDeviceLifecycle(refreshToken)) {
                 val dev = devices.firstOrNull { it.id == deviceId }
                 val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
                 deviceInfoById = deviceInfoById + (deviceId to prevInfo.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
@@ -3064,85 +3327,135 @@ class AppState(
         )
 
     fun hideProject(deviceId: String, projectId: String?, cwd: String, name: String) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val prevRec = projectsByDevice[deviceId].orEmpty().firstOrNull {
             (projectId != null && it.id == projectId) || SidebarTree.projectCwdOf(it.cwd) == SidebarTree.projectCwdOf(cwd)
         }
         val wasPinned = prevRec?.pinned == true
         scope.launch {
-            try {
-                val resolvedId = if (debugDemoActive) {
-                    projectId ?: "demo-proj-${cwd.hashCode()}"
-                } else {
-                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
-                }
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) {
-                        it.updateProject(id = resolvedId, pinned = false, archived = true)
-                    }
-                }
-                val updated = projectsByDevice[deviceId].orEmpty().let { list ->
-                    if (list.any { it.id == resolvedId }) {
-                        list.map { if (it.id == resolvedId) it.copy(archived = true, pinned = false) else it }
-                    } else {
-                        list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
-                    }
-                }
-                projectsByDevice = projectsByDevice + (deviceId to updated)
-                showToast(
-                    message = "已隐藏项目「$name」",
-                    actionLabel = "撤销",
-                    onAction = { restoreProject(deviceId, resolvedId, restorePinned = wasPinned) },
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = cwd,
+                    fallbackName = name,
+                    pinned = false,
+                    archived = true,
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        if (debugDemoActive) {
+                            "demo-proj-${cwd.hashCode()}"
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
+                        }
+                    },
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(id = resolvedId, pinned = false, archived = true)
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = { resolvedId ->
+                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
+                    },
                 )
-            } catch (err: Throwable) {
-                showToast(err.message ?: "隐藏项目失败", "danger")
+            ) {
+                is ProjectMutationResult.Committed -> {
+                    val resolvedId = outcome.value?.id ?: projectId ?: return@launch
+                    showToast(
+                        message = "已隐藏项目「$name」",
+                        actionLabel = "撤销",
+                        onAction = {
+                            if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                                restoreProject(deviceId, resolvedId, restorePinned = wasPinned, lifecycle = lifecycle)
+                            }
+                        },
+                    )
+                }
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "隐藏项目失败", "danger")
+                    }
+                }
             }
         }
     }
 
-    fun restoreProject(deviceId: String, projectId: String, restorePinned: Boolean = false) {
+    fun restoreProject(
+        deviceId: String,
+        projectId: String,
+        restorePinned: Boolean = false,
+        lifecycle: ProjectDeviceLifecycleToken? = null,
+    ) {
+        val frozen = lifecycle ?: projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(frozen)) return
+        val existing = projectsByDevice[deviceId].orEmpty().firstOrNull { it.id == projectId }
         scope.launch {
-            try {
-                val updatedRecord = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) {
-                        it.updateProject(id = projectId, pinned = if (restorePinned) true else null, archived = false)
-                    }
-                } else {
-                    null
-                }
-                val fallbackNow = java.time.Instant.now().toString()
-                projectsByDevice = projectsByDevice + (
-                    deviceId to projectsByDevice[deviceId].orEmpty().map {
-                        if (it.id == projectId) {
-                            it.copy(
-                                archived = false,
-                                pinned = updatedRecord?.pinned ?: if (restorePinned) true else it.pinned,
-                                sortKey = updatedRecord?.sortKey ?: it.sortKey,
-                                updatedAt = updatedRecord?.updatedAt?.takeIf { u -> u.isNotBlank() } ?: fallbackNow,
-                            )
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = existing?.cwd,
+                    fallbackName = existing?.name,
+                    pinned = if (restorePinned) true else null,
+                    archived = false,
+                    lifecycle = frozen,
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
                         } else {
-                            it
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(
+                                    id = resolvedId,
+                                    pinned = if (restorePinned) true else null,
+                                    archived = false,
+                                )
+                            }.let(SidebarProjectInput::fromProjectRecord)
                         }
-                    }
+                    },
+                    fallbackCommitted = {
+                        val fallbackNow = java.time.Instant.now().toString()
+                        existing?.copy(
+                            archived = false,
+                            pinned = if (restorePinned) true else existing.pinned,
+                            updatedAt = fallbackNow,
+                        )
+                    },
                 )
-                showToast("已恢复项目显示", "success")
-            } catch (err: Throwable) {
-                showToast(err.message ?: "恢复项目失败", "danger")
+            ) {
+                is ProjectMutationResult.Committed -> showToast("已恢复项目显示", "success")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "恢复项目失败", "danger")
+                    }
+                }
             }
         }
     }
 
     fun hideSession(deviceId: String, sessionId: String) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val current = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId } ?: return
         val wasPinned = current.pinned
         scope.launch {
             try {
                 if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { client ->
-                        if (wasPinned) client.setSessionPinned(sessionId, false)
-                        client.setSessionArchived(sessionId, archived = true)
+                    if (wasPinned) {
+                        tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, false) }
+                        if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                     }
+                    tunnelPool.withDeviceClient(deviceId) { it.setSessionArchived(sessionId, archived = true) }
                 }
+                if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = false, archived = true)
+                sessionMetaMutations.recordAuthoritativeFieldChange(deviceId, sessionId, SessionMetaField.PINNED)
                 scheduleSlicePersist(deviceId)
                 if (destination == PrimaryDestination.Conversation(deviceId, sessionId)) {
                     destination = PrimaryDestination.NewSession()
@@ -3151,15 +3464,23 @@ class AppState(
                 showToast(
                     message = "已隐藏对话「${current.title.ifBlank { "未命名对话" }}」",
                     actionLabel = "撤销",
-                    onAction = { restoreSession(deviceId, sessionId, restorePinned = wasPinned) },
+                    onAction = {
+                        if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                            restoreSession(deviceId, sessionId, restorePinned = wasPinned)
+                        }
+                    },
                 )
             } catch (err: Throwable) {
-                showToast(err.message ?: "隐藏对话失败", "danger")
+                if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                    showToast(err.message ?: "隐藏对话失败", "danger")
+                }
             }
         }
     }
 
     fun restoreSession(deviceId: String, sessionId: String, restorePinned: Boolean = false) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val session = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
         val hiddenParent = session?.let {
             SidebarTree.findHiddenParentProject(it, projectsByDevice[deviceId].orEmpty())
@@ -3167,35 +3488,48 @@ class AppState(
         scope.launch {
             try {
                 if (hiddenParent != null) {
-                    val updatedParent = if (!debugDemoActive) {
-                        tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = hiddenParent.id, archived = false) }
-                    } else {
-                        null
+                    when (
+                        val parentOutcome = projectMutations.ensureAndUpdateProject(
+                            deviceId = deviceId,
+                            projectId = hiddenParent.id,
+                            cwd = hiddenParent.cwd,
+                            fallbackName = hiddenParent.name,
+                            archived = false,
+                            lifecycle = lifecycle,
+                            performUpdate = { resolvedId ->
+                                if (debugDemoActive) {
+                                    null
+                                } else {
+                                    tunnelPool.withDeviceClient(deviceId) {
+                                        it.updateProject(id = resolvedId, archived = false)
+                                    }.let(SidebarProjectInput::fromProjectRecord)
+                                }
+                            },
+                            fallbackCommitted = {
+                                hiddenParent.copy(archived = false, updatedAt = java.time.Instant.now().toString())
+                            },
+                        )
+                    ) {
+                        is ProjectMutationResult.Committed -> Unit
+                        is ProjectMutationResult.AbortedStale -> return@launch
+                        is ProjectMutationResult.Failed -> throw parentOutcome.error
                     }
-                    val fallbackNow = java.time.Instant.now().toString()
-                    projectsByDevice = projectsByDevice + (
-                        deviceId to projectsByDevice[deviceId].orEmpty().map {
-                            if (it.id == hiddenParent.id) {
-                                it.copy(
-                                    archived = false,
-                                    pinned = updatedParent?.pinned ?: it.pinned,
-                                    sortKey = updatedParent?.sortKey ?: it.sortKey,
-                                    updatedAt = updatedParent?.updatedAt?.takeIf { u -> u.isNotBlank() } ?: fallbackNow,
-                                )
-                            } else {
-                                it
-                            }
-                        }
-                    )
+                    if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 }
                 val restoredMeta = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { client ->
-                        val unarchived = client.setSessionArchived(sessionId, archived = false)
-                        if (restorePinned) client.setSessionPinned(sessionId, true) else unarchived
+                    val unarchived = tunnelPool.withDeviceClient(deviceId) {
+                        it.setSessionArchived(sessionId, archived = false)
+                    }
+                    if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
+                    if (restorePinned) {
+                        tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, true) }
+                    } else {
+                        unarchived
                     }
                 } else {
                     null
                 }
+                if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 mergeState = SessionMerge.patchSessionMeta(
                     mergeState,
                     deviceId,
@@ -3205,6 +3539,9 @@ class AppState(
                     sortKey = restoredMeta?.sortKey?.takeIf { it.isNotBlank() },
                     updatedAt = restoredMeta?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
                 )
+                if (restoredMeta != null || restorePinned) {
+                    sessionMetaMutations.recordAuthoritativeFieldChange(deviceId, sessionId, SessionMetaField.PINNED)
+                }
                 scheduleSlicePersist(deviceId)
                 val msg = if (hiddenParent != null) {
                     "已恢复对话，并同时恢复所属项目「${hiddenParent.name}」"
@@ -3213,21 +3550,35 @@ class AppState(
                 }
                 showToast(msg, "success")
             } catch (err: Throwable) {
-                showToast(err.message ?: "恢复对话失败", "danger")
+                if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                    showToast(err.message ?: "恢复对话失败", "danger")
+                }
             }
         }
     }
 
     fun togglePinSession(deviceId: String, sessionId: String, pinned: Boolean) {
+        val token = sessionMetaMutations.beginMutation(deviceId, sessionId, SessionMetaField.PINNED) ?: return
         scope.launch {
-            try {
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, pinned) }
+            when (
+                val outcome = sessionMetaMutations.completePinMutation(
+                    token = token,
+                    requestedPinned = pinned,
+                    performRpc = {
+                        if (debugDemoActive) {
+                            pinned
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, pinned) }.pinned
+                        }
+                    },
+                )
+            ) {
+                is SessionMetaMutationResult.Committed, is SessionMetaMutationResult.IgnoredStale -> Unit
+                is SessionMetaMutationResult.Failed -> {
+                    if (outcome.isCurrent) {
+                        showToast(outcome.error.message ?: "更新置顶状态失败", "danger")
+                    }
                 }
-                mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = pinned)
-                scheduleSlicePersist(deviceId)
-            } catch (err: Throwable) {
-                showToast(err.message ?: "更新置顶状态失败", "danger")
             }
         }
     }
@@ -3235,44 +3586,70 @@ class AppState(
     fun renameSession(deviceId: String, sessionId: String, newTitle: String) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
+        val token = sessionMetaMutations.beginMutation(deviceId, sessionId, SessionMetaField.TITLE) ?: return
         scope.launch {
-            try {
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.renameSession(sessionId, trimmed) }
+            when (
+                val outcome = sessionMetaMutations.completeRenameMutation(
+                    token = token,
+                    requestedTitle = trimmed,
+                    performRpc = {
+                        if (debugDemoActive) {
+                            trimmed
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.renameSession(sessionId, trimmed) }.title
+                        }
+                    },
+                )
+            ) {
+                is SessionMetaMutationResult.Committed, is SessionMetaMutationResult.IgnoredStale -> Unit
+                is SessionMetaMutationResult.Failed -> {
+                    if (outcome.isCurrent) {
+                        showToast(outcome.error.message ?: "重命名失败", "danger")
+                    }
                 }
-                mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, title = trimmed)
-                if (activeSession?.id == sessionId) {
-                    activeSession = activeSession?.copy(title = trimmed)
-                }
-                scheduleSlicePersist(deviceId)
-            } catch (err: Throwable) {
-                showToast(err.message ?: "重命名失败", "danger")
             }
         }
     }
 
     fun togglePinProject(deviceId: String, projectId: String?, cwd: String, name: String, pinned: Boolean) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         scope.launch {
-            try {
-                val resolvedId = if (debugDemoActive) {
-                    projectId ?: "demo-proj-${cwd.hashCode()}"
-                } else {
-                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
-                }
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, pinned = pinned) }
-                }
-                projectsByDevice = projectsByDevice + (
-                    deviceId to projectsByDevice[deviceId].orEmpty().let { list ->
-                        if (list.any { it.id == resolvedId }) {
-                            list.map { if (it.id == resolvedId) it.copy(pinned = pinned) else it }
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = cwd,
+                    fallbackName = name,
+                    pinned = pinned,
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        if (debugDemoActive) {
+                            "demo-proj-${cwd.hashCode()}"
                         } else {
-                            list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
+                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
                         }
-                    }
+                    },
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(id = resolvedId, pinned = pinned)
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = { resolvedId ->
+                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
+                    },
                 )
-            } catch (err: Throwable) {
-                showToast(err.message ?: "更新项目置顶失败", "danger")
+            ) {
+                is ProjectMutationResult.Committed, is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "更新项目置顶失败", "danger")
+                    }
+                }
             }
         }
     }
@@ -3280,28 +3657,46 @@ class AppState(
     fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty() || trimmed == currentName) return
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         scope.launch {
-            try {
-                val resolvedId = if (debugDemoActive) {
-                    projectId ?: "demo-proj-${cwd.hashCode()}"
-                } else {
-                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
-                }
-                if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, name = trimmed) }
-                }
-                projectsByDevice = projectsByDevice + (
-                    deviceId to projectsByDevice[deviceId].orEmpty().let { list ->
-                        if (list.any { it.id == resolvedId }) {
-                            list.map { if (it.id == resolvedId) it.copy(name = trimmed) else it }
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = cwd,
+                    fallbackName = currentName,
+                    name = trimmed,
+                    manual = true,
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        if (debugDemoActive) {
+                            "demo-proj-${cwd.hashCode()}"
                         } else {
-                            list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
+                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
                         }
-                    }
+                    },
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(id = resolvedId, name = trimmed)
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = { resolvedId ->
+                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
+                    },
                 )
-                showToast("已重命名项目", "success")
-            } catch (err: Throwable) {
-                showToast(err.message ?: "重命名项目失败", "danger")
+            ) {
+                is ProjectMutationResult.Committed -> showToast("已重命名项目", "success")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "重命名项目失败", "danger")
+                    }
+                }
             }
         }
     }
@@ -3309,32 +3704,48 @@ class AppState(
     fun createProject(deviceId: String, cwd: String, name: String? = null) {
         val trimmedCwd = cwd.trim()
         if (trimmedCwd.isEmpty()) return
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
+        val optimisticName = name?.trim()?.ifEmpty { null }
+            ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
         scope.launch {
-            try {
-                val record = if (debugDemoActive) {
-                    null
-                } else {
-                    tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null }) }
+            when (
+                val outcome = projectMutations.createProject(
+                    deviceId = deviceId,
+                    cwd = trimmedCwd,
+                    optimisticName = optimisticName,
+                    updatedAt = java.time.Instant.now().toString(),
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        val record = if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null })
+                            }
+                        }
+                        val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
+                        val resolvedName = record?.name ?: optimisticName
+                        SidebarProjectInput(
+                            id = resolvedId,
+                            cwd = record?.cwd ?: trimmedCwd,
+                            name = resolvedName,
+                            pinned = record?.pinned ?: false,
+                            sortKey = record?.sortKey ?: "",
+                            archived = false,
+                            manual = true,
+                            updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
+                        )
+                    },
+                )
+            ) {
+                is ProjectMutationResult.Committed -> showToast("已添加项目「${outcome.value.name}」", "success")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "添加项目失败", "danger")
+                    }
                 }
-                val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
-                val resolvedName = record?.name ?: name?.trim()?.ifEmpty { null }
-                    ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
-                val entry = SidebarProjectInput(
-                    id = resolvedId,
-                    cwd = record?.cwd ?: trimmedCwd,
-                    name = resolvedName,
-                    pinned = record?.pinned ?: false,
-                    sortKey = record?.sortKey ?: "",
-                    archived = false,
-                    manual = true,
-                    updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
-                )
-                projectsByDevice = projectsByDevice + (
-                    deviceId to (listOf(entry) + projectsByDevice[deviceId].orEmpty().filterNot { it.id == resolvedId })
-                )
-                showToast("已添加项目「$resolvedName」", "success")
-            } catch (err: Throwable) {
-                showToast(err.message ?: "添加项目失败", "danger")
             }
         }
     }
@@ -3490,8 +3901,11 @@ class AppState(
         activeMenu = null
         drawerOpen = false
         liveUpdates.cancelSessionEvent(deviceId, sessionId)
+        sessionLastOpenedAtByKey["$deviceId:$sessionId"] = System.currentTimeMillis() / 1000.0
         activateEncryptedDevice(deviceId)
         destination = PrimaryDestination.Conversation(deviceId, sessionId)
+        publishPushRuntimeSnapshot()
+        syncLiveUpdateFromMerged()
         val wasUnread = mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == sessionId }?.unread == true
         if (wasUnread) {
             mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, unread = false)
@@ -3541,6 +3955,14 @@ class AppState(
             activateEncryptedDevice(deviceId)
         }
         destination = PrimaryDestination.Device(deviceId, tab)
+        if (!debugDemoActive) {
+            when (tab?.trim()?.lowercase()) {
+                "terminals" -> telemetry.recordFeatureUsed("terminal")
+                "files" -> telemetry.recordFeatureUsed("files")
+                "previews" -> telemetry.recordFeatureUsed("port_preview")
+            }
+        }
+        publishPushRuntimeSnapshot()
         webPool.main.navigate(
             BridgeRoute(
                 kind = "device",
@@ -3576,6 +3998,7 @@ class AppState(
         drawerOpen = false
         stopConversationWatch(clearState = true)
         destination = PrimaryDestination.Orches
+        if (!debugDemoActive) telemetry.recordFeatureUsed("orches_cloud")
         webPool.main.navigate(
             BridgeRoute(
                 kind = "orches",
@@ -3597,12 +4020,19 @@ class AppState(
 
     fun openDeviceSettings(deviceId: String, section: DeviceSettingsSection? = null) {
         activeMenu = null
-        drawerOpen = false
+        // Keep the sidebar drawer open behind the modal sheet (1:1 iOS `SidebarView.swift`).
         deviceSettingsRequest = DeviceSettingsRequest(deviceId = deviceId, initialSection = section)
     }
 
     fun openPanelSheet(tab: String, path: String? = null, slotId: String? = null, terminalId: String? = null) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
+        if (!debugDemoActive) {
+            when (tab.trim().lowercase()) {
+                "terminal" -> telemetry.recordFeatureUsed("terminal")
+                "files", "file" -> telemetry.recordFeatureUsed("files")
+                "diff" -> telemetry.recordFeatureUsed("git_diff")
+            }
+        }
         panelSheet = PanelSheetState(
             deviceId = conv.deviceId,
             sessionId = conv.sessionId,
@@ -3611,20 +4041,21 @@ class AppState(
             slotId = slotId,
             terminalId = terminalId,
         )
-        val sheetBridge = acquireSheetBridge()
-        sheetBridge.navigate(
-            BridgeRoute(
-                kind = "panel",
-                deviceId = conv.deviceId,
-                sessionId = conv.sessionId,
-                tab = tab,
-                path = path,
-                slotId = slotId,
-                terminalId = terminalId,
-                encrypted = tunnelPool.requiresE2ee(conv.deviceId),
-                paired = if (tunnelPool.requiresE2ee(conv.deviceId)) isDevicePaired(conv.deviceId) else null,
-                userId = auth.currentUser?.id,
-            ),
+    }
+
+    fun panelBridgeRoute(panel: PanelSheetState): BridgeRoute {
+        val encrypted = tunnelPool.requiresE2ee(panel.deviceId)
+        return BridgeRoute(
+            kind = "panel",
+            deviceId = panel.deviceId,
+            sessionId = panel.sessionId,
+            tab = panel.tab,
+            path = panel.path,
+            slotId = panel.slotId,
+            terminalId = panel.terminalId,
+            encrypted = encrypted,
+            paired = if (encrypted) isDevicePaired(panel.deviceId) else null,
+            userId = auth.currentUser?.id,
         )
     }
 
@@ -3721,6 +4152,8 @@ class AppState(
         activeConversationStale = false
         activeConversationSyncPhase = ConversationSyncPhase.Live
         activeConversationErrorBanner = null
+        activeHasMore = false
+        selectionUpdateSeq += 1L
     }
 
     /** Surfaces Reconnecting / Syncing feedback immediately on foreground wake BEFORE the 4s tunnel probe finishes. */
@@ -3883,16 +4316,33 @@ class AppState(
                             consecutiveFailures = 0
                             if (activeConversationStale) activeConversationStale = false
 
-                            env.session?.let { activeSession = it }
+                            env.session?.let { incoming ->
+                                val prevActive = activeSession
+                                activeSession = incoming
+                                sessionMetaMutations.recordActiveSessionWatchUpdate(
+                                    deviceId = deviceId,
+                                    previous = prevActive,
+                                    next = incoming,
+                                    isSnapshot = env.type == "snapshot",
+                                )
+                            }
                             env.load?.let { activeLoadState = it }
                             env.queued?.let { activeQueued = it }
                             env.interactions?.let { activeInteractions = it }
 
                             if (env.type == "snapshot") {
                                 env.snapshotMetadata?.let { meta -> activeSlots = meta.slots }
+                                val replayIds = buildList {
+                                    env.interactions.orEmpty().forEach { add(it.id) }
+                                    env.session?.pendingInteractions.orEmpty().forEach { add(it.id) }
+                                }
+                                if (replayIds.isNotEmpty()) {
+                                    watchNotificationTracker.seedFromHistoryReplay(deviceId, sessionId, replayIds)
+                                }
                                 val rawSnapshot = (env.raw as? JsonObject)?.get("snapshot")
                                 if (rawSnapshot != null) {
                                     activeSnapshotRaw = rawSnapshot
+                                    activeHasMore = (rawSnapshot as? JsonObject)?.get("has_more")?.bool ?: false
                                     lastSnapshotReceivedAtMs = System.currentTimeMillis()
                                     webPool.main.send(NativeToWebMessage.AapSnapshot(deviceId, sessionId, rawSnapshot))
                                     val indexed = withContext(Dispatchers.Default) {
@@ -4150,9 +4600,12 @@ class AppState(
                     }
                     isUploadingAttachment = false
                 }
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.send(sessionId = conv.sessionId, parts = parts, delivery = delivery)
-                }
+                tunnelPool.sendAapMessage(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    parts = parts,
+                    delivery = delivery,
+                )
                 webPool.main.extendSendFollowToBottomIfActive()
             } catch (err: Throwable) {
                 webPool.main.cancelSendFollowToBottom()
@@ -4172,9 +4625,12 @@ class AppState(
         manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runCommand(sessionId = conv.sessionId, commandId = command.id, args = args)
-                }
+                tunnelPool.runAapSessionCommand(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    commandId = command.id,
+                    args = args,
+                )
             } catch (err: Throwable) {
                 showToast(err.message ?: "执行命令失败", "danger")
             }
@@ -4187,9 +4643,11 @@ class AppState(
         manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runAction(sessionId = conv.sessionId, actionId = compactAction.id)
-                }
+                tunnelPool.runAapSessionAction(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    actionId = compactAction.id,
+                )
                 showToast("已开始压缩上下文", "success")
             } catch (err: Throwable) {
                 showToast(err.message ?: "压缩上下文失败", "danger")
@@ -4201,7 +4659,7 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             try {
-                val forked = tunnelPool.withAapSessions(conv.deviceId) { it.fork(sessionId = conv.sessionId) }
+                val forked = tunnelPool.forkAapSession(deviceId = conv.deviceId, sessionId = conv.sessionId)
                 val summary = SessionMerge.fromAapSession(conv.deviceId, forked)
                 mergeState = SessionMerge.prependSession(mergeState, summary)
                 scheduleSlicePersist(conv.deviceId)
@@ -4219,13 +4677,12 @@ class AppState(
         isContinuingWithProvider = true
         scope.launch {
             try {
-                val res = tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runAction(
-                        sessionId = conv.sessionId,
-                        actionId = "continue_with_provider",
-                        input = providerId,
-                    )
-                }
+                val res = tunnelPool.runAapSessionAction(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    actionId = "continue_with_provider",
+                    input = providerId,
+                )
                 val createdObj = (res as? kotlinx.serialization.json.JsonObject)?.get("created_session")
                     as? kotlinx.serialization.json.JsonObject
                 val createdSession = createdObj?.let {
@@ -4256,9 +4713,11 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runAction(sessionId = conv.sessionId, actionId = "reload")
-                }
+                tunnelPool.runAapSessionAction(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    actionId = "reload",
+                )
                 showToast("已重载会话", "success")
             } catch (err: Throwable) {
                 showToast(err.message ?: "重载会话失败", "danger")
@@ -4282,6 +4741,7 @@ class AppState(
             pinnedLiveUpdateKey = key
             showToast("已固定到实时通知")
         }
+        syncLiveUpdateFromMerged()
     }
 
     fun exportLoadedMessagesJson() {
@@ -4298,13 +4758,15 @@ class AppState(
         sessionId: String,
         maxTurns: Int?,
         filters: ExportContextFilters,
-    ): ExportSessionContextCallResult =
-        tunnelPool.exportSessionContext(
+    ): ExportSessionContextCallResult {
+        if (!debugDemoActive) telemetry.recordFeatureUsed("export_context")
+        return tunnelPool.exportSessionContext(
             deviceId = deviceId,
             sessionId = sessionId,
             maxTurns = maxTurns,
             filters = filters,
         )
+    }
 
     fun shareExportArtifact(artifact: SessionExportArtifact, mimeType: String = "text/markdown") {
         scope.launch {
@@ -4369,7 +4831,7 @@ class AppState(
         manualInterrupts.markInterrupted(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) { it.interrupt(conv.sessionId) }
+                tunnelPool.interruptAapSession(conv.deviceId, conv.sessionId)
             } catch (err: Throwable) {
                 showToast(err.message ?: "停止失败", "danger")
             }
@@ -4385,14 +4847,13 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.interact(
-                        sessionId = conv.sessionId,
-                        interactionId = interactionId,
-                        actionId = actionId,
-                        input = input,
-                    )
-                }
+                tunnelPool.interactAapSession(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    interactionId = interactionId,
+                    actionId = actionId,
+                    input = input,
+                )
             } catch (err: Throwable) {
                 showToast(err.message ?: "操作失败", "danger")
             }
@@ -4401,26 +4862,55 @@ class AppState(
 
     fun updateSelection(selectionId: String, update: AapSelectionUpdate) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
+        val currentSession = activeSession
+        if (currentSession != null && currentSession.id != conv.sessionId) return
         if (debugDemoActive) {
-            val nextVal = when (update) {
-                is AapSelectionUpdate.Text -> JsonPrimitive(update.value)
-                is AapSelectionUpdate.Toggle -> JsonPrimitive(update.value)
-                is AapSelectionUpdate.Multi -> JsonPrimitive(update.values.joinToString(","))
-            }
-            activeSession = activeSession?.copy(
-                selections = activeSession?.selections.orEmpty().map {
-                    if (it.id == selectionId) it.copy(value = nextVal) else it
-                },
+            activeSession = currentSession?.copy(
+                selections = ComposerSelectionDiff.withSelectionUpdates(
+                    currentSession.selections,
+                    mapOf(selectionId to update),
+                ),
             )
             return
         }
+        val previousSelections = currentSession?.selections
+        val targetDeviceId = conv.deviceId
+        val targetSessionId = conv.sessionId
+        selectionUpdateSeq += 1L
+        val seq = selectionUpdateSeq
+        if (currentSession != null) {
+            activeSession = currentSession.copy(
+                selections = ComposerSelectionDiff.withSelectionUpdates(
+                    currentSession.selections,
+                    mapOf(selectionId to update),
+                ),
+            )
+        }
         scope.launch {
             try {
-                val updated = tunnelPool.withAapSessions(conv.deviceId) {
-                    it.setSelections(conv.sessionId, mapOf(selectionId to update))
+                val updated = tunnelPool.withAapSessions(targetDeviceId) {
+                    it.setSelections(targetSessionId, mapOf(selectionId to update))
                 }
-                activeSession = activeSession?.copy(selections = updated)
+                val liveConv = destination as? PrimaryDestination.Conversation
+                if (liveConv?.deviceId == targetDeviceId &&
+                    liveConv.sessionId == targetSessionId &&
+                    activeSession?.id == targetSessionId &&
+                    selectionUpdateSeq == seq
+                ) {
+                    activeSession = activeSession?.copy(selections = updated)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
+                val liveConv = destination as? PrimaryDestination.Conversation
+                if (previousSelections != null &&
+                    liveConv?.deviceId == targetDeviceId &&
+                    liveConv.sessionId == targetSessionId &&
+                    activeSession?.id == targetSessionId &&
+                    selectionUpdateSeq == seq
+                ) {
+                    activeSession = activeSession?.copy(selections = previousSelections)
+                }
                 showToast(err.message ?: "切换配置失败", "danger")
             }
         }
@@ -4448,7 +4938,7 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             runCatching {
-                tunnelPool.withAapSessions(conv.deviceId) { it.promoteQueued(conv.sessionId, queueId, mode) }
+                tunnelPool.promoteQueuedAapMessage(conv.deviceId, conv.sessionId, queueId, mode)
             }.onFailure { showToast(it.message ?: "插话发送失败", "danger") }
         }
     }
@@ -4526,11 +5016,15 @@ class AppState(
         agentId: String?,
         cwd: String?,
         draftSelections: Map<String, AapSelectionUpdate>? = null,
-    ): AapInspectContextResponse? = runCatching {
+    ): AapInspectContextResponse? = try {
         tunnelPool.withAapAgents(deviceId) {
             it.inspectContext(agent = agentId, cwd = cwd, draftSelections = draftSelections)
         }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
 
     suspend fun listDeviceDirectory(deviceId: String, dirPath: String): FsListResponse =
         tunnelPool.withDeviceClient(deviceId) { it.fsList(dirPath = dirPath) }
@@ -4540,7 +5034,7 @@ class AppState(
         dirPath: String,
         recursive: Boolean = false,
     ): FsMkdirResponse =
-        tunnelPool.withDeviceClient(deviceId) { it.fsMkdir(dirPath = dirPath, recursive = recursive) }
+        tunnelPool.withDeviceClient(deviceId, preDispatchOnly = true) { it.fsMkdir(dirPath = dirPath, recursive = recursive) }
 
     suspend fun readRemoteDeviceFileBytes(deviceId: String, path: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()
@@ -4594,15 +5088,14 @@ class AppState(
                 isUploadingAttachment = false
             }
         }
-        // Non-idempotent `sessions.create`: strictly `preDispatchOnly = true` (`a46cf8752`)!
-        val created = tunnelPool.withAapSessions(deviceId, preDispatchOnly = true) {
-            it.create(
-                agent = agentId,
-                cwd = cwd?.trim()?.takeIf { c -> c.isNotEmpty() },
-                selections = selections.takeIf { s -> s.isNotEmpty() },
-                initialParts = parts.takeIf { p -> p.isNotEmpty() },
-            )
-        }
+        // Non-idempotent `sessions.create`: strictly `preDispatchOnly = true` with pinned IDs (`a46cf8752`)!
+        val created = tunnelPool.createAapSession(
+            deviceId = deviceId,
+            agent = agentId,
+            cwd = cwd?.trim()?.takeIf { c -> c.isNotEmpty() },
+            selections = selections.takeIf { s -> s.isNotEmpty() },
+            initialParts = parts.takeIf { p -> p.isNotEmpty() },
+        )
         val summary = SessionMerge.fromAapSession(deviceId, created.session)
         val previewTitle = SessionTitles.titleFromMessage(initialPrompt)
         mergeState = SessionMerge.prependSession(mergeState, summary, previewTitle = previewTitle)
@@ -4611,95 +5104,179 @@ class AppState(
         openConversation(deviceId, created.session.id)
     }
 
-    // ── Live Updates Sync ──
+    // ── Multi-Task Live Updates Sync ──
 
     private fun syncLiveUpdateFromActive(deviceId: String, sessionId: String) {
-        val session = activeSession ?: return
-        if (isSessionSilencedBySharedPref(deviceId, session.lastActorRole, session.lastActorUserId)) {
+        val session = activeSession
+        val key = "$deviceId:$sessionId"
+        if (session == null || isSessionSilencedBySharedPref(deviceId, session.lastActorRole, session.lastActorUserId)) {
+            liveSessionProgressByKey.remove(key)
             syncLiveUpdateFromMerged()
             return
         }
-        val dev = devices.firstOrNull { it.id == deviceId }
         val suppressedError = session.status == "error" && (
             manualInterrupts.isRecentlyInterrupted(deviceId, sessionId) ||
                 !session.lastInterruptedAt.isNullOrBlank()
             )
-        val phase = when {
-            activeInteractions.any { it.blocking } -> LiveUpdatePhase.WAITING_APPROVAL
-            session.status == "running" -> LiveUpdatePhase.RUNNING
-            session.status == "error" && !suppressedError -> LiveUpdatePhase.ERROR
-            else -> LiveUpdatePhase.COMPLETED
-        }
-        if (phase == LiveUpdatePhase.COMPLETED && !activeInteractions.any { it.blocking }) {
-            liveUpdates.dismiss(
-                keepForegroundNotification = LiveKeepAliveService.isActive,
-                hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
-            )
-            evaluateBackgroundKeepAlive()
-            return
-        }
-        val progress = checklistProgress
-        val mergedTitle = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }?.title
-        liveUpdates.update(
-            deviceId = deviceId,
-            deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId),
-            deviceColor = resolveDeviceColor(deviceId),
-            sessionId = sessionId,
-            agentId = session.agent.id,
-            agentName = session.agent.title,
-            encrypted = tunnelPool.requiresE2ee(deviceId),
-            phase = phase,
-            rawTitle = SessionTitles.conversationTitle(session.title, mergedTitle).orEmpty(),
-            rawDetail = progress?.activeText,
-            todoDone = progress?.done ?: 0,
-            todoTotal = progress?.total ?: 0,
+        val phase = LiveUpdatePlanner.resolvePhase(
+            status = session.status,
+            pendingInteractions = session.pendingInteractions,
+            activeInteractions = activeInteractions,
+            suppressedError = suppressedError,
         )
-        evaluateBackgroundKeepAlive()
+        if (phase.isTerminal) {
+            liveSessionProgressByKey.remove(key)
+        } else {
+            val progress = checklistProgress
+            val existing = liveSessionProgressByKey[key]
+            liveSessionProgressByKey[key] = LiveUpdateProgressSnapshot(
+                todoDone = progress?.done ?: existing?.todoDone ?: 0,
+                todoTotal = progress?.total ?: existing?.todoTotal ?: 0,
+                detail = progress?.activeText?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: activeInteractions.firstOrNull { it.blocking }?.title?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: activeInteractions.firstOrNull { !it.blocking && it.role.equals("question", ignoreCase = true) }?.title?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: existing?.detail,
+                agentName = session.agent.title?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.agentName,
+            )
+        }
+        // Always merge into full multi-session live state so pinned & other active tasks are preserved.
+        syncLiveUpdateFromMerged()
     }
 
     private fun syncLiveUpdateFromMerged() {
-        val activeConv = destination as? PrimaryDestination.Conversation
-        val candidates = visibleMergedSessions.mapNotNull { s ->
-            if (isSessionSilencedBySharedPref(s.deviceId, s.lastActorRole, s.lastActorUserId)) {
-                return@mapNotNull null
-            }
-            val phase = when (s.state) {
-                "waiting", "waiting_interaction" -> LiveUpdatePhase.WAITING_APPROVAL
-                "running" -> LiveUpdatePhase.RUNNING
-                else -> return@mapNotNull null
-            }
-            LiveUpdateCandidate(
-                deviceId = s.deviceId,
-                sessionId = s.id,
-                phase = phase,
-                updatedAtEpoch = runCatching { java.time.Instant.parse(s.updatedAt).epochSecond.toDouble() }.getOrDefault(0.0),
-                isForegroundObserved = activeConv?.deviceId == s.deviceId && activeConv.sessionId == s.id,
-            )
-        }
-        val winner = LiveUpdateArbitrator.selectPrimary(candidates, pinnedKey = pinnedLiveUpdateKey) ?: run {
+        if (!liveUpdatesEnabled) {
             liveUpdates.dismiss(
-                keepForegroundNotification = LiveKeepAliveService.isActive,
+                keepForegroundNotification = LiveKeepAliveService.isActive && (mainHasActiveTerminals || sheetHasActiveTerminals),
                 hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
             )
             evaluateBackgroundKeepAlive()
             return
         }
-        val summary = visibleMergedSessions.firstOrNull { it.deviceId == winner.deviceId && it.id == winner.sessionId } ?: return
-        val dev = devices.firstOrNull { it.id == winner.deviceId }
-        liveUpdates.update(
-            deviceId = winner.deviceId,
-            deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(winner.deviceId),
-            deviceColor = resolveDeviceColor(winner.deviceId),
-            sessionId = winner.sessionId,
-            agentId = summary.agent,
-            agentName = null,
-            encrypted = tunnelPool.requiresE2ee(winner.deviceId),
-            phase = winner.phase,
-            rawTitle = summary.title,
-            rawDetail = null,
-            todoDone = 0,
-            todoTotal = 0,
-            updatedAtEpoch = winner.updatedAtEpoch,
+
+        val activeConv = destination as? PrimaryDestination.Conversation
+        val liveActive = activeSession
+        val entriesByKey = LinkedHashMap<String, LiveUpdateSessionEntry>()
+        val activeKeys = HashSet<String>()
+
+        for (s in visibleMergedSessions) {
+            if (isSessionSilencedBySharedPref(s.deviceId, s.lastActorRole, s.lastActorUserId)) continue
+            val viewingSession = if (activeConv?.deviceId == s.deviceId && activeConv.sessionId == s.id) liveActive else null
+            val rawKey = "${s.deviceId}:${s.id}"
+            val effectiveStatus = viewingSession?.status ?: s.state
+            val effectiveInterruptedAt = viewingSession?.lastInterruptedAt ?: s.lastInterruptedAt
+            val suppressedError = effectiveStatus == "error" && (
+                manualInterrupts.isRecentlyInterrupted(s.deviceId, s.id) ||
+                    !effectiveInterruptedAt.isNullOrBlank()
+                )
+            val phase = LiveUpdatePlanner.resolvePhase(
+                status = effectiveStatus,
+                pendingInteractions = if (viewingSession != null && viewingSession.pendingInteractions.isNotEmpty()) {
+                    viewingSession.pendingInteractions
+                } else {
+                    s.pendingInteractions
+                },
+                activeInteractions = if (viewingSession != null) activeInteractions else emptyList(),
+                suppressedError = suppressedError,
+            )
+            if (phase.isTerminal) continue
+
+            activeKeys.add(rawKey)
+            val cached = liveSessionProgressByKey[rawKey]
+            val dev = devices.firstOrNull { it.id == s.deviceId }
+            val encrypted = requiresCloudE2eeRedaction(s.deviceId)
+            val updatedAtEpoch = runCatching { java.time.Instant.parse(s.updatedAt).epochSecond.toDouble() }.getOrDefault(0.0)
+            val rawTitle = if (viewingSession != null) {
+                SessionTitles.conversationTitle(viewingSession.title, s.title).orEmpty()
+            } else {
+                s.title
+            }
+            val interactionDetail = when (phase) {
+                LiveUpdatePhase.WAITING_APPROVAL -> s.pendingInteractions.firstOrNull { it.blocking }?.title?.takeIf { it.isNotBlank() }
+                LiveUpdatePhase.WAITING_QUESTION -> s.pendingInteractions.firstOrNull { !it.blocking && it.role.equals("question", ignoreCase = true) }?.title?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+            entriesByKey[rawKey] = LiveUpdateSessionEntry(
+                deviceId = s.deviceId,
+                deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(s.deviceId),
+                deviceColor = resolveDeviceColor(s.deviceId),
+                sessionId = s.id,
+                agentId = viewingSession?.agent?.id ?: s.agent,
+                agentName = cached?.agentName ?: viewingSession?.agent?.title,
+                title = rawTitle,
+                detail = interactionDetail ?: cached?.detail,
+                phase = phase,
+                todoDone = cached?.todoDone ?: 0,
+                todoTotal = cached?.todoTotal ?: 0,
+                startedAtEpoch = updatedAtEpoch,
+                updatedAtEpoch = updatedAtEpoch,
+                lastOpenedAtEpoch = sessionLastOpenedAtByKey[rawKey],
+                encrypted = encrypted,
+            )
+        }
+
+        // Include actively watched session even if its slice has not yet arrived in `visibleMergedSessions`.
+        if (activeConv != null && liveActive != null) {
+            val rawKey = "${activeConv.deviceId}:${activeConv.sessionId}"
+            if (rawKey !in entriesByKey && !isSessionSilencedBySharedPref(activeConv.deviceId, liveActive.lastActorRole, liveActive.lastActorUserId)) {
+                val suppressedError = liveActive.status == "error" && (
+                    manualInterrupts.isRecentlyInterrupted(activeConv.deviceId, activeConv.sessionId) ||
+                        !liveActive.lastInterruptedAt.isNullOrBlank()
+                    )
+                val phase = LiveUpdatePlanner.resolvePhase(
+                    status = liveActive.status,
+                    pendingInteractions = liveActive.pendingInteractions,
+                    activeInteractions = activeInteractions,
+                    suppressedError = suppressedError,
+                )
+                if (!phase.isTerminal) {
+                    activeKeys.add(rawKey)
+                    val cached = liveSessionProgressByKey[rawKey]
+                    val dev = devices.firstOrNull { it.id == activeConv.deviceId }
+                    val mergedTitle = mergedSessions.firstOrNull { it.deviceId == activeConv.deviceId && it.id == activeConv.sessionId }?.title
+                    val nowEpoch = System.currentTimeMillis() / 1000.0
+                    entriesByKey[rawKey] = LiveUpdateSessionEntry(
+                        deviceId = activeConv.deviceId,
+                        deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(activeConv.deviceId),
+                        deviceColor = resolveDeviceColor(activeConv.deviceId),
+                        sessionId = activeConv.sessionId,
+                        agentId = liveActive.agent.id,
+                        agentName = cached?.agentName ?: liveActive.agent.title,
+                        title = SessionTitles.conversationTitle(liveActive.title, mergedTitle).orEmpty(),
+                        detail = cached?.detail,
+                        phase = phase,
+                        todoDone = cached?.todoDone ?: 0,
+                        todoTotal = cached?.todoTotal ?: 0,
+                        startedAtEpoch = nowEpoch,
+                        updatedAtEpoch = nowEpoch,
+                        lastOpenedAtEpoch = sessionLastOpenedAtByKey[rawKey] ?: nowEpoch,
+                        encrypted = requiresCloudE2eeRedaction(activeConv.deviceId),
+                    )
+                }
+            }
+        }
+
+        // Prune cached progress for sessions that are no longer active.
+        liveSessionProgressByKey.keys.removeIf { it !in activeKeys }
+
+        val effectivePinnedKey = pinnedLiveUpdateKey?.let { pin ->
+            val sep = pin.indexOf(':')
+            if (sep > 0) {
+                val pinDev = pin.substring(0, sep)
+                val pinSess = pin.substring(sep + 1)
+                LiveUpdatePlanner.sessionKey(pinDev, pinSess, encrypted = requiresCloudE2eeRedaction(pinDev))
+            } else {
+                pin
+            }
+        }
+
+        val multiState = LiveUpdatePlanner.orderSessions(
+            sessions = entriesByKey.values.toList(),
+            pinnedKeyOverride = effectivePinnedKey,
+        )
+        liveUpdates.updateMulti(
+            state = multiState,
+            keepForegroundNotification = LiveKeepAliveService.isActive,
+            hasActiveTerminal = mainHasActiveTerminals || sheetHasActiveTerminals,
         )
         evaluateBackgroundKeepAlive()
     }
@@ -4899,7 +5476,9 @@ class AppState(
         deviceInfoById = deviceInfoById - deviceId
         deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
-        projectsByDevice = projectsByDevice - deviceId
+        projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
+        projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.onDeviceRemoved(deviceId)
         sortModeByDevice = sortModeByDevice - deviceId
         subscriptionUsageStore.invalidateDevice(deviceId)
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
@@ -4974,14 +5553,17 @@ class AppState(
         inviteeEmail: String? = null,
         expiresInHours: Int? = 168,
         maxUses: Int? = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
-    ): CreateShareInviteResponse = auth.createDeviceShareInvite(
-        deviceId = deviceId,
-        req = CreateShareInviteRequest(
-            inviteeEmail = inviteeEmail?.trim()?.takeIf { it.isNotEmpty() },
-            expiresInHours = expiresInHours,
-            maxUses = maxUses,
-        ),
-    )
+    ): CreateShareInviteResponse {
+        if (!debugDemoActive) telemetry.recordFeatureUsed("device_share")
+        return auth.createDeviceShareInvite(
+            deviceId = deviceId,
+            req = CreateShareInviteRequest(
+                inviteeEmail = inviteeEmail?.trim()?.takeIf { it.isNotEmpty() },
+                expiresInHours = expiresInHours,
+                maxUses = maxUses,
+            ),
+        )
+    }
 
     suspend fun disableAllDeviceSharing(
         deviceId: String,
@@ -5016,6 +5598,21 @@ class AppState(
         applyDeviceRemoved(deviceId)
         deviceSettingsRequest = null
         showToast("已退出「$name」的共享。", "success")
+    }
+
+    suspend fun deleteDevice(deviceId: String) {
+        if (isLanDirectDevice(deviceId)) {
+            removeLanPeer(deviceId)
+            return
+        }
+        val name = resolveDeviceName(deviceId)
+        val ok = control.deleteDevice(deviceId)
+        if (!ok) {
+            throw IllegalStateException("登出设备失败，请稍后重试")
+        }
+        applyDeviceRemoved(deviceId)
+        closeDeviceSettingsSheet()
+        showToast("已在「$name」上登出。", "success")
     }
 
     /** Scenario 2: Re-opens the explicit downgrade confirmation dialog even if previously dismissed this session. */
@@ -5177,14 +5774,20 @@ class AppState(
                                 epoch = msg.epoch,
                             )
                         }
+                        val liveConv = destination as? PrimaryDestination.Conversation
+                        if (liveConv?.deviceId == msg.deviceId && liveConv.sessionId == msg.sessionId) {
+                            (slice as? JsonObject)?.get("has_more")?.bool?.let { activeHasMore = it }
+                        }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, slice))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (err: Throwable) {
-                        // Always release WebView's `loadingOlder` spinner on error / epoch_mismatch
-                        // while preserving `has_more = true` so the user can retry scrolling up (1:1 iOS).
+                        // Release WebView's `loadingOlder` spinner on error / epoch_mismatch
+                        // while preserving the last known `has_more` state instead of forcing `true`.
                         val fallback = buildJsonObject {
                             put("epoch", msg.epoch.orEmpty())
                             put("turns", kotlinx.serialization.json.JsonArray(emptyList()))
-                            put("has_more", true)
+                            put("has_more", activeHasMore)
                         }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, fallback))
                         showToast(err.message ?: "加载历史消息失败", "danger")
@@ -5196,8 +5799,14 @@ class AppState(
             is WebToNativeMessage.NavOpenPanel -> {
                 if (settingsOpen && onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
                     // Handled inside SettingsSheet's native nav stack (Model Gateway editor / Sync PIN).
+                } else if (deviceSettingsRequest != null && onDeviceSettingsWebNav?.invoke(msg.tab) == true) {
+                    // Handled inside DeviceSettingsSheet (remote device sign-out confirmation).
                 } else if (msg.tab == "close") {
-                    closePanelSheet()
+                    if (deviceSettingsRequest != null) {
+                        closeDeviceSettingsSheet()
+                    } else {
+                        closePanelSheet()
+                    }
                 } else {
                     openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
                 }
@@ -5233,6 +5842,14 @@ class AppState(
                 panelSheet = null
                 complexWebSheet = null
                 sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, resolveDeviceName(msg.deviceId))
+            }
+            is WebToNativeMessage.NavExportContext -> {
+                val active = destination as? PrimaryDestination.Conversation
+                if (active != null && active.deviceId == msg.deviceId && active.sessionId == msg.sessionId) {
+                    panelSheet = null
+                    complexWebSheet = null
+                    exportContextOpen = true
+                }
             }
             is WebToNativeMessage.NavOpenRoute -> {
                 when (msg.kind) {
@@ -5284,7 +5901,6 @@ class AppState(
                     title = msg.title ?: msg.kind,
                     route = route,
                 )
-                acquireSheetBridge().navigate(route)
             }
             is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(app, msg.url)
             is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(app, msg.url)
@@ -5303,7 +5919,7 @@ class AppState(
 
     fun copyToClipboard(text: String) {
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("Agents Anywhere", text))
+        cm?.setPrimaryClip(ClipData.newPlainText(AppChannelConfig.current.appName, text))
     }
 
     private fun openBinaryFileExternally(deviceId: String, path: String) {
@@ -5486,20 +6102,126 @@ class AppState(
         broadcastChromePrefs()
     }
 
+    private fun wirePushRuntimeBridge() {
+        PushRuntimeBridge.attach(
+            onRegistrationId = { regId ->
+                scope.launch {
+                    pushCoordinator.onRegistrationIdReceived(regId)
+                    syncPush()
+                }
+            },
+            onDestinationOpened = { dest ->
+                scope.launch { handlePushDestination(dest) }
+            },
+        )
+        publishPushRuntimeSnapshot()
+    }
+
+    fun currentNotificationPreferences(): NotificationPreferences = NotificationPreferences(
+        pushEnabled = pushEnabled,
+        liveUpdatesEnabled = liveUpdatesEnabled,
+        notifyOnApproval = notifyOnApproval,
+        notifyOnQuestion = notifyOnQuestion,
+        notifyOnComplete = notifyOnComplete,
+        notifyOnError = notifyOnError,
+        notifySound = notifySound,
+        questionSoundEnabled = false,
+        notifySharedActivity = notifySharedActivity,
+        onlyWhenBackground = onlyWhenBackground,
+    )
+
+    private fun applyLocalNotificationPreferences(next: NotificationPreferences) {
+        pushEnabled = next.pushEnabled
+        liveUpdatesEnabled = next.liveUpdatesEnabled
+        notifyOnApproval = next.notifyOnApproval
+        notifyOnQuestion = next.notifyOnQuestion
+        notifyOnComplete = next.notifyOnComplete
+        notifyOnError = next.notifyOnError
+        notifySound = next.notifySound
+        onlyWhenBackground = next.onlyWhenBackground
+        notifySharedActivity = next.notifySharedActivity
+    }
+
+    private fun persistCurrentNotificationPreferences() {
+        val accountScope = activeAccountScopeKey ?: auth.accountScopeKey()
+        NotificationPrefsStore.save(prefs, currentNotificationPreferences(), accountScope = accountScope)
+        publishPushRuntimeSnapshot()
+    }
+
+    private fun publishPushRuntimeSnapshot() {
+        val conv = destination as? PrimaryDestination.Conversation
+        val sharedIds = devices.filter(DeviceSync::isSharedDevice).map { it.id }.toSet()
+        PushRuntimeBridge.updateSnapshot(
+            PushRuntimeSnapshot(
+                isAppForegrounded = isAppForegrounded,
+                activeDeviceId = conv?.deviceId,
+                activeSessionId = conv?.sessionId,
+                sharedDeviceIds = sharedIds,
+                preferences = currentNotificationPreferences(),
+            ),
+        )
+    }
+
     fun updatePushEnabled(enabled: Boolean) {
         pushEnabled = enabled
-        prefs.edit().putBoolean("push_enabled", enabled).apply()
+        if (enabled && !debugDemoActive) telemetry.recordFeatureUsed("push_notifications")
+        persistCurrentNotificationPreferences()
         syncPush()
     }
 
-    private fun notifySharedPrefKey(accountScope: String): String = "notify_shared_activity:$accountScope"
+    fun updateLiveUpdatesEnabled(enabled: Boolean) {
+        liveUpdatesEnabled = enabled
+        if (enabled && !debugDemoActive) telemetry.recordFeatureUsed("live_activity")
+        persistCurrentNotificationPreferences()
+        syncLiveUpdateFromMerged()
+    }
 
-    private fun loadNotifySharedActivity(accountScope: String): Boolean =
-        prefs.getBoolean(notifySharedPrefKey(accountScope), false)
+    fun updateOnlyWhenBackground(enabled: Boolean) {
+        onlyWhenBackground = enabled
+        persistCurrentNotificationPreferences()
+    }
 
-    private fun persistNotifySharedActivity(enabled: Boolean) {
-        val accountScope = activeAccountScopeKey ?: auth.accountScopeKey()
-        prefs.edit().putBoolean(notifySharedPrefKey(accountScope), enabled).apply()
+    fun updateNotifyOnApproval(enabled: Boolean) = updateSyncedNotificationPreference { it.copy(notifyOnApproval = enabled) }
+
+    fun updateNotifyOnQuestion(enabled: Boolean) = updateSyncedNotificationPreference { it.copy(notifyOnQuestion = enabled) }
+
+    fun updateNotifyOnComplete(enabled: Boolean) = updateSyncedNotificationPreference { it.copy(notifyOnComplete = enabled) }
+
+    fun updateNotifyOnError(enabled: Boolean) = updateSyncedNotificationPreference { it.copy(notifyOnError = enabled) }
+
+    fun updateNotifySound(enabled: Boolean) = updateSyncedNotificationPreference { it.copy(notifySound = enabled) }
+
+    fun updateNotifySharedActivity(enabled: Boolean) = updateSyncedNotificationPreference { it.copy(notifySharedActivity = enabled) }
+
+    private fun updateSyncedNotificationPreference(transform: (NotificationPreferences) -> NotificationPreferences) {
+        val previous = currentNotificationPreferences()
+        val next = transform(previous)
+        applyLocalNotificationPreferences(next)
+        persistCurrentNotificationPreferences()
+        refreshLiveUpdatesForDeviceChange()
+        if (debugDemoActive || authState !is AuthState.SignedIn) return
+        notificationPrefsSaving = true
+        scope.launch {
+            try {
+                val updated = pushCoordinator.updatePreferences(next.toPutPushPreferencesRequest())
+                if (updated != null) {
+                    applyLocalNotificationPreferences(currentNotificationPreferences().mergeFromServer(updated))
+                    persistCurrentNotificationPreferences()
+                    refreshLiveUpdatesForDeviceChange()
+                }
+                syncPush()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                Log.w(TAG, "Failed updating /push/preferences: ${err.message}")
+                applyLocalNotificationPreferences(previous)
+                persistCurrentNotificationPreferences()
+                refreshLiveUpdatesForDeviceChange()
+                showToast("保存通知设置失败，请稍后重试。", "danger")
+            } finally {
+                notificationPrefsSaving = false
+            }
+        }
     }
 
     fun isDeviceSharedWithMe(deviceId: String): Boolean =
@@ -5548,8 +6270,8 @@ class AppState(
             try {
                 val remote = pushCoordinator.fetchPreferences() ?: return@launch
                 if (activeAccountScopeKey != accountScope) return@launch
-                notifySharedActivity = remote.notifySharedActivity
-                persistNotifySharedActivity(remote.notifySharedActivity)
+                applyLocalNotificationPreferences(currentNotificationPreferences().mergeFromServer(remote))
+                persistCurrentNotificationPreferences()
                 refreshLiveUpdatesForDeviceChange()
             } catch (err: CancellationException) {
                 throw err
@@ -5562,107 +6284,89 @@ class AppState(
         }
     }
 
-    /**
-     * Optimistically toggles 「接收共享与协作通知」 locally and syncs `PUT /push/preferences`.
-     * Older servers returning 404/405 degrade silently to local-only persistence without errors.
-     */
-    fun updateNotifySharedActivity(enabled: Boolean) {
-        val previous = notifySharedActivity
-        notifySharedActivity = enabled
-        persistNotifySharedActivity(enabled)
-        refreshLiveUpdatesForDeviceChange()
-        if (debugDemoActive || authState !is AuthState.SignedIn) return
-        notifySharedActivitySaving = true
-        scope.launch {
-            try {
-                val updated = pushCoordinator.updatePreferences(enabled)
-                if (updated != null) {
-                    notifySharedActivity = updated.notifySharedActivity
-                    persistNotifySharedActivity(updated.notifySharedActivity)
-                    refreshLiveUpdatesForDeviceChange()
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                Log.w(TAG, "Failed updating /push/preferences: ${err.message}")
-                notifySharedActivity = previous
-                persistNotifySharedActivity(previous)
-                refreshLiveUpdatesForDeviceChange()
-                showToast("保存共享通知偏好失败，请稍后重试。", "danger")
-            } finally {
-                notifySharedActivitySaving = false
-            }
-        }
-    }
-
     private fun observeWatchSessionNotification(deviceId: String, ev: dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent) {
         when (ev.type) {
             "sessions_snapshot" -> {
-                val prefix = "$deviceId::"
-                val seenKeys = HashSet<String>()
-                for (session in ev.sessions.orEmpty()) {
-                    val key = "$prefix${session.id}"
-                    seenKeys.add(key)
-                    val state = NotificationPolicy.normalizeState(session.status) ?: session.status
-                    lastObservedSessionStates[key] = state
-                }
-                for (existingKey in lastObservedSessionStates.keys.toList()) {
-                    if (existingKey.startsWith(prefix) && existingKey !in seenKeys) {
-                        lastObservedSessionStates.remove(existingKey)
-                    }
-                }
+                watchNotificationTracker.onSessionsSnapshot(deviceId, ev.sessions.orEmpty())
             }
             "session_deleted" -> {
                 val sid = ev.sessionId ?: return
-                lastObservedSessionStates.remove("$deviceId::$sid")
+                watchNotificationTracker.onSessionDeleted(deviceId, sid)
                 manualInterrupts.clear(deviceId, sid)
+                liveSessionProgressByKey.remove("$deviceId:$sid")
             }
             "session_upsert" -> {
                 val session = ev.session ?: return
-                val key = "$deviceId::${session.id}"
-                val nextState = NotificationPolicy.normalizeState(session.status) ?: session.status
-                val prevState = lastObservedSessionStates.put(key, nextState)
-                val wasActive = prevState == "running" || prevState == "waiting"
-                val isActive = nextState == "running" || nextState == "waiting"
-                if (!wasActive && isActive) {
-                    // A fresh turn started (locally or from another client) — clear any stale interrupt marker.
-                    manualInterrupts.clear(deviceId, session.id)
-                }
-                val kind = NotificationPolicy.detectSessionTransition(prevState, nextState) ?: return
-                val locallyInterrupted = if (kind == LocalSessionNotificationKind.COMPLETE || kind == LocalSessionNotificationKind.ERROR) {
+                val normalizedNext = NotificationPolicy.normalizeState(session.status) ?: session.status
+                val locallyInterrupted = if (normalizedNext == "idle" || normalizedNext == "error") {
                     manualInterrupts.consumeRecentInterrupt(deviceId, session.id)
                 } else {
                     false
                 }
+                val candidates = watchNotificationTracker.onSessionUpsert(
+                    deviceId = deviceId,
+                    session = session,
+                    locallyInterrupted = locallyInterrupted,
+                    onFreshTurnStarted = { manualInterrupts.clear(deviceId, session.id) },
+                )
+                if (candidates.isEmpty()) return
+
                 val activeConv = destination as? PrimaryDestination.Conversation
                 val isViewingTarget = activeConv?.deviceId == deviceId && activeConv.sessionId == session.id
-                val shouldDeliver = NotificationPolicy.shouldDeliverLocalNotification(
-                    notificationsEnabled = pushEnabled,
-                    notifySharedActivity = notifySharedActivity,
-                    kind = kind,
-                    isAppForegrounded = isAppForegrounded,
-                    isViewingTarget = isViewingTarget,
-                    isSharedDevice = isDeviceSharedWithMe(deviceId),
-                    lastActorRole = session.lastActorRole,
-                    lastActorUserId = session.lastActorUserId,
-                    currentUserId = auth.currentUser?.id,
-                    locallyInterrupted = locallyInterrupted,
-                    lastInterruptedAt = session.lastInterruptedAt,
-                )
-                if (!shouldDeliver) return
                 val dev = devices.firstOrNull { it.id == deviceId }
+                val deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId)
+                val deviceColor = resolveDeviceColor(deviceId)
+                val encrypted = requiresCloudE2eeRedaction(deviceId)
                 val mergedTitle = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == session.id }?.title
-                liveUpdates.notifySessionEvent(
-                    deviceId = deviceId,
-                    deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(deviceId),
-                    deviceColor = resolveDeviceColor(deviceId),
-                    sessionId = session.id,
-                    agentId = session.agent.id,
-                    agentName = session.agent.title,
-                    encrypted = tunnelPool.requiresE2ee(deviceId),
-                    kind = kind,
-                    rawTitle = SessionTitles.conversationTitle(session.title, mergedTitle).orEmpty(),
-                )
+                val title = SessionTitles.conversationTitle(session.title, mergedTitle).orEmpty()
+                val notifPrefs = currentNotificationPreferences()
+
+                for (candidate in candidates) {
+                    val kind = LocalSessionNotificationKind.fromEventType(candidate.eventType) ?: continue
+                    val decision = NotificationPolicy.evaluateLocalDelivery(
+                        preferences = notifPrefs,
+                        eventType = candidate.eventType,
+                        isAppForegrounded = isAppForegrounded,
+                        isViewingTarget = isViewingTarget,
+                        isSharedDevice = isDeviceSharedWithMe(deviceId),
+                        lastActorRole = session.lastActorRole,
+                        lastActorUserId = session.lastActorUserId,
+                        currentUserId = auth.currentUser?.id,
+                        locallyInterrupted = locallyInterrupted,
+                        lastInterruptedAt = session.lastInterruptedAt,
+                    )
+                    if (!decision.showBanner) continue
+
+                    val fallbackKey = NotificationEventId.legacyFallbackKey(deviceId, session.id, candidate.eventType)
+                    val secondaryTurnKey = if (candidate.eventType == NotificationEventType.ACTIVITY || candidate.eventType == NotificationEventType.ERROR) {
+                        fallbackKey
+                    } else {
+                        null
+                    }
+                    if (!PushRuntimeBridge.dedup.claim(
+                            eventId = candidate.eventId,
+                            fallbackKey = fallbackKey,
+                            secondaryTurnKey = secondaryTurnKey,
+                        )
+                    ) {
+                        continue
+                    }
+
+                    liveUpdates.notifySessionEvent(
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        deviceColor = deviceColor,
+                        sessionId = session.id,
+                        agentId = session.agent.id,
+                        agentName = session.agent.title,
+                        encrypted = encrypted,
+                        kind = kind,
+                        rawTitle = title,
+                        interactionId = candidate.interactionId,
+                        interactionTitle = candidate.interactionTitle,
+                        playSound = decision.playSound,
+                    )
+                }
             }
         }
     }
@@ -5675,11 +6379,13 @@ class AppState(
 
     private fun syncPush() {
         val cid = auth.clientId ?: return
+        val snapshotPrefs = currentNotificationPreferences()
         scope.launch {
             pushCoordinator.syncRegistration(
                 clientId = cid,
-                enabledByUser = pushEnabled,
+                enabledByUser = snapshotPrefs.pushEnabled,
                 privacyConsented = privacyConsented,
+                preferences = snapshotPrefs,
             )
         }
     }
@@ -5695,7 +6401,11 @@ class AppState(
     private fun initAppUpdater() {
         scope.launch(Dispatchers.IO) {
             runCatching {
-                AppUpdateManager.cleanupStaleApks(app, BuildConfig.VERSION_NAME)
+                AppUpdateManager.cleanupStaleApks(
+                    context = app,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    deletePartFiles = !appUpdateController.isDownloadActive,
+                )
             }
         }
         scope.launch {
@@ -5716,7 +6426,7 @@ class AppState(
 
     private fun resumePendingApkInstallIfPermitted(context: Context) {
         if (appUpdateState.awaitingInstallPermission && AppUpdateManager.canRequestPackageInstalls(app)) {
-            appUpdateState = appUpdateState.copy(awaitingInstallPermission = false, errorMessage = null)
+            appUpdateController.updateState { it.copy(awaitingInstallPermission = false, errorMessage = null) }
             installAppUpdate(context)
         }
     }
@@ -5731,144 +6441,7 @@ class AppState(
 
     fun checkForAppUpdates(manual: Boolean = true) {
         if (debugDemoActive && !manual) return
-        val cur = appUpdateState
-        if (
-            appUpdateDownloadJob?.isActive == true ||
-            cur.status == AppUpdateStatus.DOWNLOADING ||
-            cur.status == AppUpdateStatus.VERIFYING ||
-            cur.status == AppUpdateStatus.INSTALLING
-        ) {
-            if (manual) {
-                updateSheetOpen = true
-            }
-            return
-        }
-        if (appUpdateCheckJob?.isActive == true) {
-            if (manual) {
-                pendingManualUpdateCheckFeedback = true
-            }
-            return
-        }
-
-        val previousState = cur
-        if (manual || (cur.status != AppUpdateStatus.READY && cur.status != AppUpdateStatus.AVAILABLE)) {
-            appUpdateState = cur.copy(status = AppUpdateStatus.CHECKING, errorMessage = null)
-        }
-
-        appUpdateCheckJob = scope.launch {
-            try {
-                val allowPre = appUpdateState.allowPrerelease
-                val directApk = appUpdateState.supportsInAppApkUpdate
-                val result = appUpdateClient.checkForUpdate(
-                    currentVersion = appUpdateState.currentVersion,
-                    allowPrerelease = allowPre,
-                    requireDirectApkAsset = directApk,
-                )
-                val now = System.currentTimeMillis()
-                prefs.edit().putLong(PREF_UPDATE_LAST_CHECKED_MS, now).apply()
-                val notifyManual = manual || consumePendingManualUpdateFeedback()
-
-                when (result) {
-                    UpdateCheckResult.UpToDate -> {
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.UP_TO_DATE,
-                            latestVersion = null,
-                            latestTag = null,
-                            releaseDate = null,
-                            releaseNotes = null,
-                            releasePageUrl = null,
-                            apkUrl = null,
-                            expectedSha256 = null,
-                            downloadedApkPath = null,
-                            downloadedBytes = 0L,
-                            totalBytes = null,
-                            bytesPerSecond = null,
-                            awaitingInstallPermission = false,
-                            lastCheckedAtMs = now,
-                            errorMessage = null,
-                        )
-                        if (notifyManual) {
-                            showToast("当前已是最新版本", "success")
-                        }
-                    }
-
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        val cand = result.candidate
-                        val entry = cand.entry
-                        val candSha256 = cand.expectedSha256
-                        val cachedReadyFile = if (directApk && !candSha256.isNullOrBlank()) {
-                            verifyExistingCachedApk(entry.version, candSha256)
-                        } else {
-                            null
-                        }
-
-                        if (cachedReadyFile != null) {
-                            val fileSize = cachedReadyFile.length()
-                            appUpdateState = appUpdateState.copy(
-                                status = AppUpdateStatus.READY,
-                                latestVersion = entry.version,
-                                latestTag = entry.tag,
-                                releaseDate = entry.releaseDate,
-                                releaseNotes = entry.releaseNotes,
-                                releasePageUrl = entry.htmlUrl,
-                                apkUrl = cand.apkUrl,
-                                expectedSha256 = cand.expectedSha256,
-                                downloadedApkPath = cachedReadyFile.absolutePath,
-                                downloadedBytes = fileSize,
-                                totalBytes = fileSize,
-                                bytesPerSecond = null,
-                                lastCheckedAtMs = now,
-                                errorMessage = null,
-                            )
-                            if (notifyManual) {
-                                updateSheetOpen = true
-                            }
-                        } else {
-                            val nextState = appUpdateState.copy(
-                                status = AppUpdateStatus.AVAILABLE,
-                                latestVersion = entry.version,
-                                latestTag = entry.tag,
-                                releaseDate = entry.releaseDate,
-                                releaseNotes = entry.releaseNotes,
-                                releasePageUrl = entry.htmlUrl,
-                                apkUrl = cand.apkUrl,
-                                expectedSha256 = cand.expectedSha256,
-                                downloadedApkPath = null,
-                                downloadedBytes = 0L,
-                                totalBytes = null,
-                                bytesPerSecond = null,
-                                awaitingInstallPermission = false,
-                                lastCheckedAtMs = now,
-                                errorMessage = null,
-                            )
-                            appUpdateState = nextState
-                            if (notifyManual) {
-                                updateSheetOpen = true
-                            }
-                            if (directApk && nextState.autoDownload && !nextState.isIgnored) {
-                                downloadAppUpdate()
-                            }
-                        }
-                    }
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                val notifyManual = manual || consumePendingManualUpdateFeedback()
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法检查更新，请确认网络连接后重试。"
-                if (!notifyManual && (previousState.status == AppUpdateStatus.READY || previousState.status == AppUpdateStatus.AVAILABLE)) {
-                    appUpdateState = previousState
-                } else {
-                    appUpdateState = previousState.copy(
-                        status = AppUpdateStatus.ERROR,
-                        errorMessage = msg,
-                    )
-                    if (notifyManual) {
-                        showToast(msg, "danger")
-                    }
-                }
-            }
-        }
+        appUpdateController.checkForUpdates(manual = manual)
     }
 
     private suspend fun verifyExistingCachedApk(version: String, expectedSha256: String): File? =
@@ -5891,160 +6464,12 @@ class AppState(
             }
         }
 
-    private fun consumePendingManualUpdateFeedback(): Boolean {
-        val pending = pendingManualUpdateCheckFeedback
-        pendingManualUpdateCheckFeedback = false
-        return pending
-    }
-
     fun downloadAppUpdate() {
-        val cur = appUpdateState
-        if (!cur.supportsInAppApkUpdate) return
-        if (
-            appUpdateDownloadJob?.isActive == true ||
-            cur.status == AppUpdateStatus.VERIFYING ||
-            cur.status == AppUpdateStatus.INSTALLING
-        ) {
-            return
-        }
-        val version = cur.latestVersion
-        val url = cur.apkUrl
-        val expectedSha = cur.expectedSha256
-        if (version.isNullOrBlank() || url.isNullOrBlank() || expectedSha.isNullOrBlank()) {
-            appUpdateState = cur.copy(
-                status = AppUpdateStatus.ERROR,
-                errorMessage = "当前版本暂未提供直装安装包。",
-            )
-            return
-        }
-
-        if (cur.ignoredVersion == version) {
-            prefs.edit().remove(PREF_UPDATE_IGNORED_VERSION).apply()
-        }
-
-        appUpdateState = cur.copy(
-            status = AppUpdateStatus.DOWNLOADING,
-            ignoredVersion = if (cur.ignoredVersion == version) null else cur.ignoredVersion,
-            downloadedApkPath = null,
-            downloadedBytes = 0L,
-            totalBytes = null,
-            bytesPerSecond = null,
-            awaitingInstallPermission = false,
-            errorMessage = null,
-        )
-
-        appUpdateDownloadJob = scope.launch {
-            val targetFile = AppUpdateManager.apkFileForVersion(app, version)
-            try {
-                val downloadedFile = appUpdateClient.downloadAndVerifyApk(
-                    downloadUrl = url,
-                    expectedSha256 = expectedSha,
-                    targetFile = targetFile,
-                    onProgress = { downloaded, total, bps ->
-                        scope.launch {
-                            if (
-                                appUpdateState.status == AppUpdateStatus.DOWNLOADING &&
-                                appUpdateState.latestVersion == version
-                            ) {
-                                appUpdateState = appUpdateState.copy(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = total,
-                                    bytesPerSecond = bps,
-                                )
-                            }
-                        }
-                    },
-                )
-                val finalBytes = downloadedFile.length()
-                appUpdateState = appUpdateState.copy(
-                    status = AppUpdateStatus.VERIFYING,
-                    downloadedBytes = finalBytes,
-                    totalBytes = finalBytes,
-                    bytesPerSecond = null,
-                    errorMessage = null,
-                )
-
-                val signatureCheck = withContext(Dispatchers.IO) {
-                    AppUpdateManager.verifyApkPackageAndSignature(app, downloadedFile)
-                }
-                when (signatureCheck) {
-                    ApkVerificationResult.Valid -> {
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                AppUpdateManager.cleanupStaleApks(
-                                    context = app,
-                                    currentVersion = appUpdateState.currentVersion,
-                                    keepFile = downloadedFile,
-                                    deletePartFiles = true,
-                                )
-                            }
-                        }
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.READY,
-                            downloadedApkPath = downloadedFile.absolutePath,
-                            downloadedBytes = finalBytes,
-                            totalBytes = finalBytes,
-                            bytesPerSecond = null,
-                            errorMessage = null,
-                        )
-                        if (!updateSheetOpen) {
-                            showToast(
-                                message = "新版本 v$version 已准备就绪",
-                                tone = "success",
-                                actionLabel = "安装",
-                                onAction = { updateSheetOpen = true },
-                            )
-                        }
-                    }
-
-                    is ApkVerificationResult.Invalid -> {
-                        withContext(Dispatchers.IO) {
-                            runCatching { downloadedFile.delete() }
-                        }
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.ERROR,
-                            downloadedApkPath = null,
-                            bytesPerSecond = null,
-                            errorMessage = signatureCheck.message,
-                        )
-                    }
-                }
-            } catch (_: CancellationException) {
-                // Download cancelled by user; state is reset in `cancelAppUpdateDownload`.
-            } catch (err: Throwable) {
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "下载安装包失败，请检查网络后重试。"
-                appUpdateState = appUpdateState.copy(
-                    status = AppUpdateStatus.ERROR,
-                    downloadedApkPath = null,
-                    bytesPerSecond = null,
-                    errorMessage = msg,
-                )
-            }
-        }
+        appUpdateController.downloadUpdate()
     }
 
     fun cancelAppUpdateDownload() {
-        appUpdateDownloadJob?.cancel()
-        appUpdateDownloadJob = null
-        val cur = appUpdateState
-        appUpdateState = cur.copy(
-            status = if (!cur.latestVersion.isNullOrBlank()) AppUpdateStatus.AVAILABLE else AppUpdateStatus.IDLE,
-            downloadedApkPath = null,
-            downloadedBytes = 0L,
-            totalBytes = null,
-            bytesPerSecond = null,
-            awaitingInstallPermission = false,
-            errorMessage = null,
-        )
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                AppUpdateManager.cleanupStaleApks(
-                    context = app,
-                    currentVersion = cur.currentVersion,
-                    deletePartFiles = true,
-                )
-            }
-        }
+        appUpdateController.cancelDownload()
     }
 
     fun installAppUpdate(activityContext: Context) {
@@ -6056,13 +6481,15 @@ class AppState(
         if (cur.status == AppUpdateStatus.INSTALLING) return
 
         if (!AppUpdateManager.canRequestPackageInstalls(app)) {
-            appUpdateState = cur.copy(awaitingInstallPermission = true, errorMessage = null)
+            appUpdateController.updateState { it.copy(awaitingInstallPermission = true, errorMessage = null) }
             val opened = AppUpdateManager.openUnknownSourcesSettings(activityContext)
             if (!opened) {
-                appUpdateState = appUpdateState.copy(
-                    awaitingInstallPermission = false,
-                    errorMessage = "无法打开系统设置，请在系统设置中允许本应用安装未知应用。",
-                )
+                appUpdateController.updateState {
+                    it.copy(
+                        awaitingInstallPermission = false,
+                        errorMessage = "无法打开系统设置，请在系统设置中允许本应用安装未知应用。",
+                    )
+                }
             }
             return
         }
@@ -6071,19 +6498,23 @@ class AppState(
         val targetFile = cur.downloadedApkPath?.let(::File)
             ?: version?.let { AppUpdateManager.apkFileForVersion(app, it) }
         if (targetFile == null) {
-            appUpdateState = cur.copy(
-                status = AppUpdateStatus.ERROR,
-                awaitingInstallPermission = false,
-                errorMessage = "找不到已下载的安装包，请重新下载。",
-            )
+            appUpdateController.updateState {
+                it.copy(
+                    status = AppUpdateStatus.ERROR,
+                    awaitingInstallPermission = false,
+                    errorMessage = "找不到已下载的安装包，请重新下载。",
+                )
+            }
             return
         }
 
-        appUpdateState = cur.copy(
-            status = AppUpdateStatus.INSTALLING,
-            awaitingInstallPermission = false,
-            errorMessage = null,
-        )
+        appUpdateController.updateState {
+            it.copy(
+                status = AppUpdateStatus.INSTALLING,
+                awaitingInstallPermission = false,
+                errorMessage = null,
+            )
+        }
 
         scope.launch {
             val expectedSha = cur.expectedSha256
@@ -6105,24 +6536,32 @@ class AppState(
 
             when (verification) {
                 null -> {
-                    appUpdateState = appUpdateState.copy(
-                        status = if (!cur.latestVersion.isNullOrBlank()) AppUpdateStatus.AVAILABLE else AppUpdateStatus.ERROR,
-                        downloadedApkPath = null,
-                        downloadedBytes = 0L,
-                        errorMessage = "安装包缓存已被系统清理，请重新下载。",
-                    )
+                    appUpdateController.updateState { s ->
+                        s.copy(
+                            status = if (!s.latestVersion.isNullOrBlank()) {
+                                if (s.hasVerifiedDirectApk) AppUpdateStatus.AVAILABLE else AppUpdateStatus.PACKAGE_UNAVAILABLE
+                            } else {
+                                AppUpdateStatus.ERROR
+                            },
+                            downloadedApkPath = null,
+                            downloadedBytes = 0L,
+                            errorMessage = "安装包缓存已被系统清理，请重新下载。",
+                        )
+                    }
                 }
 
                 is ApkVerificationResult.Invalid -> {
                     withContext(Dispatchers.IO) {
                         runCatching { targetFile.delete() }
                     }
-                    appUpdateState = appUpdateState.copy(
-                        status = AppUpdateStatus.ERROR,
-                        downloadedApkPath = null,
-                        downloadedBytes = 0L,
-                        errorMessage = verification.message,
-                    )
+                    appUpdateController.updateState {
+                        it.copy(
+                            status = AppUpdateStatus.ERROR,
+                            downloadedApkPath = null,
+                            downloadedBytes = 0L,
+                            errorMessage = verification.message,
+                        )
+                    }
                 }
 
                 ApkVerificationResult.Valid -> {
@@ -6132,13 +6571,15 @@ class AppState(
                         // the OS install dialog, they can tap "立即安装更新" again immediately.
                         delay(500L)
                         if (appUpdateState.status == AppUpdateStatus.INSTALLING) {
-                            appUpdateState = appUpdateState.copy(status = AppUpdateStatus.READY)
+                            appUpdateController.updateState { it.copy(status = AppUpdateStatus.READY) }
                         }
                     } else {
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.ERROR,
-                            errorMessage = "无法唤起系统安装程序，请稍后重试。",
-                        )
+                        appUpdateController.updateState {
+                            it.copy(
+                                status = AppUpdateStatus.ERROR,
+                                errorMessage = "无法唤起系统安装程序，请稍后重试。",
+                            )
+                        }
                     }
                 }
             }
@@ -6161,70 +6602,15 @@ class AppState(
     }
 
     fun ignoreAppUpdate() {
-        val version = appUpdateState.latestVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        if (appUpdateDownloadJob?.isActive == true) {
-            appUpdateDownloadJob?.cancel()
-            appUpdateDownloadJob = null
-        }
-        prefs.edit().putString(PREF_UPDATE_IGNORED_VERSION, version).apply()
-        appUpdateState = appUpdateState.copy(
-            ignoredVersion = version,
-            status = if (appUpdateState.status == AppUpdateStatus.DOWNLOADING) AppUpdateStatus.AVAILABLE else appUpdateState.status,
-            bytesPerSecond = null,
-            errorMessage = null,
-        )
-        updateSheetOpen = false
-        showToast("已忽略 v$version 更新提醒")
+        appUpdateController.ignoreUpdate()
     }
 
     fun updateAllowPrerelease(allow: Boolean) {
-        if (appUpdateState.allowPrerelease == allow) return
-        prefs.edit().putBoolean(PREF_UPDATE_ALLOW_PRERELEASE, allow).apply()
-        val curLatest = appUpdateState.latestVersion
-        val droppingPrereleaseCandidate = !allow && !curLatest.isNullOrBlank() && AppUpdateVersion.isPrerelease(curLatest)
-        if (droppingPrereleaseCandidate && appUpdateDownloadJob?.isActive == true) {
-            appUpdateDownloadJob?.cancel()
-            appUpdateDownloadJob = null
-        }
-        appUpdateState = if (droppingPrereleaseCandidate) {
-            appUpdateState.copy(
-                allowPrerelease = allow,
-                status = AppUpdateStatus.IDLE,
-                latestVersion = null,
-                latestTag = null,
-                releaseDate = null,
-                releaseNotes = null,
-                releasePageUrl = null,
-                apkUrl = null,
-                expectedSha256 = null,
-                downloadedApkPath = null,
-                downloadedBytes = 0L,
-                totalBytes = null,
-                bytesPerSecond = null,
-                awaitingInstallPermission = false,
-                errorMessage = null,
-            )
-        } else {
-            appUpdateState.copy(allowPrerelease = allow)
-        }
-        if (!debugDemoActive) {
-            checkForAppUpdates(manual = false)
-        }
+        appUpdateController.setAllowPrerelease(allow = allow, triggerRecheck = !debugDemoActive)
     }
 
     fun updateAutoDownload(enabled: Boolean) {
-        if (appUpdateState.autoDownload == enabled) return
-        prefs.edit().putBoolean(PREF_UPDATE_AUTO_DOWNLOAD, enabled).apply()
-        appUpdateState = appUpdateState.copy(autoDownload = enabled)
-        if (
-            !debugDemoActive &&
-            enabled &&
-            appUpdateState.supportsInAppApkUpdate &&
-            appUpdateState.status == AppUpdateStatus.AVAILABLE &&
-            !appUpdateState.isIgnored
-        ) {
-            downloadAppUpdate()
-        }
+        appUpdateController.setAutoDownload(enabled = enabled, allowImmediateDownload = !debugDemoActive)
     }
 
     fun showToast(
@@ -6246,7 +6632,7 @@ class AppState(
 
     fun applyDebugDemoScreen(screen: String?) {
         if (!BuildConfig.DEBUG || screen.isNullOrBlank()) return
-        if (screen in setOf("signin", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
+        if (screen in setOf("signin", "onboarding", "onboarding_glass", "onboarding_complete", "qr", "qr_confirm", "manual", "privacy", "lan_confirm", "lan_connected")) {
             debugDemoActive = true
             lanOnlyMode = false
             controlWatchJob?.cancel()
@@ -6287,7 +6673,7 @@ class AppState(
         newConversationOpen = false
 
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
-        authState = AuthState.SignedIn("https://v3.agents-anywhere.com/api/control", "cid_demo", demoUser)
+        authState = AuthState.SignedIn(AppChannelConfig.current.defaultServerUrl, "cid_demo", demoUser)
         devicesLoaded = true
         val baseDemoDevices = listOf(
             ListDevicesResponseDeviceRecord(
@@ -6318,12 +6704,16 @@ class AppState(
         cloudRelayedByHost = emptyMap()
         lanRelayedPeers = emptyList()
         devices = baseDemoDevices
-        projectsByDevice = mapOf(
-            "dev-mac" to listOf(
-                SidebarProjectInput("p-aa", "/Users/t4wefan/code/Agents-Anywhere", "Agents-Anywhere", pinned = true, manual = true, updatedAt = "2026-12-12T14:00:00Z"),
-                SidebarProjectInput("p-hidden", "/Users/t4wefan/code/legacy-poc", "legacy-poc", pinned = false, manual = true, archived = true, updatedAt = "2026-12-10T09:00:00Z"),
+        projectsStore.replaceAllForDebugDemo(
+            mapOf(
+                "dev-mac" to listOf(
+                    SidebarProjectInput("p-aa", "/Users/t4wefan/code/Agents-Anywhere", "Agents-Anywhere", pinned = true, manual = true, updatedAt = "2026-12-12T14:00:00Z"),
+                    SidebarProjectInput("p-hidden", "/Users/t4wefan/code/legacy-poc", "legacy-poc", pinned = false, manual = true, archived = true, updatedAt = "2026-12-10T09:00:00Z"),
+                ),
             ),
         )
+        projectsByDevice = projectsStore.snapshotMap()
+        sessionMetaMutations.resetAll()
         val demoSessions = listOf(
             MergedSessionSummary(
                 id = "antigravity:s0",
@@ -6562,6 +6952,14 @@ class AppState(
             "settings" -> settingsOpen = true
             "settings_general" -> {
                 debugSettingsInitialPage = "general"
+                settingsOpen = true
+            }
+            "settings_liquid_glass" -> {
+                debugSettingsInitialPage = "liquid_glass"
+                settingsOpen = true
+            }
+            "settings_liquid_glass_more" -> {
+                debugSettingsInitialPage = "liquid_glass_more"
                 settingsOpen = true
             }
             "settings_subagent_detail" -> {
@@ -6919,8 +7317,6 @@ class AppState(
             applyDebugDemoScreen("chat")
         }
         debugDemoActive = true
-        appUpdateCheckJob?.cancel()
-        appUpdateDownloadJob?.cancel()
 
         val sampleNotes = """
             ### 新增与改进
@@ -6968,10 +7364,15 @@ class AppState(
             lastCheckedAtMs = now,
         )
 
-        appUpdateState = when (key) {
+        val previewState = when (key) {
             "available" -> baseState.copy(
                 status = AppUpdateStatus.AVAILABLE,
                 autoDownload = false,
+            )
+            "package_unavailable" -> baseState.copy(
+                status = AppUpdateStatus.PACKAGE_UNAVAILABLE,
+                apkUrl = null,
+                expectedSha256 = null,
             )
             "downloading" -> baseState.copy(
                 status = AppUpdateStatus.DOWNLOADING,
@@ -7012,6 +7413,7 @@ class AppState(
             )
             else -> return
         }
+        appUpdateController.resetForDebugPreview(previewState)
 
         val keepHostScreenVisible = demoScreen in setOf("drawer", "sidebar", "settings", "settings_about")
         updateSheetOpen = !keepHostScreenVisible

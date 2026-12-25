@@ -28,6 +28,13 @@ struct SettingsAboutPage: View {
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
+                if AppChannelConfig.current.isAlpha {
+                    LabeledContent("发布通道") {
+                        Text("Alpha")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 LabeledContent("构建号") {
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1")
                         .font(.subheadline.monospacedDigit())
@@ -66,17 +73,19 @@ struct SettingsAboutPage: View {
                 .disabled(updateState.status == .checking)
                 .accessibilityIdentifier("settings.about.checkUpdates")
 
-                Toggle(isOn: allowPrereleaseBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("接收测试版更新")
-                            .font(.body)
-                        Text("包含 Alpha、Beta 与 RC 测试版本提醒")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                if !AppChannelConfig.current.isAlpha {
+                    Toggle(isOn: allowPrereleaseBinding) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("接收测试版更新")
+                                .font(.body)
+                            Text("包含 Alpha、Beta 与 RC 测试版本提醒")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .appToggleTint()
+                    .accessibilityIdentifier("settings.about.prereleaseToggle")
                 }
-                .appToggleTint()
-                .accessibilityIdentifier("settings.about.prereleaseToggle")
             } header: {
                 Text("版本与更新")
             }

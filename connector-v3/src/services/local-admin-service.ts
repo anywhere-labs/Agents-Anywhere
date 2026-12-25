@@ -143,6 +143,10 @@ export const LocalAdminStatusSchema = z
     lan_port: z.number().int().min(1).max(65535).nullable().optional(),
     /** Optional profile-independent LAN device id (v3.0.0-beta.9+). */
     lan_device_id: z.string().nullable().optional(),
+    /** Optional per-device Product Improvement Program (anonymous telemetry) preference (defaults to true). */
+    telemetry_enabled: z.boolean().optional(),
+    /** Optional read-only flag: true when AA_TELEMETRY or DO_NOT_TRACK disables telemetry via environment. */
+    telemetry_env_disabled: z.boolean().optional(),
   })
   .meta({ id: "LocalAdminStatus" });
 
@@ -354,6 +358,13 @@ export const LocalAdminClearCacheResponseSchema = z
   })
   .meta({ id: "LocalAdminClearCacheResponse" });
 
+export const LocalAdminTelemetryResponseSchema = z
+  .object({
+    telemetry_enabled: z.boolean(),
+    telemetry_env_disabled: z.boolean(),
+  })
+  .meta({ id: "LocalAdminTelemetryResponse" });
+
 export const LocalAdminLanPairingQrSchema = z
   .object({
     uri: z.string(),
@@ -446,6 +457,7 @@ export type LocalAdminLocalToken = z.infer<typeof LocalAdminLocalTokenSchema>;
 export type LocalAdminLocalMcpConfig = z.infer<typeof LocalAdminLocalMcpConfigSchema>;
 export type LocalAdminAccessLevel = z.infer<typeof LocalAdminAccessLevelSchema>;
 export type LocalAdminPairing = z.infer<typeof LocalAdminPairingSchema>;
+export type LocalAdminTelemetryResponse = z.infer<typeof LocalAdminTelemetryResponseSchema>;
 
 // ── controller ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -536,6 +548,9 @@ export interface LocalAdminController {
   revokeClient(clientPubKey: string): boolean;
 
   clearCache(): void | Promise<void>;
+
+  // Product Improvement Program (anonymous telemetry)
+  setTelemetry?(enabled: boolean): Promise<{ telemetryEnabled: boolean; telemetryEnvDisabled: boolean }> | { telemetryEnabled: boolean; telemetryEnvDisabled: boolean };
 
   // LAN service & outbound LAN/VPN peers (independent of cloud profiles)
   getLanStatus?(): LanStatus | Promise<LanStatus>;
@@ -1332,6 +1347,31 @@ export class LocalAdminService {
     this.assertLocalAdmin(ctx);
     await this.controller.clearCache();
     return { cleared: true as const };
+  }
+
+  // ── telemetry ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Enable or disable this device's Product Improvement Program (anonymous telemetry & diagnostics) preference. Environment opt-out variables (AA_TELEMETRY / DO_NOT_TRACK) still take precedence when set.",
+    idempotent: true,
+    input: {
+      enabled: z.boolean(),
+    },
+    output: LocalAdminTelemetryResponseSchema,
+  })
+  async set_telemetry(enabled: boolean, ctx: RpcContext): Promise<LocalAdminTelemetryResponse> {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.setTelemetry) {
+      throw new MeshCallError("unimplemented", "Telemetry preference control is not available on this Connector", {
+        retryable: false,
+      });
+    }
+    const result = await this.controller.setTelemetry(enabled);
+    return {
+      telemetry_enabled: result.telemetryEnabled,
+      telemetry_env_disabled: result.telemetryEnvDisabled,
+    };
   }
 
   // ── LAN service & outbound LAN/VPN peers ───────────────────────────────────────────────────────────────────────

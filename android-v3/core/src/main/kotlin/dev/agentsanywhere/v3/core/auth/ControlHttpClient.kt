@@ -412,16 +412,63 @@ class ControlHttpClient(
         pushToken: String,
         platform: String = "android",
         label: String? = null,
-    ): PutMobilePushTokenResponse = requestJson(
-        method = "PUT",
-        path = "/push/token",
-        bodyJson = AAJsonWithDefaults.encodeToString(
-            PutMobilePushTokenRequest.serializer(),
-            PutMobilePushTokenRequest(clientId = clientId, platform = platform, pushToken = pushToken, label = label),
-        ),
-        accessToken = accessToken,
-        responseSerializer = serializer(),
-    )
+        notificationsEnabled: Boolean? = null,
+        notifyOnApproval: Boolean? = null,
+        notifyOnQuestion: Boolean? = null,
+        notifyOnComplete: Boolean? = null,
+        notifyOnError: Boolean? = null,
+        notifySound: Boolean? = null,
+        questionSoundEnabled: Boolean? = null,
+        notifySharedActivity: Boolean? = null,
+    ): PutMobilePushTokenResponse {
+        val fullReq = PutMobilePushTokenRequest(
+            clientId = clientId,
+            platform = platform,
+            pushToken = pushToken,
+            label = label,
+            notificationsEnabled = notificationsEnabled,
+            notifyOnApproval = notifyOnApproval,
+            notifyOnQuestion = notifyOnQuestion,
+            notifyOnComplete = notifyOnComplete,
+            notifyOnError = notifyOnError,
+            notifySound = notifySound,
+            questionSoundEnabled = questionSoundEnabled,
+            notifySharedActivity = notifySharedActivity,
+        )
+        val hasExtended = notificationsEnabled != null ||
+            notifyOnApproval != null ||
+            notifyOnQuestion != null ||
+            notifyOnComplete != null ||
+            notifyOnError != null ||
+            notifySound != null ||
+            questionSoundEnabled != null ||
+            notifySharedActivity != null
+        return try {
+            requestJson(
+                method = "PUT",
+                path = "/push/token",
+                bodyJson = AAJsonWithDefaults.encodeToString(PutMobilePushTokenRequest.serializer(), fullReq),
+                accessToken = accessToken,
+                responseSerializer = serializer(),
+            )
+        } catch (err: ControlHttpException) {
+            if (!err.isUnprocessableEntity || !hasExtended) throw err
+            // Backward compatibility: older control servers with `extra="forbid"` reject new optional fields with 422.
+            val legacyReq = PutMobilePushTokenRequest(
+                clientId = clientId,
+                platform = platform,
+                pushToken = pushToken,
+                label = label,
+            )
+            requestJson(
+                method = "PUT",
+                path = "/push/token",
+                bodyJson = AAJsonWithDefaults.encodeToString(PutMobilePushTokenRequest.serializer(), legacyReq),
+                accessToken = accessToken,
+                responseSerializer = serializer(),
+            )
+        }
+    }
 
     suspend fun deleteMobilePushToken(
         accessToken: String,
@@ -443,25 +490,52 @@ class ControlHttpClient(
 
     /**
      * Updates account-wide notification preferences (`PUT /push/preferences`).
-     * Returns `null` silently on 404/405 when connected to an older control plane.
+     * Degrades cleanly on legacy servers:
+     * - 404/405 -> returns `null` silently.
+     * - 422 when extended category fields are rejected -> retries once with legacy `notify_shared_activity` only
+     *   (or returns `null` if only extended fields were being updated).
      */
     suspend fun putPushPreferences(
         accessToken: String,
-        notifySharedActivity: Boolean,
+        request: PutPushPreferencesRequest,
     ): PushPreferencesResponse? = try {
         requestJson(
             method = "PUT",
             path = "/push/preferences",
-            bodyJson = AAJsonWithDefaults.encodeToString(
-                PutPushPreferencesRequest.serializer(),
-                PutPushPreferencesRequest(notifySharedActivity = notifySharedActivity),
-            ),
+            bodyJson = AAJsonWithDefaults.encodeToString(PutPushPreferencesRequest.serializer(), request),
             accessToken = accessToken,
             responseSerializer = serializer(),
         )
     } catch (err: ControlHttpException) {
-        if (err.isNotFound || err.isMethodNotAllowed) null else throw err
+        when {
+            err.isNotFound || err.isMethodNotAllowed -> null
+            err.isUnprocessableEntity && request.hasExtendedFields() -> {
+                val legacyShared = request.notifySharedActivity ?: return null
+                try {
+                    requestJson(
+                        method = "PUT",
+                        path = "/push/preferences",
+                        bodyJson = AAJsonWithDefaults.encodeToString(
+                            PutPushPreferencesRequest.serializer(),
+                            PutPushPreferencesRequest(notifySharedActivity = legacyShared),
+                        ),
+                        accessToken = accessToken,
+                        responseSerializer = serializer(),
+                    )
+                } catch (retryErr: ControlHttpException) {
+                    if (retryErr.isNotFound || retryErr.isMethodNotAllowed || retryErr.isUnprocessableEntity) null else throw retryErr
+                }
+            }
+            else -> throw err
+        }
     }
+
+    /** Convenience overload updating only `notify_shared_activity`. */
+    suspend fun putPushPreferences(
+        accessToken: String,
+        notifySharedActivity: Boolean,
+    ): PushPreferencesResponse? =
+        putPushPreferences(accessToken, PutPushPreferencesRequest(notifySharedActivity = notifySharedActivity))
 
     /**
      * Executes a relative-path HTTP request on behalf of the embedded WebView (`aa.native/3` `http.request`).

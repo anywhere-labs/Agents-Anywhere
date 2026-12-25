@@ -260,8 +260,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "Sign in on your phone with a QR code",
-            text: "When Desktop is already signed in, open the bottom-left account menu and choose **Mobile QR Sign-In** (or open **Settings › Account & Cloud › Account**). Scan the code with your phone to sign in without typing server URLs or passwords.",
+            title: "Sign in on your phone with a QR code (requires 3.0.0+)",
+            text: "When Desktop is already signed in, open **Mobile Connect › Scan to Sign In** from the sidebar (or choose **Mobile QR Sign-In** in the bottom-left account menu) and scan with **Agents Anywhere 3.0.0 or later** to sign in without typing server URLs or passwords. Running an older app or hitting scan errors? See [QR Sign-In & v2 Upgrade Troubleshooting](/help/mobile#troubleshooting).",
           },
           {
             type: "prose",
@@ -276,7 +276,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "mobile",
     title: "iOS & Android Apps",
     description:
-      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, QR code sign-in, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
+      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, installing 3.0, QR code sign-in and v2 upgrade troubleshooting, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
     keywords: [
       "ios",
       "ipad",
@@ -286,6 +286,15 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "foldable",
       "liquid glass",
       "qr sign-in",
+      "older version",
+      "v2",
+      "3.0",
+      "testflight",
+      "app store",
+      "system camera",
+      "invalid qr",
+      "404",
+      "troubleshooting",
       "push",
       "notification permission",
       "dynamic island",
@@ -301,54 +310,152 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     sections: [
       {
         id: "requirements",
-        title: "Supported Devices & OS Requirements",
-        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements"],
+        title: "Supported Devices, OS Requirements & How to Install",
+        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements", "testflight", "app store", "3.0"],
         blocks: [
           {
             type: "prose",
-            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation:",
+            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation. Connecting to a 3.0 computer or cloud account requires **version 3.0.0 or later**:",
           },
           {
             type: "table",
-            head: ["Platform", "Minimum OS", "Native Highlights"],
+            head: ["Platform", "Minimum OS", "Native Highlights & Installation"],
             rows: [
               [
                 "**iOS / iPadOS**",
                 "**iOS 26.0** or later",
-                "Native Liquid Glass chrome & haptics, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view",
+                "Native Liquid Glass chrome, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view; install the latest 3.0 release via **TestFlight** (the App Store listing is still legacy v2)",
               ],
               [
                 "**Android**",
                 "**Android 10 (API 29)** or later",
-                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view",
+                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view; install the latest official APK from the download page with in-app updates",
               ],
             ],
+          },
+          {
+            type: "callout",
+            title: "Quickest way to download or connect your phone",
+            text: "Open **Mobile Connect** in the Desktop or Web sidebar for one-click **Scan to Sign In** and **Scan to Download**. Scanning the download code with your phone's built-in Camera automatically detects iPhone, iPad, or Android and shows the right 3.0 installer.",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-connect-dark.png",
+            srcLight: "/help/img/mobile-connect-light.png",
+            alt: "Mobile Connect page with Scan to Sign In and Scan to Download buttons",
+            caption: "Open Mobile Connect from the sidebar anytime to sign in by QR code or download the latest 3.0 mobile app.",
+            aspect: "wide",
           },
         ],
       },
       {
         id: "sign-in-and-pairing",
         title: "QR Code Sign-In & End-to-End Pairing",
-        keywords: ["qr code", "sign in", "verified app", "green lock", "pairing"],
+        keywords: ["qr code", "sign in", "3.0", "system camera", "downloaded", "verified app", "green lock", "pairing"],
         blocks: [
           {
             type: "prose",
-            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session:",
+            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session (make sure your phone has **version 3.0.0 or later** installed):",
           },
           {
             type: "steps",
             items: [
               {
                 title: "Open “Mobile QR Sign-In” on Desktop or Web",
-                body: "Open the bottom-left account menu and choose **Mobile QR Sign-In** (or go to **Settings (⌘,) › Account & Cloud › Account**) to display a one-time QR code.",
+                body: "Open **Mobile Connect › Scan to Sign In** in the sidebar (or choose **Mobile QR Sign-In** in the bottom-left account menu / **Settings (⌘,) › Account & Cloud › Account**) to display a one-time login QR code.",
               },
               {
-                title: "Scan from your phone and confirm",
-                body: "Scan the code with the iOS or Android app and tap confirm on Desktop—no typing server addresses or passwords.",
+                title: "Need 3.0 or still on an older app? Download with your phone's Camera first",
+                body: "Click **Download Latest Version (3.0.0+)** in the warning card to open the stacked download dialog. Scan that download code using **your phone's built-in Camera app** (not an older Agents Anywhere scanner) to install the latest release, then click **I've Downloaded It** to return straight to the login QR code underneath.",
+              },
+              {
+                title: "Scan from Agents Anywhere 3.0 and approve on Desktop",
+                body: "Open **Agents Anywhere 3.0** on your phone, tap **Scan QR Code** on the sign-in screen, point at the login QR code, and click **Approve Sign-In** on Desktop—no typing server addresses or passwords.",
               },
               {
                 title: "Verify once for End-to-End Encrypted computers",
                 body: "Native iOS and Android apps are recognized as **Verified Apps (green lock)**. The first time you open an encrypted computer, verify the 8-character security code on that computer to approve the connection.",
+              },
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-login-qr-dark.png",
+            srcLight: "/help/img/mobile-login-qr-light.png",
+            alt: "Mobile QR sign-in dialog showing the 3.0.0+ requirement and older-version troubleshooting card",
+            caption: "Step 1 dialog: displays the one-time login QR code with a clear warning card if your phone still runs an older v2 app.",
+            aspect: "dialog",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-download-qr-dark.png",
+            srcLight: "/help/img/mobile-download-qr-light.png",
+            alt: "Stacked download dialog instructing users to scan with their phone's system Camera and click I've Downloaded It",
+            caption: "Step 2 stacked download dialog: scan with your phone's built-in Camera to install 3.0.0+, then click I've Downloaded It to return directly to the login QR code.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "troubleshooting",
+        title: "QR Sign-In & Upgrading From v2: Troubleshooting",
+        keywords: [
+          "troubleshooting",
+          "older version",
+          "v2",
+          "invalid qr",
+          "not a mobile login qr code",
+          "404",
+          "request failed",
+          "no response",
+          "system camera",
+          "wechat",
+          "testflight",
+          "app store",
+          "forgot password",
+          "no email",
+          "expired",
+          "lan",
+        ],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere 3.0 introduces a new mobile app and account system, so older v2 apps and accounts created before December 2026 cannot be mixed with 3.0. Match what you see on screen below to fix it right away:",
+          },
+          {
+            type: "faq",
+            items: [
+              {
+                question: "My phone says “This is not an Agents Anywhere mobile login QR code” or “invalid QR code”",
+                answer:
+                  "Your phone still has an older v2 app installed (for example, from an earlier App Store or APK download), which does not recognize 3.0 sign-in QR codes. Click **Download Latest Version (3.0.0+)** in the sign-in dialog, then scan the new download QR code using **your phone's built-in Camera app** (not the old app's scanner). On iPhone / iPad, install the latest 3.0 release via **TestFlight** (the App Store version is still legacy v2 and cannot pair with 3.0); on Android, download and install the latest APK right over the old app. Once installed, click **I've Downloaded It** and scan the login QR code again from the new app.",
+                defaultOpen: true,
+              },
+              {
+                question: "Scanning fails with “request failed / 404 / cannot connect,” or the computer screen never reacts",
+                answer:
+                  "This usually happens with an older v2 Android app—it still calls legacy endpoints that are no longer active, so the phone errors out while the computer stays stuck on the QR screen. Click **Download Latest Version (3.0.0+)**, scan the download QR code with your phone's built-in Camera to install version 3.0.0 or later over the old app, and scan again from the new app.",
+                defaultOpen: true,
+              },
+              {
+                question: "Scanning the login QR code with my phone's Camera or WeChat only shows gibberish text",
+                answer:
+                  "The two QR codes use different scanners: the **login QR code** must be scanned from **inside Agents Anywhere 3.0** (tap **Scan QR Code** on the app's sign-in screen); your system Camera or WeChat only displays the raw data text and won't open anything. If you haven't installed 3.0 yet, click **Download Latest Version (3.0.0+)** first, scan the **download QR code** with your built-in Camera to install the app, then use the app's scanner on the login QR code.",
+              },
+              {
+                question: "Scanning the download QR code inside the old Agents Anywhere app says it's invalid",
+                answer:
+                  "The download QR code is a website link, while the in-app scanner only reads sign-in codes and cannot open web pages. Switch back to your phone's home screen and scan the download QR code with your **built-in Camera app** (or WeChat) to open the download page in your browser.",
+              },
+              {
+                question: "Desktop says my account doesn't exist, or “Forgot password” never sends a verification email",
+                answer:
+                  "Agents Anywhere 3.0 uses a new account system, so legacy accounts registered before December 2026 are retired—they cannot sign in and won't receive password reset emails. Sign in with a phone verification code or a third-party provider to create a new account automatically, or click **Create account** to register with email, then scan to sign in on your 3.0 mobile app with that new account.",
+              },
+              {
+                question: "I'm already on 3.0, but the QR code expired—or I want to connect over Wi-Fi without signing in",
+                answer:
+                  "Login QR codes expire after a few minutes for security; click **Refresh QR Code** on your computer to generate a fresh one. If you prefer not to sign in to a cloud account and only want to control a computer on the same Wi-Fi or Tailscale network, don't scan the cloud login code—open **Device Settings › Local Direct** on your computer and tap **Use on Local Network** at the bottom of the mobile sign-in screen to scan the local pairing code instead.",
               },
             ],
           },
@@ -376,22 +483,22 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "notifications-and-live",
         title: "Notifications, Live Activities & Background Limits",
-        keywords: ["notifications", "push permission", "auto prompt", "dynamic island", "live activities", "todo", "encrypted", "ongoing notification", "background", "battery", "shared notifications"],
+        keywords: ["notifications", "push permission", "auto prompt", "dynamic island", "live activities", "push-to-start", "multi-session", "agent questions", "silent", "todo", "encrypted", "ongoing notification", "background", "battery", "shared notifications", "local direct"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Automatic notification permission prompt**: Right after signing in on iOS, the app guides you to allow notifications (and you can turn them on anytime in system Settings). You'll hear right away when an agent finishes a long task, hits an error, or waits for command approval, while manually stopping a turn stays silent.",
-              "**Opt-in shared device alerts**: Notifications for shared devices start off to prevent noise; turn on **Receive shared & collaborator notifications** under **Settings › Notifications** if you want alerts for shared computers.",
-              "**iOS Dynamic Island & Lock Screen Live Activities**: When a task starts running or waits for approval, iPhone **automatically starts a Live Activity** on your Dynamic Island and Lock Screen (and you can still pin a specific chat manually). It keeps updating status and **to-do progress** in the background, and **dismisses silently** if you interrupt or stop that chat from another device.",
-              "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
-              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets, and iPhone Live Activities simply display **“Encrypted”** without exposing titles or to-do items.",
+              "**Agent questions & distinct consecutive approvals**: You'll hear right away when an agent finishes a long task, hits an error, requests approval, or asks a non-blocking **Agent question**. Non-blocking **Agent questions** stay silent by default without pausing execution; back-to-back approvals in the same conversation each notify independently without cooldown collapse; duplicates, reconnects, history replays, and forked sessions never re-trigger old alerts; and manually stopping a turn stays quiet.",
+              "**Independent channels, synced categories & foreground rules**: Delivery toggles for Desktop native alerts, browser alerts, offline Web Push, and iOS/Android push stay independent. When signed in, your category preferences—approvals, **Agent questions**, completions, errors, sound, and opt-in **Shared & collaborator alerts** (off by default)—sync automatically across clients. The conversation currently open in the foreground always stays quiet, while other conversations follow **Only when in background**.",
+              "**Multi-session iOS Dynamic Island & Push-to-Start**: iPhone Live Activities track multiple running conversations in the background (showing up to 3 rows plus an overflow count, prioritized as Pinned › Approval needed › Agent question › Recently opened › Running) with live **to-do progress**. Even when you pin one chat, an approval or question in another chat shows a temporary alert focus while keeping your pinned progress intact, and tapping jumps straight to the right conversation. On **iOS 17.2 and later**, starting a task on your computer or browser can automatically launch the Live Activity on your iPhone even if the app wasn't open (**Push-to-Start**). Finishing or stopping one chat keeps other running tasks on the island until the last one ends, and manual stops dismiss silently.",
+              "**Android multi-task live updates**: On Android, multiple active conversations each maintain their own live progress notification in the shade, and tapping any notification jumps directly to that exact computer and chat without disturbing other running tasks.",
+              "**End-to-End Encryption privacy & local-network alerts**: Cloud push alerts from **End-to-End Encrypted** computers never carry conversation titles, question text, agent names, or to-do progress—only generic prompts—and iPhone Live Activities simply display **“Encrypted”** and open the device view. Over [Local Direct](/help/local-direct) or offline Desktop mode, alerts are delivered directly on your client without touching any cloud server.",
             ],
           },
           {
             type: "callout",
             title: "How background connections work on mobile",
-            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts and Live Activities deliver completions, to-do updates, and approval prompts while you're away, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
+            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts and Live Activities deliver completions, agent questions, to-do updates, and approval prompts while you're away, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
           },
         ],
       },
@@ -490,7 +597,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar and window translucency, moving newly active chats to the top on send, **Show feature tips** on the New Conversation screen (plus **Restore hidden tips**), Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
-              "**Notifications**: Completion and approval alerts, notification sounds, web/system push settings, and opt-in **Receive shared & collaborator notifications** (off by default; manual stops stay silent).",
+              "**Notifications**: Local system/browser delivery toggles, **Only when in background** (the currently open conversation always stays quiet), and an independent offline Web Push switch. Category rules—approvals, **Agent questions** (silent by default), completions, errors, sound, and opt-in **Shared & collaborator alerts**—sync across devices when signed in while still working locally offline or over LAN (manual stops stay silent).",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
               "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
               "**About & software updates**: App version, Desktop update checks, release notes, and open-source notices. When connected to the official cloud, Desktop trusts only the built-in official update channel; when connected to a self-hosted server that provides a custom update source, **Download updates automatically** stays off by default until you explicitly confirm trusting that server, and update dialogs clearly label the source origin.",
@@ -1095,7 +1202,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ],
               [
                 "**Mobile push delivery services** (Apple push and vendor push channels)",
-                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption**, alerts contain only generic text with no titles or previews, and iPhone Live Activities simply display “Encrypted”.",
+                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and multi-session Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption** (including approvals, agent questions, and Push-to-Start), alerts contain only generic text with no titles, question details, or to-do counts, and iPhone Live Activities simply display “Encrypted” and open the device view.",
                 "Turn on **End-to-End Encryption** on sensitive computers so alerts and Live Activities automatically hide details, or disable push notifications under **Settings › Notifications**.",
               ],
               [
@@ -1583,7 +1690,6 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Steer**: Sends your guidance straight into the running turn so the agent adjusts course without canceling everything (`⌘Enter` / `Ctrl+Enter`).",
               "**Approvals & questions**: Sensitive commands or clarifying questions appear as inline cards that you can approve or answer from desktop or phone.",
               "**Slash commands**: Type `/` in the message box to see built-in commands supported by the active agent.",
-              "**Side questions (`/btw`)**: In Claude Code, Codex, Qwen Code, MiniMax Code, Pi, OpenCode, Kimi Code and Antigravity chats, type `/btw <question>` and the agent answers from the conversation in the side panel's Side questions tab, without adding it to the chat or changing anything. Claude Code, Codex, Qwen Code and MiniMax Code answer even while a turn is in progress; other agents answer once the current reply ends.",
             ],
           },
         ],

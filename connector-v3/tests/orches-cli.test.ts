@@ -20,7 +20,11 @@ import { LOCAL_MCP_DISCOVERY_FILE } from "../src/runtime/mcp/local-mcp-server.js
 import { StateDb } from "../src/storage/state-db.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const REPO_ROOT = [
+  path.resolve(__dirname, "..", "..", ".."),
+  path.resolve(__dirname, "..", "..", "..", ".."),
+].find((candidate) => existsSync(path.join(candidate, "skills", "agents-anywhere", "SKILL.md"))) ??
+  path.resolve(__dirname, "..", "..", "..");
 
 function createMemoryIo(inputText = "") {
   let stdoutText = "";
@@ -760,4 +764,75 @@ test("TS Orches CLI supports short handles, list index, implicit last session, w
   assert.match(ambigIo.err(), /ambiguous/i);
   assert.match(ambigIo.err(), /\[s2\]/);
   assert.match(ambigIo.err(), /\[s3\]/);
+});
+
+test("TS Orches CLI validates --timeout and --after-turn BEFORE making any RPC calls on sessions create/send", async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "aa-orches-cli-preval-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const rpcCalls: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk.toString("utf8");
+    const rpc = JSON.parse(raw) as { id?: unknown; params?: { name?: string } };
+    rpcCalls.push(rpc.params?.name ?? "unknown");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: { content: [{ type: "text", text: JSON.stringify({ ok: true }) }], isError: false },
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const addr = server.address();
+  assert(addr && typeof addr === "object");
+  const baseArgs = [
+    "--data-dir",
+    dataDir,
+    "--endpoint",
+    `http://127.0.0.1:${addr.port}/mcp`,
+    "--token",
+    "tok_test",
+  ];
+
+  const badSendTimeout = createMemoryIo();
+  assert.equal(
+    await runOrchesCli([...baseArgs, "sessions", "send", "s1", "hello", "--wait", "--timeout", "0"], badSendTimeout),
+    2,
+  );
+  assert.match(badSendTimeout.err(), /--timeout/);
+  assert.deepEqual(rpcCalls, [], "invalid --timeout on sessions send must make 0 RPC calls");
+
+  const badSendAfterTurn = createMemoryIo();
+  assert.equal(
+    await runOrchesCli([...baseArgs, "sessions", "send", "s1", "hello", "--after-turn", "-1"], badSendAfterTurn),
+    2,
+  );
+  assert.match(badSendAfterTurn.err(), /--after-turn/);
+  assert.deepEqual(rpcCalls, [], "invalid --after-turn on sessions send must make 0 RPC calls");
+
+  const badCreateTimeout = createMemoryIo();
+  assert.equal(
+    await runOrchesCli(
+      [...baseArgs, "sessions", "create", "mac", "codex", "--prompt", "hi", "--wait", "--timeout", "0"],
+      badCreateTimeout,
+    ),
+    2,
+  );
+  assert.match(badCreateTimeout.err(), /--timeout/);
+  assert.deepEqual(rpcCalls, [], "invalid --timeout on sessions create must make 0 RPC calls");
+
+  const badCreateSelection = createMemoryIo();
+  assert.equal(
+    await runOrchesCli(
+      [...baseArgs, "sessions", "create", "mac", "codex", "--selection", "broken"],
+      badCreateSelection,
+    ),
+    2,
+  );
+  assert.match(badCreateSelection.err(), /--selection/);
+  assert.deepEqual(rpcCalls, [], "invalid --selection on sessions create must make 0 RPC calls");
 });

@@ -361,8 +361,90 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
         return raw
     }
 
+    /// Optional additive pending interaction summaries projected by Connector v3 via `ext["aa/pending_interactions"]`.
+    /// Empty when talking to older Connectors that omit this field.
+    public var pendingInteractions: [AAPPendingInteractionSummary] {
+        guard let rawArray = ext?["aa/pending_interactions"]?.arrayValue, !rawArray.isEmpty else {
+            return []
+        }
+        var seen = Set<String>()
+        var result: [AAPPendingInteractionSummary] = []
+        for entry in rawArray {
+            guard let obj = entry.objectValue,
+                  let rawID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawID.isEmpty,
+                  seen.insert(rawID).inserted
+            else { continue }
+            let role = obj["role"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let blocking = obj["blocking"]?.boolValue ?? true
+            let title = obj["title"]?.stringValue ?? ""
+            let createdAt = obj["created_at"]?.stringValue ?? ""
+            result.append(AAPPendingInteractionSummary(
+                id: rawID,
+                role: (role?.isEmpty == false) ? role! : "permission",
+                blocking: blocking,
+                title: title,
+                createdAt: createdAt
+            ))
+        }
+        return result
+    }
+
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
+    }
+}
+
+/// Compact summary of one pending AAP interaction projected in `Session.ext["aa/pending_interactions"]`.
+/// Matches `connector-v3/src/runtime/agents/session-interaction-watcher.ts` `PendingInteractionSummary` 1:1.
+public struct AAPPendingInteractionSummary: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var role: String
+    public var blocking: Bool
+    public var title: String
+    public var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, blocking, title
+        case createdAt = "created_at"
+    }
+
+    public init(
+        id: String,
+        role: String = "permission",
+        blocking: Bool = true,
+        title: String = "",
+        createdAt: String = ""
+    ) {
+        self.id = id
+        self.role = role
+        self.blocking = blocking
+        self.title = title
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        let decodedRole = try c.decodeIfPresent(String.self, forKey: .role)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.role = (decodedRole?.isEmpty == false) ? decodedRole! : "permission"
+        self.blocking = try c.decodeIfPresent(Bool.self, forKey: .blocking) ?? true
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    /// True when this interaction is a non-blocking agent question (`blocking == false && role == "question"`).
+    public var isNonBlockingQuestion: Bool {
+        !blocking && role.lowercased() == "question"
+    }
+
+    /// Classifies this interaction into the canonical notification kind (`approval` vs `question` vs `nil`).
+    /// Matches `classifyInteractionEvent` in `connector-v3/src/runtime/agents/session-interaction-watcher.ts`.
+    public var notificationKind: SessionNotificationKind? {
+        if !blocking {
+            return role.lowercased() == "question" ? .question : nil
+        }
+        return .approval
     }
 }
 

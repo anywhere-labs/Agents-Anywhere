@@ -15,55 +15,68 @@ import type {
   DesktopUpdatePreferences,
   DesktopUpdateState,
 } from "../shared/bridge.js";
-import { downloadDesktopInstaller, isValidUpdateUrl } from "./update-download.js";
+import type { DesktopChannel } from "./channel.js";
 import { htmlToMarkdown } from "./release-notes.js";
+import {
+  createAutoUpdaterAdapterFromElectronUpdater,
+  createElectronAutoUpdaterAdapter,
+  doesCompletedCheckMatchDownload,
+  waitForSettlementOrAbort,
+  type AutoUpdaterAdapter,
+  type AutoUpdaterCheckIdentity,
+  type AutoUpdaterFeedConfig,
+  type AutoUpdaterProgressInfo,
+  type AutoUpdaterUpdateInfo,
+} from "./update-auto-adapter.js";
+import {
+  candidateChannelOf,
+  extractHttpOrigin,
+  extractTagFromChannelNotFoundError,
+  feedYamlCandidates,
+  isCodeSignatureVerificationError,
+  isReadOnlyRuntimeUpdateError,
+  isUpdateCandidateEligible,
+  isVersionEligibleForChannel,
+  parseGenericFeedYaml,
+  parseGitHubReleasesAtom,
+  pickInstallerAssetFromUrls,
+  pickInstallerAssetFromYaml,
+  selectWinningUpdateCandidate,
+  type ParsedGenericFeedYaml,
+  type ParsedGitHubAtomEntry,
+  type UpdateCandidate,
+  type UpdateCandidateChannel,
+  type UpdateCandidateProvider,
+} from "./update-candidate.js";
+import { downloadDesktopInstaller, isValidUpdateUrl } from "./update-download.js";
 import {
   compareUpdateVersions,
   isPrereleaseVersion,
   prereleaseChannelOf,
 } from "./update-version.js";
 
-export interface AutoUpdaterUpdateInfo {
-  version: string;
-  releaseNotes?: string | Array<{ version?: string; note?: string | null }> | null;
-  releaseDate?: string | null;
-  tag?: string | null;
-  files?: Array<{ url?: string }>;
-}
-
-export interface AutoUpdaterProgressInfo {
-  percent: number;
-  transferred: number;
-  total: number;
-  bytesPerSecond: number;
-}
-
-export type AutoUpdaterFeedConfig =
-  | {
-      provider?: "generic";
-      feedUrl: string;
-      allowPrerelease: boolean;
-      channel?: string;
-      autoInstallOnAppQuit?: boolean;
-    }
-  | {
-      provider: "github";
-      owner: string;
-      repo: string;
-      allowPrerelease: boolean;
-      autoInstallOnAppQuit?: boolean;
-    };
-
-export interface AutoUpdaterAdapter {
-  configure(options: AutoUpdaterFeedConfig): void;
-  checkForUpdates(): Promise<AutoUpdaterUpdateInfo | null>;
-  downloadUpdate(signal?: AbortSignal): Promise<void>;
-  quitAndInstall(options?: { silent?: boolean }): void;
-  onDownloadProgress(listener: (info: AutoUpdaterProgressInfo) => void): () => void;
-  onUpdateDownloaded(listener: (info: AutoUpdaterUpdateInfo) => void): () => void;
-  onError(listener: (err: Error) => void): () => void;
-  dispose?(): void;
-}
+export {
+  createAutoUpdaterAdapterFromElectronUpdater,
+  createElectronAutoUpdaterAdapter,
+  isCodeSignatureVerificationError,
+  isReadOnlyRuntimeUpdateError,
+  isUpdateCandidateEligible,
+  parseGenericFeedYaml,
+  parseGitHubReleasesAtom,
+  pickInstallerAssetFromUrls,
+  pickInstallerAssetFromYaml,
+  selectWinningUpdateCandidate,
+  type AutoUpdaterAdapter,
+  type AutoUpdaterCheckIdentity,
+  type AutoUpdaterFeedConfig,
+  type AutoUpdaterProgressInfo,
+  type AutoUpdaterUpdateInfo,
+  type ParsedGenericFeedYaml,
+  type ParsedGitHubAtomEntry,
+  type UpdateCandidate,
+  type UpdateCandidateChannel,
+  type UpdateCandidateProvider,
+};
 
 export interface DesktopUpdateGitHubConfig {
   owner: string;
@@ -84,12 +97,14 @@ export interface DesktopUpdateConfig {
 export interface DesktopUpdateServiceOptions {
   directory: string;
   currentVersion: string;
+  /** Optional explicit app channel (`"alpha"` isolates updates strictly to `-alpha.` releases). */
+  channel?: DesktopChannel;
   /** Built-in sibling `server-v3` version recorded at build time (v2-compatible `/healthz` comparison). */
   serverVersion: string;
   /** Compiled built-in official control plane URL (`config.defaultControlUrl`). */
   defaultControlUrl?: string;
   platform: NodeJS.Platform;
-  /** CPU architecture override (defaults to `process.arch`, used for Linux arm64 YAML selection). */
+  /** CPU architecture override (defaults to `process.arch`, used for arch-first asset & YAML selection). */
   arch?: string;
   isPackaged: boolean;
   config: DesktopUpdateConfig;
@@ -102,7 +117,7 @@ export interface DesktopUpdateServiceOptions {
   fetcher: typeof fetch;
   openInstaller: (filePath: string) => Promise<void>;
   beforeQuitAndInstall?: () => Promise<void>;
-  /** Rollback hook called if `beforeQuitAndInstall` or `autoUpdater.quitAndInstall` throws. */
+  /** Rollback hook called at most once per install attempt if install fails synchronously or asynchronously. */
   onQuitAndInstallFailed?: (err: unknown) => void | Promise<void>;
   autoUpdater?: AutoUpdaterAdapter | null;
   onState: (state: DesktopUpdateState) => void;
@@ -115,10 +130,43 @@ interface PersistedUpdateState {
   ignoredVersions?: Record<string, string>;
 }
 
-interface ParsedGenericFeedYaml {
+interface CheckContext {
+  checkGeneration: number;
+  sessionGeneration: number;
+  serverUrl: string | null;
+  serverOrigin: string | null;
+  allowPrerelease: boolean;
+  signal: AbortSignal;
+}
+
+interface ActiveDownloadTask {
+  id: number;
+  generation: number;
+  mode: "auto" | "installer";
+  expectedVersion: string;
+  channel: UpdateCandidateChannel;
+  sourceOrigin: string | null;
+  isUnofficial: boolean;
+  failed: boolean;
+  downloadedInfo: AutoUpdaterUpdateInfo | null;
+}
+
+interface ActiveUnderlyingAutoUpdaterCheck {
+  identity: AutoUpdaterCheckIdentity;
+  settlement: Promise<void>;
+}
+
+interface StagedAutoUpdate {
+  taskId: number;
   version: string;
-  path?: string;
-  releaseDate?: string;
+  channel: UpdateCandidateChannel;
+  sourceOrigin: string | null;
+  isUnofficial: boolean;
+}
+
+interface ActiveInstallAttempt {
+  id: number;
+  rollbackPromise: Promise<DesktopUpdateState> | null;
 }
 
 const DEFAULT_PERIODIC_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours
@@ -146,249 +194,38 @@ function formatReleaseNotes(
   return null;
 }
 
-function feedYamlCandidates(
-  platform: NodeJS.Platform,
-  arch: string,
-  channel: string,
-): string[] {
-  const prefix = channel.trim() || "latest";
-  if (platform === "darwin") return [`${prefix}-mac.yml`];
-  if (platform === "linux") {
-    return arch === "arm64"
-      ? [`${prefix}-linux-arm64.yml`, `${prefix}-linux.yml`]
-      : [`${prefix}-linux.yml`];
-  }
-  return [`${prefix}.yml`];
-}
-
-export function parseGenericFeedYaml(content: string): ParsedGenericFeedYaml | null {
-  const versionMatch = /^version:\s*['"]?([^\s'"]+)['"]?\s*$/m.exec(content);
-  if (!versionMatch?.[1]) return null;
-  const pathMatch = /^path:\s*['"]?([^\r\n'"]+)['"]?\s*$/m.exec(content);
-  const dateMatch = /^releaseDate:\s*['"]?([^\r\n'"]+)['"]?\s*$/m.exec(content);
-  return {
-    version: versionMatch[1].trim(),
-    ...(pathMatch?.[1] ? { path: pathMatch[1].trim() } : {}),
-    ...(dateMatch?.[1] ? { releaseDate: dateMatch[1].trim() } : {}),
-  };
-}
-
-function pickInstallerAssetFromYaml(
-  content: string,
-  platform: NodeJS.Platform,
-  fallbackPath?: string,
-): string | null {
-  const urls: string[] = [];
-  const fileUrlRe = /^\s*-\s*url:\s*['"]?([^\r\n'"]+)['"]?\s*$/gm;
-  let m: RegExpExecArray | null;
-  while ((m = fileUrlRe.exec(content)) !== null) {
-    if (m[1]?.trim()) urls.push(m[1].trim());
-  }
-  if (platform === "darwin") {
-    const dmg = urls.find((u) => /\.dmg$/i.test(u));
-    if (dmg) return dmg;
-  } else if (platform === "win32") {
-    const exe = urls.find((u) => /\.exe$/i.test(u));
-    if (exe) return exe;
-  } else if (platform === "linux") {
-    const appImage = urls.find((u) => /\.AppImage$/i.test(u));
-    if (appImage) return appImage;
-  }
-  return fallbackPath?.trim() || urls[0] || null;
-}
-
-export interface ParsedGitHubAtomEntry {
-  tag: string;
-  version: string;
-  releaseNotes: string | null;
-  releaseDate: string | null;
-}
-
-export function parseGitHubReleasesAtom(xml: string): ParsedGitHubAtomEntry[] {
-  const entries: ParsedGitHubAtomEntry[] = [];
-  const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = entryRe.exec(xml)) !== null) {
-    const block = match[1] ?? "";
-    const hrefMatch = /<link\b[^>]*\bhref=["']([^"']*\/releases\/tag\/([^/"']+))["']/i.exec(block);
-    const rawTag = hrefMatch?.[2]?.trim();
-    if (!rawTag) continue;
-    let tag: string;
-    try {
-      tag = decodeURIComponent(rawTag);
-    } catch {
-      tag = rawTag;
-    }
-    const version = tag.replace(/^v/i, "");
-    if (compareUpdateVersions(version, "0.0.0") === null) continue;
-    const updatedMatch = /<updated>([^<]+)<\/updated>/i.exec(block);
-    const contentMatch = /<content\b[^>]*>([\s\S]*?)<\/content>/i.exec(block);
-    entries.push({
-      tag,
-      version,
-      releaseDate: updatedMatch?.[1]?.trim() || null,
-      releaseNotes: contentMatch?.[1] ? htmlToMarkdown(contentMatch[1]) : null,
-    });
-  }
-  return entries;
-}
-
-function extractTagFromChannelNotFoundError(err: unknown): string | null {
-  const code = (err as { code?: unknown } | null)?.code;
-  const message = err instanceof Error ? err.message : String(err ?? "");
-  if (
-    code !== "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" &&
-    !/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|Cannot find .* in the latest release artifacts/i.test(message)
-  ) {
-    return null;
-  }
-  const m = /\/releases\/download\/([^/\s)]+)\//i.exec(message);
-  if (!m?.[1]) return null;
-  try {
-    return decodeURIComponent(m[1]);
-  } catch {
-    return m[1];
-  }
-}
-
-function extractHttpOrigin(raw: string | null | undefined): string | null {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    if (parsed.username || parsed.password) return null;
-    return parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
-export function isCodeSignatureVerificationError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? "");
-  return /code\s*sign|signature|not\s*signed|invalid\s*cert|incorrect\s*certificate/i.test(message);
-}
-
-export function isReadOnlyRuntimeUpdateError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? "");
-  if (isCodeSignatureVerificationError(err)) return false;
-  return /readonly\s*volume|read-only|app\s*translocation|cannot\s*update\s*while\s*running/i.test(
-    message,
-  );
-}
-
-/**
- * Wraps `electron-updater`'s singleton `autoUpdater` lazily so Node unit tests never trigger
- * Electron runtime imports.
- */
-export async function createElectronAutoUpdaterAdapter(): Promise<AutoUpdaterAdapter> {
-  const mod = await import("electron-updater");
-  const fallbackDefault = (mod as unknown as {
-    default?: {
-      autoUpdater?: typeof mod.autoUpdater;
-      CancellationToken?: typeof mod.CancellationToken;
-    };
-  }).default;
-  const updater = mod.autoUpdater ?? fallbackDefault?.autoUpdater;
-  const CancellationTokenCtor = mod.CancellationToken ?? fallbackDefault?.CancellationToken;
-  if (!updater) {
-    throw new Error("electron-updater did not export autoUpdater");
-  }
-  updater.autoDownload = false;
-  updater.autoInstallOnAppQuit = true;
-  updater.autoRunAppAfterInstall = true;
-  updater.allowDowngrade = false;
-  updater.logger = null;
-
-  return {
-    configure(options) {
-      updater.autoDownload = false;
-      updater.autoInstallOnAppQuit = options.autoInstallOnAppQuit ?? true;
-      updater.allowPrerelease = options.allowPrerelease;
-      updater.allowDowngrade = false;
-      if (options.provider === "github") {
-        updater.setFeedURL({
-          provider: "github",
-          owner: options.owner,
-          repo: options.repo,
-        });
-      } else {
-        updater.setFeedURL({
-          provider: "generic",
-          url: options.feedUrl,
-          ...(options.channel ? { channel: options.channel } : {}),
-        });
-      }
-    },
-    async checkForUpdates() {
-      const result = await updater.checkForUpdates();
-      if (!result?.updateInfo?.version) return null;
-      const info = result.updateInfo as AutoUpdaterUpdateInfo;
-      return {
-        version: info.version,
-        releaseNotes: info.releaseNotes,
-        releaseDate: info.releaseDate,
-        ...(typeof info.tag === "string" ? { tag: info.tag } : {}),
-        ...(Array.isArray(info.files) ? { files: info.files } : {}),
-      };
-    },
-    async downloadUpdate(signal) {
-      if (!signal || !CancellationTokenCtor) {
-        await updater.downloadUpdate();
-        return;
-      }
-      const token = new CancellationTokenCtor();
-      const onAbort = () => token.cancel();
-      if (signal.aborted) {
-        token.cancel();
-      } else {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      try {
-        await updater.downloadUpdate(token);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    },
-    quitAndInstall(options) {
-      // On Windows NSIS (`oneClick: false`), passing `isSilent = true` (`/S`) + `isForceRunAfter = true`
-      // (`--force-run`) performs an in-place silent upgrade with zero interactive setup wizard and
-      // automatically relaunches the new version immediately after files are replaced.
-      const isSilent = process.platform === "win32" ? true : Boolean(options?.silent);
-      updater.quitAndInstall(isSilent, true);
-    },
-    onDownloadProgress(listener) {
-      const handler = (info: AutoUpdaterProgressInfo) => listener(info);
-      updater.on("download-progress", handler);
-      return () => updater.off("download-progress", handler);
-    },
-    onUpdateDownloaded(listener) {
-      const handler = (info: AutoUpdaterUpdateInfo) => listener(info);
-      updater.on("update-downloaded", handler);
-      return () => updater.off("update-downloaded", handler);
-    },
-    onError(listener) {
-      const handler = (err: Error) => listener(err);
-      updater.on("error", handler);
-      return () => updater.off("error", handler);
-    },
-  };
+function formatErrorDetail(err: unknown, fallback = "Update failed"): string {
+  return err instanceof Error ? err.message : String(err ?? fallback);
 }
 
 export class DesktopUpdateService {
   private state: DesktopUpdateState;
   private serverUrl: string | null = null;
   private generation = 0;
+  private sessionGeneration = 0;
+  private checkGeneration = 0;
   private checkPromise: Promise<DesktopUpdateState> | null = null;
   private checkManualRequested = false;
+  private underlyingCheckSeq = 0;
+  private activeUnderlyingCheck: ActiveUnderlyingAutoUpdaterCheck | null = null;
+  private lastCompletedUnderlyingCheck: AutoUpdaterCheckIdentity | null = null;
   private downloadPromise: Promise<DesktopUpdateState> | null = null;
   private checkAbort: AbortController | null = null;
   private downloadAbort: AbortController | null = null;
+  private downloadTaskSeq = 0;
+  private activeDownloadTask: ActiveDownloadTask | null = null;
+  private pendingAutoDownloadSettlement: Promise<void> | null = null;
+  private activeAutoDownloadOwnerTaskId: number | null = null;
+  private stagedAutoUpdate: StagedAutoUpdate | null = null;
+  private installAttemptSeq = 0;
+  private activeInstallAttempt: ActiveInstallAttempt | null = null;
+  private lastFailedInstallAttempt: { id: number; promise: Promise<DesktopUpdateState> } | null = null;
+  private activeCandidate: UpdateCandidate | null = null;
+  private committedServerFeedUrl: string | null = null;
   private installerPath: string | null = null;
   private installerVersion: string | null = null;
-  private feedInstallerUrl: string | null = null;
-  private serverDownloadUrls: Partial<Record<string, string>> | null = null;
-  private serverFeedUrl: string | null = null;
+  private installerCandidateUrl: string | null = null;
+  private readonly appChannel: DesktopChannel;
   private readonly officialControlOrigin: string | null;
   private readonly trustedUpdateOrigins = new Set<string>();
   private autoInstallDisabled = false;
@@ -399,13 +236,19 @@ export class DesktopUpdateService {
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: DesktopUpdateServiceOptions) {
+    this.appChannel =
+      options.channel === "alpha" || prereleaseChannelOf(options.currentVersion) === "alpha"
+        ? "alpha"
+        : "release";
     this.officialControlOrigin = extractHttpOrigin(options.defaultControlUrl);
     for (const entry of options.initialTrustedUpdateOrigins ?? []) {
       const normalized = extractHttpOrigin(entry);
       if (normalized) this.trustedUpdateOrigins.add(normalized);
     }
     const defaultAllowPrerelease =
-      options.initialAllowPrerelease ?? isPrereleaseVersion(options.currentVersion);
+      this.appChannel === "alpha"
+        ? true
+        : (options.initialAllowPrerelease ?? isPrereleaseVersion(options.currentVersion));
     const defaultAutoDownload = options.initialAutoDownload ?? true;
     const initialCanAutoInstall = this.canUseAutoUpdater(defaultAllowPrerelease);
     this.state = {
@@ -438,47 +281,271 @@ export class DesktopUpdateService {
     if (options.autoUpdater) {
       this.unsubscribers.push(
         options.autoUpdater.onDownloadProgress((info) => {
-          if (this.disposed || this.state.mode !== "auto") return;
-          if (this.state.status !== "downloading") return;
-          const pct = Number.isFinite(info.percent)
-            ? Math.max(0, Math.min(100, Math.round(info.percent)))
-            : info.total > 0
-              ? Math.min(100, Math.round((info.transferred / info.total) * 100))
-              : null;
-          this.publish({
-            progressPercent: pct,
-            downloadedBytes: Math.max(0, Math.round(info.transferred || 0)),
-            totalBytes: info.total > 0 ? Math.round(info.total) : null,
-            bytesPerSecond: info.bytesPerSecond > 0 ? Math.round(info.bytesPerSecond) : null,
-          });
+          this.handleAutoUpdaterProgress(info);
         }),
         options.autoUpdater.onUpdateDownloaded((info) => {
-          if (this.disposed || this.state.mode !== "auto") return;
-          this.publish({
-            status: "ready",
-            latestVersion: info.version || this.state.latestVersion,
-            releaseNotes: formatReleaseNotes(info.releaseNotes) ?? this.state.releaseNotes,
-            releaseDate: info.releaseDate ?? this.state.releaseDate,
-            progressPercent: 100,
-            downloadedBytes: this.state.totalBytes ?? this.state.downloadedBytes,
-            bytesPerSecond: null,
-            error: null,
-            errorDetail: null,
-          });
+          this.handleAutoUpdaterDownloaded(info);
         }),
         options.autoUpdater.onError((err) => {
-          if (this.disposed) return;
-          if (
-            this.options.platform === "darwin" &&
-            !this.state.isUnofficialUpdate &&
-            isReadOnlyRuntimeUpdateError(err)
-          ) {
-            this.autoInstallDisabled = true;
-          }
+          void this.handleAutoUpdaterError(err);
         }),
       );
     }
     this.cleanupDownloadsDir(null);
+  }
+
+  private handleAutoUpdaterProgress(info: AutoUpdaterProgressInfo): void {
+    if (this.disposed || this.state.mode !== "auto" || this.state.status !== "downloading") return;
+    const task = this.activeDownloadTask;
+    if (!task || task.mode !== "auto" || task.failed) return;
+    if (this.activeAutoDownloadOwnerTaskId !== task.id) return;
+    if (task.generation !== this.generation) return;
+    if (!isVersionEligibleForChannel(task.expectedVersion, this.state.allowPrerelease, this.appChannel)) return;
+
+    const pct = Number.isFinite(info.percent)
+      ? Math.max(0, Math.min(100, Math.round(info.percent)))
+      : info.total > 0
+        ? Math.min(100, Math.round((info.transferred / info.total) * 100))
+        : null;
+    this.publish({
+      progressPercent: pct,
+      downloadedBytes: Math.max(0, Math.round(info.transferred || 0)),
+      totalBytes: info.total > 0 ? Math.round(info.total) : null,
+      bytesPerSecond: info.bytesPerSecond > 0 ? Math.round(info.bytesPerSecond) : null,
+    });
+  }
+
+  private handleAutoUpdaterDownloaded(info: AutoUpdaterUpdateInfo): void {
+    if (this.disposed || this.state.mode !== "auto" || this.state.status !== "downloading") return;
+    const task = this.activeDownloadTask;
+    if (!task || task.mode !== "auto" || task.failed) return;
+    // Only record metadata for the task that currently owns `autoUpdater.downloadUpdate()`,
+    // and never transition to `ready` directly from this global listener: `ready` is committed
+    // strictly when that task's own `downloadUpdate()` Promise resolves so a late event from a
+    // cancelled prior download of the same version cannot prematurely mark a new download ready.
+    if (this.activeAutoDownloadOwnerTaskId !== task.id) return;
+    if (task.generation !== this.generation) return;
+
+    const reportedVersion = info.version?.trim() || null;
+    if (reportedVersion && compareUpdateVersions(reportedVersion, task.expectedVersion) !== 0) {
+      return;
+    }
+    const effectiveVersion = reportedVersion ?? task.expectedVersion;
+    if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease, this.appChannel)) {
+      return;
+    }
+    task.downloadedInfo = info;
+  }
+
+  private handleAutoUpdaterError(err: unknown): Promise<DesktopUpdateState> | void {
+    if (this.disposed) return;
+
+    if (
+      this.activeInstallAttempt !== null ||
+      (this.state.status === "installing" && this.state.mode === "auto")
+    ) {
+      return this.handleAutoUpdaterFailure(err, {
+        installAttemptId: this.activeInstallAttempt?.id ?? null,
+      });
+    }
+    if (this.state.mode === "auto" && this.state.status === "ready") {
+      return this.handleAutoUpdaterFailure(err);
+    }
+    if (this.state.mode === "auto" && this.state.status === "downloading") {
+      const task = this.activeDownloadTask;
+      if (
+        !task ||
+        task.mode !== "auto" ||
+        task.failed ||
+        this.activeAutoDownloadOwnerTaskId !== task.id ||
+        task.generation !== this.generation
+      ) {
+        return;
+      }
+      // In `electron-updater@6.8.11`, every real download failure rejects the scoped
+      // `downloadUpdate()` Promise (handled in `download()`'s catch block). An untagged global
+      // `error` event while a healthy download Promise is pending may belong to a previously
+      // cancelled download settling late, so ignore it here unless it is a fail-closed code
+      // signature verification error.
+      if (isCodeSignatureVerificationError(err)) {
+        return this.handleAutoUpdaterFailure(err, { downloadTaskId: task.id });
+      }
+      return;
+    }
+
+    // During `checking` (or idle/available), let `check()` handle fallback to GitHub/Control
+    // while still remembering macOS read-only runtime status for official updates.
+    const activeCheckIsUnofficial = this.activeUnderlyingCheck?.identity.isUnofficial ?? false;
+    if (
+      !isCodeSignatureVerificationError(err) &&
+      this.options.platform === "darwin" &&
+      !this.state.isUnofficialUpdate &&
+      !activeCheckIsUnofficial &&
+      isReadOnlyRuntimeUpdateError(err)
+    ) {
+      this.autoInstallDisabled = true;
+    }
+  }
+
+  /**
+   * Single unified idempotent failure teardown helper for BOTH sync throws and async `onError`
+   * events across `installing`, `ready`, and `downloading` auto-updater phases.
+   *
+   * Guarantees:
+   * - Fires `onQuitAndInstallFailed` at most once per install attempt.
+   * - Revokes `installing` / `ready` / active download state and transitions cleanly to `error`.
+   * - Preserves fail-closed code signature verification (never downgrades to manual installer).
+   */
+  private handleAutoUpdaterFailure(
+    err: unknown,
+    opts?: {
+      installAttemptId?: number | null;
+      downloadTaskId?: number | null;
+      fromDownloadCatch?: boolean;
+    },
+  ): Promise<DesktopUpdateState> {
+    if (this.disposed) return Promise.resolve(this.getState());
+
+    const detail = formatErrorDetail(err);
+    const isSigErr = isCodeSignatureVerificationError(err);
+    const isOfficialDarwinReadOnly =
+      !isSigErr &&
+      this.options.platform === "darwin" &&
+      !this.state.isUnofficialUpdate &&
+      isReadOnlyRuntimeUpdateError(err);
+    if (isOfficialDarwinReadOnly) {
+      this.autoInstallDisabled = true;
+    }
+
+    // Phase 1: Install attempt teardown (sync throw or async `error` after `quitAndInstall()`).
+    if (
+      opts?.installAttemptId != null ||
+      this.activeInstallAttempt !== null ||
+      (this.state.status === "installing" && this.state.mode === "auto")
+    ) {
+      const requestedId = opts?.installAttemptId ?? this.activeInstallAttempt?.id ?? null;
+      if (requestedId !== null) {
+        if (this.activeInstallAttempt?.id === requestedId && this.activeInstallAttempt.rollbackPromise) {
+          return this.activeInstallAttempt.rollbackPromise;
+        }
+        if (this.lastFailedInstallAttempt?.id === requestedId) {
+          return this.lastFailedInstallAttempt.promise;
+        }
+        if (opts?.installAttemptId != null && this.activeInstallAttempt?.id !== requestedId) {
+          return Promise.resolve(this.getState());
+        }
+      } else if (this.activeInstallAttempt?.rollbackPromise) {
+        return this.activeInstallAttempt.rollbackPromise;
+      }
+
+      const attempt = this.activeInstallAttempt;
+      this.stagedAutoUpdate = null;
+      this.activeDownloadTask = null;
+      this.activeAutoDownloadOwnerTaskId = null;
+
+      const rollbackPromise = (async (): Promise<DesktopUpdateState> => {
+        try {
+          await this.options.onQuitAndInstallFailed?.(err);
+        } catch {
+          // Never mask the original quitAndInstall error.
+        }
+        if (attempt && this.activeInstallAttempt?.id === attempt.id) {
+          this.activeInstallAttempt = null;
+        }
+        if (!this.disposed) {
+          this.publish({
+            status: "error",
+            mode: "auto",
+            canAutoInstall: this.canUseAutoUpdater(),
+            progressPercent: null,
+            bytesPerSecond: null,
+            error: "installFailed",
+            errorDetail: detail,
+          });
+        }
+        return this.getState();
+      })();
+
+      if (attempt) {
+        attempt.rollbackPromise = rollbackPromise;
+        this.lastFailedInstallAttempt = { id: attempt.id, promise: rollbackPromise };
+      }
+      return rollbackPromise;
+    }
+
+    // Phase 2: Ready-state async failure (e.g. post-download signature verification failure).
+    // Revokes `ready` and fails closed without ever downgrading to an unverified manual installer.
+    if (this.state.mode === "auto" && this.state.status === "ready") {
+      if (this.activeDownloadTask) this.activeDownloadTask.failed = true;
+      this.stagedAutoUpdate = null;
+      this.activeDownloadTask = null;
+      this.activeAutoDownloadOwnerTaskId = null;
+      this.publish({
+        status: "error",
+        mode: "auto",
+        canAutoInstall: this.canUseAutoUpdater(),
+        progressPercent: null,
+        downloadedBytes: 0,
+        totalBytes: null,
+        bytesPerSecond: null,
+        error: "downloadFailed",
+        errorDetail: detail,
+      });
+      return Promise.resolve(this.getState());
+    }
+
+    // Phase 3: Active download failure (signature verification `onError` or rejected `downloadUpdate()`).
+    if (this.state.mode === "auto" && this.state.status === "downloading") {
+      const task = this.activeDownloadTask;
+      if (opts?.downloadTaskId != null && task?.id !== opts.downloadTaskId) {
+        return Promise.resolve(this.getState());
+      }
+      if (task?.failed) {
+        return Promise.resolve(this.getState());
+      }
+
+      if (task) task.failed = true;
+      this.activeDownloadTask = null;
+      this.activeAutoDownloadOwnerTaskId = null;
+      this.stagedAutoUpdate = null;
+      if (!opts?.fromDownloadCatch && this.downloadAbort) {
+        const activeAbort = this.downloadAbort;
+        this.downloadAbort = null;
+        this.downloadPromise = null;
+        activeAbort.abort();
+      }
+      this.publish({
+        status: "error",
+        mode: "auto",
+        canAutoInstall: this.canUseAutoUpdater(),
+        progressPercent: null,
+        bytesPerSecond: null,
+        error: "downloadFailed",
+        errorDetail: detail,
+      });
+      return Promise.resolve(this.getState());
+    }
+
+    return Promise.resolve(this.getState());
+  }
+
+  private invalidateInFlightCheck(): void {
+    ++this.checkGeneration;
+    this.checkAbort?.abort();
+    this.checkAbort = null;
+    this.checkPromise = null;
+    this.checkManualRequested = false;
+  }
+
+  private isCheckContextCurrent(ctx: CheckContext): boolean {
+    if (this.disposed) return false;
+    if (ctx.signal.aborted) return false;
+    if (ctx.checkGeneration !== this.checkGeneration) return false;
+    if (ctx.sessionGeneration !== this.sessionGeneration) return false;
+    if (ctx.serverUrl !== this.serverUrl) return false;
+    if (ctx.serverOrigin !== extractHttpOrigin(this.serverUrl)) return false;
+    if (ctx.allowPrerelease !== this.state.allowPrerelease) return false;
+    return true;
   }
 
   private cleanupDownloadsDir(keepPath: string | null): void {
@@ -499,6 +566,7 @@ export class DesktopUpdateService {
       // ignore cleanup failure
     }
   }
+
   private now(): number {
     return this.options.now ? this.options.now() : Date.now();
   }
@@ -562,23 +630,71 @@ export class DesktopUpdateService {
     return { ...this.state };
   }
 
+  /**
+   * Returns true when an active `downloading` or `ready` update comes from an official built-in
+   * feed that remains valid across control-plane server switches.
+   */
+  private isOfficialBuiltInUpdatePreservable(): boolean {
+    if (this.state.isUnofficialUpdate) return false;
+    if (this.state.source !== "feed") return false;
+    const version =
+      this.stagedAutoUpdate?.version ??
+      this.activeDownloadTask?.expectedVersion ??
+      this.activeCandidate?.version ??
+      this.state.latestVersion;
+    if (!version || !isVersionEligibleForChannel(version, this.state.allowPrerelease, this.appChannel)) {
+      return false;
+    }
+    const sourceOrigin =
+      this.activeDownloadTask?.sourceOrigin ??
+      this.stagedAutoUpdate?.sourceOrigin ??
+      this.activeCandidate?.sourceOrigin ??
+      this.state.updateSourceOrigin;
+    if (sourceOrigin && !this.isOfficialUpdateOrigin(sourceOrigin)) {
+      return false;
+    }
+    return true;
+  }
+
   syncSession(serverUrl: string | null): Promise<DesktopUpdateState> {
     const normalized = serverUrl?.trim().replace(/\/+$/u, "") || null;
     if (normalized === this.serverUrl) {
       if (this.checkPromise) return this.checkPromise;
       return Promise.resolve(this.getState());
     }
+
     this.serverUrl = normalized;
-    this.serverFeedUrl = null;
-    this.serverDownloadUrls = null;
-    this.feedInstallerUrl = null;
+    ++this.sessionGeneration;
+    this.committedServerFeedUrl = null;
+    this.invalidateInFlightCheck();
+
     const nextUnofficialOrigin = this.currentUnofficialServerOrigin();
     const nextTrusted = this.isCurrentUnofficialServerTrusted();
     if (!normalized) {
-      // Offline mode keeps any official feed-discovered update intact; clear server-only or unofficial updates.
+      if (this.state.status === "installing") {
+        this.publish({
+          unofficialServerOrigin: null,
+          unofficialAutoDownloadTrusted: false,
+        });
+        return Promise.resolve(this.getState());
+      }
       if (
-        (this.state.source === "server" || this.state.isUnofficialUpdate) &&
-        this.state.status !== "installing"
+        (this.state.status === "downloading" || this.state.status === "ready") &&
+        this.isOfficialBuiltInUpdatePreservable()
+      ) {
+        this.publish({
+          unofficialServerOrigin: null,
+          unofficialAutoDownloadTrusted: false,
+        });
+        return Promise.resolve(this.getState());
+      }
+      // Offline mode clears server-only, unofficial, non-official downloads, or interrupted checks.
+      if (
+        this.state.source === "server" ||
+        this.state.isUnofficialUpdate ||
+        this.state.status === "checking" ||
+        this.state.status === "downloading" ||
+        this.state.status === "ready"
       ) {
         this.resetToIdle();
       } else {
@@ -589,21 +705,42 @@ export class DesktopUpdateService {
       }
       return Promise.resolve(this.getState());
     }
-    if (this.state.isUnofficialUpdate && this.state.status !== "installing") {
+
+    if (this.state.status === "installing") {
+      this.publish({
+        unofficialServerOrigin: nextUnofficialOrigin,
+        unofficialAutoDownloadTrusted: nextTrusted,
+      });
+      return Promise.resolve(this.getState());
+    }
+
+    if (this.state.status === "downloading" || this.state.status === "ready") {
+      if (this.isOfficialBuiltInUpdatePreservable()) {
+        // Keep a valid official built-in download/ready update running seamlessly across server switches.
+        this.publish({
+          unofficialServerOrigin: nextUnofficialOrigin,
+          unofficialAutoDownloadTrusted: nextTrusted,
+        });
+        return Promise.resolve(this.getState());
+      }
+      // Non-official or server-specific download/ready state is invalid for the new server:
+      // cleanly cancel & reset before checking the new server (never leaving UI stuck in `downloading`).
+      this.resetToIdle();
+      return this.check({ manual: false });
+    }
+
+    const shouldClearStaleUpdate =
+      this.state.isUnofficialUpdate ||
+      this.state.source === "server" ||
+      this.state.status === "checking";
+
+    if (shouldClearStaleUpdate) {
       this.resetToIdle();
     } else {
       this.publish({
         unofficialServerOrigin: nextUnofficialOrigin,
         unofficialAutoDownloadTrusted: nextTrusted,
       });
-    }
-    // Don't interrupt an active download or an already-ready seamless official update.
-    if (
-      this.state.status === "downloading" ||
-      this.state.status === "ready" ||
-      this.state.status === "installing"
-    ) {
-      return Promise.resolve(this.getState());
     }
     return this.check({ manual: false });
   }
@@ -623,15 +760,27 @@ export class DesktopUpdateService {
     }
 
     this.checkAbort?.abort();
-    const generation = ++this.generation;
+    const checkGeneration = ++this.checkGeneration;
+    const sessionGeneration = this.sessionGeneration;
+    const serverUrl = this.serverUrl;
+    const allowPrerelease = this.state.allowPrerelease;
     const controller = new AbortController();
+    const ctx: CheckContext = {
+      checkGeneration,
+      sessionGeneration,
+      serverUrl,
+      serverOrigin: extractHttpOrigin(serverUrl),
+      allowPrerelease,
+      signal: controller.signal,
+    };
     this.checkAbort = controller;
     this.checkManualRequested = manual && !silent;
     const prevReadyState = this.state.status === "ready" ? { ...this.state } : null;
+    const prevReadyCandidate = this.state.status === "ready" ? this.activeCandidate : null;
 
     this.publish({
       status: "checking",
-      canAutoInstall: this.canUseAutoUpdater(),
+      canAutoInstall: this.canUseAutoUpdater(allowPrerelease),
       error: null,
       errorDetail: null,
     });
@@ -640,54 +789,62 @@ export class DesktopUpdateService {
       let feedError: unknown = null;
       let serverError: unknown = null;
       let serverAnnouncedDesktop = false;
+      let serverFeedUrl: string | null = null;
       let feedSucceeded = false;
-      let found: {
-        version: string;
-        source: "feed" | "server";
-        mode: "auto" | "installer";
-        releaseNotes: string | null;
-        releaseDate: string | null;
-        sourceOrigin: string | null;
-        isUnofficial: boolean;
-      } | null = null;
+      const eligibleCandidates: UpdateCandidate[] = [];
 
       try {
         // Probe Control Plane `/healthz` first when connected so self-hosted servers advertising
         // `desktop_update_feed_url` / `desktop_download_urls` take effect on the very first check
         // (while official/offline sessions ignore non-official overrides).
-        let serverResult: {
-          version: string;
-          source: "feed" | "server";
-          mode: "auto" | "installer";
-          releaseNotes: string | null;
-          releaseDate: string | null;
-          sourceOrigin: string | null;
-          isUnofficial: boolean;
-        } | null = null;
-        if (this.serverUrl) {
+        if (ctx.serverUrl) {
           try {
-            const health = await this.checkServerHealth(this.serverUrl, controller.signal);
+            const health = await this.checkServerHealth(ctx.serverUrl, ctx.signal);
+            if (!this.isCheckContextCurrent(ctx)) return this.getState();
             serverAnnouncedDesktop = health.announcedDesktop;
-            serverResult = health.update;
+            serverFeedUrl = health.serverFeedUrl;
+            if (
+              health.candidate &&
+              isUpdateCandidateEligible(health.candidate, {
+                currentVersion: this.options.currentVersion,
+                bundledServerVersion: this.options.serverVersion,
+                allowPrerelease: ctx.allowPrerelease,
+                currentChannel: this.appChannel,
+              })
+            ) {
+              eligibleCandidates.push(health.candidate);
+            }
           } catch (err) {
+            if (!this.isCheckContextCurrent(ctx)) return this.getState();
             serverError = err;
           }
         }
 
+        if (!this.isCheckContextCurrent(ctx)) return this.getState();
+
         // Track 1: Primary Generic HTTPS Feed (`www.agents-anywhere.com/api/download/v3/update*`
-        // or self-hosted server-advertised feed). Preferred over `/healthz` version fallback
-        // whenever it reports a newer update.
-        const feedUrl = this.effectiveFeedUrl();
+        // or self-hosted server-advertised feed).
+        const feedUrl = this.effectiveFeedUrl(ctx.allowPrerelease, serverFeedUrl, ctx.serverUrl);
+        let feedProducedCandidate = false;
         if (feedUrl) {
           try {
-            const feedResult = await this.checkFeed(feedUrl, controller.signal);
+            const feedCandidate = await this.checkFeed(feedUrl, ctx);
+            if (!this.isCheckContextCurrent(ctx)) return this.getState();
             feedSucceeded = true;
-            if (feedResult && compareUpdateVersions(feedResult.version, this.options.currentVersion) === 1) {
-              if (this.state.allowPrerelease || !isPrereleaseVersion(feedResult.version)) {
-                found = feedResult;
-              }
+            if (
+              feedCandidate &&
+              isUpdateCandidateEligible(feedCandidate, {
+                currentVersion: this.options.currentVersion,
+                bundledServerVersion: this.options.serverVersion,
+                allowPrerelease: ctx.allowPrerelease,
+                currentChannel: this.appChannel,
+              })
+            ) {
+              eligibleCandidates.push(feedCandidate);
+              feedProducedCandidate = true;
             }
           } catch (err) {
+            if (!this.isCheckContextCurrent(ctx)) return this.getState();
             feedError = err;
             if (
               this.options.platform === "darwin" &&
@@ -699,24 +856,34 @@ export class DesktopUpdateService {
           }
         }
 
+        if (!this.isCheckContextCurrent(ctx)) return this.getState();
+
         // Track 1b: Built-in GitHub Releases fallback when the primary Generic HTTPS Feed is
         // unconfigured or unreachable (e.g. 404 / transient mirror outage).
         const githubCfg = this.effectiveGithubConfig();
-        if (!found && !feedSucceeded && githubCfg) {
+        if (!feedProducedCandidate && !feedSucceeded && githubCfg) {
           try {
-            const ghResult = await this.checkGitHubReleases(githubCfg, controller.signal);
+            const ghCandidate = await this.checkGitHubReleases(githubCfg, ctx);
+            if (!this.isCheckContextCurrent(ctx)) return this.getState();
             feedSucceeded = true;
             feedError = null;
-            if (ghResult && compareUpdateVersions(ghResult.version, this.options.currentVersion) === 1) {
-              if (this.state.allowPrerelease || !isPrereleaseVersion(ghResult.version)) {
-                found = ghResult;
-              }
+            if (
+              ghCandidate &&
+              isUpdateCandidateEligible(ghCandidate, {
+                currentVersion: this.options.currentVersion,
+                bundledServerVersion: this.options.serverVersion,
+                allowPrerelease: ctx.allowPrerelease,
+                currentChannel: this.appChannel,
+              })
+            ) {
+              eligibleCandidates.push(ghCandidate);
             }
           } catch (err) {
+            if (!this.isCheckContextCurrent(ctx)) return this.getState();
             if (!feedError) feedError = err;
             else {
-              const primaryMsg = feedError instanceof Error ? feedError.message : String(feedError);
-              const ghMsg = err instanceof Error ? err.message : String(err);
+              const primaryMsg = formatErrorDetail(feedError);
+              const ghMsg = formatErrorDetail(err);
               feedError = new Error(`${primaryMsg}; GitHub fallback failed: ${ghMsg}`);
             }
             if (this.options.platform === "darwin" && isReadOnlyRuntimeUpdateError(err)) {
@@ -725,28 +892,30 @@ export class DesktopUpdateService {
           }
         }
 
-        // Track 2 fallback: v2-compatible `/healthz` version detection when Track 1 had no newer update.
-        if (!found && serverResult) {
-          found = serverResult;
-        }
-
-        if (generation !== this.generation || controller.signal.aborted) {
+        if (!this.isCheckContextCurrent(ctx)) {
           return this.getState();
         }
+
+        this.committedServerFeedUrl = serverFeedUrl;
+        const found = selectWinningUpdateCandidate(eligibleCandidates);
 
         const effectiveManual = (manual && !silent) || this.checkManualRequested;
         const checkedAt = new Date().toISOString();
         const unofficialServerOrigin = this.currentUnofficialServerOrigin();
         const unofficialAutoDownloadTrusted = this.isCurrentUnofficialServerTrusted();
+
         if (found) {
-          // If the exact same version from the same trust tier is already downloaded and ready,
+          const isUnofficial = !found.trustedSource;
+          // If the exact same version from the same trust tier & origin is already downloaded and ready,
           // preserve `ready` state instead of resetting back to `available` and re-downloading.
           if (
             prevReadyState?.latestVersion &&
+            isVersionEligibleForChannel(prevReadyState.latestVersion, ctx.allowPrerelease, this.appChannel) &&
             compareUpdateVersions(found.version, prevReadyState.latestVersion) === 0 &&
-            Boolean(prevReadyState.isUnofficialUpdate) === found.isUnofficial &&
+            Boolean(prevReadyState.isUnofficialUpdate) === isUnofficial &&
             (prevReadyState.updateSourceOrigin ?? null) === found.sourceOrigin
           ) {
+            this.activeCandidate = prevReadyCandidate ?? found;
             this.publish({
               status: "ready",
               latestVersion: prevReadyState.latestVersion,
@@ -758,7 +927,7 @@ export class DesktopUpdateService {
               unofficialServerOrigin,
               unofficialAutoDownloadTrusted,
               updateSourceOrigin: found.sourceOrigin,
-              isUnofficialUpdate: found.isUnofficial,
+              isUnofficialUpdate: isUnofficial,
               ignored: false,
               dialogOpen: effectiveManual ? true : prevReadyState.dialogOpen,
               progressPercent: 100,
@@ -772,13 +941,20 @@ export class DesktopUpdateService {
             return this.getState();
           }
 
-          if (this.installerVersion !== found.version) {
+          if (
+            this.installerVersion !== found.version ||
+            (found.installerUrl && this.installerCandidateUrl && this.installerCandidateUrl !== found.installerUrl)
+          ) {
             this.cleanupDownloadsDir(null);
             this.installerPath = null;
             this.installerVersion = null;
+            this.installerCandidateUrl = null;
           }
+          this.stagedAutoUpdate = null;
+          this.activeCandidate = found;
+
           const ignored = !manual && this.isVersionIgnored(found.version);
-          const canAutoInstall = found.mode === "auto" && this.canUseAutoUpdater();
+          const canAutoInstall = found.mode === "auto" && this.canUseAutoUpdater(ctx.allowPrerelease);
           const mode: "auto" | "installer" = canAutoInstall ? "auto" : "installer";
           this.publish({
             status: "available",
@@ -791,7 +967,7 @@ export class DesktopUpdateService {
             unofficialServerOrigin,
             unofficialAutoDownloadTrusted,
             updateSourceOrigin: found.sourceOrigin,
-            isUnofficialUpdate: found.isUnofficial,
+            isUnofficialUpdate: isUnofficial,
             ignored,
             // Seamless UX: auto-download silently without interrupting active work; when auto-download
             // is disabled or manual check triggered, open dialog on manual check only (never on silent remote check).
@@ -805,7 +981,7 @@ export class DesktopUpdateService {
             errorDetail: null,
           });
 
-          const allowAutoDownload = found.isUnofficial
+          const allowAutoDownload = isUnofficial
             ? unofficialAutoDownloadTrusted
             : this.state.autoDownload;
           if (allowAutoDownload && !ignored && mode === "auto") {
@@ -817,13 +993,16 @@ export class DesktopUpdateService {
         // No newer version found; never silently swallow feed failures as fake "upToDate" just
         // because `/healthz` responded 200 without an explicit `desktop_latest_version`.
         const hadAnyFeed = Boolean(feedUrl || githubCfg);
-        const hadServer = Boolean(this.serverUrl);
+        const hadServer = Boolean(ctx.serverUrl);
         const allFeedsFailed = hadAnyFeed && !feedSucceeded && feedError !== null;
         const serverOnlyFailed = !hadAnyFeed && hadServer && serverError !== null;
 
+        this.activeCandidate = null;
+        this.stagedAutoUpdate = null;
+
         if ((allFeedsFailed && !serverAnnouncedDesktop) || serverOnlyFailed) {
           const err = feedError ?? serverError;
-          const detail = err instanceof Error ? err.message : String(err ?? "Update check failed");
+          const detail = formatErrorDetail(err, "Update check failed");
           this.publish({
             status: "error",
             unofficialServerOrigin,
@@ -838,12 +1017,19 @@ export class DesktopUpdateService {
         this.publish({
           status: "upToDate",
           latestVersion: this.options.currentVersion,
+          releaseNotes: null,
+          releaseDate: null,
+          source: null,
           unofficialServerOrigin,
           unofficialAutoDownloadTrusted,
           updateSourceOrigin: null,
           isUnofficialUpdate: false,
           ignored: false,
           dialogOpen: false,
+          progressPercent: null,
+          downloadedBytes: 0,
+          totalBytes: null,
+          bytesPerSecond: null,
           lastCheckedAt: checkedAt,
           error: null,
           errorDetail: null,
@@ -880,11 +1066,30 @@ export class DesktopUpdateService {
     if (silent && this.isUntrustedUnofficialUpdate()) {
       return Promise.resolve(this.getState());
     }
+    const targetVersion = this.activeCandidate?.version ?? this.state.latestVersion;
+    if (!isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease, this.appChannel)) {
+      return Promise.resolve(this.getState());
+    }
+
     const generation = this.generation;
     const controller = new AbortController();
     this.downloadAbort = controller;
 
     if (this.state.mode === "auto" && this.options.autoUpdater && this.canUseAutoUpdater()) {
+      const task: ActiveDownloadTask = {
+        id: ++this.downloadTaskSeq,
+        generation,
+        mode: "auto",
+        expectedVersion: targetVersion,
+        channel: candidateChannelOf(targetVersion),
+        sourceOrigin: this.state.updateSourceOrigin ?? null,
+        isUnofficial: Boolean(this.state.isUnofficialUpdate),
+        failed: false,
+        downloadedInfo: null,
+      };
+      this.activeDownloadTask = task;
+      this.stagedAutoUpdate = null;
+
       this.publish({
         status: "downloading",
         dialogOpen: silent ? this.state.dialogOpen : true,
@@ -896,24 +1101,97 @@ export class DesktopUpdateService {
         errorDetail: null,
       });
 
+      const isTaskCurrent = (): boolean =>
+        !this.disposed &&
+        !task.failed &&
+        this.activeDownloadTask?.id === task.id &&
+        generation === this.generation &&
+        !controller.signal.aborted;
+
       const promise = (async () => {
         try {
-          await this.options.autoUpdater!.downloadUpdate(controller.signal);
-          if (generation !== this.generation || controller.signal.aborted) {
+          while (this.pendingAutoDownloadSettlement || this.activeUnderlyingCheck) {
+            const prior =
+              this.pendingAutoDownloadSettlement ?? this.activeUnderlyingCheck?.settlement;
+            if (!prior) break;
+            await waitForSettlementOrAbort(prior, controller.signal);
+            if (!isTaskCurrent()) {
+              return this.getState();
+            }
+          }
+          if (!isTaskCurrent()) {
             return this.getState();
           }
-          if (this.state.status !== "ready") {
-            this.publish({
-              status: "ready",
-              progressPercent: 100,
-              bytesPerSecond: null,
-              error: null,
-              errorDetail: null,
-            });
+          if (
+            !doesCompletedCheckMatchDownload(this.lastCompletedUnderlyingCheck, {
+              expectedVersion: task.expectedVersion,
+              feedUrl: this.activeCandidate?.feedUrl ?? null,
+              sourceOrigin: task.sourceOrigin,
+              isUnofficial: task.isUnofficial,
+            })
+          ) {
+            return await this.handleAutoUpdaterFailure(
+              new Error(
+                "Update feed state changed before download could start; please check for updates again.",
+              ),
+              { downloadTaskId: task.id, fromDownloadCatch: true },
+            );
           }
+
+          this.activeAutoDownloadOwnerTaskId = task.id;
+          const rawDownload = this.options.autoUpdater!.downloadUpdate(controller.signal);
+          let settlement: Promise<void> | null = null;
+          const clearSettlement = () => {
+            if (settlement && this.pendingAutoDownloadSettlement === settlement) {
+              this.pendingAutoDownloadSettlement = null;
+            }
+          };
+          settlement = rawDownload.then(clearSettlement, clearSettlement);
+          this.pendingAutoDownloadSettlement = settlement;
+
+          try {
+            await rawDownload;
+          } finally {
+            clearSettlement();
+          }
+          if (!isTaskCurrent()) {
+            return this.getState();
+          }
+          const downloadedInfo = task.downloadedInfo;
+          const reportedVersion = downloadedInfo?.version?.trim() || null;
+          const effectiveVersion =
+            reportedVersion && compareUpdateVersions(reportedVersion, task.expectedVersion) === 0
+              ? reportedVersion
+              : task.expectedVersion;
+          if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease, this.appChannel)) {
+            return this.getState();
+          }
+          this.stagedAutoUpdate = {
+            taskId: task.id,
+            version: effectiveVersion,
+            channel: candidateChannelOf(effectiveVersion),
+            sourceOrigin: task.sourceOrigin,
+            isUnofficial: task.isUnofficial,
+          };
+          this.publish({
+            status: "ready",
+            latestVersion: effectiveVersion,
+            releaseNotes: formatReleaseNotes(downloadedInfo?.releaseNotes) ?? this.state.releaseNotes,
+            releaseDate: downloadedInfo?.releaseDate ?? this.state.releaseDate,
+            progressPercent: 100,
+            downloadedBytes: this.state.totalBytes ?? this.state.downloadedBytes,
+            bytesPerSecond: null,
+            error: null,
+            errorDetail: null,
+          });
           return this.getState();
         } catch (err) {
-          if (generation !== this.generation || controller.signal.aborted) {
+          if (
+            this.disposed ||
+            task.failed ||
+            generation !== this.generation ||
+            controller.signal.aborted
+          ) {
             return this.getState();
           }
           // Code signature verification failures must fail closed (never downgrade to an unverified
@@ -927,6 +1205,19 @@ export class DesktopUpdateService {
               : null;
           if (officialReadOnlyFallbackUrl) {
             this.autoInstallDisabled = true;
+            if (this.activeAutoDownloadOwnerTaskId === task.id) {
+              this.activeAutoDownloadOwnerTaskId = null;
+            }
+            if (this.activeDownloadTask?.id === task.id) {
+              this.activeDownloadTask = null;
+            }
+            if (this.activeCandidate) {
+              this.activeCandidate = {
+                ...this.activeCandidate,
+                mode: "installer",
+                installerUrl: officialReadOnlyFallbackUrl,
+              };
+            }
             this.publish({
               mode: "installer",
               canAutoInstall: false,
@@ -940,13 +1231,17 @@ export class DesktopUpdateService {
             }
             return this.download({ silent });
           }
-          this.publish({
-            status: "error",
-            error: "downloadFailed",
-            errorDetail: err instanceof Error ? err.message : String(err),
+          return await this.handleAutoUpdaterFailure(err, {
+            downloadTaskId: task.id,
+            fromDownloadCatch: true,
           });
-          return this.getState();
         } finally {
+          if (this.activeAutoDownloadOwnerTaskId === task.id) {
+            this.activeAutoDownloadOwnerTaskId = null;
+          }
+          if (this.activeDownloadTask?.id === task.id) {
+            this.activeDownloadTask = null;
+          }
           if (this.downloadAbort === controller) {
             this.downloadAbort = null;
             this.downloadPromise = null;
@@ -960,6 +1255,7 @@ export class DesktopUpdateService {
     // Track 2: v2-compatible direct HTTPS installer download.
     const downloadUrl = this.resolveInstallerDownloadUrl();
     if (!downloadUrl || !isValidUpdateUrl(downloadUrl, this.options.allowInsecureLocalhost)) {
+      this.downloadAbort = null;
       this.publish({
         status: "error",
         dialogOpen: true,
@@ -969,6 +1265,20 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
 
+    const attemptId = ++this.downloadTaskSeq;
+    const task: ActiveDownloadTask = {
+      id: attemptId,
+      generation,
+      mode: "installer",
+      expectedVersion: targetVersion,
+      channel: candidateChannelOf(targetVersion),
+      sourceOrigin: this.state.updateSourceOrigin ?? null,
+      isUnofficial: Boolean(this.state.isUnofficialUpdate),
+      failed: false,
+      downloadedInfo: null,
+    };
+    this.activeDownloadTask = task;
+
     const timeoutMs = this.options.config.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
     let timedOut = false;
     const timeout = setTimeout(() => {
@@ -977,7 +1287,6 @@ export class DesktopUpdateService {
     }, timeoutMs);
     timeout.unref();
 
-    const targetVersion = this.state.latestVersion;
     this.publish({
       status: "downloading",
       mode: "installer",
@@ -991,11 +1300,18 @@ export class DesktopUpdateService {
       errorDetail: null,
     });
 
+    const isAttemptCurrent = (): boolean =>
+      !this.disposed &&
+      this.activeDownloadTask?.id === attemptId &&
+      generation === this.generation &&
+      !controller.signal.aborted;
+
     const promise = (async () => {
       try {
         const canReuseExisting =
           Boolean(this.installerPath) &&
           this.installerVersion === targetVersion &&
+          this.installerCandidateUrl === downloadUrl &&
           fs.existsSync(this.installerPath!);
         if (!canReuseExisting) {
           if (this.installerPath) {
@@ -1006,6 +1322,7 @@ export class DesktopUpdateService {
             }
             this.installerPath = null;
             this.installerVersion = null;
+            this.installerCandidateUrl = null;
           }
           const downloadedPath = await downloadDesktopInstaller({
             url: downloadUrl,
@@ -1015,7 +1332,9 @@ export class DesktopUpdateService {
             signal: controller.signal,
             allowInsecureLocalhost: this.options.allowInsecureLocalhost,
             onProgress: (progress) => {
-              if (generation !== this.generation) return;
+              if (!isAttemptCurrent()) {
+                return;
+              }
               const pct =
                 progress.totalBytes && progress.totalBytes > 0
                   ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
@@ -1028,22 +1347,31 @@ export class DesktopUpdateService {
               });
             },
           });
-          if (generation !== this.generation || controller.signal.aborted) {
+          if (
+            !isAttemptCurrent() ||
+            !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease, this.appChannel)
+          ) {
             fs.rmSync(downloadedPath, { force: true });
-            if (timedOut && generation === this.generation) {
+            if (timedOut && this.activeDownloadTask?.id === attemptId && generation === this.generation) {
               throw new Error(`Update download timed out after ${Math.round(timeoutMs / 1000)}s`);
             }
             return this.getState();
           }
           this.installerPath = downloadedPath;
           this.installerVersion = targetVersion;
+          this.installerCandidateUrl = downloadUrl;
           this.cleanupDownloadsDir(downloadedPath);
         }
         if (timedOut) {
           throw new Error(`Update download timed out after ${Math.round(timeoutMs / 1000)}s`);
         }
         controller.signal.throwIfAborted();
-        if (generation !== this.generation) return this.getState();
+        if (
+          !isAttemptCurrent() ||
+          !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease, this.appChannel)
+        ) {
+          return this.getState();
+        }
         this.publish({
           status: "ready",
           progressPercent: 100,
@@ -1056,7 +1384,12 @@ export class DesktopUpdateService {
         }
         return this.getState();
       } catch (err) {
-        if (generation === this.generation && (!controller.signal.aborted || timedOut)) {
+        if (
+          !this.disposed &&
+          this.activeDownloadTask?.id === attemptId &&
+          generation === this.generation &&
+          (!controller.signal.aborted || timedOut)
+        ) {
           const code: DesktopUpdateErrorCode =
             this.state.status === "installing" ? "openFailed" : "downloadFailed";
           this.publish({
@@ -1064,14 +1397,15 @@ export class DesktopUpdateService {
             error: code,
             errorDetail: timedOut
               ? `Update download timed out after ${Math.round(timeoutMs / 1000)}s`
-              : err instanceof Error
-                ? err.message
-                : String(err),
+              : formatErrorDetail(err),
           });
         }
         return this.getState();
       } finally {
         clearTimeout(timeout);
+        if (this.activeDownloadTask?.id === attemptId) {
+          this.activeDownloadTask = null;
+        }
         if (this.downloadAbort === controller) {
           this.downloadAbort = null;
           this.downloadPromise = null;
@@ -1092,6 +1426,9 @@ export class DesktopUpdateService {
       return this.getState();
     }
     ++this.generation;
+    this.activeDownloadTask = null;
+    this.activeAutoDownloadOwnerTaskId = null;
+    this.stagedAutoUpdate = null;
     this.downloadAbort?.abort();
     this.downloadAbort = null;
     this.downloadPromise = null;
@@ -1155,24 +1492,32 @@ export class DesktopUpdateService {
       return this.getState();
     }
     if (this.state.mode === "auto" && this.options.autoUpdater && this.canUseAutoUpdater()) {
+      const attemptId = ++this.installAttemptSeq;
+      this.activeInstallAttempt = { id: attemptId, rollbackPromise: null };
       this.publish({ status: "installing", error: null, errorDetail: null });
       try {
         await this.options.beforeQuitAndInstall?.();
+        if (this.disposed) return this.getState();
+        if (this.activeInstallAttempt?.id === attemptId && this.activeInstallAttempt.rollbackPromise) {
+          return await this.activeInstallAttempt.rollbackPromise;
+        }
+        if (this.lastFailedInstallAttempt?.id === attemptId) {
+          return await this.lastFailedInstallAttempt.promise;
+        }
+        if (this.activeInstallAttempt?.id !== attemptId) {
+          return this.getState();
+        }
         const effectiveSilent = this.options.platform === "win32" ? true : silent;
         this.options.autoUpdater.quitAndInstall({ silent: effectiveSilent });
+        if (this.activeInstallAttempt?.id === attemptId && this.activeInstallAttempt.rollbackPromise) {
+          return await this.activeInstallAttempt.rollbackPromise;
+        }
+        if (this.lastFailedInstallAttempt?.id === attemptId) {
+          return await this.lastFailedInstallAttempt.promise;
+        }
         return this.getState();
       } catch (err) {
-        try {
-          await this.options.onQuitAndInstallFailed?.(err);
-        } catch {
-          // Never mask the original quitAndInstall error.
-        }
-        this.publish({
-          status: "error",
-          error: "installFailed",
-          errorDetail: err instanceof Error ? err.message : String(err),
-        });
-        return this.getState();
+        return await this.handleAutoUpdaterFailure(err, { installAttemptId: attemptId });
       }
     }
 
@@ -1204,7 +1549,7 @@ export class DesktopUpdateService {
       this.publish({
         status: "error",
         error: "openFailed",
-        errorDetail: err instanceof Error ? err.message : String(err),
+        errorDetail: formatErrorDetail(err),
       });
       return this.getState();
     }
@@ -1228,7 +1573,7 @@ export class DesktopUpdateService {
     } catch (err) {
       this.publish({
         error: "ignoreFailed",
-        errorDetail: err instanceof Error ? err.message : String(err),
+        errorDetail: formatErrorDetail(err),
       });
     }
     return this.getState();
@@ -1257,10 +1602,14 @@ export class DesktopUpdateService {
   setPreferences(patch: DesktopUpdatePreferences): Promise<DesktopUpdateState> {
     const nextAutoDownload =
       typeof patch.autoDownload === "boolean" ? patch.autoDownload : this.state.autoDownload;
+    // Alpha channel is permanently locked to the alpha feed: toggling `allowPrerelease` must
+    // never switch Alpha onto Stable or Beta feeds.
     const nextAllowPrerelease =
-      typeof patch.allowPrerelease === "boolean"
-        ? patch.allowPrerelease
-        : this.state.allowPrerelease;
+      this.appChannel === "alpha"
+        ? true
+        : typeof patch.allowPrerelease === "boolean"
+          ? patch.allowPrerelease
+          : this.state.allowPrerelease;
     const channelChanged = nextAllowPrerelease !== this.state.allowPrerelease;
 
     let trustUpdated = false;
@@ -1291,6 +1640,81 @@ export class DesktopUpdateService {
 
     const unofficialServerOrigin = this.currentUnofficialServerOrigin();
     const unofficialAutoDownloadTrusted = this.isCurrentUnofficialServerTrusted();
+
+    if (channelChanged) {
+      this.invalidateInFlightCheck();
+
+      const activeVersion =
+        this.stagedAutoUpdate?.version ??
+        this.activeDownloadTask?.expectedVersion ??
+        this.activeCandidate?.version ??
+        this.state.latestVersion;
+      const activeVersionIneligible =
+        Boolean(activeVersion) &&
+        !isVersionEligibleForChannel(activeVersion!, nextAllowPrerelease, this.appChannel);
+
+      if (
+        activeVersionIneligible &&
+        this.state.status !== "installing" &&
+        (this.state.status === "ready" ||
+          this.state.status === "downloading" ||
+          this.state.status === "available" ||
+          this.downloadPromise !== null)
+      ) {
+        ++this.generation;
+        this.downloadAbort?.abort();
+        this.downloadAbort = null;
+        this.downloadPromise = null;
+        this.activeDownloadTask = null;
+        this.activeAutoDownloadOwnerTaskId = null;
+        this.stagedAutoUpdate = null;
+        this.activeCandidate = null;
+        this.lastCompletedUnderlyingCheck = null;
+        this.cleanupDownloadsDir(null);
+        this.installerPath = null;
+        this.installerVersion = null;
+        this.installerCandidateUrl = null;
+        this.publish({
+          status: "idle",
+          latestVersion: null,
+          releaseNotes: null,
+          releaseDate: null,
+          source: null,
+          autoDownload: nextAutoDownload,
+          allowPrerelease: nextAllowPrerelease,
+          unofficialServerOrigin,
+          unofficialAutoDownloadTrusted,
+          updateSourceOrigin: null,
+          isUnofficialUpdate: false,
+          ignored: false,
+          dialogOpen: false,
+          progressPercent: null,
+          downloadedBytes: 0,
+          totalBytes: null,
+          bytesPerSecond: null,
+          error: null,
+          errorDetail: null,
+        });
+        return this.check({ manual: false });
+      }
+
+      this.publish({
+        autoDownload: nextAutoDownload,
+        allowPrerelease: nextAllowPrerelease,
+        unofficialServerOrigin,
+        unofficialAutoDownloadTrusted,
+      });
+
+      if (
+        this.state.status === "installing" ||
+        this.state.status === "downloading" ||
+        (this.state.status === "ready" && !nextAllowPrerelease)
+      ) {
+        return Promise.resolve(this.getState());
+      }
+      return this.check({ manual: false });
+    }
+
     this.publish({
       autoDownload: nextAutoDownload,
       allowPrerelease: nextAllowPrerelease,
@@ -1298,9 +1722,6 @@ export class DesktopUpdateService {
       unofficialAutoDownloadTrusted,
     });
 
-    if (channelChanged) {
-      return this.check({ manual: false });
-    }
     const allowNow = this.state.isUnofficialUpdate
       ? unofficialAutoDownloadTrusted && trustUpdated
       : nextAutoDownload;
@@ -1313,8 +1734,16 @@ export class DesktopUpdateService {
   dispose(): void {
     this.disposed = true;
     ++this.generation;
+    ++this.sessionGeneration;
+    ++this.checkGeneration;
     this.checkAbort?.abort();
     this.downloadAbort?.abort();
+    this.activeDownloadTask = null;
+    this.activeAutoDownloadOwnerTaskId = null;
+    this.stagedAutoUpdate = null;
+    this.activeInstallAttempt = null;
+    this.activeCandidate = null;
+    this.lastCompletedUnderlyingCheck = null;
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
       this.startupTimer = null;
@@ -1328,10 +1757,17 @@ export class DesktopUpdateService {
     this.options.autoUpdater?.dispose?.();
   }
 
-  private canUseAutoUpdater(allowPrerelease = this.state.allowPrerelease): boolean {
+  private canUseAutoUpdater(
+    allowPrerelease = this.state.allowPrerelease,
+    serverFeedOverride: string | null = this.committedServerFeedUrl,
+    serverUrl = this.serverUrl,
+  ): boolean {
     if (this.autoInstallDisabled) return false;
     if (!this.options.autoUpdater || !this.options.isPackaged) return false;
-    return Boolean(this.effectiveFeedUrl(allowPrerelease) || this.effectiveGithubConfig());
+    return Boolean(
+      this.effectiveFeedUrl(allowPrerelease, serverFeedOverride, serverUrl) ||
+        this.effectiveGithubConfig(),
+    );
   }
 
   private effectiveGithubConfig(): DesktopUpdateGitHubConfig | null {
@@ -1348,6 +1784,7 @@ export class DesktopUpdateService {
   }
 
   private preferredPrereleaseChannel(): string {
+    if (this.appChannel === "alpha") return "alpha";
     return prereleaseChannelOf(this.options.currentVersion) ?? "beta";
   }
 
@@ -1389,22 +1826,33 @@ export class DesktopUpdateService {
     return extractHttpOrigin(serverUrl);
   }
 
-  private isCurrentUnofficialServerTrusted(): boolean {
-    const origin = this.currentUnofficialServerOrigin();
+  private isCurrentUnofficialServerTrusted(serverUrl = this.serverUrl): boolean {
+    const origin = this.currentUnofficialServerOrigin(serverUrl);
     return origin !== null && this.trustedUpdateOrigins.has(origin);
   }
 
   private isUntrustedUnofficialUpdate(): boolean {
-    return Boolean(this.state.isUnofficialUpdate) && !this.isCurrentUnofficialServerTrusted();
+    if (!this.state.isUnofficialUpdate) return false;
+    const currentOrigin = this.currentUnofficialServerOrigin();
+    if (!currentOrigin) return true;
+    if (this.activeCandidate?.serverOrigin && this.activeCandidate.serverOrigin !== currentOrigin) {
+      return true;
+    }
+    return !this.trustedUpdateOrigins.has(currentOrigin);
   }
 
-  private effectiveFeedUrl(allowPrerelease = this.state.allowPrerelease): string | null {
+  private effectiveFeedUrl(
+    allowPrerelease = this.state.allowPrerelease,
+    serverFeedOverride: string | null = this.committedServerFeedUrl,
+    serverUrl = this.serverUrl,
+  ): string | null {
     const serverFeed =
-      this.serverFeedUrl &&
-      (!this.isConnectedToOfficialServer() || this.isOfficialUpdateOrigin(this.serverFeedUrl))
-        ? this.serverFeedUrl
+      serverFeedOverride &&
+      (!this.isConnectedToOfficialServer(serverUrl) || this.isOfficialUpdateOrigin(serverFeedOverride))
+        ? serverFeedOverride
         : null;
-    const candidate = allowPrerelease
+    const effectivePrerelease = this.appChannel === "alpha" ? true : allowPrerelease;
+    const candidate = effectivePrerelease
       ? this.options.config.prereleaseFeedUrl || serverFeed || this.options.config.feedUrl
       : serverFeed || this.options.config.feedUrl;
     if (!candidate) return null;
@@ -1412,14 +1860,7 @@ export class DesktopUpdateService {
     return isValidUpdateUrl(cleaned, this.options.allowInsecureLocalhost) ? cleaned : null;
   }
 
-  private resolveOfficialBuiltInInstallerDownloadUrl(): string | null {
-    if (
-      this.feedInstallerUrl &&
-      isValidUpdateUrl(this.feedInstallerUrl, this.options.allowInsecureLocalhost) &&
-      this.isOfficialUpdateOrigin(this.feedInstallerUrl)
-    ) {
-      return this.feedInstallerUrl;
-    }
+  private resolveOfficialConfigInstallerUrl(): string | null {
     const fromConfig = this.options.config.downloadUrls?.[this.options.platform];
     if (
       fromConfig &&
@@ -1431,16 +1872,39 @@ export class DesktopUpdateService {
     return null;
   }
 
+  private resolveOfficialBuiltInInstallerDownloadUrl(): string | null {
+    const candidate = this.activeCandidate;
+    if (
+      candidate?.installerUrl &&
+      isValidUpdateUrl(candidate.installerUrl, this.options.allowInsecureLocalhost) &&
+      this.isOfficialUpdateOrigin(candidate.installerUrl)
+    ) {
+      return candidate.installerUrl;
+    }
+    return this.resolveOfficialConfigInstallerUrl();
+  }
+
   private resolveInstallerDownloadUrl(): string | null {
+    const candidate = this.activeCandidate;
+    if (candidate) {
+      const matchedUrl = candidate.installerUrl;
+      if (matchedUrl && isValidUpdateUrl(matchedUrl, this.options.allowInsecureLocalhost)) {
+        if (candidate.trustedSource && !this.isOfficialUpdateOrigin(matchedUrl)) {
+          return null;
+        }
+        return matchedUrl;
+      }
+      if (candidate.trustedSource) {
+        return this.resolveOfficialConfigInstallerUrl();
+      }
+      const fromConfig = this.options.config.downloadUrls?.[this.options.platform];
+      if (fromConfig && isValidUpdateUrl(fromConfig, this.options.allowInsecureLocalhost)) {
+        return fromConfig;
+      }
+      return null;
+    }
     if (!this.state.isUnofficialUpdate) {
       return this.resolveOfficialBuiltInInstallerDownloadUrl();
-    }
-    if (this.feedInstallerUrl && isValidUpdateUrl(this.feedInstallerUrl, this.options.allowInsecureLocalhost)) {
-      return this.feedInstallerUrl;
-    }
-    const fromServer = this.serverDownloadUrls?.[this.options.platform];
-    if (fromServer && isValidUpdateUrl(fromServer, this.options.allowInsecureLocalhost)) {
-      return fromServer;
     }
     const fromConfig = this.options.config.downloadUrls?.[this.options.platform];
     if (fromConfig && isValidUpdateUrl(fromConfig, this.options.allowInsecureLocalhost)) {
@@ -1449,76 +1913,201 @@ export class DesktopUpdateService {
     return null;
   }
 
+  /**
+   * Serializes underlying `autoUpdater.configure()` + `autoUpdater.checkForUpdates()` calls so
+   * a new check for a different server/feed/channel NEVER mutates `setFeedURL` or reuses
+   * `electron-updater`'s internal in-flight `checkForUpdatesPromise` from an earlier feed.
+   */
+  private async runAutoUpdaterCheck(
+    buildRequest: () => {
+      config: AutoUpdaterFeedConfig;
+      identity: Omit<AutoUpdaterCheckIdentity, "id" | "resolvedVersion">;
+    },
+    ctx: CheckContext,
+    canStillUseAutoUpdater: () => boolean,
+  ): Promise<
+    | { kind: "ok"; info: AutoUpdaterUpdateInfo | null; identity: AutoUpdaterCheckIdentity }
+    | { kind: "stale" }
+    | { kind: "unavailable" }
+  > {
+    while (this.activeUnderlyingCheck) {
+      await waitForSettlementOrAbort(this.activeUnderlyingCheck.settlement, ctx.signal);
+      if (!this.isCheckContextCurrent(ctx)) {
+        return { kind: "stale" };
+      }
+    }
+    if (!this.isCheckContextCurrent(ctx)) {
+      return { kind: "stale" };
+    }
+    if (!this.options.autoUpdater || !canStillUseAutoUpdater()) {
+      return { kind: "unavailable" };
+    }
+
+    const { config, identity: identityInput } = buildRequest();
+    const underlyingCheckId = ++this.underlyingCheckSeq;
+    const identity: AutoUpdaterCheckIdentity = {
+      id: underlyingCheckId,
+      ...identityInput,
+      resolvedVersion: null,
+    };
+
+    this.options.autoUpdater.configure(config);
+    const rawCheck = this.options.autoUpdater.checkForUpdates();
+
+    const clearActive = () => {
+      if (this.activeUnderlyingCheck?.identity.id === underlyingCheckId) {
+        this.activeUnderlyingCheck = null;
+      }
+    };
+    const settlement = rawCheck.then(clearActive, clearActive);
+    this.activeUnderlyingCheck = { identity, settlement };
+
+    try {
+      const info = await rawCheck;
+      const resolvedVersion = info?.version?.trim() || null;
+      const completed: AutoUpdaterCheckIdentity = {
+        ...identity,
+        resolvedVersion,
+      };
+      if (resolvedVersion) {
+        this.lastCompletedUnderlyingCheck = completed;
+      }
+      if (!this.isCheckContextCurrent(ctx)) {
+        return { kind: "stale" };
+      }
+      return { kind: "ok", info: resolvedVersion ? info : null, identity: completed };
+    } finally {
+      clearActive();
+    }
+  }
+
   private async checkFeed(
     feedUrl: string,
-    signal: AbortSignal,
-  ): Promise<{
-    version: string;
-    source: "feed";
-    mode: "auto" | "installer";
-    releaseNotes: string | null;
-    releaseDate: string | null;
-    sourceOrigin: string | null;
-    isUnofficial: boolean;
-  } | null> {
-    this.feedInstallerUrl = null;
+    ctx: CheckContext,
+  ): Promise<UpdateCandidate | null> {
+    const arch = this.effectiveArch();
     const feedOrigin = extractHttpOrigin(feedUrl);
     const feedIsOfficial = this.isOfficialUpdateOrigin(feedUrl);
+    const connectedOfficial = this.isConnectedToOfficialServer(ctx.serverUrl);
     const usingDedicatedPrereleaseUrl =
-      this.state.allowPrerelease &&
+      ctx.allowPrerelease &&
       Boolean(this.options.config.prereleaseFeedUrl) &&
       this.options.config.prereleaseFeedUrl !== this.options.config.feedUrl &&
       feedUrl === this.options.config.prereleaseFeedUrl!.trim().replace(/\/+$/u, "");
     const channel = usingDedicatedPrereleaseUrl
       ? "latest"
-      : this.state.allowPrerelease
+      : ctx.allowPrerelease
         ? this.preferredPrereleaseChannel()
         : "latest";
 
-    if (this.options.autoUpdater && this.canUseAutoUpdater()) {
-      this.options.autoUpdater.configure({
-        provider: "generic",
-        feedUrl,
-        allowPrerelease: this.state.allowPrerelease,
-        channel,
-        autoInstallOnAppQuit: feedIsOfficial || this.isCurrentUnofficialServerTrusted(),
-      });
-      const info = await this.options.autoUpdater.checkForUpdates();
-      if (!info?.version) return null;
-      return {
-        version: info.version.trim(),
-        source: "feed",
-        mode: "auto",
-        releaseNotes: formatReleaseNotes(info.releaseNotes),
-        releaseDate: info.releaseDate ?? null,
-        sourceOrigin: feedOrigin,
-        isUnofficial: !feedIsOfficial,
-      };
+    if (this.options.autoUpdater && this.canUseAutoUpdater(ctx.allowPrerelease, feedUrl, ctx.serverUrl)) {
+      const autoResult = await this.runAutoUpdaterCheck(
+        () => {
+          const autoInstallOnAppQuit =
+            feedIsOfficial || this.isCurrentUnofficialServerTrusted(ctx.serverUrl);
+          return {
+            config: {
+              provider: "generic",
+              feedUrl,
+              allowPrerelease: ctx.allowPrerelease,
+              channel,
+              autoInstallOnAppQuit,
+            },
+            identity: {
+              checkGeneration: ctx.checkGeneration,
+              sessionGeneration: ctx.sessionGeneration,
+              provider: "generic",
+              feedUrl,
+              feedOrigin,
+              channel,
+              allowPrerelease: ctx.allowPrerelease,
+              isUnofficial: !feedIsOfficial,
+              serverUrl: ctx.serverUrl,
+              serverOrigin: ctx.serverOrigin,
+              autoInstallOnAppQuit,
+            },
+          };
+        },
+        ctx,
+        () => this.canUseAutoUpdater(ctx.allowPrerelease, feedUrl, ctx.serverUrl),
+      );
+      if (autoResult.kind === "stale") {
+        return null;
+      }
+      if (autoResult.kind === "ok") {
+        const { info, identity } = autoResult;
+        if (!info?.version) return null;
+        const version = info.version.trim();
+        const identityIsOfficial = !identity.isUnofficial;
+        let installerUrl: string | null = null;
+        if (Array.isArray(info.files) && info.files.length > 0) {
+          const assetPath = pickInstallerAssetFromUrls(
+            info.files.map((f) => f?.url ?? "").filter(Boolean),
+            this.options.platform,
+            arch,
+          );
+          if (assetPath) {
+            try {
+              const resolved = new URL(assetPath, `${identity.feedUrl}/`).href;
+              if (
+                isValidUpdateUrl(resolved, this.options.allowInsecureLocalhost) &&
+                (!identityIsOfficial || this.isOfficialUpdateOrigin(resolved))
+              ) {
+                installerUrl = resolved;
+              }
+            } catch {
+              installerUrl = null;
+            }
+          }
+        }
+        return {
+          version,
+          channel: candidateChannelOf(version),
+          source: "feed",
+          provider: "generic-feed",
+          mode: "auto",
+          platform: this.options.platform,
+          arch,
+          installerUrl,
+          feedUrl: identity.feedUrl,
+          releaseNotes: formatReleaseNotes(info.releaseNotes),
+          releaseDate: info.releaseDate ?? null,
+          sourceOrigin: identity.feedOrigin,
+          trustedSource: identityIsOfficial,
+          serverOrigin: identityIsOfficial ? null : identity.serverOrigin,
+        };
+      }
     }
 
     // Unpackaged / unsigned fallback: fetch the Generic Feed YAML directly.
-    const candidates = feedYamlCandidates(this.options.platform, this.effectiveArch(), channel);
+    const candidates = feedYamlCandidates(this.options.platform, arch, channel);
     let lastError: Error | null = null;
     for (const yamlName of candidates) {
-      const result = await this.fetchFeedYaml(`${feedUrl}/${yamlName}`, `${feedUrl}/`, signal);
+      const result = await this.fetchFeedYaml(`${feedUrl}/${yamlName}`, `${feedUrl}/`, arch, ctx.signal);
       if (result.kind === "no-release") return null;
       if (result.kind === "ok") {
         let installerUrl = result.installerUrl;
-        if (this.isConnectedToOfficialServer() && installerUrl && !this.isOfficialUpdateOrigin(installerUrl)) {
+        if (connectedOfficial && installerUrl && !this.isOfficialUpdateOrigin(installerUrl)) {
           installerUrl = null;
         }
-        if (installerUrl) this.feedInstallerUrl = installerUrl;
         const installerOrigin = extractHttpOrigin(installerUrl);
         const installerIsOfficial = !installerUrl || this.isOfficialUpdateOrigin(installerUrl);
-        const isUnofficial = !feedIsOfficial || !installerIsOfficial;
+        const trustedSource = feedIsOfficial && installerIsOfficial;
         return {
           version: result.parsed.version,
+          channel: candidateChannelOf(result.parsed.version),
           source: "feed",
+          provider: "generic-feed",
           mode: "installer",
+          platform: this.options.platform,
+          arch,
+          installerUrl,
+          feedUrl,
           releaseNotes: null,
           releaseDate: result.parsed.releaseDate ?? null,
-          sourceOrigin: isUnofficial ? (installerOrigin ?? feedOrigin) : feedOrigin,
-          isUnofficial,
+          sourceOrigin: trustedSource ? feedOrigin : (installerOrigin ?? feedOrigin),
+          trustedSource,
+          serverOrigin: trustedSource ? null : ctx.serverOrigin,
         };
       }
       lastError = result.error;
@@ -1528,53 +2117,88 @@ export class DesktopUpdateService {
 
   private async checkGitHubReleases(
     github: DesktopUpdateGitHubConfig,
-    signal: AbortSignal,
-  ): Promise<{
-    version: string;
-    source: "feed";
-    mode: "auto" | "installer";
-    releaseNotes: string | null;
-    releaseDate: string | null;
-    sourceOrigin: string | null;
-    isUnofficial: boolean;
-  } | null> {
-    this.feedInstallerUrl = null;
-    if (this.options.autoUpdater && this.canUseAutoUpdater()) {
-      this.options.autoUpdater.configure({
-        provider: "github",
-        owner: github.owner,
-        repo: github.repo,
-        allowPrerelease: this.state.allowPrerelease,
-      });
+    ctx: CheckContext,
+  ): Promise<UpdateCandidate | null> {
+    const arch = this.effectiveArch();
+    const githubFeedUrl = `https://github.com/${github.owner}/${github.repo}/releases`;
+
+    // In alpha channel, skip electron-updater's generic GitHub provider because it only inspects
+    // the single newest overall release tag (which may be Stable/Beta); fall straight through to
+    // the Atom feed filtered strictly to `-alpha.` tags and `alpha-*.yml` assets.
+    if (
+      this.appChannel !== "alpha" &&
+      this.options.autoUpdater &&
+      this.canUseAutoUpdater(ctx.allowPrerelease, null, ctx.serverUrl)
+    ) {
       try {
-        const info = await this.options.autoUpdater.checkForUpdates();
-        if (!info?.version) return null;
-        if (info.tag && Array.isArray(info.files) && info.files.length > 0) {
-          const assetName = pickInstallerAssetFromYaml(
-            info.files.map((f) => (f?.url ? `  - url: ${f.url}` : "")).join("\n"),
-            this.options.platform,
-          );
-          if (assetName) {
-            const candidate = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(info.tag)}/${encodeURIComponent(assetName)}`;
-            if (isValidUpdateUrl(candidate, this.options.allowInsecureLocalhost)) {
-              this.feedInstallerUrl = candidate;
+        const autoResult = await this.runAutoUpdaterCheck(
+          () => ({
+            config: {
+              provider: "github",
+              owner: github.owner,
+              repo: github.repo,
+              allowPrerelease: ctx.allowPrerelease,
+            },
+            identity: {
+              checkGeneration: ctx.checkGeneration,
+              sessionGeneration: ctx.sessionGeneration,
+              provider: "github",
+              feedUrl: githubFeedUrl,
+              feedOrigin: "https://github.com",
+              channel: ctx.allowPrerelease ? this.preferredPrereleaseChannel() : "latest",
+              allowPrerelease: ctx.allowPrerelease,
+              isUnofficial: false,
+              serverUrl: ctx.serverUrl,
+              serverOrigin: null,
+              autoInstallOnAppQuit: true,
+            },
+          }),
+          ctx,
+          () => this.canUseAutoUpdater(ctx.allowPrerelease, null, ctx.serverUrl),
+        );
+        if (autoResult.kind === "stale") {
+          return null;
+        }
+        if (autoResult.kind === "ok") {
+          const { info, identity } = autoResult;
+          if (!info?.version) return null;
+          const version = info.version.trim();
+          let installerUrl: string | null = null;
+          if (info.tag && Array.isArray(info.files) && info.files.length > 0) {
+            const assetName = pickInstallerAssetFromUrls(
+              info.files.map((f) => f?.url ?? "").filter(Boolean),
+              this.options.platform,
+              arch,
+            );
+            if (assetName) {
+              const candidate = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(info.tag)}/${encodeURIComponent(assetName)}`;
+              if (isValidUpdateUrl(candidate, this.options.allowInsecureLocalhost)) {
+                installerUrl = candidate;
+              }
             }
           }
+          return {
+            version,
+            channel: candidateChannelOf(version),
+            source: "feed",
+            provider: "github",
+            mode: "auto",
+            platform: this.options.platform,
+            arch,
+            installerUrl,
+            feedUrl: identity.feedUrl,
+            releaseNotes: formatReleaseNotes(info.releaseNotes),
+            releaseDate: info.releaseDate ?? null,
+            sourceOrigin: identity.feedOrigin,
+            trustedSource: !identity.isUnofficial,
+            serverOrigin: null,
+          };
         }
-        return {
-          version: info.version.trim(),
-          source: "feed",
-          mode: "auto",
-          releaseNotes: formatReleaseNotes(info.releaseNotes),
-          releaseDate: info.releaseDate ?? null,
-          sourceOrigin: "https://github.com",
-          isUnofficial: false,
-        };
       } catch (err) {
         // Legacy stable releases (e.g. v2.x) lack v3 `latest-*.yml` assets; if GitHub's latest
         // stable tag is older than or equal to the installed version, treat as up-to-date.
         const missingTag = extractTagFromChannelNotFoundError(err);
-        if (missingTag && !this.state.allowPrerelease) {
+        if (missingTag && !ctx.allowPrerelease) {
           const cmp = compareUpdateVersions(missingTag, this.options.currentVersion);
           if (cmp !== null && cmp <= 0) {
             return null;
@@ -1590,11 +2214,11 @@ export class DesktopUpdateService {
     const xml = await this.fetchTextWithTimeout(
       atomUrl,
       "application/atom+xml, application/xml, text/xml, */*",
-      signal,
+      ctx.signal,
       524_288,
     );
-    const entries = parseGitHubReleasesAtom(xml).filter(
-      (entry) => this.state.allowPrerelease || !isPrereleaseVersion(entry.version),
+    const entries = parseGitHubReleasesAtom(xml).filter((entry) =>
+      isVersionEligibleForChannel(entry.version, ctx.allowPrerelease, this.appChannel),
     );
     entries.sort((a, b) => compareUpdateVersions(b.version, a.version) ?? 0);
     const newest = entries[0];
@@ -1604,26 +2228,39 @@ export class DesktopUpdateService {
 
     const baseDownload = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(newest.tag)}/`;
     const tagChannel = prereleaseChannelOf(newest.version);
-    const channels = tagChannel ? [tagChannel, "latest"] : ["latest"];
+    const channels =
+      this.appChannel === "alpha"
+        ? ["alpha"]
+        : tagChannel
+          ? [tagChannel, "latest"]
+          : ["latest"];
     const tried = new Set<string>();
     let lastError: Error | null = null;
     for (const ch of channels) {
-      for (const yamlName of feedYamlCandidates(this.options.platform, this.effectiveArch(), ch)) {
+      for (const yamlName of feedYamlCandidates(this.options.platform, arch, ch)) {
         if (tried.has(yamlName)) continue;
         tried.add(yamlName);
-        const result = await this.fetchFeedYaml(`${baseDownload}${yamlName}`, baseDownload, signal);
+        const result = await this.fetchFeedYaml(`${baseDownload}${yamlName}`, baseDownload, arch, ctx.signal);
         if (result.kind === "ok") {
-          if (result.installerUrl && this.isOfficialUpdateOrigin(result.installerUrl)) {
-            this.feedInstallerUrl = result.installerUrl;
-          }
+          const installerUrl =
+            result.installerUrl && this.isOfficialUpdateOrigin(result.installerUrl)
+              ? result.installerUrl
+              : null;
           return {
             version: result.parsed.version,
+            channel: candidateChannelOf(result.parsed.version),
             source: "feed",
+            provider: "github",
             mode: "installer",
+            platform: this.options.platform,
+            arch,
+            installerUrl,
+            feedUrl: atomUrl,
             releaseNotes: newest.releaseNotes,
             releaseDate: result.parsed.releaseDate ?? newest.releaseDate,
             sourceOrigin: "https://github.com",
-            isUnofficial: false,
+            trustedSource: true,
+            serverOrigin: null,
           };
         }
         if (result.kind === "error") lastError = result.error;
@@ -1666,6 +2303,7 @@ export class DesktopUpdateService {
   private async fetchFeedYaml(
     yamlUrl: string,
     assetBaseUrl: string,
+    arch: string,
     signal: AbortSignal,
   ): Promise<
     | { kind: "ok"; parsed: ParsedGenericFeedYaml; installerUrl: string | null }
@@ -1702,7 +2340,7 @@ export class DesktopUpdateService {
         return { kind: "error", error: new Error("Invalid update feed YAML") };
       }
       let installerUrl: string | null = null;
-      const assetPath = pickInstallerAssetFromYaml(text, this.options.platform, parsed.path);
+      const assetPath = pickInstallerAssetFromYaml(text, this.options.platform, arch, parsed.path);
       if (assetPath) {
         try {
           const resolved = new URL(assetPath, assetBaseUrl).href;
@@ -1730,15 +2368,8 @@ export class DesktopUpdateService {
     signal: AbortSignal,
   ): Promise<{
     announcedDesktop: boolean;
-    update: {
-      version: string;
-      source: "server";
-      mode: "auto" | "installer";
-      releaseNotes: string | null;
-      releaseDate: string | null;
-      sourceOrigin: string | null;
-      isUnofficial: boolean;
-    } | null;
+    serverFeedUrl: string | null;
+    candidate: UpdateCandidate | null;
   }> {
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
@@ -1765,10 +2396,11 @@ export class DesktopUpdateService {
         throw new Error("Server health response is not healthy.");
       }
 
+      const arch = this.effectiveArch();
       const connectedOfficial = this.isConnectedToOfficialServer(serverUrl);
       const serverOrigin = extractHttpOrigin(serverUrl);
-      this.serverFeedUrl = null;
-      this.serverDownloadUrls = null;
+      let serverFeedUrl: string | null = null;
+      let serverDownloadUrls: Partial<Record<string, string>> | null = null;
 
       if (typeof payload.desktop_update_feed_url === "string" && payload.desktop_update_feed_url.trim()) {
         const candidateFeed = payload.desktop_update_feed_url.trim();
@@ -1776,7 +2408,7 @@ export class DesktopUpdateService {
           isValidUpdateUrl(candidateFeed, this.options.allowInsecureLocalhost) &&
           (!connectedOfficial || this.isOfficialUpdateOrigin(candidateFeed))
         ) {
-          this.serverFeedUrl = candidateFeed;
+          serverFeedUrl = candidateFeed;
         }
       }
       if (payload.desktop_download_urls && typeof payload.desktop_download_urls === "object") {
@@ -1789,12 +2421,22 @@ export class DesktopUpdateService {
           filtered[plat] = trimmed;
         }
         if (Object.keys(filtered).length > 0) {
-          this.serverDownloadUrls = filtered;
+          serverDownloadUrls = filtered;
         }
       }
 
-      const platformServerDownloadUrl = this.serverDownloadUrls?.[this.options.platform] ?? null;
-      const officialConfigDownloadUrl = this.options.config.downloadUrls?.[this.options.platform] ?? null;
+      const platformServerDownloadUrl =
+        serverDownloadUrls?.[`${this.options.platform}-${arch}`] ??
+        serverDownloadUrls?.[this.options.platform] ??
+        null;
+      const officialConfigDownloadUrl = this.resolveOfficialConfigInstallerUrl();
+      const fallbackConfigDownloadUrl = connectedOfficial
+        ? officialConfigDownloadUrl
+        : (() => {
+            const rawCfg = this.options.config.downloadUrls?.[this.options.platform];
+            return rawCfg && isValidUpdateUrl(rawCfg, this.options.allowInsecureLocalhost) ? rawCfg : null;
+          })();
+      const matchedInstallerUrl = platformServerDownloadUrl ?? fallbackConfigDownloadUrl;
       const resolvedServerUpdateOrigin = connectedOfficial
         ? (extractHttpOrigin(platformServerDownloadUrl) ?? extractHttpOrigin(officialConfigDownloadUrl) ?? serverOrigin)
         : (extractHttpOrigin(platformServerDownloadUrl) ?? serverOrigin);
@@ -1802,46 +2444,59 @@ export class DesktopUpdateService {
       const explicitDesktopVersion =
         typeof payload.desktop_latest_version === "string" ? payload.desktop_latest_version.trim() : "";
       if (explicitDesktopVersion) {
-        const cmp = compareUpdateVersions(explicitDesktopVersion, this.options.currentVersion);
-        if (cmp === 1 && (this.state.allowPrerelease || !isPrereleaseVersion(explicitDesktopVersion))) {
-          return {
-            announcedDesktop: true,
-            update: {
-              version: explicitDesktopVersion,
-              source: "server",
-              mode: "installer",
-              releaseNotes:
-                typeof payload.desktop_release_notes === "string" ? payload.desktop_release_notes : null,
-              releaseDate: null,
-              sourceOrigin: resolvedServerUpdateOrigin,
-              isUnofficial: !connectedOfficial,
-            },
-          };
+        if (compareUpdateVersions(explicitDesktopVersion, "0.0.0") === null) {
+          return { announcedDesktop: true, serverFeedUrl, candidate: null };
         }
-        return { announcedDesktop: true, update: null };
-      }
-
-      const serverVersion = typeof payload.version === "string" ? payload.version.trim() : "";
-      if (!serverVersion) return { announcedDesktop: false, update: null };
-      const cmp = compareUpdateVersions(serverVersion, this.options.serverVersion);
-      if (cmp === null) {
-        throw new Error("Unsupported server version format.");
-      }
-      if (cmp > 0) {
         return {
-          announcedDesktop: false,
-          update: {
-            version: serverVersion,
+          announcedDesktop: true,
+          serverFeedUrl,
+          candidate: {
+            version: explicitDesktopVersion,
+            channel: candidateChannelOf(explicitDesktopVersion),
             source: "server",
+            provider: "server-desktop",
             mode: "installer",
-            releaseNotes: null,
+            platform: this.options.platform,
+            arch,
+            installerUrl: matchedInstallerUrl,
+            feedUrl: null,
+            releaseNotes:
+              typeof payload.desktop_release_notes === "string" ? payload.desktop_release_notes : null,
             releaseDate: null,
             sourceOrigin: resolvedServerUpdateOrigin,
-            isUnofficial: !connectedOfficial,
+            trustedSource: connectedOfficial,
+            serverOrigin,
           },
         };
       }
-      return { announcedDesktop: false, update: null };
+
+      const serverVersion = typeof payload.version === "string" ? payload.version.trim() : "";
+      if (!serverVersion) {
+        return { announcedDesktop: false, serverFeedUrl, candidate: null };
+      }
+      if (compareUpdateVersions(serverVersion, this.options.serverVersion) === null) {
+        throw new Error("Unsupported server version format.");
+      }
+      return {
+        announcedDesktop: false,
+        serverFeedUrl,
+        candidate: {
+          version: serverVersion,
+          channel: candidateChannelOf(serverVersion),
+          source: "server",
+          provider: "server-version",
+          mode: "installer",
+          platform: this.options.platform,
+          arch,
+          installerUrl: matchedInstallerUrl,
+          feedUrl: null,
+          releaseNotes: null,
+          releaseDate: null,
+          sourceOrigin: resolvedServerUpdateOrigin,
+          trustedSource: connectedOfficial,
+          serverOrigin,
+        },
+      };
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener("abort", onParentAbort);
@@ -1888,23 +2543,27 @@ export class DesktopUpdateService {
   cancelForFactoryReset(): void {
     this.trustedUpdateOrigins.clear();
     this.serverUrl = null;
-    this.serverFeedUrl = null;
-    this.serverDownloadUrls = null;
-    this.feedInstallerUrl = null;
+    ++this.sessionGeneration;
+    this.committedServerFeedUrl = null;
     this.resetToIdle();
   }
 
   private resetToIdle(): void {
     ++this.generation;
-    this.checkAbort?.abort();
+    this.invalidateInFlightCheck();
     this.downloadAbort?.abort();
-    this.checkAbort = null;
     this.downloadAbort = null;
-    this.checkPromise = null;
     this.downloadPromise = null;
+    this.activeDownloadTask = null;
+    this.activeAutoDownloadOwnerTaskId = null;
+    this.stagedAutoUpdate = null;
+    this.activeCandidate = null;
+    this.lastCompletedUnderlyingCheck = null;
+    this.activeInstallAttempt = null;
     this.cleanupDownloadsDir(null);
     this.installerPath = null;
     this.installerVersion = null;
+    this.installerCandidateUrl = null;
     this.publish({
       status: "idle",
       latestVersion: null,

@@ -18,6 +18,9 @@ from aa_control.infra.db.repos import (
     ProvidersRepoMixin,
     SharesRepoMixin,
     SystemRepoMixin,
+    TelemetryMetricDelta,
+    TelemetryRepoMixin,
+    TelemetryRollupSnapshot,
     UsersRepoMixin,
 )
 from aa_control.infra.db.repos.drive import _to_drive_policy as _to_drive_policy
@@ -43,6 +46,7 @@ from aa_control.infra.db.repos.previews import _to_preview_policy as _to_preview
 from aa_control.infra.db.repos.rows import (
     AssistantConversationMetaRow,
     AssistantConversationRow,
+    AssistantConversationTombstoneRow,
     AssistantKeyEnvelopeRow,
     AssistantTokensConnectionRow,
     ClientRow,
@@ -67,6 +71,7 @@ from aa_control.infra.db.repos.rows import (
     RefreshTokenRow,
     SharedDeviceRow,
     UserModelProviderRow,
+    UserPushPreferencesRow,
     UserRow,
 )
 from aa_control.infra.db.repos.rows import (
@@ -85,6 +90,7 @@ class ControlRepository(
     ProvidersRepoMixin,
     PreviewsRepoMixin,
     SystemRepoMixin,
+    TelemetryRepoMixin,
 ):
     """Async PostgreSQL repository for the AA v3 lightweight control plane."""
 
@@ -95,6 +101,7 @@ class ControlRepository(
 __all__ = [
     "AssistantConversationMetaRow",
     "AssistantConversationRow",
+    "AssistantConversationTombstoneRow",
     "AssistantKeyEnvelopeRow",
     "AssistantTokensConnectionRow",
     "ClientRow",
@@ -119,6 +126,9 @@ __all__ = [
     "PreviewRow",
     "RefreshTokenRow",
     "SharedDeviceRow",
+    "TelemetryMetricDelta",
+    "TelemetryRollupSnapshot",
     "UserModelProviderRow",
+    "UserPushPreferencesRow",
     "UserRow",
 ]

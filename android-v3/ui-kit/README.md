@@ -113,11 +113,11 @@ class MyGlassConfigStore(private val prefs: SharedPreferences) : GlassConfigStor
 | --- | --- | --- |
 | Appearance / Typography / Copy | `UIKitTheme`（含 `reducedMotion`、`rubberBandOverscroll`）、`UIKit.colors`、`UIKitColors`、`UIKitFonts`、`UIKitMetrics`、`UIKitMotion`、`UIKitStrings`、`UIKitText`、`UIKitSymbol`、`UIKitSpinner`、`UIKitHairline` | `UIKitTheme.kt`、`UIKitTokens.kt`、`UIKitStrings.kt`、`UIKitIcons.kt` |
 | `.glassEffect()` / `GlassEffectContainer` | `Modifier.glass(...)`（含 `pressPosition` 局部跟手高光）、`animateGlassPressGlow`、`OnGlass`、`BackdropFreezeState`、`GlassSettings`、`GlassConfig`、`GlassConfigStore`、`IOSLiquidGlass.prewarmShadersAsync()` | `Glass.kt`、`GlassSettings.kt`、`LiquidGlassShader.kt` |
-| `UIScrollView` Rubber-Band Overscroll | `RubberBandPhysics`、`UIKitRubberBandOverscrollFactory`、`rememberUIKitRubberBandOverscrollFactory` | `RubberBandOverscroll.kt` |
+| `UIScrollView` Rubber-Band Overscroll | `RubberBandPhysics`、`UIKitRubberBandOverscrollFactory`、`rememberUIKitRubberBandOverscrollFactory`、`Modifier.isolatedRubberBandOverscroll` | `RubberBandOverscroll.kt` |
 | `Capsule / RoundedRectangle(.continuous)` | `ContinuousCapsule`、`continuousRect(Dp)`、`continuousRect(topStart, topEnd, bottomEnd, bottomStart)` | `UIKitShapes.kt` |
 | `.scrollEdgeEffectStyle(.soft)` | `TopEdge`、`BottomEdge`、`SoftEdgeBackdrop`、`rememberSoftEdgeBackdrop`、`SidebarEdgePolicy`、`softEdgeScrimBrush` | `SoftEdge.kt` |
 | `UISheetPresentationController` | `ModalSheet`、`SheetPortalHost`、`SheetPortalState`、`SheetHeader`、`SheetLargeTitleHeader`、`SheetSubpageHeader`、`SheetInlineRootHeader` | `ModalSheet.kt` |
-| `UINavigationController` / `NavigationStack` | `NavigationStackState<T>`、`rememberNavigationStack`、`SheetNavigationStack` | `NavigationStack.kt` |
+| `UINavigationController` / `NavigationStack` | `NavigationStackState<T>`、`rememberNavigationStack`、`NavigationStack`、`SheetNavigationStack` | `NavigationStack.kt` |
 | `UISplitViewController` | `AdaptiveSplitShell`、`SidebarSurface`、`LocalSidebarSurface` | `AdaptiveSplitShell.kt` |
 | `UIMenu` | `MenuHost`、`MenuRequest`、`MenuItem` | `GlassMenu.kt` |
 | `UIAlertController` | `GlassAlertDialog`、`GlassConfirmDialog`、`GlassAlertActionButton`、`GlassAlertTextField`、`ModalPortal`、`ModalPortalHost` | `GlassAlert.kt`、`ModalSheet.kt` |

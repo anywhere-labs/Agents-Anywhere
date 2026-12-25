@@ -13,6 +13,7 @@ Belongs here:
   - ``providers.py``: account-level synced user model providers
   - ``previews.py``: port previews and per-user preview policy overrides
   - ``system.py``: metadata-only audit log and runtime instance key-value settings
+  - ``telemetry.py``: anonymous aggregated telemetry daily metrics and per-day dedup hashes
 
 Does NOT belong here:
 - Business validation, entitlement/policy checks, Redis presence/rate-limit orchestration, or HTTP/RPC
@@ -33,6 +34,11 @@ from aa_control.infra.db.repos.providers import ProvidersRepoMixin
 from aa_control.infra.db.repos.rows import RepositoryBase
 from aa_control.infra.db.repos.shares import SharesRepoMixin
 from aa_control.infra.db.repos.system import SystemRepoMixin
+from aa_control.infra.db.repos.telemetry import (
+    TelemetryMetricDelta,
+    TelemetryRepoMixin,
+    TelemetryRollupSnapshot,
+)
 from aa_control.infra.db.repos.users import UsersRepoMixin
 
 __all__ = [
@@ -46,6 +52,9 @@ __all__ = [
     "RepositoryBase",
     "SharesRepoMixin",
     "SystemRepoMixin",
+    "TelemetryMetricDelta",
+    "TelemetryRepoMixin",
+    "TelemetryRollupSnapshot",
     "UsersRepoMixin",
     "rows",
 ]

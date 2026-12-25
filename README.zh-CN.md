@@ -16,16 +16,13 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/3.0.0-beta.11.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.11-222222?style=flat" alt="Release v3.0.0-beta.11"></a>
+  <a href="docs/releases/3.0.1.md"><img src="https://img.shields.io/badge/release-v3.0.1-222222?style=flat" alt="Release v3.0.1"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#开源许可"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
   <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
 在工作电脑上安装桌面端或运行 `anywhere-cli`，即可在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 统一驱动你的编码 Agent，随时审阅计划、审批操作、浏览工作区与终端。所有任务均在你自己的设备上本地执行，详见 [安全与隐私](#安全与隐私)。
-
-> [!NOTE]
-> **v3 即将正式发布**：当前 v2 为旧版本，官网目前仍以 v2 为主。如需抢先体验全新 **v3**（桌面端安装包、Android APK 与 CLI），请先前往 [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases) 下载最新预发布版本（iOS / iPadOS 可通过 [TestFlight](https://testflight.apple.com/join/GKGaut99) 体验，Web 端可直接访问 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)）。
 <!-- /aa:block -->
 
 <!-- aa:block id="readme.agents" -->
@@ -112,22 +109,22 @@ Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——
 
 登录官方云端服务（或你的自托管实例），即可在桌面、手机、平板与 Web 间随时无缝接续，并享受推送提醒、灵动岛实时活动、模型网关多端同步、云盘传输与设备共享；桌面端同样支持离线本机工作，以及在同一 Wi-Fi / Tailscale 内网下通过 **本地直连** 配对使用。
 
-**直接使用 Web：** 打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)（当前官网下载页仍提供旧版 v2；如需提前体验 **v3** 桌面端或 Android 安装包，请优先前往 [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases) 下载，iOS / iPadOS 通过 [TestFlight](https://testflight.apple.com/join/GKGaut99) 获取）。
+**直接使用 Web：** 打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)，或从下方选择适合你设备的正式版客户端。
 
 | 平台 | 获取客户端 |
 | --- | --- |
-| **macOS** | [GitHub Releases（Apple Silicon / Intel）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
-| **Windows** | [GitHub Releases（x64 安装包）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
+| **macOS** | [官网下载页](https://www.agents-anywhere.com/download) · [GitHub Releases（Apple Silicon / Intel）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
+| **Windows** | [官网下载页](https://www.agents-anywhere.com/download) · [GitHub Releases（x64 安装包）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Linux** | [GitHub Releases（x64 / arm64）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
-| **iOS / iPadOS** | [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) · [TestFlight（v3 测试版）](https://testflight.apple.com/join/GKGaut99) |
-| **Android** | [GitHub Releases（APK）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
+| **iOS / iPadOS** | [TestFlight（推荐，3.0 最新版）](https://testflight.apple.com/join/GKGaut99) · [App Store（当前为旧版 v2）](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) |
+| **Android** | [官网下载页](https://www.agents-anywhere.com/download) · [GitHub Releases（APK）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Web** | [立即打开 Web（v3）](https://v3.agents-anywhere.com) |
-| **CLI / 无界面服务器** | `npm install -g anywhere-cli@beta`（含 `anywhere-cli` 与 `orches`，详见 [Connector v3 文档](connector-v3/README.md)） |
+| **CLI / 无界面服务器** | `npm install -g anywhere-cli`（含 `anywhere-cli` 与 `orches`，详见 [Connector v3 文档](connector-v3/README.md)） |
 
 **无界面服务器 / CLI 快速接入**（Node.js ≥ 22.5）：
 
 ```bash
-npm install -g anywhere-cli@beta
+npm install -g anywhere-cli
 anywhere-cli login          # 扫码或浏览器登录（自托管实例可加 --server https://<你的域名>）
 anywhere-cli serve          # 将当前主机接入工作台；详见 connector-v3/README.md
 ```
@@ -139,10 +136,10 @@ anywhere-cli serve          # 将当前主机接入工作台；详见 connector-
 
 - **macOS**：Apple Silicon / Intel，已签名并公证；支持应用内静默更新。
 - **Windows**：x64 桌面工作台（内含托管 Connector 与 `anywhere-cli` / `orches` 一键安装到 PATH）；支持静默原位更新重启。
-- **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli@beta` 后执行 `anywhere-cli serve` 接入设备。
-- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；v3 测试版可通过 TestFlight 抢先体验。
+- **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli` 后执行 `anywhere-cli serve` 接入设备。
+- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；3.0 最新版当前请通过 **TestFlight** 安装（App Store 仍为旧版 v2，暂不支持连接 3.0）。
 - **Android**：原生 Jetpack Compose 客户端，适配手机、平板与折叠屏（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
-- **版本说明与历史归档**：当前 `main` 为 v3 主线，最新预发布为 [v3.0.0-beta.11](docs/releases/3.0.0-beta.11.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。历史 v2.x 代码与文档已归档至 `_deprecated/v2/`；如需查阅历史 v2.x 发布说明，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
+- **版本说明与历史归档**：当前 `main` 为 v3 主线，最新正式版为 [v3.0.0](docs/releases/3.0.0.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。历史 v2.x 代码与文档已归档至 `_deprecated/v2/`；如需查阅历史 v2.x 发布说明，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
 
 </details>
 <!-- /aa:block -->

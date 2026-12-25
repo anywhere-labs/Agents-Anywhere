@@ -478,6 +478,8 @@ class AdminService:
 
         if req.disabled is True:
             await self._repo.revoke_all_refresh_tokens_for_user(target.id)
+            client_ids = await self._repo.list_client_ids_for_user(target.id)
+            await self._redis.clear_all_user_push_state(user_id=target.id, client_ids=client_ids)
             await self._repo.close_all_previews_for_user(target.id)
 
         await self._repo.record_audit(
@@ -502,7 +504,9 @@ class AdminService:
         if target.role == "admin" and not target.disabled and (await self._admin_repo.count_admins()) <= 1:
             raise ConflictError("cannot delete the last active administrator", code="last_admin")
 
+        client_ids = await self._repo.list_client_ids_for_user(target.id)
         device_ids = await self._admin_repo.delete_user(target.id)
+        await self._redis.clear_all_user_push_state(user_id=target.id, client_ids=client_ids)
         for did in device_ids:
             await self._redis.clear_presence(did)
             await self._redis.clear_normal_device_digest(user_id=target.id, device_id=did)

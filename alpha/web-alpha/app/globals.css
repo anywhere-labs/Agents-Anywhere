@@ -1,0 +1,1984 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "streamdown/styles.css";
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/code/dist/*.js";
+@source "../node_modules/@streamdown/math/dist/*.js";
+@source "../node_modules/@streamdown/mermaid/dist/*.js";
+@source "../node_modules/@streamdown/cjk/dist/*.js";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  /* Conversation text (messages, the composer): web-v3/AGENTS.md › 字号与层级. */
+  --text-reading: var(--reading-size);
+  --text-reading--line-height: 1.7;
+  --font-heading: var(--font-display);
+  --font-sans: var(--font-sans);
+  --font-script: var(--font-script);
+  --color-surface-raised: var(--surface-raised);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
+  --color-series-7: var(--series-7);
+  --color-series-8: var(--series-8);
+  --color-series-other: var(--series-other);
+  --color-device-teal: var(--device-teal);
+  --color-device-cyan: var(--device-cyan);
+  --color-device-sky: var(--device-sky);
+  --color-device-indigo: var(--device-indigo);
+  --color-device-purple: var(--device-purple);
+  --color-device-fuchsia: var(--device-fuchsia);
+  --color-device-lime: var(--device-lime);
+  --color-device-yellow: var(--device-yellow);
+  --color-surface-hover: var(--surface-hover);
+  --color-border-strong: var(--border-strong);
+  --color-header-menu: var(--header-menu);
+  --color-foreground-secondary: var(--foreground-secondary);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-banner: var(--banner);
+  --color-banner-foreground: var(--banner-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-card: min(var(--radius-4xl), var(--radius-card-max));
+  /* Public page type scale (AA-landingpage): hero titles and section titles. */
+  --text-display: clamp(2.75rem, 6.25vw, 6rem);
+  --text-display--line-height: 1.08;
+  --text-display--letter-spacing: -0.05em;
+  --text-heading: clamp(2.25rem, 4.4vw, 4.5rem);
+  --text-heading--line-height: 1.12;
+  --text-heading--letter-spacing: -0.045em;
+}
+
+:root {
+  color-scheme: light;
+  /* 15px on desktop & Android; iOS WebKit bumps to 16px below so body and composer match without triggering Safari focus zoom. */
+  --reading-size: 0.9375rem;
+  /* Agents Anywhere type stack: CJK-only HarmonyOS Sans SC first (its
+     unicode-range omits ASCII/Latin, so English falls straight through to
+     SF Pro on Apple / Segoe UI on Windows while Chinese uses HarmonyOS Sans
+     even on macOS instead of being intercepted by -apple-system's PingFang). */
+  --font-sans:
+    "HarmonyOS Sans SC", "SF Pro Text", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display:
+    "HarmonyOS Sans SC", "SF Pro Display", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  /* The brand wordmark's handwriting for custom brand names (self-hosted
+     via @fontsource/caveat); "Agents Anywhere" is a pre-shaped SVG path. */
+  --font-script: "Caveat", "Segoe Script", cursive;
+  /* The public frame, shared by the header and the page content so their
+       edges line up (AA --dsh-page-width/--dsh-page-gutter). The gutter
+       grows with a quarter of the viewport, so the measured header never
+       loses width as the window widens. */
+  --header-width: 1140px;
+  --header-gutter: clamp(24px, calc(25vw - 120px), 72px);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  /* Page cards are borderless filled surfaces here too. What sits on a card
+       steps down from it as dark steps up: muted, then secondary, then hover. */
+  --card: #f3f3f3;
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: #e4e4e4;
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: #ececec;
+  /* Keeps 4.5:1 on every surface up to --secondary. */
+  --muted-foreground: #666666;
+  --accent: #e4e4e4;
+  --accent-foreground: oklch(0.205 0 0);
+  /* Status colors are text too: each keeps 4.5:1 on --card. */
+  --destructive: oklch(0.55 0.245 27.325);
+  --success: oklch(0.51 0.15 150);
+  --warning: oklch(0.54 0.15 70);
+  --banner: #6b6b6b;
+  --banner-foreground: #ffffff;
+  /* Translucent like dark's, so they hold up on the page and on cards. */
+  --border: rgb(0 0 0 / 10%);
+  --input: rgb(0 0 0 / 12%);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  /* Generous card/panel scale: 12px base -> nested panels ~17px (xl),
+       tiles ~22px (2xl), popovers ~26px (3xl), cards/dialogs ~31px (card). */
+  --radius: 0.75rem;
+  --radius-card-max: 32px;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.92 0 0);
+  --sidebar-accent-foreground: oklch(0.145 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+  /* Chart categorical slots: the dataviz skill's validated palette, in its
+       fixed order (validate_palette.js on #f3f3f3 / #141414). Never cycle. */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --series-other: #a3a3a3;
+  /* Extended device indicator colors (slots 9-16; all chromatic so none clash with offline grey). */
+  --device-teal: #0d9488;
+  --device-cyan: #0891b2;
+  --device-sky: #0284c7;
+  --device-indigo: #4f46e5;
+  --device-purple: #9333ea;
+  --device-fuchsia: #c026d3;
+  --device-lime: #65a30d;
+  --device-yellow: #ca8a04;
+  --surface-raised: #ececec;
+  --surface-hover: #e4e4e4;
+  --border-strong: #d0d0d0;
+  --header-menu: var(--background);
+  --foreground-secondary: oklch(0.4 0 0);
+  --silver: linear-gradient(
+    110deg,
+    #3c3c44 0%,
+    #6a6a76 22%,
+    #9a9aa6 36%,
+    #4a4a54 49%,
+    #7a7a86 65%,
+    #44444e 82%,
+    #7a7a86 100%
+  );
+  /* The hero's one color accent (HeadlineLines): pale, low saturation. */
+  --gradient-connect: linear-gradient(
+    100deg,
+    #6e7c9b 0%,
+    #827a9c 55%,
+    #9a8090 100%
+  );
+  /* Champagne gold for prices, darkened to read on white. */
+  --gold: linear-gradient(
+    110deg,
+    #8f8571 0%,
+    #6f6550 28%,
+    #8a7f69 50%,
+    #645a46 72%,
+    #8f8571 100%
+  );
+}
+
+/*
+ * Dark is the brand theme. Values follow the AA-landingpage tokens.css palette
+ * (see ANYWHERE_API_NOTES.md Part 4 §3.1): pure black canvas, #101010 surfaces,
+ * hairline white borders, and white pill buttons with black text.
+ */
+.dark {
+  color-scheme: dark;
+  --background: #000000;
+  --foreground: #ffffff;
+  /* Page cards are borderless filled surfaces, so they sit one visible
+       step above the pure black canvas. */
+  --card: #141414;
+  --card-foreground: #ffffff;
+  --popover: #191919;
+  --popover-foreground: #ffffff;
+  --primary: #ffffff;
+  --primary-foreground: #000000;
+  /* Secondary buttons often sit on cards, one step above --card. */
+  --secondary: #262626;
+  --secondary-foreground: #ffffff;
+  --muted: #191919;
+  --muted-foreground: #929292;
+  --accent: #252525;
+  --accent-foreground: #ffffff;
+  --destructive: oklch(0.704 0.191 22.216);
+  --success: oklch(0.76 0.16 152);
+  --warning: oklch(0.8 0.15 80);
+  --banner: #404040;
+  --banner-foreground: #ffffff;
+  --border: rgb(255 255 255 / 10%);
+  --input: rgb(255 255 255 / 12%);
+  --ring: #929292;
+  --chart-1: #ffffff;
+  --chart-2: #b5b5b5;
+  --chart-3: #929292;
+  --chart-4: #5c5c5c;
+  --chart-5: #303030;
+  --sidebar: #000000;
+  --sidebar-foreground: #ffffff;
+  --sidebar-primary: #ffffff;
+  --sidebar-primary-foreground: #000000;
+  --sidebar-accent: #191919;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: rgb(255 255 255 / 10%);
+  --sidebar-ring: #929292;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --series-other: #5c5c5c;
+  --device-teal: #2dd4bf;
+  --device-cyan: #22d3ee;
+  --device-sky: #38bdf8;
+  --device-indigo: #818cf8;
+  --device-purple: #c084fc;
+  --device-fuchsia: #e879f9;
+  --device-lime: #a3e635;
+  --device-yellow: #facc15;
+  --surface-raised: #191919;
+  --surface-hover: #252525;
+  --border-strong: #303030;
+  /* The header while its menu is open (AA .site-header[data-menu-open]). */
+  --header-menu: #090909;
+  --foreground-secondary: #b5b5b5;
+  /* The metallic second line of hero titles (AA-landingpage .secondary-line). */
+  --silver: linear-gradient(
+    110deg,
+    #686872 0%,
+    #92929e 22%,
+    #c5c5ce 36%,
+    #777783 49%,
+    #aaaab5 65%,
+    #6f6f7a 82%,
+    #aaaab5 100%
+  );
+  --gradient-connect: linear-gradient(
+    100deg,
+    #c0c9dc 0%,
+    #c9c2dc 55%,
+    #d6c5d0 100%
+  );
+  /* AA-landingpage's enterprise gold (enterprise-page.module.css .gold). */
+  --gold: linear-gradient(
+    110deg,
+    #d8d3c9 0%,
+    #b8ae9b 28%,
+    #cec5b5 50%,
+    #a89e8b 72%,
+    #d8d3c9 100%
+  );
+}
+
+@layer components {
+  /* Three-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
+  [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+    --soft-edge-halo-mask: var(--soft-edge-halo-mask-light);
+  }
+
+  .dark [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+    --soft-edge-halo-mask: var(--soft-edge-halo-mask-dark);
+  }
+
+  [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
+    --soft-edge-scrim: var(--soft-edge-scrim-light);
+  }
+
+  .dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
+    --soft-edge-scrim: var(--soft-edge-scrim-dark);
+  }
+
+  /* Pure gradient fallback when backdrop-filter is unsupported by the rendering engine. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    [data-slot="progressive-blur"] [data-soft-edge-layer="fine"],
+    [data-slot="progressive-blur"] [data-soft-edge-layer="core"],
+    [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+      display: none;
+    }
+
+    [data-slot="progressive-blur"][data-direction="top"] [data-soft-edge-layer="scrim"] {
+      --soft-edge-scrim: var(--soft-edge-scrim-fallback-light, var(--soft-edge-scrim-light));
+    }
+
+    .dark [data-slot="progressive-blur"][data-direction="top"] [data-soft-edge-layer="scrim"] {
+      --soft-edge-scrim: var(--soft-edge-scrim-fallback-dark, var(--soft-edge-scrim-dark));
+    }
+  }
+
+  /* Keep the first line crisp at scrollTop = 0 and smoothly activate the soft edge over 0..16px of scroll.
+     Opacity animates on each sibling layer directly (never on their parent) so intermediate opacity < 1
+     never establishes a Backdrop Root that suppresses backdrop-filter during the fade-in. */
+  @keyframes aa-soft-edge-reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @supports ((animation-timeline: scroll()) and (animation-range: 0px 16px) and (timeline-scope: --aa-soft-edge-scroll)) {
+    [data-soft-edge-scroll-scope] {
+      timeline-scope: --aa-soft-edge-scroll;
+    }
+
+    [data-soft-edge-scroller][data-soft-edge-scroller-active="true"] {
+      scroll-timeline: --aa-soft-edge-scroll block;
+    }
+
+    [data-soft-edge-scroll-scope]
+      [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"]
+      [data-soft-edge-layer] {
+      opacity: 0;
+      animation: aa-soft-edge-reveal linear both;
+      animation-timeline: --aa-soft-edge-scroll;
+      animation-range: 0px 16px;
+    }
+
+    /* Respect reduced-motion preferences by switching cleanly between crisp (scrollTop = 0) and active (>= 1px)
+       without continuous opacity ramping. */
+    @media (prefers-reduced-motion: reduce) {
+      [data-soft-edge-scroll-scope]
+        [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"]
+        [data-soft-edge-layer] {
+        animation-timing-function: steps(1, end);
+        animation-range: 0px 1px;
+      }
+    }
+
+    /* Reset stale finished timeline state whenever this blur root's owned scroller shrinks to non-scrollable,
+       switches to a short list, or is removed (scoped to the blur root itself so nested scopes never clash). */
+    [data-soft-edge-scroll-scope]
+      [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"][data-soft-edge-scrollable="false"]
+      [data-soft-edge-layer] {
+      animation: none;
+      opacity: 0;
+    }
+  }
+
+  [data-soft-edge-scroll-scope]
+    [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"][data-scroll-reveal-js="true"]
+    [data-soft-edge-layer] {
+    animation: none;
+    opacity: var(--soft-edge-reveal, 1);
+  }
+}
+
+/* The public pages' content column. */
+@media (min-width: 1560px) {
+  :root {
+    --header-width: 1280px;
+    --header-gutter: 80px;
+  }
+}
+
+/* iOS WebKit zooms focused inputs smaller than 16px; bump reading scale uniformly so body and composer stay matched. */
+@supports (-webkit-touch-callout: none) {
+  :root {
+    --reading-size: 1rem;
+  }
+}
+
+@utility header-frame {
+  width: min(var(--header-width), calc(100% - var(--header-gutter) * 2));
+  margin-inline: auto;
+}
+
+/* Page content in the header's frame. */
+@utility page-wrap {
+  width: min(var(--header-width), calc(100% - var(--header-gutter) * 2));
+  margin-inline: auto;
+}
+
+/* Headline text in the --gradient-connect accent; gradient-text is the base
+   for any line painted by its background (with text-silver too). */
+@utility gradient-text-connect {
+  background-image: var(--gradient-connect);
+}
+@utility gradient-text {
+  color: var(--foreground);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  /* Chinese punctuation hangs outside the line box; keep it painted. */
+  padding-inline-end: 0.5em;
+  margin-inline-end: -0.5em;
+}
+
+/* Text in the --silver gradient, slowly sweeping across it. */
+@utility text-silver {
+  color: var(--muted-foreground);
+  background-image: var(--silver);
+  background-size: 240% 100%;
+  background-position: 0% 50%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: silver-sheen 4.5s ease-in-out infinite alternate;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    background-position: 50% 50%;
+  }
+}
+
+/* Text in the --gold gradient, flowing slowly as on AA's enterprise page. */
+@utility text-gold {
+  color: var(--muted-foreground);
+  background-image: var(--gold);
+  background-size: 220% 100%;
+  background-position: 0% 50%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: silver-sheen 12s ease-in-out infinite alternate;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/*
+ * A row that scrolls sideways fades out at each edge it can still scroll
+ * past: set data-fade-start / data-fade-end while there is more that way.
+ */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@utility scroll-fade {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--fade-start),
+    black calc(100% - var(--fade-end)),
+    transparent
+  );
+  transition:
+    --fade-start 200ms ease,
+    --fade-end 200ms ease;
+
+  &[data-fade-start] {
+    --fade-start: 56px;
+  }
+  &[data-fade-end] {
+    --fade-end: 56px;
+  }
+}
+
+@keyframes silver-sheen {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+
+/*
+ * A row that scrolls by itself. Its content is the list twice over, so
+ * moving it by half its width loops without a seam; with reduced motion it
+ * stands still and the viewport scrolls by hand instead.
+ */
+@utility marquee-track {
+  animation: marquee var(--marquee-duration, 60s) linear infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@utility marquee-fade {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 10%,
+    black 90%,
+    transparent
+  );
+}
+
+@keyframes marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
+
+/*
+ * Shape hierarchy (CSS Borders Level 4 `corner-shape`):
+ * 1. Circles and capsules/pills (`rounded-full`, single-line buttons, single-line
+ *    inputs, badges, switches, pill tabs, single-line sidebar & menu pills) stay strictly circular
+ *    (`corner-shape: round`) — any symmetric `superellipse(K > 1)` flattens
+ *    the vertical equator when radius equals half-height, turning a pill into
+ *    a rounded rectangle.
+ * 2. Multi-line rounded rectangles (cards, dialogs, popovers, multi-item
+ *    menus, textareas, nested panels, tiles) use `superellipse(1.35)` (n ≈
+ *    2.55): G2-continuous yet closer to a circular arc than a boxy full
+ *    `squircle` (`superellipse(2)`, n = 4), preserving `--radius` verbatim.
+ */
+@supports (corner-shape: superellipse(1.35)) {
+  :where([class*="rounded-"]) {
+    corner-shape: superellipse(1.35);
+  }
+
+  :where(
+    [class*="rounded-full"],
+    [data-slot="button"]:not([data-multiline]),
+    [data-slot="input"],
+    [data-slot="input-group"]:not(
+      :has(textarea, [contenteditable="true"], [data-composer-editor], [data-align="block-start"], [data-align="block-end"])
+    ),
+    [data-slot="badge"],
+    [data-slot="switch"],
+    [data-slot="switch-thumb"],
+    [data-slot="sidebar-menu-button"]:not([data-size="lg"]):not([data-multiline]),
+    [data-slot="tabs-list"]:not([data-variant="line"]),
+    [data-slot="tabs-trigger"],
+    [data-slot="user-avatar"],
+    [data-slot="avatar"],
+    [data-slot="radio-group-item"],
+    [data-slot="radio-group-indicator"]
+  ) {
+    corner-shape: round;
+  }
+
+  /* Higher specificity than `:where([class*="rounded-"])` so dynamically toggling
+     `rounded-full` <-> `rounded-3xl` on single-line user message pills never lags or
+     inherits `superellipse(1.35)` during scroll/re-paint in Chromium. */
+  [data-user-bubble-shape="pill"] {
+    corner-shape: round;
+  }
+
+  /* Composer outer shell: concentric with the 32px (`r=16px`) circular send/+ buttons inset by 8px + 1px border.
+     Circular fallback uses 25px (`16 + 8 + 1`); with `superellipse(1.35)` (`n ≈ 2.55`), the shallower diagonal cut
+     (`0.3369 * R` vs circular `0.4142 * R`) reaches optical concentricity (`7.8px` diagonal vs `8px` straight edges)
+     at `--radius-card` (`31.2px`). */
+  [data-composer-shell] {
+    border-radius: var(--radius-card);
+    corner-shape: superellipse(1.35);
+  }
+}
+
+/* Page switches are intentionally instant (no ViewTransition slide/fade animation). */
+
+/* See LANGUAGE_PENDING_SCRIPT (optional SSR flash guard). */
+html[data-language-pending] body {
+  visibility: hidden;
+}
+
+/*
+ * Reading text (Markdown in conversations, the assistant and file previews). Unlayered on purpose: it must win over
+ * the utility classes Streamdown puts on its elements (`text-2xl` on an h2 and so on). Headings stay one step above
+ * the text instead of jumping to page-title sizes. See web-v3/AGENTS.md › 字号与层级.
+ */
+.aa-md {
+  font-size: var(--text-reading);
+  line-height: var(--text-reading--line-height);
+}
+.aa-md-compact {
+  font-size: 0.875rem;
+  line-height: 1.65;
+}
+.aa-md [data-streamdown="heading-1"] {
+  font-size: 1.25em;
+  line-height: 1.5;
+  margin-top: 1.5em;
+  margin-bottom: 0.5em;
+}
+.aa-md [data-streamdown="heading-2"] {
+  font-size: 1.125em;
+  line-height: 1.5;
+  margin-top: 1.5em;
+  margin-bottom: 0.5em;
+}
+.aa-md :is([data-streamdown="heading-3"], [data-streamdown="heading-4"], [data-streamdown="heading-5"], [data-streamdown="heading-6"]) {
+  font-size: 1em;
+  line-height: 1.7;
+  margin-top: 1.25em;
+  margin-bottom: 0.25em;
+}
+.aa-md > :first-child {
+  margin-top: 0;
+}
+/* Markdown tables: single-surface hairline rhythm, readable CJK/English wrapping,
+   and smooth horizontal scroll without vertical scroll-chain traps (Android WebView >= M144). */
+.aa-md [data-slot="markdown-table-scroll"] {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.aa-md [data-streamdown="table"] {
+  border-color: var(--border);
+}
+
+.aa-md [data-streamdown="table-header"] {
+  background-color: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+
+.dark .aa-md [data-streamdown="table-header"] {
+  background-color: var(--card);
+}
+
+.aa-md [data-streamdown="table-header-cell"] {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  font-size: 0.8125em;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--foreground);
+  vertical-align: bottom;
+  padding: 0.5625rem 0.875rem;
+  min-width: 4rem;
+  max-width: 24rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.aa-md [data-streamdown="table-cell"] {
+  font-size: 0.875em;
+  line-height: 1.55;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  padding: 0.5625rem 0.875rem;
+  min-width: 4rem;
+  max-width: 24rem;
+}
+
+.aa-md :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) :is(code, a) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (hover: hover) {
+  .aa-md [data-streamdown="table-body"] [data-streamdown="table-row"]:hover {
+    background-color: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  }
+}
+
+/* Narrow phone & mobile embed table ergonomics */
+@media (max-width: 639px) {
+  .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-header-cell"] {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    padding: 0.5rem 0.75rem;
+    min-width: 4.25rem;
+    max-width: 14.5rem;
+  }
+
+  .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-cell"] {
+    font-size: 0.84375rem;
+    line-height: 1.55;
+    padding: 0.55rem 0.75rem;
+    min-width: 4.25rem;
+    max-width: 14.5rem;
+  }
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table"] {
+  border-color: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-header-cell"] {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  padding: 0.5rem 0.75rem;
+  min-width: 4.25rem;
+  max-width: 14.5rem;
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-cell"] {
+  font-size: 0.84375rem;
+  line-height: 1.55;
+  padding: 0.55rem 0.75rem;
+  min-width: 4.25rem;
+  max-width: 14.5rem;
+}
+
+/* Desktop Electron frameless window drag regions & macOS traffic-light safe insets */
+.desktop-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.desktop-no-drag,
+.desktop-drag button,
+.desktop-drag a,
+.desktop-drag input,
+.desktop-drag textarea,
+.desktop-drag select,
+.desktop-drag [role="button"],
+.desktop-drag [data-slot="dialog-content"],
+.desktop-drag [data-slot="popover-content"],
+.desktop-drag [data-slot="dropdown-menu-content"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.desktop-drag input,
+.desktop-drag textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.desktop-top-drag-strip {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  html[data-desktop-platform] .desktop-top-drag-strip,
+  html[data-pwa-wco="true"] .desktop-top-drag-strip {
+    display: block;
+    -webkit-app-region: drag;
+    app-region: drag;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-sidebar-header {
+  padding-top: 2.25rem;
+  height: auto;
+  min-height: 0;
+  padding-bottom: 0.375rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-floating-reopen {
+  left: 5.75rem;
+  top: 0.5625rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-standalone-header {
+  padding-left: 5.75rem;
+}
+
+html[data-desktop-platform="darwin"] .desktop-mac-collapsed-clearance {
+  padding-left: 5.75rem;
+}
+
+/* Desktop PWA Window Controls Overlay (WCO) — left traffic-light inset on macOS PWAs. */
+html[data-pwa-wco-left="true"] .desktop-mac-sidebar-header {
+  padding-top: max(2.25rem, calc(var(--wco-height, env(titlebar-area-height, 36px)) + 0.25rem));
+  height: auto;
+  min-height: 0;
+  padding-bottom: 0.375rem;
+}
+
+html[data-pwa-wco-left="true"] .desktop-mac-floating-reopen {
+  left: calc(var(--wco-left, env(titlebar-area-x, 80px)) + 0.75rem);
+  top: 0.5625rem;
+}
+
+html[data-pwa-wco-left="true"] .desktop-mac-standalone-header {
+  padding-left: calc(var(--wco-left, env(titlebar-area-x, 80px)) + 0.75rem);
+}
+
+html[data-pwa-wco-left="true"] .desktop-mac-collapsed-clearance {
+  padding-left: calc(var(--wco-left, env(titlebar-area-x, 80px)) + 0.75rem);
+}
+
+html[data-desktop-platform="win32"] .desktop-win-header-end {
+  padding-right: 10rem;
+}
+
+/* Bottom drawers never collide with Windows' top-right titleBarOverlay (— □ ×). */
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-header-end {
+  padding-right: 0.75rem;
+}
+
+html[data-desktop-platform="win32"] .desktop-win-floating-end {
+  right: 10rem;
+}
+
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-floating-end {
+  right: 0.75rem;
+}
+
+/* Full-bleed SidePanel tab strip clearance on Windows (native titleBarOverlay + floating +/x pill). */
+html[data-desktop-platform="win32"] .desktop-win-tablist-end {
+  padding-right: 15.25rem;
+  scroll-padding-right: 15.25rem;
+}
+
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-tablist-end {
+  padding-right: 6rem;
+  scroll-padding-right: 6rem;
+}
+
+html[data-desktop-platform="win32"] .desktop-win-tablist-fade-end {
+  width: 15.25rem;
+  background-image: linear-gradient(
+    to left,
+    var(--background) 0%,
+    var(--background) 62%,
+    color-mix(in oklab, var(--background) 35%, transparent) 82%,
+    transparent 100%
+  );
+}
+
+html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-tablist-fade-end {
+  width: 6rem;
+  background-image: linear-gradient(
+    to left,
+    var(--background) 0%,
+    var(--background) 15%,
+    color-mix(in oklab, var(--background) 30%, transparent) 50%,
+    transparent 100%
+  );
+}
+
+/* Keep right-edge floating drawers & sheets below Windows' 56px native titleBarOverlay (— □ ×). */
+html[data-desktop-platform="win32"] [data-orches-sheet][data-swipe-direction="right"] {
+  top: 3.5rem;
+  margin-top: 0.25rem;
+  height: auto;
+  max-height: calc(100dvh - 3.75rem - var(--drawer-inset, 0.75rem));
+}
+
+html[data-desktop-platform="win32"] [data-slot="sheet-content"][data-side="right"] {
+  top: 3.5rem;
+  height: calc(100% - 3.5rem);
+}
+
+/* Keep centered dialogs & settings modals clear of Windows' 56px native titleBarOverlay (— □ ×). */
+html[data-desktop-platform="win32"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
+  top: calc(50% + 1.75rem);
+  max-height: calc(100dvh - 5rem);
+}
+
+/* Keep top-anchored dialogs (e.g. CommandPalette) near the top while clearing Windows' 56px titleBarOverlay on short windows. */
+html[data-desktop-platform="win32"] [data-slot="dialog-content"][data-top-anchored="true"] {
+  top: max(14%, 4rem);
+  max-height: calc(100dvh - max(14%, 4rem) - 1.5rem);
+}
+
+html[data-desktop-platform="win32"] [data-slot="dialog-content"][data-split-dialog="true"]:not([data-phone-fullscreen="true"]) {
+  height: min(620px, calc(100dvh - 6rem));
+}
+
+/* Suppress top-bar button tooltips on Windows Desktop so they never collide with native window controls. */
+html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topbar-hidden="true"] {
+  display: none;
+}
+
+/*
+ * Desktop native translucent sidebar (Windows 11 Mica / macOS under-window blur).
+ * Only activates inside the workbench (`:has([data-workbench-shell])`) so standalone pages stay opaque,
+ * and paints a single crisp 1px inset hairline inside `[data-slot="sidebar-inner"]` while removing the
+ * outer container border to guarantee zero unpainted 1px seam gap and zero duplicate/thickened dividers.
+ *
+ * Tint opacities are calibrated per OS backdrop material:
+ * - macOS `under-window` vibrancy already applies native frost, so lighter CSS tints (55% / 32% / 12%)
+ *   let the desktop blur read clearly while preserving crisp text contrast on bright/dark wallpapers.
+ * - Windows 11 Mica (default) carries a strong system mask (~80% neutral surface + blurred wallpaper chroma),
+ *   so `win32` uses much lighter CSS tints (40% / 18% / transparent) — with Airy (30) showing 100% pure Mica.
+ * - Windows 11 Acrylic (optional) blurs live behind-window content with a much lighter DWM tint than Mica,
+ *   so `[data-desktop-sidebar-material="acrylic"]` matches macOS's three-tier frosted tints (55% / 32% / 12%)
+ *   for consistent readability and depth across platforms.
+ */
+html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]),
+html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]) body {
+  background-color: transparent;
+}
+
+html[data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(250 250 250 / 32%);
+  --sidebar-accent: rgb(0 0 0 / 7%);
+  --sidebar-seam: rgb(0 0 0 / 8%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 55%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 32%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(250 250 250 / 12%);
+}
+
+html.dark[data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(0 0 0 / 32%);
+  --sidebar-accent: rgb(255 255 255 / 10%);
+  --sidebar-seam: rgb(255 255 255 / 9%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 55%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 32%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(0 0 0 / 12%);
+}
+
+/* Windows 11 Mica carries its own built-in DWM surface mask — use lighter CSS overlays so each tier is distinct. */
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(250 250 250 / 18%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 40%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 18%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: transparent;
+}
+
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(0 0 0 / 18%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 40%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 18%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: transparent;
+}
+
+/* Windows 11 Acrylic blurs live behind-window content — match macOS three-tier frosted tints (55% / 32% / 12%). */
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"] {
+  --sidebar: rgb(250 250 250 / 32%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 55%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 32%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(250 250 250 / 12%);
+}
+
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"] {
+  --sidebar: rgb(0 0 0 / 32%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 55%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 32%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(0 0 0 / 12%);
+}
+
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="left"] {
+  border-right-width: 0;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="right"] {
+  border-left-width: 0;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-inner"] {
+  transition: background-color 180ms ease-out;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-container"][data-side="left"] > [data-slot="sidebar-inner"] {
+  box-shadow: inset -1px 0 0 var(--sidebar-seam);
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-container"][data-side="right"] > [data-slot="sidebar-inner"] {
+  box-shadow: inset 1px 0 0 var(--sidebar-seam);
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-mobile="true"] {
+  background-color: var(--background);
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-inner"] {
+    transition: none;
+  }
+}
+
+/* Desktop PWA Window Controls Overlay (WCO) — right overlay clearance (Windows controls + macOS/Win PWA menu strip). */
+html[data-pwa-wco-right="true"] .desktop-win-header-end {
+  padding-right: calc(var(--wco-right, 0px) + 1rem);
+}
+
+html[data-pwa-wco-right="true"] [data-slot="drawer-content"] .desktop-win-header-end {
+  padding-right: 0.75rem;
+}
+
+html[data-pwa-wco-right="true"] .desktop-win-floating-end {
+  right: calc(var(--wco-right, 0px) + 1rem);
+}
+
+html[data-pwa-wco-right="true"] [data-slot="drawer-content"] .desktop-win-floating-end {
+  right: 0.75rem;
+}
+
+html[data-pwa-wco-right="true"] .desktop-win-tablist-end {
+  padding-right: calc(var(--wco-right, 0px) + 6.25rem);
+  scroll-padding-right: calc(var(--wco-right, 0px) + 6.25rem);
+}
+
+html[data-pwa-wco-right="true"] [data-slot="drawer-content"] .desktop-win-tablist-end {
+  padding-right: 6rem;
+  scroll-padding-right: 6rem;
+}
+
+html[data-pwa-wco-right="true"] .desktop-win-tablist-fade-end {
+  width: calc(var(--wco-right, 0px) + 6.25rem);
+  background-image: linear-gradient(
+    to left,
+    var(--background) 0%,
+    var(--background) calc(var(--wco-right, 0px) + 3.75rem),
+    color-mix(in oklab, var(--background) 35%, transparent) calc(var(--wco-right, 0px) + 5rem),
+    transparent 100%
+  );
+}
+
+html[data-pwa-wco-right="true"] [data-slot="drawer-content"] .desktop-win-tablist-fade-end {
+  width: 6rem;
+  background-image: linear-gradient(
+    to left,
+    var(--background) 0%,
+    var(--background) 15%,
+    color-mix(in oklab, var(--background) 30%, transparent) 50%,
+    transparent 100%
+  );
+}
+
+html[data-pwa-wco-right="true"] [data-orches-sheet][data-swipe-direction="right"] {
+  top: max(3.5rem, var(--wco-height, 0px));
+  margin-top: 0.25rem;
+  height: auto;
+  max-height: calc(100dvh - max(3.75rem, calc(var(--wco-height, 0px) + 0.25rem)) - var(--drawer-inset, 0.75rem));
+}
+
+html[data-pwa-wco-right="true"] [data-slot="sheet-content"][data-side="right"] {
+  top: max(3.5rem, var(--wco-height, 0px));
+  height: calc(100% - max(3.5rem, var(--wco-height, 0px)));
+}
+
+html[data-pwa-wco-right="true"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
+  top: calc(50% + max(1.75rem, calc(var(--wco-height, 0px) * 0.5)));
+  max-height: calc(100dvh - max(5rem, calc(var(--wco-height, 0px) + 1.5rem)));
+}
+
+html[data-pwa-wco-right="true"] [data-slot="dialog-content"][data-top-anchored="true"] {
+  top: max(14%, max(4rem, calc(var(--wco-height, 0px) + 0.5rem)));
+  max-height: calc(100dvh - max(14%, max(4rem, calc(var(--wco-height, 0px) + 0.5rem))) - 1.5rem);
+}
+
+html[data-pwa-wco-right="true"] [data-slot="dialog-content"][data-split-dialog="true"]:not([data-phone-fullscreen="true"]) {
+  height: min(620px, calc(100dvh - max(6rem, calc(var(--wco-height, 0px) + 2.5rem))));
+}
+
+html[data-pwa-wco-right="true"] [data-slot="tooltip-content"][data-win-topbar-hidden="true"] {
+  display: none;
+}
+
+/* Lock the root viewport inside the fixed-height workbench shell using
+   `overflow: hidden` + `overscroll-behavior: contain` (NEVER `overscroll-behavior: none`!)
+   paired with `overscroll-behavior-x: none`:
+   Chromium's `cc/input/input_handler.cc` forwards the document root's
+   `ActiveTree().overscroll_behavior()` into `ElasticOverscrollController` for
+   all scrollers, so setting vertical `overscroll-behavior-y` to `none` on
+   `html`/`body` kills macOS vertical `scrollBounce` elasticity on every inner
+   pane. Keeping `overscroll-behavior: contain` for vertical bounce while
+   setting `overscroll-behavior-x: none` suppresses horizontal trackpad
+   two-finger swipe-back navigation without breaking per-pane vertical
+   elasticity across the conversation thread and both sidebars. */
+html:has([data-workbench-shell]),
+html:has([data-workbench-shell]) body {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  overscroll-behavior-x: none;
+}
+
+/* Mobile Web & PWA: lock the root document and pin `[data-workbench-shell]` to the
+   live visual viewport (`--aa-vvh` / `--aa-vvt`) so iOS Safari / mobile browsers
+   cannot rubber-band the whole page on under-1-page chats or push headers off-screen
+   when the software keyboard opens. Desktop Electron never sets `data-mobile-shell`. */
+html:has([data-workbench-shell][data-mobile-shell="true"]),
+html:has([data-workbench-shell][data-mobile-shell="true"]) body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+[data-workbench-shell][data-mobile-shell="true"] {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--aa-vvt, 0px);
+  height: var(--aa-vvh, 100dvh);
+  min-height: 0;
+}
+
+/* Subtle native thin scrollbars & scroll-driven horizontal overflow edge masks (Modern Web Guidance) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 32%, transparent) transparent;
+}
+
+.no-scrollbar,
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Scroll-driven vertical edge fade for scrollable sidebar panes (Modern Web Guidance) */
+@property --sidebar-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --sidebar-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports (animation-timeline: scroll()) {
+  @keyframes scroll-fade-x {
+    0% {
+      mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 20px), transparent 100%);
+    }
+    5%,
+    95% {
+      mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+    }
+    100% {
+      mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 100%);
+    }
+  }
+
+  @keyframes sidebar-reveal-fade-top {
+    from {
+      --sidebar-fade-top: 0px;
+    }
+    to {
+      --sidebar-fade-top: 20px;
+    }
+  }
+
+  @keyframes sidebar-hide-fade-bottom {
+    from {
+      --sidebar-fade-bottom: 20px;
+    }
+    to {
+      --sidebar-fade-bottom: 0px;
+    }
+  }
+
+  [data-slot="tabs-list"][data-scrollable="true"] {
+    animation: scroll-fade-x 1ms linear both;
+    animation-timeline: scroll(self inline);
+  }
+
+  .sidebar-scroll-fade {
+    scroll-padding-block: 20px;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation:
+      sidebar-reveal-fade-top 1ms linear both,
+      sidebar-hide-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0px 24px, calc(100% - 24px) 100%;
+  }
+}
+
+/* Compact scrollable list inside translucent popovers (e.g. model picker):
+   standard thin scrollbar with accessible thumb contrast + WebKit fallback + scroll-driven edge fade. */
+.aa-picker-scroll {
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 28%, transparent);
+  --scrollbar-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scroll-padding-block: 16px;
+}
+
+.dark .aa-picker-scroll {
+  --scrollbar-thumb: color-mix(in oklab, var(--foreground) 34%, transparent);
+}
+
+@supports not (scrollbar-color: auto) {
+  .aa-picker-scroll {
+    scrollbar-width: auto;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  .aa-picker-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .aa-picker-scroll {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      black var(--sidebar-fade-top),
+      black calc(100% - var(--sidebar-fade-bottom)),
+      transparent 100%
+    );
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    animation:
+      sidebar-reveal-fade-top 1ms linear both,
+      sidebar-hide-fade-bottom 1ms linear both;
+    animation-timeline: scroll(self y), scroll(self y);
+    animation-range: 0px 20px, calc(100% - 20px) 100%;
+  }
+}
+
+/* Smooth compositor-only entry motion for the attached queue tray and approval takeover sheet
+   (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
+.aa-dock-entry {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity 180ms ease-out,
+    translate 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .aa-dock-entry {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-dock-entry {
+    translate: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @starting-style {
+    .aa-dock-entry {
+      translate: none;
+    }
+  }
+}
+
+/* Smooth compositor-only entry motion for the secondary Composer action button when typing mid-turn
+   (Modern Web Guidance: @starting-style with prefers-reduced-motion respect). */
+.aa-composer-action-in {
+  opacity: 1;
+  scale: 1;
+  transition:
+    opacity 150ms ease-out,
+    scale 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@starting-style {
+  .aa-composer-action-in {
+    opacity: 0;
+    scale: 0.88;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-composer-action-in {
+    scale: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @starting-style {
+    .aa-composer-action-in {
+      scale: none;
+    }
+  }
+}
+
+/* Editorial silver-sheen second headline line for Orches CLI landing page (theme-aware tokens). */
+.orches-hero-sheen {
+  color: var(--muted-foreground);
+  background: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--foreground) 44%, transparent) 0%,
+    color-mix(in oklab, var(--foreground) 64%, transparent) 24%,
+    color-mix(in oklab, var(--foreground) 88%, transparent) 40%,
+    color-mix(in oklab, var(--foreground) 52%, transparent) 54%,
+    color-mix(in oklab, var(--foreground) 76%, transparent) 70%,
+    color-mix(in oklab, var(--foreground) 46%, transparent) 86%,
+    color-mix(in oklab, var(--foreground) 72%, transparent) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: orches-silver-sheen 5s ease-in-out infinite alternate;
+}
+
+@keyframes orches-silver-sheen {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orches-hero-sheen {
+    animation: none;
+    background-position: 50% 50%;
+  }
+}
+
+/* Native <details> disclosure slide animation (Modern Web Guidance: ::details-content + interpolate-size,
+   progressive enhancement in browsers without interpolate-size/transition-behavior). */
+.aa-disclosure > summary {
+  list-style: none;
+}
+.aa-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.aa-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.aa-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .aa-disclosure::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 200ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Floating top status capsule entry motion (Modern Web Guidance: @starting-style + prefers-reduced-motion). */
+.aa-status-capsule {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
+  transition:
+    opacity 180ms ease-out,
+    translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@starting-style {
+  .aa-status-capsule {
+    opacity: 0;
+    translate: 0 -8px;
+    scale: 0.96;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aa-status-capsule {
+    translate: none;
+    scale: none;
+    transition: opacity 100ms ease-out;
+  }
+  @starting-style {
+    .aa-status-capsule {
+      translate: none;
+      scale: none;
+    }
+  }
+}
+
+/* Floating upward checklist card opening from the bottom todo pill (Modern Web Guidance: @starting-style + reduced motion). */
+.aa-todo-card {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
+  transform-origin: bottom center;
+  transition:
+    opacity 180ms ease-out,
+    translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@starting-style {
+  .aa-todo-card {
+    opacity: 0;
+    translate: 0 8px;
+    scale: 0.96;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aa-todo-card {
+    translate: none;
+    scale: none;
+    transition: opacity 100ms ease-out;
+  }
+  @starting-style {
+    .aa-todo-card {
+      translate: none;
+      scale: none;
+    }
+  }
+}
+
+/* Native <details> progressive height reveal for Settings › Changelog (Modern Web Guidance). */
+.aa-changelog-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.aa-changelog-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .aa-changelog-details::details-content {
+    transition: block-size 220ms cubic-bezier(0.22, 1, 0.36, 1), content-visibility 220ms ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* Mobile model/config picker drill-down directional crossfade + zero-jitter bottom anchor while morphing. */
+[data-aa-morph-anchor="top"] {
+  position: fixed !important;
+  top: auto !important;
+  right: auto !important;
+  left: var(--aa-morph-left) !important;
+  bottom: var(--aa-morph-bottom) !important;
+  transform: none !important;
+}
+@keyframes aa-picker-slide-forward {
+  from {
+    opacity: 0;
+    translate: 10px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes aa-picker-slide-back {
+  from {
+    opacity: 0;
+    translate: -10px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+.aa-picker-view-forward {
+  animation: aa-picker-slide-forward 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.aa-picker-view-back {
+  animation: aa-picker-slide-back 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aa-picker-view-forward,
+  .aa-picker-view-back {
+    animation: none;
+  }
+}
+
+/* ── Mobile Native WebView Embed (`AA_MOBILE_EMBED=1` / `/embed` / `aa.native/3`) ───────────────────────────────
+   Eliminates all web-wrapper tells:
+   - Single document-level scroller (never lock html/body with overflow-hidden or h-dvh).
+   - Transparent canvas so native `systemBackground` + Liquid Glass bars blend with zero seam.
+   - Native OS font stack (iOS SF Pro / PingFang SC, Android Roboto / Noto Sans CJK SC).
+   - Safe-area scroll padding (`--aa-inset-top/bottom/left/right`) so focused elements clear native chrome.
+   - No tap highlights, no long-press callouts, no accidental chrome text selection, no sticky touch hover. */
+html[data-mobile-embed="true"] {
+  --aa-inset-top: 0px;
+  --aa-inset-bottom: 0px;
+  --aa-inset-left: 0px;
+  --aa-inset-right: 0px;
+  --aa-font-scale: 1;
+  font-size: calc(16px * var(--aa-font-scale, 1));
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  --font-display:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overflow-anchor: none;
+  scroll-padding-top: calc(var(--aa-inset-top, 0px) + 1rem);
+  scroll-padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1rem);
+  background: transparent;
+}
+
+html[data-mobile-embed="true"] body {
+  min-height: 100%;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  overscroll-behavior-x: none;
+  overflow-wrap: break-word;
+}
+
+/* Native iOS / Android shells own the top soft-edge chrome; suppress Web top blur inside mobile embed. */
+html[data-mobile-embed="true"] [data-slot="progressive-blur"][data-direction="top"] {
+  display: none;
+}
+
+html[data-mobile-embed="true"] button,
+html[data-mobile-embed="true"] a,
+html[data-mobile-embed="true"] [role="button"],
+html[data-mobile-embed="true"] [role="tab"],
+html[data-mobile-embed="true"] nav,
+html[data-mobile-embed="true"] header,
+html[data-mobile-embed="true"] label {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html[data-mobile-embed="true"] .aa-md,
+html[data-mobile-embed="true"] pre,
+html[data-mobile-embed="true"] code,
+html[data-mobile-embed="true"] [data-mobile-selectable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+html[data-mobile-embed="true"] input,
+html[data-mobile-embed="true"] textarea,
+html[data-mobile-embed="true"] select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Suppress sticky :hover backgrounds on touch screens while preserving responsive :active press feedback. */
+@media (hover: none) {
+  html[data-mobile-embed="true"] button:hover:not(:active),
+  html[data-mobile-embed="true"] a:hover:not(:active),
+  html[data-mobile-embed="true"] [role="button"]:hover:not(:active) {
+    filter: none;
+  }
+
+  html[data-mobile-embed="true"] button:active:not(:disabled),
+  html[data-mobile-embed="true"] [role="button"]:active:not([aria-disabled="true"]) {
+    opacity: 0.78;
+    transition: opacity 80ms ease-out;
+  }
+}
+
+html[data-mobile-embed="true"][data-reduce-motion="true"] *:not([data-sd-animate]):not([data-sd-animate-marker]),
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::before,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-mobile-embed="true"][data-high-contrast="true"] {
+  --muted-foreground: var(--foreground);
+  --border: var(--border-strong);
+}
+
+/* Mobile embed safe-area containers live inside `@layer components` so Tailwind v4
+   `@layer utilities` (like `sm:*`, `px-*`, `py-*`) are never overridden by unlayered CSS.
+   - `.aa-mobile-embed-page` (chat, device, drive): 20px (1.25rem) horizontal gutters on phones
+     aligning with native Liquid Glass bar margins (24px / 1.5rem on tablets), plus generous
+     top (+0.75rem) and bottom (+1rem) breathing room past native floating chrome.
+   - `.aa-mobile-embed-sheet` (panel): flush to native Sheet insets (grabber only, no custom
+     native bar buttons) so SidePanel manages its own internal chrome cleanly. */
+html[data-mobile-embed="true"],
+html[data-mobile-embed="true"] body {
+  max-width: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+/* Native-feeling horizontal tab strips on mobile embed: hide desktop ScrollArea track under pill tabs. */
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-scrollbar"] {
+  display: none !important;
+}
+
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewport"] {
+  padding-bottom: 0.25rem !important;
+}
+
+/* Keep centered modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
+   home-indicator safe areas so close buttons never extend under native floating chrome or
+   top-edge blur. Exclude full-screen SplitDialogs (`data-phone-fullscreen="true"`, e.g. Agent
+   settings on iPhone / Duo / iPad split-view) which intentionally pin to `top: 0` with `translate-y-0`. */
+html[data-mobile-embed="true"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
+  max-height: calc(
+    100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px) - 24px
+  ) !important;
+  top: calc(
+    var(--aa-safe-top, env(safe-area-inset-top, 59px)) +
+      (100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px)) / 2
+  ) !important;
+}
+
+/* User message bubble radii (single-line pill `rounded-full` + multi-line `rounded-3xl` with
+   `corner-shape: superellipse(1.35)`) are owned directly by `thread.tsx` across all platforms
+   so mobile embed matches the 24pt Liquid Glass composer without overriding pill/collaborator shapes. */
+
+/* Compositor-only left-to-right metallic shimmer sweep for mobile WebView embed:
+   `tw-shimmer` animates `background-position` with `background-clip: text`, which is non-compositable
+   in WebKit and forces 60-120Hz full-TileGrid CPU repaints, `Document::updateEventRegions()`, GPU
+   glyph re-rasterization, and per-frame IOSurface commits behind native Liquid Glass bars.
+   Instead, render the running label in crisp `--foreground` and glide an isolated `::after` veil
+   tinted with `--aa-shimmer-surface` + a transparent 110deg highlight slot purely via CoreAnimation
+   GPU-composited `transform: translate3d(...)` (~0% WebContent CPU, visually matching desktop shimmer). */
+@keyframes aa-embed-shimmer-sweep {
+  from {
+    transform: translate3d(-66.6667%, 0, 0);
+  }
+  to {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+html[data-mobile-embed="true"] {
+  --aa-shimmer-surface: var(--background);
+  --aa-shimmer-veil: color-mix(in srgb, var(--aa-shimmer-surface) 42%, transparent);
+}
+
+html[data-mobile-embed="true"].dark {
+  --aa-shimmer-veil: color-mix(in srgb, var(--aa-shimmer-surface) 46%, transparent);
+}
+
+html[data-mobile-embed="true"] .shimmer,
+html[data-mobile-embed="true"] [data-status="running"] > [data-slot="trace-title"],
+html[data-mobile-embed="true"] .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+html[data-mobile-embed="true"] .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+  -webkit-text-fill-color: currentColor;
+  background-image: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"],
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+    position: relative;
+    overflow: hidden;
+    color: var(--foreground);
+    isolation: isolate;
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+    --aa-shimmer-surface: var(--muted);
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"]::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 300%;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      var(--aa-shimmer-veil) 0%,
+      var(--aa-shimmer-veil) 41%,
+      transparent 50%,
+      var(--aa-shimmer-veil) 59%,
+      var(--aa-shimmer-veil) 100%
+    );
+    will-change: transform;
+    animation: aa-embed-shimmer-sweep var(--shimmer-duration, 2s) linear infinite;
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer:where([dir="rtl"], [dir="rtl"] *)::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"]:where([dir="rtl"], [dir="rtl"] *)::after {
+    animation-direction: reverse;
+  }
+}
+
+/* Keep in-page spinning icons on their own compositor layer so they never dirty surrounding chat tiles. */
+html[data-mobile-embed="true"] .animate-spin {
+  will-change: transform;
+}
+
+@layer components {
+  .aa-mobile-embed-page {
+    min-height: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-anchor: none;
+    padding-top: calc(var(--aa-inset-top, 0px) + 12px);
+    padding-bottom: calc(var(--aa-inset-bottom, 0px) + 16px);
+    padding-left: calc(var(--aa-inset-left, 0px) + 20px);
+    padding-right: calc(var(--aa-inset-right, 0px) + 20px);
+  }
+
+  @media (min-width: 640px) {
+    .aa-mobile-embed-page {
+      padding-left: calc(var(--aa-inset-left, 0px) + 24px);
+      padding-right: calc(var(--aa-inset-right, 0px) + 24px);
+    }
+  }
+
+  .aa-mobile-embed-settings {
+    min-height: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  .aa-mobile-embed-sheet {
+    height: 100dvh;
+    max-height: 100dvh;
+    max-width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: var(--background);
+    color: var(--foreground);
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: 0;
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+
+  .aa-mobile-embed-sheet[data-active-tab="terminal"] {
+    padding-bottom: var(--aa-inset-bottom, 0px);
+  }
+
+  .aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+    [data-slot="panel-body"]::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 18px;
+    z-index: 15;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      var(--background) 0%,
+      color-mix(in srgb, var(--background) 70%, transparent) 42%,
+      transparent 100%
+    );
+  }
+
+  .aa-mobile-embed-sheet [data-slot="panel-tabbar"] {
+    touch-action: pan-x;
+  }
+
+  /* Scope scroll containment strictly to real scroll containers inside the sheet.
+     Never apply `overscroll-behavior` via `*`: since Chrome 144+, `overscroll-behavior` also
+     applies to non-scrollable `overflow: hidden` boxes (such as `.truncate` file-tree labels),
+     trapping touch drags before they can chain up to the enclosing list scroller on Android
+     System WebView 144+. */
+  .aa-mobile-embed-sheet .overflow-y-auto,
+  .aa-mobile-embed-sheet .overflow-auto {
+    overscroll-behavior-y: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  /* Inline Markdown tables scroll horizontally only; keep vertical scroll chaining open so
+     Android System WebView 144+ never traps vertical sheet drags that begin over a table. */
+  .aa-mobile-embed-sheet [data-slot="markdown-table-scroll"] {
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    touch-action: pan-x pan-y;
+  }
+
+  .aa-mobile-embed-root {
+    min-height: 100%;
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: var(--aa-inset-bottom, 0px);
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+}
+
+/* Ensure inner panel scrollers clear the iOS home indicator while bleeding visually to the bottom edge. */
+.aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+  [data-slot="panel-body"] .flex-1.overflow-y-auto,
+.aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+  [data-slot="panel-body"] .flex-1.overflow-auto {
+  padding-top: 0.75rem;
+  padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1.5rem);
+}
+
+/* Quiet bottom-centered `/new` hint entry animation using CSS @starting-style (Modern Web Guidance). */
+.aa-workbench-hint {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-workbench-hint {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* Native `<progress>` bar for agent installation (Modern Web Guidance: determinate + cqi/translate indeterminate). */
+progress.aa-install-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  --aa-progress-radius: 9999px;
+  --aa-progress-indeterminate-size: 32%;
+  --aa-progress-indeterminate-duration: 1.45s;
+  border-radius: var(--aa-progress-radius);
+  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.aa-install-progress {
+    --aa-progress-indeterminate-duration: 10s;
+  }
+}
+
+progress.aa-install-progress:dir(rtl) {
+  --aa-progress-indeterminate-animation: aa-install-progress-indeterminate
+    var(--aa-progress-indeterminate-duration) infinite linear reverse;
+}
+
+progress.aa-install-progress:indeterminate {
+  --aa-progress-animation: var(
+    --aa-progress-indeterminate-animation,
+    aa-install-progress-indeterminate var(--aa-progress-indeterminate-duration) infinite linear
+  );
+}
+
+progress.aa-install-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.aa-install-progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: var(--aa-progress-radius);
+  transition: inline-size 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: var(--aa-progress-animation, revert-rule);
+}
+
+progress.aa-install-progress::-moz-progress-bar {
+  background: var(--primary);
+  border-radius: var(--aa-progress-radius);
+  transition: inline-size 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: var(--aa-progress-animation, revert-rule);
+}
+
+@keyframes aa-install-progress-indeterminate {
+  from,
+  to {
+    inline-size: var(--aa-progress-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+/* Native <details> smooth disclosure animation for the Product Improvement Program checklist. */
+details.aa-telemetry-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.aa-telemetry-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.aa-telemetry-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.24s;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
+  }
+}

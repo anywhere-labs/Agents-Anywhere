@@ -310,7 +310,8 @@ fun Sidebar(state: AppState) {
         if (dev == null || !state.isIsolatedSidebarDevice(dev)) drillDeviceId = null
     }
 
-    BackHandler(enabled = drillDeviceId != null) {
+    val sidebarCurrentlyOpen = if (surface.isElevatedGrey) state.splitSidebarOpen else state.drawerOpen
+    BackHandler(enabled = drillDeviceId != null && sidebarCurrentlyOpen) {
         drillDeviceId = null
     }
 
@@ -476,7 +477,6 @@ fun Sidebar(state: AppState) {
             } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
                 items.add(
                     MenuItem("核对 8 位安全码", "ShieldCheck") {
-                        state.drawerOpen = false
                         state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
                     },
                 )
@@ -1184,7 +1184,6 @@ fun Sidebar(state: AppState) {
                                             .clip(ContinuousCapsule)
                                             .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                             .pressable(Press.Dim) {
-                                                state.drawerOpen = false
                                                 state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
                                             },
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -1585,7 +1584,7 @@ fun Sidebar(state: AppState) {
                             .size(48.dp)
                             .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.drawerOpen = false
+                                // Keep the sidebar drawer open behind the sheet (1:1 iOS `SidebarView.swift`).
                                 state.settingsOpen = true
                             }
                             .glass(CircleShape),
@@ -1619,7 +1618,6 @@ fun Sidebar(state: AppState) {
                                 ringColor = surface.background,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.drawerOpen = false
                                     state.updateSheetOpen = true
                                 },
                             )
@@ -1636,7 +1634,6 @@ fun Sidebar(state: AppState) {
         onDismiss = { pasteShareInviteOpen = false },
         onParsed = { token, serverOrigin ->
             pasteShareInviteOpen = false
-            state.drawerOpen = false
             state.openShareInvite(token, serverOrigin)
         },
     )

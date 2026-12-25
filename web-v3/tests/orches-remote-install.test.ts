@@ -185,4 +185,17 @@ describe("Remote Orches setup helpers & mobile bridge tunnel flow", () => {
       bridge.dispose()
     }
   })
+
+  it("handles legacy or partial OrchesSetupStatus missing skill_targets without throwing", () => {
+    const partialStatus = {
+      cli_installed: true,
+      cli_up_to_date: true,
+      cli_managed: true,
+      can_install_cli: true,
+      in_path: true,
+      needs_shell_restart: false,
+    } as unknown as Parameters<typeof isOrchesStatusFullyReady>[0]
+    expect(isOrchesStatusFullyReady(partialStatus)).toBe(false)
+    expect(classifyRemoteOrchesActionMode(partialStatus)).toBe("sync_skills")
+  })
 })

@@ -52,6 +52,7 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   NativeContextMenuItem,
   NativeContextMenuPosition,
   PairedClientsListResponse,
@@ -78,6 +79,7 @@ const IPC = {
   connectorRestart: "aa:connector:restart",
   connectorResolveConflict: "aa:connector:resolve-conflict",
   connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
+  connectorSetTelemetry: "aa:connector:set-telemetry",
   connectorStateEvent: "aa:connector:state-event",
   connectorLocalConnectionEvent: "aa:connector:local-connection-event",
 
@@ -159,6 +161,8 @@ const IPC = {
 
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
+  notificationsIsWindowFocused: "aa:notifications:is-window-focused",
+  notificationsWindowFocusEvent: "aa:notifications:window-focus-event",
 
   lanStatus: "aa:lan:status",
   lanUpdateSettings: "aa:lan:update-settings",
@@ -189,9 +193,32 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
   };
 }
 
+function readPreloadArg(prefix: string): string | undefined {
+  for (const arg of process.argv) {
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length);
+    }
+  }
+  return undefined;
+}
+
+const rawChannel = readPreloadArg("--aa-channel=");
+const desktopChannel: "release" | "alpha" = rawChannel === "alpha" ? "alpha" : "release";
+const desktopAppName =
+  readPreloadArg("--aa-app-name=") ||
+  (desktopChannel === "alpha" ? "Agents Anywhere Alpha" : "Agents Anywhere");
+const desktopDeepLinkScheme =
+  readPreloadArg("--aa-deep-link-scheme=") ||
+  (desktopChannel === "alpha"
+    ? "dev.agentsanywhere.desktop.v3.alpha"
+    : "dev.agentsanywhere.desktop.v3");
+
 const bridge: DesktopBridge = {
   version: process.versions.electron ? `electron-${process.versions.electron}` : "unknown",
   platform: process.platform,
+  channel: desktopChannel,
+  appName: desktopAppName,
+  deepLinkScheme: desktopDeepLinkScheme,
   secureStore: Object.freeze({
     available: () => invoke<boolean>(IPC.secureAvailable),
     get: (key: string) => invoke<string | null>(IPC.secureGet, key),
@@ -211,6 +238,8 @@ const bridge: DesktopBridge = {
       invoke<DesktopStateSnapshot>(IPC.connectorResolveConflict, action),
     refreshLocalConnection: () =>
       invoke<DesktopLocalConnection>(IPC.connectorRefreshLocalConnection),
+    setTelemetry: (enabled: boolean) =>
+      invoke<LocalAdminTelemetryResponse>(IPC.connectorSetTelemetry, enabled),
     onState: (listener: (state: DesktopStateSnapshot) => void) =>
       subscribe<DesktopStateSnapshot>(IPC.connectorStateEvent, listener),
     onLocalConnection: (listener: (conn: DesktopLocalConnection | null) => void) =>
@@ -329,6 +358,9 @@ const bridge: DesktopBridge = {
   notifications: Object.freeze({
     show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),
     setBadge: (count: number) => invoke<void>(IPC.notificationsSetBadge, count),
+    isWindowFocused: () => invoke<boolean>(IPC.notificationsIsWindowFocused),
+    onWindowFocusChange: (listener: (focused: boolean) => void) =>
+      subscribe<boolean>(IPC.notificationsWindowFocusEvent, listener),
   }),
   clipboard: Object.freeze({
     readText: () => invoke<string>(IPC.clipboardReadText),

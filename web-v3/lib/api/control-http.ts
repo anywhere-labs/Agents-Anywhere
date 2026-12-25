@@ -11,6 +11,8 @@ import type {
   AssistantEncryptionStatusResponse,
   AssistantKeyEnvelopeView,
   AssistantTokensBalanceView,
+  AssistantTokensDevicePollView,
+  AssistantTokensDeviceStartView,
   AssistantTokensView,
   AuthConfigResponse,
   AuthTokenResponse,
@@ -49,6 +51,8 @@ import type {
   MobileLoginQrCreateResponse,
   MobileLoginStatusResponse,
   PresignedHttpTarget,
+  PushPreferencesView,
+  PutPushPreferencesRequest,
   RegisterDeviceResponse,
   RevokeShareResponse,
   ShareInvitePreviewResponse,
@@ -194,6 +198,7 @@ export function fetchAuthConfig(serverUrl: string): Promise<AuthConfigResponse> 
 
 export interface ServerHealthResponse {
   status?: string
+  channel?: "release" | "alpha"
   previews_enabled?: boolean
 }
 
@@ -370,13 +375,15 @@ export function confirmMobileLogin(
   serverUrl: string,
   token: string,
   loginToken: string,
-  approved: boolean
+  approved: boolean,
+  signal?: AbortSignal
 ): Promise<MobileLoginStatusResponse> {
   return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/confirm", {
     method: "POST",
     token,
     cache: "no-store",
     body: JSON.stringify({ login_token: loginToken, approved }),
+    ...(signal ? { signal } : {}),
   })
 }
 
@@ -674,6 +681,75 @@ export interface AdminAnalyticsTrends {
   server_time: string
 }
 
+export type TelemetryChannelFilter = "release" | "beta" | "alpha"
+
+export interface AdminTelemetryDimensionItem {
+  platform?: string | null
+  key: string
+  events: number
+  devices: number
+}
+
+export interface AdminTelemetryAgentUsageItem {
+  agent_id: string
+  sessions: number
+  turns: number
+  devices: number
+}
+
+export interface AdminTelemetryConnectionItem {
+  connection: string
+  ok_count: number
+  error_count: number
+  latency_buckets: Record<string, number>
+  devices: number
+}
+
+export interface AdminTelemetryLifecycleItem {
+  agent_id: string
+  op: string
+  ok_count: number
+  error_count: number
+  top_errors: AdminKeyCountItem[]
+}
+
+export interface AdminTelemetryErrorItem {
+  module: string
+  error_code: string
+  events: number
+  devices: number
+}
+
+export interface AdminTelemetryDailyPoint {
+  date: string
+  events: number
+  active_devices: number
+  sessions: number
+  turns: number
+}
+
+export interface AdminTelemetryInsights {
+  from_date: string
+  to_date: string
+  days: number
+  channel: TelemetryChannelFilter | null
+  total_events: number
+  active_anon_devices: number
+  by_channel: AdminKeyCountItem[]
+  app_versions: AdminTelemetryDimensionItem[]
+  os_versions: AdminTelemetryDimensionItem[]
+  android_webviews: AdminTelemetryDimensionItem[]
+  form_factors: AdminTelemetryDimensionItem[]
+  agents_installed: AdminTelemetryDimensionItem[]
+  agents_active: AdminTelemetryAgentUsageItem[]
+  features: AdminTelemetryDimensionItem[]
+  connections: AdminTelemetryConnectionItem[]
+  agent_lifecycle: AdminTelemetryLifecycleItem[]
+  client_errors: AdminTelemetryErrorItem[]
+  daily_series: AdminTelemetryDailyPoint[]
+  server_time: string
+}
+
 export interface AdminServiceInfo {
   version: string
   auth_mode: "local" | "oidc"
@@ -791,6 +867,78 @@ export function fetchAdminAnalyticsTrends(
   if (params?.fresh) q.set("fresh", "true")
   const qs = q.toString() ? `?${q.toString()}` : ""
   return requestJson<AdminAnalyticsTrends>(serverUrl, `/admin/analytics/trends${qs}`, { token })
+}
+
+export function parseAdminTelemetryInsights(raw: unknown): AdminTelemetryInsights {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const num = (v: unknown, fallback = 0): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : fallback
+  const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback)
+  const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+  const rawChannel = obj.channel
+  const channel: TelemetryChannelFilter | null =
+    rawChannel === "release" || rawChannel === "beta" || rawChannel === "alpha"
+      ? rawChannel
+      : null
+
+  return {
+    from_date: str(obj.from_date),
+    to_date: str(obj.to_date),
+    days: num(obj.days, 30),
+    channel,
+    total_events: num(obj.total_events),
+    active_anon_devices: num(obj.active_anon_devices),
+    by_channel: arr<AdminKeyCountItem>(obj.by_channel),
+    app_versions: arr<AdminTelemetryDimensionItem>(obj.app_versions),
+    os_versions: arr<AdminTelemetryDimensionItem>(obj.os_versions),
+    android_webviews: arr<AdminTelemetryDimensionItem>(obj.android_webviews),
+    form_factors: arr<AdminTelemetryDimensionItem>(obj.form_factors),
+    agents_installed: arr<AdminTelemetryDimensionItem>(obj.agents_installed),
+    agents_active: arr<AdminTelemetryAgentUsageItem>(obj.agents_active),
+    features: arr<AdminTelemetryDimensionItem>(obj.features),
+    connections: arr<AdminTelemetryConnectionItem>(obj.connections).map((c) => ({
+      connection: str(c?.connection, "unknown"),
+      ok_count: num(c?.ok_count),
+      error_count: num(c?.error_count),
+      latency_buckets:
+        c?.latency_buckets && typeof c.latency_buckets === "object" ? c.latency_buckets : {},
+      devices: num(c?.devices),
+    })),
+    agent_lifecycle: arr<AdminTelemetryLifecycleItem>(obj.agent_lifecycle).map((l) => ({
+      agent_id: str(l?.agent_id, "custom"),
+      op: str(l?.op, "launch"),
+      ok_count: num(l?.ok_count),
+      error_count: num(l?.error_count),
+      top_errors: arr<AdminKeyCountItem>(l?.top_errors),
+    })),
+    client_errors: arr<AdminTelemetryErrorItem>(obj.client_errors),
+    daily_series: arr<AdminTelemetryDailyPoint>(obj.daily_series),
+    server_time: str(obj.server_time),
+  }
+}
+
+/**
+ * Fetch anonymous Product Experience Insights (`GET /admin/analytics/telemetry`).
+ * Returns `null` cleanly when talking to an older control server (HTTP 404/501) so `/admin` never breaks.
+ */
+export async function fetchAdminTelemetryInsights(
+  serverUrl: string,
+  token: string,
+  params?: { days?: number; channel?: TelemetryChannelFilter | null }
+): Promise<AdminTelemetryInsights | null> {
+  const q = new URLSearchParams()
+  if (params?.days != null) q.set("days", String(params.days))
+  if (params?.channel) q.set("channel", params.channel)
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  try {
+    const raw = await requestJson<unknown>(serverUrl, `/admin/analytics/telemetry${qs}`, { token })
+    return parseAdminTelemetryInsights(raw)
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 501)) {
+      return null
+    }
+    throw err
+  }
 }
 
 export function fetchAdminServiceInfo(serverUrl: string, token: string): Promise<AdminServiceInfo> {
@@ -1441,22 +1589,25 @@ export function deleteAdminDrivePolicy(
 
 export function listAssistantConversations(
   serverUrl: string,
-  token: string
+  token: string,
+  options?: { signal?: AbortSignal }
 ): Promise<ListAssistantConversationsResponse> {
   return requestJson<ListAssistantConversationsResponse>(serverUrl, "/assistant/conversations", {
     token,
+    signal: options?.signal,
   })
 }
 
 export function getAssistantConversation(
   serverUrl: string,
   token: string,
-  conversationId: string
+  conversationId: string,
+  options?: { signal?: AbortSignal }
 ): Promise<AssistantConversationDetail> {
   return requestJson<AssistantConversationDetail>(
     serverUrl,
     `/assistant/conversations/${encodeURIComponent(conversationId)}`,
-    { token }
+    { token, signal: options?.signal }
   )
 }
 
@@ -1464,7 +1615,8 @@ export function putAssistantConversation(
   serverUrl: string,
   token: string,
   conversationId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options?: { signal?: AbortSignal }
 ): Promise<AssistantConversationMeta> {
   return requestJson<AssistantConversationMeta>(
     serverUrl,
@@ -1473,6 +1625,7 @@ export function putAssistantConversation(
       method: "PUT",
       token,
       body: JSON.stringify(body),
+      signal: options?.signal,
     }
   )
 }
@@ -1481,7 +1634,8 @@ export function deleteAssistantConversation(
   serverUrl: string,
   token: string,
   conversationId: string,
-  device: string
+  device: string,
+  options?: { signal?: AbortSignal }
 ): Promise<{ ok: boolean }> {
   const qs = device ? `?device=${encodeURIComponent(device)}` : ""
   return requestJson<{ ok: boolean }>(
@@ -1490,6 +1644,7 @@ export function deleteAssistantConversation(
     {
       method: "DELETE",
       token,
+      signal: options?.signal,
     }
   )
 }
@@ -1664,6 +1819,34 @@ export function deleteAssistantTokens(
       token,
     }
   )
+}
+
+export function startAssistantTokensDevice(
+  serverUrl: string,
+  token: string,
+  payload: { tokens_url?: string | null },
+  signal?: AbortSignal
+): Promise<AssistantTokensDeviceStartView> {
+  return requestJson<AssistantTokensDeviceStartView>(serverUrl, "/assistant/tokens/device/start", {
+    method: "POST",
+    token,
+    body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
+  })
+}
+
+export function pollAssistantTokensDevice(
+  serverUrl: string,
+  token: string,
+  payload: { tokens_url: string; device_code: string; interval?: number | null },
+  signal?: AbortSignal
+): Promise<AssistantTokensDevicePollView> {
+  return requestJson<AssistantTokensDevicePollView>(serverUrl, "/assistant/tokens/device/poll", {
+    method: "POST",
+    token,
+    body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
+  })
 }
 
 export interface AssistantSseMessage {
@@ -1918,22 +2101,30 @@ export async function putWebPushSubscription(
     label?: string
     subscription: WebPushSubscriptionInput
   }
-): Promise<{ ok: true; client_id: string }> {
-  return requestJson<{ ok: true; client_id: string }>(serverUrl, "/push/subscription", {
-    method: "PUT",
-    token,
-    body: JSON.stringify(payload),
-  })
+): Promise<{ ok: true; client_id: string; subscription_version?: string | null }> {
+  return requestJson<{ ok: true; client_id: string; subscription_version?: string | null }>(
+    serverUrl,
+    "/push/subscription",
+    {
+      method: "PUT",
+      token,
+      body: JSON.stringify(payload),
+    }
+  )
 }
 
 export async function deleteWebPushSubscription(
   serverUrl: string,
   token: string,
-  clientId: string
+  clientId: string,
+  options?: { subscriptionVersion?: string | null }
 ): Promise<{ ok: true; removed: boolean }> {
+  const qs = new URLSearchParams({ client_id: clientId })
+  const version = options?.subscriptionVersion?.trim()
+  if (version) qs.set("subscription_version", version)
   return requestJson<{ ok: true; removed: boolean }>(
     serverUrl,
-    `/push/subscription?client_id=${encodeURIComponent(clientId)}`,
+    `/push/subscription?${qs.toString()}`,
     {
       method: "DELETE",
       token,
@@ -1941,8 +2132,16 @@ export async function deleteWebPushSubscription(
   )
 }
 
-export interface PushPreferencesView {
-  notify_shared_activity: boolean
+export type { PushPreferencesView, PutPushPreferencesRequest }
+
+function hasExtendedPushPrefFields(payload: PutPushPreferencesRequest): boolean {
+  return (
+    payload.notify_on_approval !== undefined ||
+    payload.notify_on_question !== undefined ||
+    payload.notify_on_complete !== undefined ||
+    payload.notify_on_error !== undefined ||
+    payload.notify_sound !== undefined
+  )
 }
 
 /**
@@ -1966,14 +2165,18 @@ export async function fetchPushPreferences(
   }
 }
 
+export const getPushPreferences = fetchPushPreferences
+
 /**
  * Update account-wide push notification preferences (`PUT /push/preferences`).
- * Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ * - Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ * - Gracefully degrades on older servers returning 422 for extended category fields by stripping
+ *   the new fields and retrying once with `notify_shared_activity` (when present) or returning `null`.
  */
 export async function updatePushPreferences(
   serverUrl: string,
   token: string,
-  payload: PushPreferencesView
+  payload: PutPushPreferencesRequest
 ): Promise<PushPreferencesView | null> {
   try {
     return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
@@ -1985,9 +2188,37 @@ export async function updatePushPreferences(
     if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
       return null
     }
+    if (
+      err instanceof ControlApiError &&
+      err.status === 422 &&
+      hasExtendedPushPrefFields(payload)
+    ) {
+      if (payload.notify_shared_activity === undefined) {
+        return null
+      }
+      try {
+        return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
+          method: "PUT",
+          token,
+          body: JSON.stringify({
+            notify_shared_activity: payload.notify_shared_activity,
+          }),
+        })
+      } catch (retryErr) {
+        if (
+          retryErr instanceof ControlApiError &&
+          (retryErr.status === 404 || retryErr.status === 405)
+        ) {
+          return null
+        }
+        throw retryErr
+      }
+    }
     throw err
   }
 }
+
+export const putPushPreferences = updatePushPreferences
 
 // ---------------------------------------------------------------------------
 // Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)

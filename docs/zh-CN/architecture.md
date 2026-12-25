@@ -142,7 +142,7 @@ v3 刻意区分四套正交安全机制，修改任一环节时严禁混淆其�
 | 19 款 Agent 会话 / 审批 / 文件 / Git / 终端 | ✅ | ✅ | ✅ | ✅ | 宿主提供 | 22 个 MCP 工具 |
 | 原生模型网关（13 款直写） | 管理与下发 | 管理与下发 | 管理与下发（嵌入页） | 管理与下发（嵌入页） | `config` / `profile` | — |
 | 设备共享（邀请 / 协作 / 即时撤销） | ✅ | ✅ | ✅ | ✅ | 宿主 ACL 执行 | — |
-| 离线推送 / 实时活动 | Web Push (VAPID) | 原生系统通知 | APNs + JPush + 灵动岛 | JPush + 实时通知 | — | — |
+| 离线推送 / 实时活动 | Web Push (VAPID) + `event_id` 去重 + 提问提醒 | 原生系统通知 + `eventId` 去重 + 侧边浏览器前台识别 | APNs + JPush + 多会话灵动岛 + Push-to-Start | JPush + 多任务实时通知 | — | — |
 | 应用内 / 远程更新 | 随服务端发布 | 自动更新 + 远程触发 | TestFlight / App Store | 应用内 APK 下载校验安装 | `npm update` | 随 Desktop / npm |
 | 最低平台要求 | 现代浏览器 | macOS / Win x64 / Linux | iOS / iPadOS **26.0+** | Android **10+ (API 29+)** | Node.js **≥ 22.5** | 单一静态二进制 |
 <!-- /aa:block -->

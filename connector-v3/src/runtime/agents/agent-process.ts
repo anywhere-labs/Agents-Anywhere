@@ -28,11 +28,13 @@ import {
 } from "../../common/network-proxy.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
+import { resolveAgyPluginDirectory, resolveStandaloneNodeExecutable } from "./agy-native-manager.js";
+import type { CodexBridgeManager } from "./codex-bridge-manager.js";
 import {
   DshAgentAdapter,
-  defaultDshBridgeHome,
   isUnknownAapMethodError,
   resolveDshStartupTimeoutMs,
+  resolveEffectiveDshBridgeHome,
   waitForAbort,
 } from "./dsh-bridge.js";
 import { WorkBuddyAgentAdapter } from "./workbuddy/index.js";
@@ -46,11 +48,6 @@ export interface AgentHandle {
   protocolVersion?: 1 | 2 | null;
   /** Optional live update when Antigravity's conversation save directory changes (no restart required). */
   setCreateAppDataDir?: (appDataDir: string) => void;
-  /**
-   * A request the agent's adapter does not model, sent straight to the agent (ACP agents: an extension method such as
-   * a side question). Absent when the agent is not spoken to over ACP.
-   */
-  extRequest?: (method: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
   close(): Promise<void>;
   /** The process died or its connection closed. Returns an unsubscribe. */
   onExit(cb: (reason: string) => void): () => void;
@@ -67,6 +64,8 @@ export interface AgentHandlerFactoryInput {
   defaultCwd: string;
   /** Previously cached selections/commands so generic ACP adapters avoid re-probing on restart. */
   initialCatalog?: InitialAgentCatalog;
+  /** Optional override for DSH auto-start (set false during transient reload auto-reconnect). */
+  dshAutoStart?: boolean;
   /** Lines of the child's stderr (the factory never logs env values). */
   onStderr: (line: string) => void;
   /** Aborted if the caller stops or times out startup while still connecting/launching. */
@@ -219,17 +218,33 @@ export function resolveClaudeExecutableForSpec(
   return undefined;
 }
 
+/**
+ * Antigravity defaults to ACP transport (`transport: "acp"`). Explicit persisted `configured`
+ * (`"native"` | `"acp"`) takes precedence; otherwise setting `AA_AGY_TRANSPORT=native`
+ * opts into the experimental Connect RPC backend while keeping ACP as the stable default.
+ */
+export function resolveAgyTransport(
+  env: Record<string, string | undefined>,
+  configured?: "acp" | "native" | null,
+): "acp" | "native" {
+  if (configured === "native" || configured === "acp") return configured;
+  const raw = env.AA_AGY_TRANSPORT?.trim().toLowerCase();
+  return raw === "native" ? "native" : "acp";
+}
+
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(
   deps: {
     findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
     detectSystemProxy?: () => Promise<DetectedSystemProxy>;
+    forkParent?: (agentId: string, sessionId: string) => string | undefined;
     hasInteractionReceipt?: (agentId: string, sessionId: string, interactionId: string) => boolean;
     shouldAutoTitle?: (agentId: string, sessionId: string) => boolean;
+    codexBridgeManager?: CodexBridgeManager;
   } = {},
 ): AgentHandlerFactory {
   const resolveSystemProxy = deps.detectSystemProxy ?? (() => detectSystemProxy({ forceRefresh: true }));
-  const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, onStderr, signal }) => {
+  const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, dshAutoStart, onStderr, signal }) => {
     if (signal?.aborted) {
       throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
     }
@@ -241,11 +256,23 @@ export function createDefaultAgentHandlerFactory(
     const resolvedEnv = childEnv(spec, systemProxy);
     if (spec.native === "agy") {
       const exit = createExitChannel();
+      const transport = resolveAgyTransport(resolvedEnv, spec.agyTransport);
+      const standaloneNode = transport === "native" ? resolveStandaloneNodeExecutable(resolvedEnv) : null;
       const adapter = await AgyAgentAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
         agyCommand: spec.command,
         acpArgs: spec.args,
+        transport,
+        ...(transport === "native"
+          ? {
+              native: {
+                pluginDirectory: resolveAgyPluginDirectory(resolvedEnv),
+                ...(standaloneNode ? { node: standaloneNode } : {}),
+                idleMs: 60_000,
+              },
+            }
+          : {}),
         defaultCwd,
         ...(spec.agyAppDataDir ? { createAppDataDir: spec.agyAppDataDir } : {}),
         env: resolvedEnv,
@@ -299,13 +326,23 @@ export function createDefaultAgentHandlerFactory(
       const exit = createExitChannel();
       const codexExecutable =
         spec.env.CODEX_PATH ?? (spec.command && spec.command !== "codex" ? spec.command : undefined);
+      let desktopOptions: { endpoint: () => ReturnType<CodexBridgeManager["readLiveEndpoint"]>; idleMs: number } | undefined;
+      if (spec.codexDesktopBridge && deps.codexBridgeManager) {
+        // Pure business toggle: only controls whether CodexAdapter attaches to the independently
+        // installed persistent codex-bridge background service. Never starts/stops the service
+        // or modifies ~/.codex/config.toml.
+        const mgr = deps.codexBridgeManager;
+        desktopOptions = { endpoint: () => mgr.readLiveEndpoint({ env: resolvedEnv }), idleMs: 60_000 };
+      }
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
+        forkParent: (sessionId) => deps.forkParent?.(spec.agentId, sessionId),
         hasInteractionReceipt: (sessionId, id) => deps.hasInteractionReceipt?.(spec.agentId, sessionId, id) ?? false,
         shouldAutoTitle: (sessionId) => deps.shouldAutoTitle?.(spec.agentId, sessionId) ?? false,
         ...(codexExecutable ? { codexExecutable } : {}),
         ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
+        ...(desktopOptions ? { desktop: desktopOptions } : {}),
         defaultCwd,
         env: resolvedEnv,
         onStderr,
@@ -364,6 +401,7 @@ export function createDefaultAgentHandlerFactory(
         args: spec.args,
         defaultCwd,
         env: resolvedEnv,
+        ...(dshAutoStart !== undefined ? { autoStart: dshAutoStart } : {}),
         ...(signal ? { signal } : {}),
         onStderr,
         onExit: exit.fire,
@@ -385,6 +423,7 @@ export function createDefaultAgentHandlerFactory(
         {
           agentId: spec.agentId,
           agentTitle: title,
+          command: spec.command,
           defaultCwd,
           env: resolvedEnv,
           onStderr,
@@ -436,7 +475,6 @@ export function createDefaultAgentHandlerFactory(
       return {
         handler: adapter,
         protocolVersion: adapter.negotiatedProtocolVersion,
-        extRequest: (method, params, requestSignal) => rpc.request(method, params, requestSignal),
         close: () => adapter.close(),
         onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),
       };
@@ -516,7 +554,13 @@ export function createDefaultAgentHandlerFactory(
     };
   };
   factory.resolveStartupTimeoutMs = (spec, defaultMs) =>
-    spec.native === "dsh" ? resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), defaultMs, spec.args) : defaultMs;
+    spec.native === "dsh"
+      ? resolveDshStartupTimeoutMs(
+          resolveEffectiveDshBridgeHome({ args: spec.args, env: childEnv(spec) }),
+          defaultMs,
+          spec.args,
+        )
+      : defaultMs;
   return factory;
 }
 
@@ -575,11 +619,6 @@ export class AgentProcess {
     return this.status === "running" && this.handle ? this.handle.handler : null;
   }
 
-  /** Sends a request the adapter does not model straight to the running agent (`AgentHandle.extRequest`), if it can. */
-  get extRequest(): AgentHandle["extRequest"] | null {
-    return this.status === "running" && this.handle?.extRequest ? this.handle.extRequest : null;
-  }
-
   onChange(listener: AgentProcessListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -603,7 +642,10 @@ export class AgentProcess {
   }
 
   /** Start (no-op while starting or running). Resolves once running; rejects with why it could not. */
-  start(spec: AgentLaunchSpec, options?: { initialCatalog?: InitialAgentCatalog }): Promise<void> {
+  start(
+    spec: AgentLaunchSpec,
+    options?: { initialCatalog?: InitialAgentCatalog; dshAutoStart?: boolean },
+  ): Promise<void> {
     if (this.status === "running") return Promise.resolve();
     if (this.starting) return this.starting;
     const generation = ++this.generation;
@@ -634,6 +676,7 @@ export class AgentProcess {
           title: this.title,
           defaultCwd: this.defaultCwd,
           ...(options?.initialCatalog ? { initialCatalog: options.initialCatalog } : {}),
+          ...(options?.dshAutoStart !== undefined ? { dshAutoStart: options.dshAutoStart } : {}),
           onStderr: (line) => this.log("info", line, { stream: "stderr" }),
           signal: startAbort.signal,
         });

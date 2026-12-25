@@ -20,11 +20,8 @@ import {
   resolveActiveAfterRemoteTabs,
   setPanelTabBrowserMeta,
   setPanelTabTerminalId,
-  syncedPanelTabs,
   terminalTabOrdinal,
   toSessionLayout,
-  toSessionLayoutTab,
-  withLocalOnlyTabs,
   type PanelTabSpec,
 } from "@/lib/workbench/panel-tabs"
 
@@ -508,57 +505,5 @@ describe("the layout saved with the conversation", () => {
       tabs: [...DEFAULT_PANEL_TABS],
       active: DEFAULT_PANEL_TABS[0]!.id,
     })
-  })
-})
-
-describe("the side questions (btw) tab", () => {
-  it("opens at most once and lands on the blank tab it is opened from", () => {
-    const added = addPanelTab([{ id: "files", kind: "files" }], "files", "btw", makeId)
-    expect(added).toEqual({ tabs: [{ id: "files", kind: "files" }, { id: "btw", kind: "btw" }], active: "btw" })
-    expect(addPanelTab(added.tabs, "files", "btw", makeId)).toEqual({ tabs: added.tabs, active: "btw" })
-    expect(navigatePanelTab([{ id: "blank:home", kind: "blank" }], "blank:home", "btw")).toEqual({
-      tabs: [{ id: "blank:home", kind: "btw" }],
-      active: "blank:home",
-    })
-    expect(
-      normalizePanelTabs([
-        { id: "btw", kind: "btw" },
-        { id: "btw-2", kind: "btw" },
-      ])
-    ).toEqual({ tabs: [{ id: "btw", kind: "btw" }], active: "btw" })
-  })
-
-  it("stays on this client: never in the layout saved on the device, kept when that layout comes back", () => {
-    const tabs: PanelTabSpec[] = [
-      { id: "files", kind: "files" },
-      { id: "btw", kind: "btw" },
-    ]
-    const saved = toSessionLayout(tabs)
-    expect(saved).toEqual({ tabs: [{ id: "files", kind: "files" }] })
-    expect(syncedPanelTabs(tabs)).toEqual([{ id: "files", kind: "files" }])
-    expect(toSessionLayoutTab({ id: "btw", kind: "btw" })).toEqual({ id: "btw", kind: "blank" })
-    expect(mergeSessionPanelTabs(saved, { tabs, active: "btw" })).toEqual({ tabs, active: "btw" })
-  })
-
-  it("goes back where it was among the device's tabs", () => {
-    const local: PanelTabSpec[] = [
-      { id: "files", kind: "files" },
-      { id: "btw", kind: "btw" },
-      { id: "diff", kind: "diff" },
-    ]
-    const diff: PanelTabSpec = { id: "diff", kind: "diff" }
-    const term: PanelTabSpec = { id: "t1", kind: "terminal" }
-    // after the tab it followed
-    expect(withLocalOnlyTabs(local, [{ id: "files", kind: "files" }, diff, term]).map((t) => t.id)).toEqual([
-      "files",
-      "btw",
-      "diff",
-      "t1",
-    ])
-    // first, when that tab is gone; nothing to add when it was never there
-    expect(withLocalOnlyTabs(local, [diff]).map((t) => t.id)).toEqual(["btw", "diff"])
-    expect(withLocalOnlyTabs([diff], [diff, term])).toEqual([diff, term])
-    // a remote tab of the same id wins
-    expect(withLocalOnlyTabs(local, [{ id: "btw", kind: "files" }])).toEqual([{ id: "btw", kind: "files" }])
   })
 })

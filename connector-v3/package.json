@@ -1,6 +1,6 @@
 {
   "name": "@anywhere-labs/aa-connector-v3",
-  "version": "3.0.0-beta.11",
+  "version": "3.0.1",
   "description": "Agents Anywhere v3 Connector (local-first MeshCall host, thin ACP v2/v1 runtime, SQLite dual-DB, SAS + Noise_IK gate)",
   "private": true,
   "packageManager": "yarn@4.6.0",
@@ -34,7 +34,7 @@
     "@anywhere-labs/aap-adapter-pi": "file:../vendor/aap/anywhere-labs-aap-adapter-pi-0.1.0.tgz",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
-    "meshcall": "^0.5.2"
+    "meshcall": "0.5.2"
   },
   "resolutions": {
     "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz"

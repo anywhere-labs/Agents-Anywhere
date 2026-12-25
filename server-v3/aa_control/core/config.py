@@ -28,9 +28,11 @@ from aa_control.core.assistant import (
     DEFAULT_MAX_SSE_CONNECTIONS_PER_USER,
     DEFAULT_SSE_HEARTBEAT_SECONDS,
     DEFAULT_TOKENS_CLIENT_ID,
+    DEFAULT_TOKENS_DEVICE_CLIENT_ID,
     DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS,
     DEFAULT_TOKENS_URL,
 )
+from aa_control.core.channel import DEFAULT_SERVER_CHANNEL, ServerChannel, resolve_server_channel
 from aa_control.core.drive import DAY_SECONDS, MIB, DrivePolicyDefaults
 from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
 from aa_control.core.oidc import ALLOWED_OIDC_ALGORITHMS, DEFAULT_OIDC_ALGORITHMS
@@ -282,6 +284,7 @@ class TokensAnywhereConfig:
     base_url: str = DEFAULT_TOKENS_URL
     allowed_urls: tuple[str, ...] = ()
     client_id: str = DEFAULT_TOKENS_CLIENT_ID
+    device_client_id: str = DEFAULT_TOKENS_DEVICE_CLIENT_ID
     client_secret: str | None = field(default=None, repr=False)
     refresh_interval_seconds: int = DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS
     encryption_secret: str | None = field(default=None, repr=False)
@@ -309,6 +312,10 @@ class TokensAnywhereConfig:
         if not cleaned_client:
             raise ValueError("Tokens Anywhere client_id must be non-empty")
         object.__setattr__(self, "client_id", cleaned_client)
+        cleaned_device_client = self.device_client_id.strip()
+        if not cleaned_device_client:
+            raise ValueError("Tokens Anywhere device_client_id must be non-empty")
+        object.__setattr__(self, "device_client_id", cleaned_device_client)
         if self.refresh_interval_seconds < 60:
             raise ValueError("Tokens Anywhere refresh_interval_seconds must be >= 60")
 
@@ -503,6 +510,7 @@ class ControlSettings:
     secret_key: str = field(repr=False)
     public_origin: str = "http://127.0.0.1:8080"
     web_origin: str | None = None
+    channel: ServerChannel = DEFAULT_SERVER_CHANNEL
     routers: tuple[RouterEndpoint, ...] = ()
     router_jwt: RouterJwtConfig | None = None
     auth_mode: AuthMode = "local"
@@ -548,6 +556,8 @@ class ControlSettings:
     privacy_url: str | None = None
 
     def __post_init__(self) -> None:
+        if self.channel not in ("release", "alpha"):
+            raise ValueError(f"unsupported channel: {self.channel!r} (expected 'release' or 'alpha')")
         if self.auth_mode not in ("local", "oidc"):
             raise ValueError(f"unsupported auth_mode: {self.auth_mode!r} (expected 'local' or 'oidc')")
         if self.auth_mode == "oidc" and self.oidc_auth is None:
@@ -586,6 +596,7 @@ class ControlSettings:
         )
         public_origin = os.environ.get("AA_CONTROL_PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/")
         web_origin = os.environ.get("AA_CONTROL_WEB_ORIGIN", "").strip().rstrip("/") or None
+        channel = resolve_server_channel(os.environ.get("AA_CONTROL_CHANNEL"))
         allow_insecure_defaults = _env_bool("AA_CONTROL_ALLOW_INSECURE_DEFAULTS", default=False)
         raw_secret = (os.environ.get("AA_CONTROL_SECRET") or os.environ.get("AGENT_SERVER_SECRET") or "").strip()
         if not raw_secret or raw_secret.lower() in INSECURE_SECRET_PLACEHOLDERS or len(raw_secret) < MIN_CONTROL_SECRET_LENGTH:
@@ -645,6 +656,7 @@ class ControlSettings:
             secret_key=secret_key,
             public_origin=public_origin,
             web_origin=web_origin,
+            channel=channel,
             routers=routers,
             router_jwt=router_jwt,
             auth_mode=auth_mode,
@@ -809,6 +821,9 @@ def _parse_assistant_env() -> AssistantConfig:
         base_url=base_url,
         allowed_urls=allowed_urls,
         client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID),
+        device_client_id=os.environ.get(
+            "AA_CONTROL_TOKENS_DEVICE_CLIENT_ID", DEFAULT_TOKENS_DEVICE_CLIENT_ID
+        ),
         client_secret=os.environ.get("AA_CONTROL_TOKENS_CLIENT_SECRET") or None,
         refresh_interval_seconds=max(60, refresh_days * DAY_SECONDS),
         encryption_secret=os.environ.get("AA_CONTROL_TOKENS_ENCRYPTION_SECRET") or None,

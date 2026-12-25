@@ -57,6 +57,7 @@ import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
+import dev.agentsanywhere.v3.core.composer.ComposerSelectionDiff
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
@@ -96,7 +97,6 @@ import dev.anywherelabs.uikit.iosSpring
 import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonPrimitive
 
 private sealed interface NewSessionDirectoryChoice {
     data object NoProject : NewSessionDirectoryChoice
@@ -185,12 +185,24 @@ fun NewSessionScreen(
     var loadingDevices by remember { mutableStateOf<Set<String>>(emptySet()) }
     var inventoryErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    var contextSelections by remember { mutableStateOf<List<AapSelection>>(emptyList()) }
-    var draftSelections by remember { mutableStateOf<Map<String, AapSelectionUpdate>>(emptyMap()) }
-    var contextCommands by remember { mutableStateOf<List<AapCommand>>(emptyList()) }
+    var contextSelections by remember(presetDeviceId, presetAgentId, presetCwd) { mutableStateOf<List<AapSelection>>(emptyList()) }
+    var baselineSelections by remember(presetDeviceId, presetAgentId, presetCwd) { mutableStateOf<List<AapSelection>>(emptyList()) }
+    var baselineKey by remember(presetDeviceId, presetAgentId, presetCwd) { mutableStateOf("") }
+    var draftSelections by remember(presetDeviceId, presetAgentId, presetCwd) { mutableStateOf<Map<String, AapSelectionUpdate>>(emptyMap()) }
+    var contextCommands by remember(presetDeviceId, presetAgentId, presetCwd) { mutableStateOf<List<AapCommand>>(emptyList()) }
     var isCreating by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var activePicker by remember { mutableStateOf<NewSessionPicker?>(null) }
+
+    fun clearContextState(clearDrafts: Boolean) {
+        contextSelections = emptyList()
+        contextCommands = emptyList()
+        baselineSelections = emptyList()
+        baselineKey = ""
+        if (clearDrafts) {
+            draftSelections = emptyMap()
+        }
+    }
 
     // Keep selectedDeviceId populated once devices hydrate
     LaunchedEffect(sortedDevices) {
@@ -234,8 +246,13 @@ fun NewSessionScreen(
     }
 
     LaunchedEffect(selectedDeviceId, isDeviceAccessible, state.connectivityEpoch) {
-        if (selectedDeviceId.isNotEmpty() && isDeviceAccessible && inventories[selectedDeviceId] == null) {
-            loadInventoryFor(selectedDeviceId)
+        if (selectedDeviceId.isNotEmpty() && isDeviceAccessible) {
+            val cached = inventories[selectedDeviceId]
+            if (cached == null) {
+                loadInventoryFor(selectedDeviceId)
+            } else if (selectedAgentId.isEmpty() || cached.none { it.id == selectedAgentId }) {
+                selectedAgentId = cached.firstOrNull { it.status == "ready" }?.id ?: cached.firstOrNull()?.id.orEmpty()
+            }
         }
     }
 
@@ -276,12 +293,17 @@ fun NewSessionScreen(
         }
     }
 
-    // Refresh inspect_context whenever device, agent, or directory changes
-    LaunchedEffect(selectedDeviceId, selectedAgentId, directoryChoice, isDeviceAccessible) {
+    // Refresh inspect_context whenever device, agent, directory, or draft selections change
+    LaunchedEffect(selectedDeviceId, selectedAgentId, directoryChoice, isDeviceAccessible, draftSelections) {
         if (!isDeviceAccessible || selectedAgentId.isEmpty()) {
+            clearContextState(clearDrafts = false)
+            return@LaunchedEffect
+        }
+        val targetKey = "$selectedDeviceId:$selectedAgentId:${directoryChoice.rpcCwd.orEmpty()}"
+        if (baselineKey != targetKey) {
             contextSelections = emptyList()
             contextCommands = emptyList()
-            return@LaunchedEffect
+            baselineSelections = emptyList()
         }
         val resp = state.inspectContextForDevice(
             deviceId = selectedDeviceId,
@@ -292,6 +314,14 @@ fun NewSessionScreen(
         if (resp != null) {
             contextSelections = resp.selections
             contextCommands = resp.commands
+            if (baselineKey != targetKey || draftSelections.isEmpty()) {
+                baselineKey = targetKey
+                baselineSelections = resp.selections
+            }
+            val pruned = ComposerSelectionDiff.pruneDraftPicks(draftSelections, resp.selections)
+            if (pruned != draftSelections) {
+                draftSelections = pruned
+            }
         }
     }
 
@@ -314,15 +344,7 @@ fun NewSessionScreen(
     }
 
     val resolvedSelections = remember(contextSelections, draftSelections) {
-        if (draftSelections.isEmpty()) contextSelections
-        else contextSelections.map { sel ->
-            val upd = draftSelections[sel.id] ?: return@map sel
-            when (upd) {
-                is AapSelectionUpdate.Text -> sel.copy(value = JsonPrimitive(upd.value))
-                is AapSelectionUpdate.Toggle -> sel.copy(value = JsonPrimitive(upd.value))
-                is AapSelectionUpdate.Multi -> sel.copy(value = JsonPrimitive(upd.values.joinToString(",")))
-            }
-        }
+        ComposerSelectionDiff.withSelectionUpdates(contextSelections, draftSelections)
     }
 
     val useCenteredComposer = when (state.composerPlacement) {
@@ -342,13 +364,22 @@ fun NewSessionScreen(
         errorMessage = null
         scope.launch {
             try {
+                val effectiveSelections = if (contextSelections.isEmpty()) {
+                    draftSelections
+                } else {
+                    ComposerSelectionDiff.changedSelectionUpdates(
+                        baseline = baselineSelections,
+                        shown = resolvedSelections,
+                        explicitPicks = draftSelections,
+                    )
+                }
                 state.createConversation(
                     deviceId = selectedDeviceId,
                     agentId = selectedAgentId.takeIf { it.isNotBlank() },
                     cwd = directoryChoice.rpcCwd,
                     initialPrompt = text,
                     attachments = attachments,
-                    selections = draftSelections,
+                    selections = effectiveSelections,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -406,7 +437,12 @@ fun NewSessionScreen(
                 else state.searchDeviceFiles(selectedDeviceId, cwd, q)
             },
             onUpdateSelection = { selId, upd ->
-                draftSelections = draftSelections + (selId to upd)
+                draftSelections = ComposerSelectionDiff.applyDraftPick(
+                    picks = draftSelections,
+                    id = selId,
+                    update = upd,
+                    selections = contextSelections,
+                )
             },
             onExecuteSlashCommand = { _, _ -> },
             onCompactContext = {},
@@ -776,10 +812,14 @@ fun NewSessionScreen(
             selectedDeviceId = selectedDeviceId,
             state = state,
             onSelect = { devId ->
-                selectedDeviceId = devId
-                selectedAgentId = ""
-                directoryChoice = NewSessionDirectoryChoice.NoProject
-                draftSelections = emptyMap()
+                if (devId != selectedDeviceId) {
+                    selectedDeviceId = devId
+                    val cachedAgents = inventories[devId]
+                    selectedAgentId = cachedAgents?.firstOrNull { it.status == "ready" }?.id
+                        ?: cachedAgents?.firstOrNull()?.id.orEmpty()
+                    directoryChoice = NewSessionDirectoryChoice.NoProject
+                    clearContextState(clearDrafts = true)
+                }
                 activePicker = null
             },
             onDismiss = { activePicker = null },
@@ -791,8 +831,10 @@ fun NewSessionScreen(
             selectedAgentId = selectedAgentId,
             deviceName = selectedDeviceName,
             onSelect = { agentId ->
-                selectedAgentId = agentId
-                draftSelections = emptyMap()
+                if (agentId != selectedAgentId) {
+                    selectedAgentId = agentId
+                    clearContextState(clearDrafts = true)
+                }
                 activePicker = null
             },
             onDismiss = { activePicker = null },

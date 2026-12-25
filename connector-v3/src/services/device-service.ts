@@ -147,6 +147,7 @@ import {
 import type { LanPeerPool } from "../runtime/lan/lan-peer-pool.js";
 import { AttachModeSchema } from "./terminals-service.js";
 import type { AttachMode } from "../runtime/terminal/terminal-manager.js";
+import { isTelemetryDisabledByEnv } from "../runtime/telemetry/telemetry-reporter.js";
 import type { StateDb } from "../storage/state-db.js";
 
 const LanRelayTerminalInputFrameSchema = z
@@ -166,6 +167,10 @@ export const DeviceSettingsSchema = z
     device_color: z.string().nullable(),
     /** Outbound proxy policy for newly opened terminals and terminal commands (optional on wire for <=3.0.0-beta.5 Connectors). */
     terminal_proxy: TerminalProxySettingsSchema.optional(),
+    /** Product Improvement Program (anonymous telemetry & diagnostics) per-device toggle (optional on wire for older Connectors; defaults to true). */
+    telemetry_enabled: z.boolean().optional(),
+    /** Read-only indicator: true when AA_TELEMETRY or DO_NOT_TRACK disables telemetry via environment (optional on wire for older Connectors). */
+    telemetry_env_disabled: z.boolean().optional(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -411,6 +416,7 @@ export const DeviceWatchEventSchema = z
 export interface DeviceSettingsChangeHints {
   deviceNameChanged?: boolean;
   deviceColorChanged?: boolean;
+  telemetryEnabledChanged?: boolean;
 }
 
 export interface DeviceServiceOptions {
@@ -449,6 +455,8 @@ export interface DeviceServiceOptions {
   getLanEndpoints?: () => LanEndpointSpec[];
   /** Optional installer option supplier for remote `orches` CLI & Skill setup RPCs (primarily for tests). */
   getOrchesInstallerOptions?: () => OrchesInstallerOptions;
+  /** Optional process environment override for telemetry env opt-out detection (primarily for tests). */
+  env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
 }
 
@@ -506,6 +514,7 @@ export class DeviceService {
   private readonly lanPeers?: LanPeerPool;
   private readonly getLanEndpointsFn?: () => LanEndpointSpec[];
   private readonly getOrchesInstallerOptionsFn?: () => OrchesInstallerOptions;
+  private readonly env?: NodeJS.ProcessEnv;
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
   private orchesSetupChain: Promise<void> = Promise.resolve();
@@ -530,6 +539,7 @@ export class DeviceService {
     this.lanPeers = options.lanPeers;
     this.getLanEndpointsFn = options.getLanEndpoints;
     this.getOrchesInstallerOptionsFn = options.getOrchesInstallerOptions;
+    this.env = options.env;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -630,6 +640,8 @@ export class DeviceService {
         device_name: settings.deviceName,
         device_color: settings.deviceColor,
         terminal_proxy: proxyConfigToWire(settings.terminalProxy),
+        telemetry_enabled: settings.telemetryEnabled,
+        telemetry_env_disabled: isTelemetryDisabledByEnv(this.env ?? process.env),
       },
       ...(lanEndpoints && lanEndpoints.length > 0 ? { lan_endpoints: lanEndpoints } : {}),
       ...(isLan || (caller?.surface === "remote" && caller.role !== "collaborator")
@@ -690,7 +702,7 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.",
+      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference.",
     idempotent: true,
     input: {
       idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
@@ -699,6 +711,7 @@ export class DeviceService {
       device_name: z.string().trim().min(1).max(120).nullable().optional(),
       device_color: z.string().trim().regex(/^[a-z0-9_-]{1,32}$/).nullable().optional(),
       terminal_proxy: TerminalProxySettingsInputSchema.nullable().optional(),
+      telemetry_enabled: z.boolean().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -709,9 +722,10 @@ export class DeviceService {
     device_name: string | null | undefined,
     device_color: string | null | undefined,
     terminal_proxy: z.infer<typeof TerminalProxySettingsInputSchema> | null | undefined,
+    telemetry_enabled: boolean | undefined,
     ctx: RpcContext,
   ) {
-    this.assertWriteAllowed(ctx);
+    this.assertOwnerWriteAllowed(ctx, "update_settings");
     try {
       const prev = this.stateDb.getSettings();
       const normalizedCwd =
@@ -743,12 +757,15 @@ export class DeviceService {
         ...(device_name !== undefined ? { deviceName: device_name } : {}),
         ...(device_color !== undefined ? { deviceColor: device_color } : {}),
         ...(normalizedTerminalProxy !== undefined ? { terminalProxy: normalizedTerminalProxy } : {}),
+        ...(telemetry_enabled !== undefined ? { telemetryEnabled: telemetry_enabled } : {}),
       });
       this.notifySettingsChanged();
       if (this.onSettingsChanged) {
         await this.onSettingsChanged({
           deviceNameChanged: device_name !== undefined && updated.deviceName !== prev.deviceName,
           deviceColorChanged: device_color !== undefined && updated.deviceColor !== prev.deviceColor,
+          telemetryEnabledChanged:
+            telemetry_enabled !== undefined && updated.telemetryEnabled !== prev.telemetryEnabled,
         });
       }
       return {
@@ -758,6 +775,8 @@ export class DeviceService {
         device_name: updated.deviceName,
         device_color: updated.deviceColor,
         terminal_proxy: proxyConfigToWire(updated.terminalProxy),
+        telemetry_enabled: updated.telemetryEnabled,
+        telemetry_env_disabled: isTelemetryDisabledByEnv(this.env ?? process.env),
       };
     } catch (err) {
       throw toDeviceMeshCallError(err);

@@ -47,6 +47,16 @@ class UserRow:
 
 
 @dataclass(frozen=True)
+class UserPushPreferencesRow:
+    notify_shared_activity: bool = False
+    notify_on_approval: bool = True
+    notify_on_question: bool = True
+    notify_on_complete: bool = True
+    notify_on_error: bool = True
+    notify_sound: bool = True
+
+
+@dataclass(frozen=True)
 class DeviceRow:
     id: str
     user_id: str
@@ -113,6 +123,7 @@ class ClientRow:
     push_token: str | None
     created_at: str
     last_seen_at: str
+    push_token_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -268,6 +279,8 @@ class DrivePathProbe:
 class DrivePlacement:
     file: DriveFileRow
     superseded: list[DriveFileRow]  # soft-deleted older versions whose objects should be removed
+    already_ready: bool = False
+    expired: bool = False
 
 
 @dataclass(frozen=True)
@@ -316,6 +329,14 @@ class AssistantConversationRow(AssistantConversationMetaRow):
 
 
 @dataclass(frozen=True)
+class AssistantConversationTombstoneRow:
+    user_id: str
+    conversation_id: str
+    deleted_at: int
+    device: str
+
+
+@dataclass(frozen=True)
 class AssistantKeyEnvelopeRow:
     user_id: str
     kdf: str
@@ -341,6 +362,7 @@ class AssistantTokensConnectionRow:
     created_at: str
     updated_at: str
     tokens_url: str | None = None
+    client_id: str | None = None
     model_overrides_json: str | None = None
 
 

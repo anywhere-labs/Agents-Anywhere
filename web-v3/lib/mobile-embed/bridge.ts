@@ -41,7 +41,7 @@ import {
   type WebToNativePayload,
 } from "./protocol"
 
-export type BridgeTransportKind = "ios" | "android-webmsg" | "android-jsi" | "iframe" | "none"
+export type BridgeTransportKind = "ios" | "android-webmsg" | "android-jsi" | "harmony-jsi" | "iframe" | "none"
 
 interface WebKitHost {
   messageHandlers?: {
@@ -64,6 +64,7 @@ interface MobileEmbedWindow extends Window {
   webkit?: WebKitHost
   AndroidAAWebMsg?: AndroidWebMsgHost
   AndroidAA?: AndroidJsiHost
+  HarmonyAA?: AndroidJsiHost
   aa?: { receive: (raw: unknown) => void }
   aaNative?: boolean
   __aaPendingMessages?: unknown[]
@@ -110,6 +111,7 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "nav.open_new_session",
   "nav.open_device_settings",
   "nav.pair_device",
+  "nav.export_context",
   "nav.open_route",
 ] as const
 
@@ -128,6 +130,9 @@ export function detectBridgeTransport(win?: Window | null): BridgeTransportKind 
   }
   if (typeof target.AndroidAA?.postMessage === "function") {
     return "android-jsi"
+  }
+  if (typeof target.HarmonyAA?.postMessage === "function") {
+    return "harmony-jsi"
   }
   try {
     if (target.parent && target.parent !== target) {
@@ -152,7 +157,7 @@ export function isNativeMobileBridgeActive(): boolean {
   const win = window as MobileEmbedWindow
   if (win.aaNative) return true
   const kind = detectBridgeTransport(win)
-  return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi"
+  return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi" || kind === "harmony-jsi"
 }
 
 /** Reconstruct a typed MeshCallError or PairingError from a bridge error code & message. */
@@ -500,6 +505,8 @@ export class MobileBridge {
         win.AndroidAAWebMsg!.postMessage(JSON.stringify(envelope))
       } else if (kind === "android-jsi") {
         win.AndroidAA!.postMessage(JSON.stringify(envelope))
+      } else if (kind === "harmony-jsi") {
+        win.HarmonyAA!.postMessage(JSON.stringify(envelope))
       } else if (kind === "iframe") {
         win.parent.postMessage(envelope, "*")
       }
@@ -736,8 +743,21 @@ export class MobileBridge {
     })
   }
 
+  navExportContext(deviceId: string, sessionId: string): void {
+    this.post({
+      type: "nav.export_context",
+      device_id: deviceId,
+      session_id: sessionId,
+    })
+  }
+
   supportsHostCapability(capability: string): boolean {
     return this.hostCapabilities === null || this.hostCapabilities.has(capability)
+  }
+
+  /** Strict opt-in check: true only after the native host explicitly advertises `capability`. */
+  hasHostCapability(capability: string): boolean {
+    return this.hostCapabilities?.has(capability) === true
   }
 
   navOpenRoute(opts: {

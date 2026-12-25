@@ -68,6 +68,101 @@ public enum DeviceBusinessServices {
     public static func isAllowed(_ service: String) -> Bool {
         allowed.contains(service)
     }
+
+    private static let idempotentMethodsByService: [String: Set<String>] = [
+        "aap.v1.Agents": [
+            "get_agents",
+            "inspect_context",
+        ],
+        "aap.v1.Sessions": [
+            "get_sessions",
+            "get_session",
+            "get_snapshot",
+            "get_timeline",
+            "get_commands",
+            "get_slot",
+            "rename",
+            "delete",
+            "cancel_queued",
+            "set_selections",
+        ],
+        "aa.v3.Device": [
+            "info",
+            "list_projects",
+            "ensure_project",
+            "update_project",
+            "reorder_project",
+            "delete_project",
+            "update_settings",
+            "set_session_pinned",
+            "reorder_session",
+            "mark_session_read",
+            "set_session_layout",
+            "update_session_tab",
+            "close_session_tabs",
+            "reorder_session_tabs",
+            "rename_session",
+            "set_session_archived",
+            "export_session_context",
+            "fs_list",
+            "fs_search",
+            "fs_stat",
+            "fs_read",
+            "git_status",
+            "git_diff",
+            "lan_list_peers",
+            "lan_set_peer_relay",
+            "lan_get_info",
+            "lan_list_paired_clients",
+            "list_paired_clients",
+        ],
+        "aa.v3.Agents": [
+            "list",
+            "get_config",
+            "subscription_usage",
+            "check_updates",
+            "probe_models",
+        ],
+        "aa.v3.Logs": [
+            "list",
+            "read",
+            "tail",
+            "get",
+            "query",
+        ],
+        "aa.v3.Previews": [
+            "list",
+            "get",
+        ],
+        "aa.v3.Terminals": [
+            "list",
+            "get",
+            "resize",
+        ],
+    ]
+
+    /// Single source of truth for whether a generic unary device RPC is safe to auto-retry after
+    /// transport dispatch on `.unavailable`. Defaults to `false` (pre-dispatch retry only) so
+    /// non-idempotent mutations (`fork`, `run_action`, `run_command`, `promote_queued`, `interact`,
+    /// `interrupt`, `create`, `Terminals/exec`, `Device/fs_mkdir`, etc.) are never blindly executed twice.
+    public static func isPostDispatchRetrySafe(
+        service: String,
+        method: String,
+        payload: JSONValue? = nil,
+        options: CallOptions = CallOptions()
+    ) -> Bool {
+        if options.idempotent || options.idempotencyKey != nil {
+            return true
+        }
+        if service == AAPServiceName.sessions && method == "send" {
+            if let raw = payload?["client_msg_id"]?.stringValue,
+               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            return false
+        }
+        return idempotentMethodsByService[service]?.contains(method) ?? false
+    }
 }
 
 public actor DeviceTunnelPool {
@@ -149,6 +244,7 @@ public actor DeviceTunnelPool {
     private let identity: ClientIdentityStore
     private let lanHTTP: LanHTTPClient
     private let lanProber: LanEndpointProber
+    private let tunnelOpenerOverride: (@Sendable (String) async throws -> PooledTunnel)?
     private var pool: [String: PooledTunnel] = [:]
     private var opening: [String: (id: UUID, task: Task<PooledTunnel, Error>)] = [:]
     private var generation: [String: UInt64] = [:]
@@ -161,6 +257,7 @@ public actor DeviceTunnelPool {
     private var clientRevokedHandler: (@Sendable (String) -> Void)?
     private var lanEndpointConnectedHandler: (@Sendable (String, LanEndpointSpec, [LanEndpointSpec], LanHelloPayload, Int) -> Void)?
     private var lanConnectionFailedHandler: (@Sendable (String, String) -> Void)?
+    private var connectionResultHandler: (@Sendable (TelemetryConnection, TelemetryOutcome, Double, String?) -> Void)?
 
     public init(
         issuer: any TunnelIssuer,
@@ -174,6 +271,23 @@ public actor DeviceTunnelPool {
         let lanClient = LanHTTPClient(transport: lanTransport)
         self.lanHTTP = lanClient
         self.lanProber = LanEndpointProber(client: lanClient)
+        self.tunnelOpenerOverride = nil
+    }
+
+    internal init(
+        issuer: any TunnelIssuer,
+        trust: TrustStore,
+        identity: ClientIdentityStore,
+        lanTransport: any LanHTTPTransport = URLSessionLanHTTPTransport(),
+        tunnelOpener: @escaping @Sendable (String) async throws -> PooledTunnel
+    ) {
+        self.issuer = issuer
+        self.trust = trust
+        self.identity = identity
+        let lanClient = LanHTTPClient(transport: lanTransport)
+        self.lanHTTP = lanClient
+        self.lanProber = LanEndpointProber(client: lanClient)
+        self.tunnelOpenerOverride = tunnelOpener
     }
 
     public func setLanEndpointConnectedHandler(
@@ -184,6 +298,12 @@ public actor DeviceTunnelPool {
 
     public func setLanConnectionFailedHandler(_ handler: (@Sendable (String, String) -> Void)?) {
         self.lanConnectionFailedHandler = handler
+    }
+
+    public func setConnectionResultHandler(
+        _ handler: (@Sendable (TelemetryConnection, TelemetryOutcome, Double, String?) -> Void)?
+    ) {
+        self.connectionResultHandler = handler
     }
 
     public func registerLanDirectDevice(_ record: LanDirectDeviceRecord) {
@@ -421,8 +541,13 @@ public actor DeviceTunnelPool {
             return false
         }
         if mc.code == .unauthenticated { return true }
-        if mc.code == .unavailable && mc.message.localizedCaseInsensitiveContains("client is closed") {
-            return true
+        if mc.code == .unavailable {
+            let msg = mc.message.lowercased()
+            if msg.contains("client is closed")
+                || msg.contains("client is not connected")
+                || msg.contains("could not connect") {
+                return true
+            }
         }
         return false
     }
@@ -480,6 +605,38 @@ public actor DeviceTunnelPool {
     }
 
     private func openTunnel(deviceID: String) async throws -> PooledTunnel {
+        let connection: TelemetryConnection =
+            if lanRelayedPeers[deviceID] != nil {
+                .lanRelay
+            } else if lanDirectDevices[deviceID] != nil {
+                .lan
+            } else {
+                .cloud
+            }
+        let started = ContinuousClock.now
+        do {
+            let opened = try await openTunnelCore(deviceID: deviceID)
+            let elapsed = started.duration(to: ContinuousClock.now)
+            let ms = Double(elapsed.components.seconds) * 1000.0
+                + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+            connectionResultHandler?(connection, .ok, max(0, ms), nil)
+            return opened
+        } catch {
+            if !(error is CancellationError) {
+                let elapsed = started.duration(to: ContinuousClock.now)
+                let ms = Double(elapsed.components.seconds) * 1000.0
+                    + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+                let code = TelemetryReporter.classifyError(error)
+                connectionResultHandler?(connection, .error, max(0, ms), code)
+            }
+            throw error
+        }
+    }
+
+    private func openTunnelCore(deviceID: String) async throws -> PooledTunnel {
+        if let tunnelOpenerOverride {
+            return try await tunnelOpenerOverride(deviceID)
+        }
         if let relayed = lanRelayedPeers[deviceID] {
             return try await openLanRelayedTunnel(peer: relayed)
         }
@@ -833,10 +990,18 @@ public actor DeviceTunnelPool {
             if classifiedFirst is PairingError {
                 throw classifiedFirst
             }
+            let isRefreshable = Self.isRefreshableTunnelError(classifiedFirst, pooled: first)
             let shouldRetry = preDispatchOnly
                 ? Self.isPreDispatchTunnelError(classifiedFirst)
-                : Self.isRefreshableTunnelError(classifiedFirst, pooled: first)
-            guard shouldRetry else { throw classifiedFirst }
+                : isRefreshable
+            guard shouldRetry else {
+                // Even when a non-idempotent RPC must NOT be re-dispatched after `.unavailable`,
+                // still evict the dead tunnel instance so subsequent operations open a healthy one.
+                if isRefreshable {
+                    await invalidate(deviceID: deviceID, ifMatching: first.id)
+                }
+                throw classifiedFirst
+            }
             await invalidate(deviceID: deviceID, ifMatching: first.id)
             let fresh = try await tunnel(for: deviceID)
             do {
@@ -874,11 +1039,179 @@ public actor DeviceTunnelPool {
         }
     }
 
+    /// Sends an AAP user message with a SINGLE stable `clientMsgID` frozen BEFORE entering the
+    /// tunnel retry closure so retries after `.unavailable` always hit Connector's `client_msg_id`
+    /// deduplication instead of delivering duplicate messages.
+    public nonisolated func sendSessionMessage(
+        deviceID: String,
+        sessionID: String,
+        slotID: String? = nil,
+        clientMsgID: String = UUID().uuidString,
+        parts: [AAPContentPart],
+        command: AAPCommandInvocation? = nil,
+        delivery: String = "auto",
+        options: CallOptions = CallOptions()
+    ) async throws -> AAPSendResult {
+        let stableClientMsgID = clientMsgID
+        return try await withAAPSessions(for: deviceID, preDispatchOnly: false) { sessions in
+            try await sessions.send(
+                sessionID: sessionID,
+                slotID: slotID,
+                clientMsgID: stableClientMsgID,
+                parts: parts,
+                command: command,
+                delivery: delivery,
+                options: options
+            )
+        }
+    }
+
+    /// Creates an AAP session with a SINGLE stable `clientRequestID` (and `initialClientMsgID` when
+    /// sending initial parts) frozen BEFORE entering the retry closure, restricted to pre-dispatch
+    /// retries only so non-idempotent/partial failures never create duplicate sessions.
+    public nonisolated func createSession(
+        deviceID: String,
+        clientRequestID: String = UUID().uuidString,
+        agent: String? = nil,
+        cwd: String? = nil,
+        title: String? = nil,
+        selections: [String: JSONValue]? = nil,
+        initialSendParts: [AAPContentPart]? = nil,
+        initialClientMsgID: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> AAPCreateSessionResponse {
+        let stableRequestID = clientRequestID
+        let stableInitialMsgID = initialSendParts != nil ? (initialClientMsgID ?? UUID().uuidString) : nil
+        return try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.create(
+                clientRequestID: stableRequestID,
+                agent: agent,
+                cwd: cwd,
+                title: title,
+                selections: selections,
+                initialSendParts: initialSendParts,
+                initialClientMsgID: stableInitialMsgID,
+                options: options
+            )
+        }
+    }
+
+    /// Forks a session (non-idempotent: pre-dispatch retry only, never re-dispatched after `.unavailable`).
+    public nonisolated func forkSession(
+        deviceID: String,
+        sessionID: String,
+        uptoTurnID: String? = nil,
+        title: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> AAPSession {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.fork(
+                sessionID: sessionID,
+                uptoTurnID: uptoTurnID,
+                title: title,
+                options: options
+            )
+        }
+    }
+
+    /// Executes a session action such as `continue_with_provider` or `reload` (non-idempotent: pre-dispatch retry only).
+    public nonisolated func runSessionAction(
+        deviceID: String,
+        sessionID: String,
+        actionID: String,
+        input: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> JSONValue {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.runAction(
+                sessionID: sessionID,
+                actionID: actionID,
+                input: input,
+                options: options
+            )
+        }
+    }
+
+    /// Executes a session slash action command such as `/compact` (non-idempotent: pre-dispatch retry only).
+    public nonisolated func runSessionCommand(
+        deviceID: String,
+        sessionID: String,
+        commandID: String,
+        args: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> String? {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.runCommand(
+                sessionID: sessionID,
+                commandID: commandID,
+                args: args,
+                options: options
+            )
+        }
+    }
+
+    /// Promotes a queued message (non-idempotent: pre-dispatch retry only).
+    public nonisolated func promoteQueuedMessage(
+        deviceID: String,
+        sessionID: String,
+        queueID: String,
+        mode: String,
+        options: CallOptions = CallOptions()
+    ) async throws -> AAPSendResult {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.promoteQueued(
+                sessionID: sessionID,
+                queueID: queueID,
+                mode: mode,
+                options: options
+            )
+        }
+    }
+
+    /// Resolves a pending session interaction (non-idempotent: pre-dispatch retry only).
+    public nonisolated func interactSession(
+        deviceID: String,
+        sessionID: String,
+        interactionID: String,
+        actionID: String,
+        input: JSONValue? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> Bool {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.interact(
+                sessionID: sessionID,
+                interactionID: interactionID,
+                actionID: actionID,
+                input: input,
+                options: options
+            )
+        }
+    }
+
+    /// Interrupts the active turn of a session (strictly pre-dispatch retry only: session-ID-only
+    /// `interrupt` must never be re-dispatched after `.unavailable` because a subsequent or queued
+    /// turn may have already started if the first interrupt succeeded before disconnect).
+    public nonisolated func interruptSession(
+        deviceID: String,
+        sessionID: String,
+        slotID: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.interrupt(
+                sessionID: sessionID,
+                slotID: slotID,
+                options: options
+            )
+        }
+    }
+
     public nonisolated func withDeviceClient<T: Sendable>(
         for deviceID: String,
+        preDispatchOnly: Bool = false,
         operation: @Sendable (DeviceClient) async throws -> T
     ) async throws -> T {
-        try await withTunnel(for: deviceID) { pooled in
+        try await withTunnel(for: deviceID, preDispatchOnly: preDispatchOnly) { pooled in
             let client = DeviceClient(pooled.rpc, instance: deviceID)
             return try await operation(client)
         }
@@ -886,9 +1219,10 @@ public actor DeviceTunnelPool {
 
     public nonisolated func withAgentsClient<T: Sendable>(
         for deviceID: String,
+        preDispatchOnly: Bool = false,
         operation: @Sendable (AgentsClient) async throws -> T
     ) async throws -> T {
-        try await withTunnel(for: deviceID) { pooled in
+        try await withTunnel(for: deviceID, preDispatchOnly: preDispatchOnly) { pooled in
             let client = AgentsClient(pooled.rpc, instance: deviceID)
             return try await operation(client)
         }
@@ -1012,7 +1346,13 @@ public actor DeviceTunnelPool {
             }
         }
         let finalOptions = callOptions
-        return try await withTunnel(for: deviceID) { pooled in
+        let preDispatchOnly = !DeviceBusinessServices.isPostDispatchRetrySafe(
+            service: service,
+            method: method,
+            payload: payload,
+            options: finalOptions
+        )
+        return try await withTunnel(for: deviceID, preDispatchOnly: preDispatchOnly) { pooled in
             try await pooled.rpc.unary(service, method, payload, as: JSONValue.self, options: finalOptions)
         }
     }

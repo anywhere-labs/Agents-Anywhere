@@ -31,11 +31,28 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var todoDone: Int?
     public var todoTotal: Int?
     public var todoDetail: String?
+    public var pendingInteractions: [AAPPendingInteractionSummary]
     public var updatedAt: String
 
     /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
     public var isHiddenByMeta: Bool {
         hidden || archived
+    }
+
+    public var hasBlockingPendingInteraction: Bool {
+        pendingInteractions.contains { $0.blocking }
+    }
+
+    public var hasPendingNonBlockingQuestion: Bool {
+        pendingInteractions.contains { $0.isNonBlockingQuestion }
+    }
+
+    public var primaryPendingApproval: AAPPendingInteractionSummary? {
+        pendingInteractions.first { $0.blocking }
+    }
+
+    public var primaryPendingQuestion: AAPPendingInteractionSummary? {
+        pendingInteractions.first { $0.isNonBlockingQuestion }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -48,6 +65,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         case todoDone = "todo_done"
         case todoTotal = "todo_total"
         case todoDetail = "todo_detail"
+        case pendingInteractions = "pending_interactions"
         case updatedAt = "updated_at"
     }
 
@@ -69,6 +87,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         todoDone: Int? = nil,
         todoTotal: Int? = nil,
         todoDetail: String? = nil,
+        pendingInteractions: [AAPPendingInteractionSummary] = [],
         updatedAt: String
     ) {
         self.id = id
@@ -88,6 +107,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.todoDone = todoDone
         self.todoTotal = todoTotal
         self.todoDetail = todoDetail
+        self.pendingInteractions = pendingInteractions
         self.updatedAt = updatedAt
     }
 
@@ -110,6 +130,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         todoDone = try c.decodeIfPresent(Int.self, forKey: .todoDone)
         todoTotal = try c.decodeIfPresent(Int.self, forKey: .todoTotal)
         todoDetail = try c.decodeIfPresent(String.self, forKey: .todoDetail)
+        pendingInteractions = try c.decodeIfPresent([AAPPendingInteractionSummary].self, forKey: .pendingInteractions) ?? []
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
@@ -129,6 +150,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             lastActorRole: nil,
             lastActorUserID: nil,
             lastInterruptedAt: nil,
+            pendingInteractions: [],
             updatedAt: summary.updatedAt
         )
     }
@@ -152,6 +174,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             todoDone: aapSession.todoDone,
             todoTotal: aapSession.todoTotal,
             todoDetail: aapSession.todoDetail,
+            pendingInteractions: aapSession.pendingInteractions,
             updatedAt: aapSession.updatedAt
         )
     }
@@ -212,11 +235,42 @@ public struct SessionMergeEvent: Sendable, Hashable {
     }
 }
 
+/// Opaque receipt returned by `SessionMerger.beginOptimisticPatch(...)` so an in-flight
+/// optimistic session mutation can be cleanly committed on success or rolled back on failure
+/// without clobbering concurrent mutations or unrelated sessions.
+public struct SessionOptimisticPatchToken: Sendable, Hashable {
+    public let rawValue: UInt64
+    public let deviceID: String
+    public let sessionID: String
+
+    public init(rawValue: UInt64, deviceID: String, sessionID: String) {
+        self.rawValue = rawValue
+        self.deviceID = deviceID
+        self.sessionID = sessionID
+    }
+}
+
 /// Deterministic cross-device session merger enforcing encrypted-device anti-downgrade rules.
 public struct SessionMerger: Sendable {
     private struct TitlePreview: Sendable, Hashable {
         let placeholder: String
         let preview: String
+    }
+
+    private struct OptimisticField<Value: Sendable & Hashable>: Sendable, Hashable {
+        let token: UInt64
+        let value: Value
+    }
+
+    private struct OptimisticOverlay: Sendable, Hashable {
+        var title: OptimisticField<String>?
+        var pinned: OptimisticField<Bool>?
+        var unread: OptimisticField<Bool>?
+        var archived: OptimisticField<Bool>?
+
+        var isEmpty: Bool {
+            title == nil && pinned == nil && unread == nil && archived == nil
+        }
     }
 
     public private(set) var slices: [String: DeviceSessionSlice]
@@ -226,6 +280,10 @@ public struct SessionMerger: Sendable {
     /// Local first-line previews for newly created sessions, kept strictly in memory (never written
     /// into `slices` or offline cache) and automatically cleared once the real title differs from `placeholder`.
     private var titlePreviews: [String: [String: TitlePreview]] = [:]
+    /// Pending optimistic mutations (pin, unread, title, archived) overlaid in memory so re-sorting
+    /// and unrelated watch events preserve them while failure rollbacks revert only the failed field.
+    private var optimisticOverlays: [String: [String: OptimisticOverlay]] = [:]
+    private var nextOptimisticToken: UInt64 = 0
 
     public init(
         initialCache: [String: DeviceSessionSlice] = [:],
@@ -274,6 +332,7 @@ public struct SessionMerger: Sendable {
             let nextSlice = event.value ?? DeviceSessionSlice()
             slices[deviceID] = nextSlice
             retainTitlePreviews(for: deviceID, sessions: nextSlice.sessions)
+            retainOptimisticOverlays(for: deviceID, sessions: nextSlice.sessions)
             deviceStates[deviceID] = DeviceSliceStatus(status: "ok", stale: false)
             if event.source == .clientTunnel {
                 liveTunnelDevices.insert(deviceID)
@@ -330,14 +389,19 @@ public struct SessionMerger: Sendable {
         case "session_deleted":
             guard let sid = event.sessionID else { return false }
             nextSessions.removeAll { $0.id == sid }
+            clearSessionOverlays(deviceID: deviceID, sessionID: sid)
         default:
             return false
         }
 
         let prevPreviews = titlePreviews[deviceID]
+        let prevOverlays = optimisticOverlays[deviceID]
         retainTitlePreviews(for: deviceID, sessions: nextSessions)
+        retainOptimisticOverlays(for: deviceID, sessions: nextSessions)
         let nextSlice = DeviceSessionSlice(projects: nextProjects, sessions: nextSessions)
-        let changed = (previous != nextSlice) || (prevPreviews != titlePreviews[deviceID])
+        let changed = (previous != nextSlice)
+            || (prevPreviews != titlePreviews[deviceID])
+            || (prevOverlays != optimisticOverlays[deviceID])
         slices[deviceID] = nextSlice
         deviceStates[deviceID] = DeviceSliceStatus(status: "ok", stale: false)
         liveTunnelDevices.insert(deviceID)
@@ -356,6 +420,30 @@ public struct SessionMerger: Sendable {
             titlePreviews.removeValue(forKey: deviceID)
         } else {
             titlePreviews[deviceID] = retained
+        }
+    }
+
+    private mutating func retainOptimisticOverlays(for deviceID: String, sessions: [MergedSessionItem]) {
+        guard let existing = optimisticOverlays[deviceID], !existing.isEmpty else { return }
+        let liveIDs = Set(sessions.map(\.id))
+        var retained: [String: OptimisticOverlay] = [:]
+        for (sid, overlay) in existing where liveIDs.contains(sid) {
+            retained[sid] = overlay
+        }
+        if retained.isEmpty {
+            optimisticOverlays.removeValue(forKey: deviceID)
+        } else {
+            optimisticOverlays[deviceID] = retained
+        }
+    }
+
+    private mutating func clearSessionOverlays(deviceID: String, sessionID: String) {
+        guard var existing = optimisticOverlays[deviceID] else { return }
+        existing.removeValue(forKey: sessionID)
+        if existing.isEmpty {
+            optimisticOverlays.removeValue(forKey: deviceID)
+        } else {
+            optimisticOverlays[deviceID] = existing
         }
     }
 
@@ -410,6 +498,7 @@ public struct SessionMerger: Sendable {
         deviceStates.removeValue(forKey: deviceID)
         liveTunnelDevices.remove(deviceID)
         titlePreviews.removeValue(forKey: deviceID)
+        optimisticOverlays.removeValue(forKey: deviceID)
     }
 
     /// Drops cached state for any device no longer present in `validIDs` (1:1 with Web `retainDeviceSessions`).
@@ -423,22 +512,198 @@ public struct SessionMerger: Sendable {
         for id in Array(titlePreviews.keys) where !validIDs.contains(id) {
             titlePreviews.removeValue(forKey: id)
         }
+        for id in Array(optimisticOverlays.keys) where !validIDs.contains(id) {
+            optimisticOverlays.removeValue(forKey: id)
+        }
         liveTunnelDevices = liveTunnelDevices.intersection(validIDs)
     }
 
-    /// Optimistically patches `archived` / `pinned` metadata for a single session in memory.
+    /// Returns the effective merged session (including any pending optimistic overlays and local title preview).
+    public func session(deviceID: String, sessionID: String) -> MergedSessionItem? {
+        guard let raw = slices[deviceID]?.sessions.first(where: { $0.id == sessionID }) else {
+            return nil
+        }
+        return effectiveSession(raw)
+    }
+
+    /// Applies an optimistic session mutation (`title` / `pinned` / `unread` / `archived`) inside
+    /// `SessionMerger` so re-sorting and unrelated watch updates preserve it until the RPC settles.
+    /// Returns a token for `commitOptimisticPatch(_:)` or `rollbackOptimisticPatch(_:)`.
+    @discardableResult
+    public mutating func beginOptimisticPatch(
+        deviceID: String,
+        sessionID: String,
+        title: String? = nil,
+        pinned: Bool? = nil,
+        unread: Bool? = nil,
+        archived: Bool? = nil
+    ) -> SessionOptimisticPatchToken? {
+        guard title != nil || pinned != nil || unread != nil || archived != nil else { return nil }
+        guard let slice = slices[deviceID],
+              slice.sessions.contains(where: { $0.id == sessionID })
+        else { return nil }
+        nextOptimisticToken &+= 1
+        let tokenID = nextOptimisticToken
+        var deviceOverlays = optimisticOverlays[deviceID] ?? [:]
+        var overlay = deviceOverlays[sessionID] ?? OptimisticOverlay()
+        if let title { overlay.title = OptimisticField(token: tokenID, value: title) }
+        if let pinned { overlay.pinned = OptimisticField(token: tokenID, value: pinned) }
+        if let unread { overlay.unread = OptimisticField(token: tokenID, value: unread) }
+        if let archived { overlay.archived = OptimisticField(token: tokenID, value: archived) }
+        deviceOverlays[sessionID] = overlay
+        optimisticOverlays[deviceID] = deviceOverlays
+        return SessionOptimisticPatchToken(rawValue: tokenID, deviceID: deviceID, sessionID: sessionID)
+    }
+
+    /// Commits a succeeded optimistic mutation into the underlying device slice and clears its pending overlay.
+    /// Fields already superseded by a newer optimistic mutation on the same session are left intact.
+    public mutating func commitOptimisticPatch(_ token: SessionOptimisticPatchToken) {
+        guard var deviceOverlays = optimisticOverlays[token.deviceID],
+              var overlay = deviceOverlays[token.sessionID]
+        else { return }
+        var committedTitle: String?
+        var committedPinned: Bool?
+        var committedUnread: Bool?
+        var committedArchived: Bool?
+
+        if let field = overlay.title, field.token == token.rawValue {
+            committedTitle = field.value
+            overlay.title = nil
+        }
+        if let field = overlay.pinned, field.token == token.rawValue {
+            committedPinned = field.value
+            overlay.pinned = nil
+        }
+        if let field = overlay.unread, field.token == token.rawValue {
+            committedUnread = field.value
+            overlay.unread = nil
+        }
+        if let field = overlay.archived, field.token == token.rawValue {
+            committedArchived = field.value
+            overlay.archived = nil
+        }
+
+        if overlay.isEmpty {
+            deviceOverlays.removeValue(forKey: token.sessionID)
+        } else {
+            deviceOverlays[token.sessionID] = overlay
+        }
+        if deviceOverlays.isEmpty {
+            optimisticOverlays.removeValue(forKey: token.deviceID)
+        } else {
+            optimisticOverlays[token.deviceID] = deviceOverlays
+        }
+
+        if var slice = slices[token.deviceID],
+           let idx = slice.sessions.firstIndex(where: { $0.id == token.sessionID }) {
+            if let committedTitle {
+                slice.sessions[idx].title = committedTitle
+                if var previews = titlePreviews[token.deviceID] {
+                    previews.removeValue(forKey: token.sessionID)
+                    if previews.isEmpty {
+                        titlePreviews.removeValue(forKey: token.deviceID)
+                    } else {
+                        titlePreviews[token.deviceID] = previews
+                    }
+                }
+            }
+            if let committedPinned { slice.sessions[idx].pinned = committedPinned }
+            if let committedUnread { slice.sessions[idx].unread = committedUnread }
+            if let committedArchived { slice.sessions[idx].archived = committedArchived }
+            slices[token.deviceID] = slice
+        }
+    }
+
+    /// Rolls back ONLY the fields owned by `token`, preserving unrelated sessions, newer watch updates,
+    /// and any newer concurrent optimistic mutations on the same session.
+    public mutating func rollbackOptimisticPatch(_ token: SessionOptimisticPatchToken) {
+        guard var deviceOverlays = optimisticOverlays[token.deviceID],
+              var overlay = deviceOverlays[token.sessionID]
+        else { return }
+        if overlay.title?.token == token.rawValue { overlay.title = nil }
+        if overlay.pinned?.token == token.rawValue { overlay.pinned = nil }
+        if overlay.unread?.token == token.rawValue { overlay.unread = nil }
+        if overlay.archived?.token == token.rawValue { overlay.archived = nil }
+        if overlay.isEmpty {
+            deviceOverlays.removeValue(forKey: token.sessionID)
+        } else {
+            deviceOverlays[token.sessionID] = overlay
+        }
+        if deviceOverlays.isEmpty {
+            optimisticOverlays.removeValue(forKey: token.deviceID)
+        } else {
+            optimisticOverlays[token.deviceID] = deviceOverlays
+        }
+    }
+
+    /// Removes a single session from `deviceID`'s slice and clears any local overlays/previews for it.
+    @discardableResult
+    public mutating func removeSession(deviceID: String, sessionID: String) -> MergedSessionItem? {
+        clearSessionOverlays(deviceID: deviceID, sessionID: sessionID)
+        if var previews = titlePreviews[deviceID] {
+            previews.removeValue(forKey: sessionID)
+            if previews.isEmpty {
+                titlePreviews.removeValue(forKey: deviceID)
+            } else {
+                titlePreviews[deviceID] = previews
+            }
+        }
+        guard var slice = slices[deviceID],
+              let idx = slice.sessions.firstIndex(where: { $0.id == sessionID })
+        else { return nil }
+        let removed = slice.sessions.remove(at: idx)
+        slices[deviceID] = slice
+        return removed
+    }
+
+    /// Directly patches session metadata in the underlying slice (prefer `beginOptimisticPatch` +
+    /// `commitOptimisticPatch` / `rollbackOptimisticPatch` for RPC-backed optimistic UI updates).
     public mutating func patchSessionMeta(
         deviceID: String,
         sessionID: String,
         archived: Bool? = nil,
-        pinned: Bool? = nil
+        pinned: Bool? = nil,
+        unread: Bool? = nil,
+        title: String? = nil
     ) {
         guard var slice = slices[deviceID],
               let idx = slice.sessions.firstIndex(where: { $0.id == sessionID })
         else { return }
         if let archived { slice.sessions[idx].archived = archived }
         if let pinned { slice.sessions[idx].pinned = pinned }
+        if let unread { slice.sessions[idx].unread = unread }
+        if let title {
+            slice.sessions[idx].title = title
+            if var previews = titlePreviews[deviceID] {
+                previews.removeValue(forKey: sessionID)
+                if previews.isEmpty {
+                    titlePreviews.removeValue(forKey: deviceID)
+                } else {
+                    titlePreviews[deviceID] = previews
+                }
+            }
+        }
         slices[deviceID] = slice
+    }
+
+    private func effectiveSession(_ session: MergedSessionItem) -> MergedSessionItem {
+        let overlay = optimisticOverlays[session.deviceID]?[session.id]
+        let preview = titlePreviews[session.deviceID]?[session.id]?.preview
+        guard overlay != nil || preview != nil else { return session }
+        var copy = session
+        if let overlay {
+            if let title = overlay.title {
+                copy.title = title.value
+            } else if let preview {
+                copy.title = preview
+            }
+            if let pinned = overlay.pinned { copy.pinned = pinned.value }
+            if let unread = overlay.unread { copy.unread = unread.value }
+            if let archived = overlay.archived { copy.archived = archived.value }
+        } else if let preview {
+            copy.title = preview
+        }
+        return copy
     }
 
     /// Returns all merged sessions ordered according to `sortMode`:
@@ -448,14 +713,7 @@ public struct SessionMerger: Sendable {
     ///   tie-broken by `device_id ASC`, `id ASC`.
     public func mergedSessions(sortMode: SessionSortMode = .recent) -> [MergedSessionItem] {
         let all: [MergedSessionItem] = slices.values.flatMap { slice in
-            slice.sessions.map { session in
-                if let preview = titlePreviews[session.deviceID]?[session.id]?.preview {
-                    var copy = session
-                    copy.title = preview
-                    return copy
-                }
-                return session
-            }
+            slice.sessions.map { effectiveSession($0) }
         }
         return all.sorted { lhs, rhs in
             if lhs.pinned != rhs.pinned {

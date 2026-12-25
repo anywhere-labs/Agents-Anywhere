@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -11,6 +12,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Android 13+ runtime notification permission for JPush approval / activity alerts. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16+ promoted Live Updates permission (graceful fallback on API 29-35). -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Strip overly broad optional permissions declared by JPush AAR (Play Store & privacy compliance). -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
     <!-- Optional camera permission requested lazily ONLY when the user taps QR Code Login. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Used strictly for direct-APK (non-store) in-app self-updates via the system package installer. -->
@@ -49,7 +60,7 @@
                 <data
                     android:host="auth"
                     android:pathPrefix="/callback"
-                    android:scheme="agents-anywhere" />
+                    android:scheme="${AA_URL_SCHEME}" />
             </intent-filter>
             <!-- LAN / VPN direct pairing URI deep link (aa-lan://v1?id=...&pk=...&p=...&h=...) -->
             <intent-filter>
@@ -68,7 +79,7 @@
                 <data
                     android:host="share"
                     android:pathPrefix="/accept"
-                    android:scheme="agents-anywhere" />
+                    android:scheme="${AA_URL_SCHEME}" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -85,6 +96,27 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- JPush common service & receiver (SDK is NEVER initialized in Application.onCreate; consent-gated). -->
+        <service
+            android:name=".push.AAJPushService"
+            android:enabled="true"
+            android:exported="false"
+            android:process=":pushcore">
+            <intent-filter>
+                <action android:name="cn.jiguang.user.service.action" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".push.AAJPushMessageReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="cn.jpush.android.intent.RECEIVE_MESSAGE" />
+                <category android:name="${applicationId}" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

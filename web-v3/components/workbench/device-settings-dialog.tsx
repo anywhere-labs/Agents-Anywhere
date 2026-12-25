@@ -53,6 +53,7 @@ import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
+import { DeviceTelemetryGroup } from "@/components/workbench/telemetry-settings-card"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { leaveSharedDevice } from "@/lib/api/control-http"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -901,6 +902,17 @@ export function DeviceSettingsDialog({
                   tunnelManager={tunnelManager}
                   device={device}
                   online={online}
+                />
+              )}
+              {!isShared && (
+                <DeviceTelemetryGroup
+                  isLocal={isLocal}
+                  online={online}
+                  device={device}
+                  tunnelManager={tunnelManager}
+                  settings={settings}
+                  onSettings={onSettings}
+                  onNavigatePrivacy={() => onOpenChange(false)}
                 />
               )}
               <Group title={t("device.info")}>

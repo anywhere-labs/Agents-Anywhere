@@ -32,10 +32,11 @@ export interface AgentsListResponseAgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  agy_transport?: "acp" | "native";
+  codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
-  side_question?: boolean;
 }
 
 export interface AgentInstallMethod {
@@ -230,6 +231,16 @@ export const AgentsListResponseSchema: JsonSchema = {
             }
           ]
         },
+        "agy_transport": {
+          "type": "string",
+          "enum": [
+            "acp",
+            "native"
+          ]
+        },
+        "codex_desktop_bridge": {
+          "type": "boolean"
+        },
         "auto_title": {
           "type": "boolean"
         },
@@ -237,9 +248,6 @@ export const AgentsListResponseSchema: JsonSchema = {
           "type": "boolean"
         },
         "cc_switch_supported": {
-          "type": "boolean"
-        },
-        "side_question": {
           "type": "boolean"
         }
       },
@@ -576,6 +584,16 @@ export const AgentsEventSchema: JsonSchema = {
             }
           ]
         },
+        "agy_transport": {
+          "type": "string",
+          "enum": [
+            "acp",
+            "native"
+          ]
+        },
+        "codex_desktop_bridge": {
+          "type": "boolean"
+        },
         "auto_title": {
           "type": "boolean"
         },
@@ -583,9 +601,6 @@ export const AgentsEventSchema: JsonSchema = {
           "type": "boolean"
         },
         "cc_switch_supported": {
-          "type": "boolean"
-        },
-        "side_question": {
           "type": "boolean"
         }
       },
@@ -796,6 +811,8 @@ export interface AgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  agy_transport?: "acp" | "native";
+  codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   proxy?: ProxySettings;
   updated_at: string | null;
@@ -887,6 +904,16 @@ export const AgentSettingsSchema: JsonSchema = {
         }
       ]
     },
+    "agy_transport": {
+      "type": "string",
+      "enum": [
+        "acp",
+        "native"
+      ]
+    },
+    "codex_desktop_bridge": {
+      "type": "boolean"
+    },
     "auto_title": {
       "type": "boolean"
     },
@@ -969,6 +996,8 @@ export interface AgentsServiceUpdateSettingsRequest {
   auto_title?: boolean | null;
   proxy?: ProxySettingsInput | null;
   validate_command?: boolean;
+  agy_transport?: "acp" | "native" | null;
+  codex_desktop_bridge?: boolean | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -985,6 +1014,8 @@ export interface AgentSettingsResultAgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  agy_transport?: "acp" | "native";
+  codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   proxy?: ProxySettings;
   updated_at: string | null;
@@ -1101,6 +1132,16 @@ export const AgentSettingsResultSchema: JsonSchema = {
             }
           ]
         },
+        "agy_transport": {
+          "type": "string",
+          "enum": [
+            "acp",
+            "native"
+          ]
+        },
+        "codex_desktop_bridge": {
+          "type": "boolean"
+        },
         "auto_title": {
           "type": "boolean"
         },
@@ -1202,10 +1243,11 @@ export interface AgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  agy_transport?: "acp" | "native";
+  codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
-  side_question?: boolean;
 }
 
 export const AgentInfoSchema: JsonSchema = {
@@ -1362,6 +1404,16 @@ export const AgentInfoSchema: JsonSchema = {
         }
       ]
     },
+    "agy_transport": {
+      "type": "string",
+      "enum": [
+        "acp",
+        "native"
+      ]
+    },
+    "codex_desktop_bridge": {
+      "type": "boolean"
+    },
     "auto_title": {
       "type": "boolean"
     },
@@ -1369,9 +1421,6 @@ export const AgentInfoSchema: JsonSchema = {
       "type": "boolean"
     },
     "cc_switch_supported": {
-      "type": "boolean"
-    },
-    "side_question": {
       "type": "boolean"
     }
   },
@@ -1638,6 +1687,7 @@ export interface AgentUpdateInfo {
   can_update: boolean;
   update_method: "native" | "script" | "npm" | "brew" | "winget" | null;
   update_command: string | null;
+  update_managed_by?: "chatgpt_app" | "codex_app";
   checked_at: string | null;
   cached: boolean;
   error: string | null;
@@ -1720,6 +1770,13 @@ export const CheckAgentUpdatesResponseSchema: JsonSchema = {
             "null"
           ]
         },
+        "update_managed_by": {
+          "type": "string",
+          "enum": [
+            "chatgpt_app",
+            "codex_app"
+          ]
+        },
         "checked_at": {
           "type": [
             "string",
@@ -1762,12 +1819,15 @@ export interface UpdateAgentResponse {
   agent_id: string;
   method: string;
   state: "succeeded" | "failed";
+  outcome?: "updated" | "up_to_date" | "unchanged" | "unverified" | "failed";
+  installed?: boolean;
   exit_code: number | null;
   error: string | null;
   output: string;
   previous_version: string | null;
   version: string | null;
   restarted: boolean;
+  restart_error?: string | null;
 }
 
 export const UpdateAgentResponseSchema: JsonSchema = {
@@ -1785,6 +1845,19 @@ export const UpdateAgentResponseSchema: JsonSchema = {
         "succeeded",
         "failed"
       ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "updated",
+        "up_to_date",
+        "unchanged",
+        "unverified",
+        "failed"
+      ]
+    },
+    "installed": {
+      "type": "boolean"
     },
     "exit_code": {
       "anyOf": [
@@ -1819,6 +1892,12 @@ export const UpdateAgentResponseSchema: JsonSchema = {
     },
     "restarted": {
       "type": "boolean"
+    },
+    "restart_error": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
@@ -4764,33 +4843,600 @@ export const SubscriptionUsageResponseSchema: JsonSchema = {
   ]
 };
 
-export interface AgentsServiceSideQuestionRequest {
-  session_id: string;
-  question: string;
+export interface AgentsServiceGetDesktopIntegrationStatusRequest {
+  agent_id: string;
 }
 
-export interface SideQuestionResponse {
-  session_id: string;
-  answer: string | null;
+export interface AgyNativeStatus {
+  transport: "acp" | "native";
+  plugin_state: "installed" | "outdated" | "disabled" | "not_installed" | "agy_missing" | "error";
+  plugin_version: string | null;
+  expected_plugin_version: string;
+  desktop_running: boolean;
+  sidecar_connected: boolean;
+  node_available: boolean;
+  language_server_available: boolean;
+  detail: string | null;
 }
 
-export const SideQuestionResponseSchema: JsonSchema = {
+export interface CodexDesktopBridgeStatus {
+  enabled: boolean;
+  bridge_available: boolean;
+  bridge_running: boolean;
+  config_patched: boolean;
+  config_path: string;
+  has_backup: boolean;
+  stale_backup: boolean;
+  last_error: string | null;
+  service_state?: "not_installed" | "installed" | "outdated" | "stopped" | "error";
+  service_version?: string | null;
+  expected_service_version?: string;
+  host_connected?: boolean;
+  adapter_attached?: boolean;
+  service_dir?: string;
+}
+
+export interface AgentDesktopIntegrationStatus {
+  agent_id: string;
+  antigravity?: AgyNativeStatus | null;
+  codex?: CodexDesktopBridgeStatus | null;
+}
+
+export const AgentDesktopIntegrationStatusSchema: JsonSchema = {
   "type": "object",
   "properties": {
-    "session_id": {
+    "agent_id": {
       "type": "string"
     },
-    "answer": {
-      "type": [
-        "string",
-        "null"
+    "antigravity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgyNativeStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "codex": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CodexDesktopBridgeStatus"
+        },
+        {
+          "type": "null"
+        }
       ]
     }
   },
   "required": [
-    "session_id",
-    "answer"
-  ]
+    "agent_id"
+  ],
+  "$defs": {
+    "AgyNativeStatus": {
+      "type": "object",
+      "properties": {
+        "transport": {
+          "type": "string",
+          "enum": [
+            "acp",
+            "native"
+          ]
+        },
+        "plugin_state": {
+          "type": "string",
+          "enum": [
+            "installed",
+            "outdated",
+            "disabled",
+            "not_installed",
+            "agy_missing",
+            "error"
+          ]
+        },
+        "plugin_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_plugin_version": {
+          "type": "string"
+        },
+        "desktop_running": {
+          "type": "boolean"
+        },
+        "sidecar_connected": {
+          "type": "boolean"
+        },
+        "node_available": {
+          "type": "boolean"
+        },
+        "language_server_available": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "transport",
+        "plugin_state",
+        "plugin_version",
+        "expected_plugin_version",
+        "desktop_running",
+        "sidecar_connected",
+        "node_available",
+        "language_server_available",
+        "detail"
+      ]
+    },
+    "CodexDesktopBridgeStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "bridge_available": {
+          "type": "boolean"
+        },
+        "bridge_running": {
+          "type": "boolean"
+        },
+        "config_patched": {
+          "type": "boolean"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "stale_backup": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_state": {
+          "type": "string",
+          "enum": [
+            "not_installed",
+            "installed",
+            "outdated",
+            "stopped",
+            "error"
+          ]
+        },
+        "service_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_service_version": {
+          "type": "string"
+        },
+        "host_connected": {
+          "type": "boolean"
+        },
+        "adapter_attached": {
+          "type": "boolean"
+        },
+        "service_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "bridge_available",
+        "bridge_running",
+        "config_patched",
+        "config_path",
+        "has_backup",
+        "stale_backup",
+        "last_error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceInstallAgySidecarRequest {
+}
+
+export interface InstallAgySidecarResult {
+  outcome: "installed" | "updated" | "current" | "disabled";
+  status: AgyNativeStatus;
+}
+
+export const InstallAgySidecarResultSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "installed",
+        "updated",
+        "current",
+        "disabled"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/AgyNativeStatus"
+    }
+  },
+  "required": [
+    "outcome",
+    "status"
+  ],
+  "$defs": {
+    "AgyNativeStatus": {
+      "type": "object",
+      "properties": {
+        "transport": {
+          "type": "string",
+          "enum": [
+            "acp",
+            "native"
+          ]
+        },
+        "plugin_state": {
+          "type": "string",
+          "enum": [
+            "installed",
+            "outdated",
+            "disabled",
+            "not_installed",
+            "agy_missing",
+            "error"
+          ]
+        },
+        "plugin_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_plugin_version": {
+          "type": "string"
+        },
+        "desktop_running": {
+          "type": "boolean"
+        },
+        "sidecar_connected": {
+          "type": "boolean"
+        },
+        "node_available": {
+          "type": "boolean"
+        },
+        "language_server_available": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "transport",
+        "plugin_state",
+        "plugin_version",
+        "expected_plugin_version",
+        "desktop_running",
+        "sidecar_connected",
+        "node_available",
+        "language_server_available",
+        "detail"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceInstallCodexBridgeRequest {
+}
+
+export interface InstallCodexBridgeResult {
+  outcome: "installed" | "updated" | "started" | "current";
+  status: CodexDesktopBridgeStatus;
+}
+
+export const InstallCodexBridgeResultSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "installed",
+        "updated",
+        "started",
+        "current"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/CodexDesktopBridgeStatus"
+    }
+  },
+  "required": [
+    "outcome",
+    "status"
+  ],
+  "$defs": {
+    "CodexDesktopBridgeStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "bridge_available": {
+          "type": "boolean"
+        },
+        "bridge_running": {
+          "type": "boolean"
+        },
+        "config_patched": {
+          "type": "boolean"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "stale_backup": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_state": {
+          "type": "string",
+          "enum": [
+            "not_installed",
+            "installed",
+            "outdated",
+            "stopped",
+            "error"
+          ]
+        },
+        "service_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_service_version": {
+          "type": "string"
+        },
+        "host_connected": {
+          "type": "boolean"
+        },
+        "adapter_attached": {
+          "type": "boolean"
+        },
+        "service_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "bridge_available",
+        "bridge_running",
+        "config_patched",
+        "config_path",
+        "has_backup",
+        "stale_backup",
+        "last_error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceUninstallCodexBridgeRequest {
+}
+
+export interface UninstallCodexBridgeResult {
+  uninstalled: boolean;
+  config_restored: boolean;
+  status: CodexDesktopBridgeStatus;
+}
+
+export const UninstallCodexBridgeResultSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "uninstalled": {
+      "type": "boolean"
+    },
+    "config_restored": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/CodexDesktopBridgeStatus"
+    }
+  },
+  "required": [
+    "uninstalled",
+    "config_restored",
+    "status"
+  ],
+  "$defs": {
+    "CodexDesktopBridgeStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "bridge_available": {
+          "type": "boolean"
+        },
+        "bridge_running": {
+          "type": "boolean"
+        },
+        "config_patched": {
+          "type": "boolean"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "stale_backup": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_state": {
+          "type": "string",
+          "enum": [
+            "not_installed",
+            "installed",
+            "outdated",
+            "stopped",
+            "error"
+          ]
+        },
+        "service_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_service_version": {
+          "type": "string"
+        },
+        "host_connected": {
+          "type": "boolean"
+        },
+        "adapter_attached": {
+          "type": "boolean"
+        },
+        "service_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "bridge_available",
+        "bridge_running",
+        "config_patched",
+        "config_path",
+        "has_backup",
+        "stale_backup",
+        "last_error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceRestoreCodexDesktopConfigRequest {
+}
+
+export interface RestoreCodexDesktopConfigResult {
+  restored: boolean;
+  status: CodexDesktopBridgeStatus;
+}
+
+export const RestoreCodexDesktopConfigResultSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "restored": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/CodexDesktopBridgeStatus"
+    }
+  },
+  "required": [
+    "restored",
+    "status"
+  ],
+  "$defs": {
+    "CodexDesktopBridgeStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "bridge_available": {
+          "type": "boolean"
+        },
+        "bridge_running": {
+          "type": "boolean"
+        },
+        "config_patched": {
+          "type": "boolean"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "has_backup": {
+          "type": "boolean"
+        },
+        "stale_backup": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_state": {
+          "type": "string",
+          "enum": [
+            "not_installed",
+            "installed",
+            "outdated",
+            "stopped",
+            "error"
+          ]
+        },
+        "service_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_service_version": {
+          "type": "string"
+        },
+        "host_connected": {
+          "type": "boolean"
+        },
+        "adapter_attached": {
+          "type": "boolean"
+        },
+        "service_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "bridge_available",
+        "bridge_running",
+        "config_patched",
+        "config_path",
+        "has_backup",
+        "stale_backup",
+        "last_error"
+      ]
+    }
+  }
 };
 
 /**
@@ -4899,6 +5545,8 @@ export class AgentsClient {
     auto_title?: boolean | null,
     proxy?: ProxySettingsInput | null,
     validate_command?: boolean,
+    agy_transport?: "acp" | "native" | null,
+    codex_desktop_bridge?: boolean | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -4917,6 +5565,8 @@ export class AgentsClient {
         auto_title: auto_title,
         proxy: proxy,
         validate_command: validate_command,
+        agy_transport: agy_transport,
+        codex_desktop_bridge: codex_desktop_bridge,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -5469,21 +6119,75 @@ export class AgentsClient {
   }
 
   /**
-   * Ask a side question (`/btw`) about a session: the agent answers from the conversation so far, in a single reply and without changing anything. Claude Code and Codex answer in a one-off run of their own program (Claude Code uses no tools; Codex may only read the workspace), and MiniMax Code and Qwen Code with their own side question, also while a turn runs; other agents answer on a hidden copy of the session that is deleted afterwards, in their most restrictive mode and with every approval turned down, between turns only (`side_question_busy` otherwise). Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs at least one model request and may take up to 120s.
+   * Inspect experimental desktop integration status for Antigravity (native Connect RPC + Sidecar plugin) or Codex (bundled Go codex-bridge + config.toml status).
    */
-  public side_question(
-    session_id: string,
-    question: string,
+  public get_desktop_integration_status(
+    agent_id: string,
     options?: Omit<CallOptions, "instance">,
-  ): Promise<SideQuestionResponse> {
-    return this.rpc.unary<AgentsServiceSideQuestionRequest, SideQuestionResponse>(
+  ): Promise<AgentDesktopIntegrationStatus> {
+    return this.rpc.unary<AgentsServiceGetDesktopIntegrationStatusRequest, AgentDesktopIntegrationStatus>(
       "aa.v3.Agents",
-      "side_question",
+      "get_desktop_integration_status",
       {
-        session_id: session_id,
-        question: question,
+        agent_id: agent_id,
       },
-      { ...options, instance: this.#instance, responseSchema: SideQuestionResponseSchema },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentDesktopIntegrationStatusSchema },
+    );
+  }
+
+  /**
+   * Install or update the Antigravity Desktop Sidecar plugin (`agents-anywhere`) so Antigravity native mode can attach to a running Antigravity Desktop session.
+   */
+  public install_agy_sidecar(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<InstallAgySidecarResult> {
+    return this.rpc.unary<AgentsServiceInstallAgySidecarRequest, InstallAgySidecarResult>(
+      "aa.v3.Agents",
+      "install_agy_sidecar",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: InstallAgySidecarResultSchema },
+    );
+  }
+
+  /**
+   * Install, update, or start the independent persistent background Codex Desktop Bridge service and configure ~/.codex/config.toml once with a reversible backup.
+   */
+  public install_codex_bridge(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<InstallCodexBridgeResult> {
+    return this.rpc.unary<AgentsServiceInstallCodexBridgeRequest, InstallCodexBridgeResult>(
+      "aa.v3.Agents",
+      "install_codex_bridge",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: InstallCodexBridgeResultSchema },
+    );
+  }
+
+  /**
+   * Restore ~/.codex/config.toml from the saved backup, stop and uninstall the persistent background Codex Desktop Bridge service, and clean up its service files.
+   */
+  public uninstall_codex_bridge(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<UninstallCodexBridgeResult> {
+    return this.rpc.unary<AgentsServiceUninstallCodexBridgeRequest, UninstallCodexBridgeResult>(
+      "aa.v3.Agents",
+      "uninstall_codex_bridge",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: UninstallCodexBridgeResultSchema },
+    );
+  }
+
+  /**
+   * Restore ~/.codex/config.toml from the saved backup and uninstall the Codex desktop bridge service (retained for backward compatibility).
+   */
+  public restore_codex_desktop_config(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<RestoreCodexDesktopConfigResult> {
+    return this.rpc.unary<AgentsServiceRestoreCodexDesktopConfigRequest, RestoreCodexDesktopConfigResult>(
+      "aa.v3.Agents",
+      "restore_codex_desktop_config",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: RestoreCodexDesktopConfigResultSchema },
     );
   }
 }

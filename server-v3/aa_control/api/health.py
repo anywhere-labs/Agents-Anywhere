@@ -35,20 +35,22 @@ async def help_redirect(request: Request, rest: str = ""):
 
 @router.get("/healthz")
 async def healthz(request: Request) -> dict:
+    cfg = request.app.state.settings
     payload: dict = {
         "ok": True,
         "status": "ok",
         "service": "aa-control-plane",
         "version": APP_VERSION,
+        "channel": cfg.channel,
         "previews_enabled": bool(
-            request.app.state.settings.previews.enabled
-            and request.app.state.settings.previews.domain
-            and request.app.state.settings.previews.frp_server_addr
+            cfg.previews.enabled
+            and cfg.previews.domain
+            and cfg.previews.frp_server_addr
         ),
         "server_time": utc_now_iso(),
     }
     # Desktop falls back to the connected server when its own update feed is unreachable.
-    desktop_update = request.app.state.settings.desktop_update
+    desktop_update = cfg.desktop_update
     if desktop_update.latest_version:
         payload["desktop_latest_version"] = desktop_update.latest_version
     if desktop_update.release_notes:

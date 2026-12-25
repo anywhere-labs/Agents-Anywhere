@@ -19,15 +19,19 @@ from aa_control.core.models import (
     AssistantConversationMeta,
     AssistantEncryptionStatusResponse,
     AssistantTokensBalanceView,
+    AssistantTokensDevicePollView,
+    AssistantTokensDeviceStartView,
     AssistantTokensView,
     DeleteAssistantTokensResponse,
     ListAssistantConversationsResponse,
     OkResponse,
+    PollAssistantTokensDeviceRequest,
     PutAssistantConversationRequest,
     PutAssistantKeyEnvelopeRequest,
     PutAssistantTokensRequest,
     ResetAssistantEncryptionRequest,
     ResetAssistantEncryptionResponse,
+    StartAssistantTokensDeviceRequest,
     TokensModelOverrides,
     UserView,
 )
@@ -240,3 +244,28 @@ async def delete_assistant_tokens(
     for k, v in _NO_STORE_HEADERS.items():
         response.headers[k] = v
     return await assistant.delete_tokens(user_id=user.id, expected_key_hash=key_hash)
+
+
+@router.post("/tokens/device/start", response_model=AssistantTokensDeviceStartView)
+async def start_assistant_tokens_device(
+    payload: StartAssistantTokensDeviceRequest,
+    response: Response,
+    user: Annotated[UserView, Depends(current_own_session_user)],
+    assistant: Annotated[AssistantService, Depends(get_assistant_service)],
+) -> AssistantTokensDeviceStartView:
+    del user
+    for k, v in _NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    return await assistant.start_tokens_device_flow(req=payload)
+
+
+@router.post("/tokens/device/poll", response_model=AssistantTokensDevicePollView)
+async def poll_assistant_tokens_device(
+    payload: PollAssistantTokensDeviceRequest,
+    response: Response,
+    user: Annotated[UserView, Depends(current_own_session_user)],
+    assistant: Annotated[AssistantService, Depends(get_assistant_service)],
+) -> AssistantTokensDevicePollView:
+    for k, v in _NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    return await assistant.poll_tokens_device_flow(user_id=user.id, req=payload)

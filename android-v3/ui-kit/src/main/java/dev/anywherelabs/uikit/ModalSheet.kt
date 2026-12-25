@@ -90,8 +90,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -387,6 +385,8 @@ class SheetPortalState {
 
     internal fun nextEntryId(): Long = nextId++
 
+    internal fun contains(id: Long): Boolean = entries.any { it.id == id }
+
     internal fun add(entry: SheetPortalEntry) {
         if (entries.none { it.id == entry.id }) entries.add(entry)
     }
@@ -394,6 +394,18 @@ class SheetPortalState {
     internal fun remove(id: Long) {
         entries.removeAll { it.id == id }
     }
+}
+
+/**
+ * Plain non-Snapshot bookkeeping for [ModalSheetOverlay] motion lifecycle: keeping transient
+ * entry/settle/velocity flags out of `mutableStateOf` ensures starting or ending the open/close
+ * spring NEVER triggers an extra composition pass of the sheet subtree.
+ */
+private class SheetMotionFlags(var wasVisible: Boolean) {
+    var entryAnimating: Boolean = false
+    var settling: Boolean = false
+    var settleJob: Job? = null
+    var pendingExitVelocity: Float = 0f
 }
 
 val LocalSheetPortal = staticCompositionLocalOf<SheetPortalState?> { null }
@@ -520,18 +532,20 @@ fun ModalSheet(
             )
         }
         SideEffect {
-            entry.visible = visible
-            entry.onDismiss = onDismiss
-            entry.allowsLarge = allowsLarge
-            entry.allowsMedium = allowsMedium
-            entry.opaqueCanvas = opaqueCanvas
-            entry.showGrabberHeader = showGrabberHeader
-            entry.initialLarge = initialLarge
-            entry.tabletWide = tabletWide
-            entry.dismissible = dismissible
-            entry.onDetentChanged = onDetentChanged
-            entry.content = content
-            if (visible) portal.add(entry)
+            if (visible || portal.contains(entry.id)) {
+                entry.visible = visible
+                entry.onDismiss = onDismiss
+                entry.allowsLarge = allowsLarge
+                entry.allowsMedium = allowsMedium
+                entry.opaqueCanvas = opaqueCanvas
+                entry.showGrabberHeader = showGrabberHeader
+                entry.initialLarge = initialLarge
+                entry.tabletWide = tabletWide
+                entry.dismissible = dismissible
+                entry.onDetentChanged = onDetentChanged
+                entry.content = content
+                if (visible) portal.add(entry)
+            }
         }
         DisposableEffect(portal, entry.id) {
             onDispose { portal.remove(entry.id) }
@@ -625,31 +639,37 @@ private fun ModalSheetOverlay(
             val tabletFadeAlpha = remember { Animatable(if (reducedMotion) 0f else 1f) }
             var dragDeltaY by remember { mutableFloatStateOf(0f) }
             var dismissing by remember { mutableStateOf(false) }
-            var settlingBack by remember { mutableStateOf(false) }
-            var entryAnimating by remember { mutableStateOf(false) }
-            var settleJob by remember { mutableStateOf<Job?>(null) }
-            var wasVisible by remember { mutableStateOf(visible) }
-            if (visible && !wasVisible) {
-                dismissing = false
-                settlingBack = false
+            val tabletMotion = remember { SheetMotionFlags(wasVisible = visible) }
+            val sheetFreeze = remember { BackdropFreezeState() }
+            val tabletTransitionMotion = remember {
+                TransitionMotionState(initialAnimating = !reducedMotion && visible)
             }
-            wasVisible = visible
+            if (visible && !tabletMotion.wasVisible) {
+                dismissing = false
+                tabletMotion.settling = false
+            }
+            tabletMotion.wasVisible = visible
 
             val shouldBeOpen = visible && !dismissing
             val latestShouldBeOpen by rememberUpdatedState(shouldBeOpen)
             val latestOnDismiss by rememberUpdatedState(onDismiss)
             val scope = rememberCoroutineScope()
-            var pendingExitVelocity by remember { mutableFloatStateOf(0f) }
+
+            fun syncTabletFreeze() {
+                sheetFreeze.frozen = tabletMotion.entryAnimating || dismissing || abs(dragDeltaY) > 0.5f
+                tabletTransitionMotion.ownAnimating = tabletMotion.entryAnimating || dismissing
+            }
 
             fun cancelTabletSettle() {
-                settleJob?.cancel()
-                settleJob = null
-                settlingBack = false
+                tabletMotion.settleJob?.cancel()
+                tabletMotion.settleJob = null
+                tabletMotion.settling = false
             }
 
             fun notifyTabletDismissing() {
                 cancelTabletSettle()
                 dismissing = true
+                syncTabletFreeze()
             }
 
             fun requestTabletDismiss() {
@@ -662,8 +682,9 @@ private fun ModalSheetOverlay(
             LaunchedEffect(shouldBeOpen) {
                 cancelTabletSettle()
                 if (shouldBeOpen) {
-                    pendingExitVelocity = 0f
-                    entryAnimating = true
+                    tabletMotion.pendingExitVelocity = 0f
+                    tabletMotion.entryAnimating = true
+                    syncTabletFreeze()
                     try {
                         if (reducedMotion) {
                             animOffsetY.snapTo(0f)
@@ -674,16 +695,24 @@ private fun ModalSheetOverlay(
                             val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
                             animOffsetY.snapTo(startY)
                             dragDeltaY = 0f
+                            if (abs(startY - offscreenY) <= 1f) {
+                                // Commit initial sheet composition, layout, and RenderNode upload offscreen
+                                // before starting the spring clock so Frame 0 never drops or jumps.
+                                withFrameNanos { }
+                                withFrameNanos { }
+                            }
                             animOffsetY.animateTo(0f, presentSpec)
                         }
                     } finally {
-                        entryAnimating = false
+                        tabletMotion.entryAnimating = false
+                        syncTabletFreeze()
                     }
                 } else {
-                    entryAnimating = false
+                    tabletMotion.entryAnimating = false
+                    syncTabletFreeze()
                     val startY = (animOffsetY.value + dragDeltaY).coerceIn(0f, offscreenY)
-                    val v = pendingExitVelocity
-                    pendingExitVelocity = 0f
+                    val v = tabletMotion.pendingExitVelocity
+                    tabletMotion.pendingExitVelocity = 0f
                     animOffsetY.snapTo(startY)
                     dragDeltaY = 0f
                     try {
@@ -708,9 +737,9 @@ private fun ModalSheetOverlay(
             fun applyDragDelta(delta: Float): Float {
                 if (!latestShouldBeOpen) return 0f
                 cancelTabletSettle()
-                if (entryAnimating) {
+                if (tabletMotion.entryAnimating) {
                     val curVisual = animOffsetY.value + dragDeltaY
-                    entryAnimating = false
+                    tabletMotion.entryAnimating = false
                     scope.launch {
                         if (latestShouldBeOpen) animOffsetY.stop()
                     }
@@ -723,6 +752,7 @@ private fun ModalSheetOverlay(
                     (cur + delta).coerceAtMost(offscreenY)
                 }
                 dragDeltaY = next - animOffsetY.value
+                syncTabletFreeze()
                 return next - cur
             }
 
@@ -730,20 +760,22 @@ private fun ModalSheetOverlay(
                 if (!latestShouldBeOpen) return
                 val currentY = animOffsetY.value + dragDeltaY
                 if (latestDismissible && SheetDismissPolicy.tabletShouldDismiss(currentY, velocityPxPerSec, cardHeightPx, flickVelocityPx)) {
-                    pendingExitVelocity = velocityPxPerSec.coerceAtLeast(0f)
+                    tabletMotion.pendingExitVelocity = velocityPxPerSec.coerceAtLeast(0f)
                     requestTabletDismiss()
                 } else {
                     cancelTabletSettle()
-                    settlingBack = true
-                    settleJob = scope.launch {
+                    tabletMotion.settling = true
+                    tabletMotion.settleJob = scope.launch {
                         try {
                             if (!latestShouldBeOpen) return@launch
                             val startY = animOffsetY.value + dragDeltaY
                             animOffsetY.snapTo(startY)
                             dragDeltaY = 0f
+                            syncTabletFreeze()
                             animOffsetY.animateTo(0f, presentSpec, initialVelocity = velocityPxPerSec)
                         } finally {
-                            settlingBack = false
+                            tabletMotion.settling = false
+                            syncTabletFreeze()
                         }
                     }
                 }
@@ -768,6 +800,7 @@ private fun ModalSheetOverlay(
                             cancelTabletSettle()
                             val next = (cur + available.y).coerceAtLeast(0f)
                             dragDeltaY = next - animOffsetY.value
+                            syncTabletFreeze()
                             return Offset(0f, next - cur)
                         }
                         return Offset.Zero
@@ -779,6 +812,7 @@ private fun ModalSheetOverlay(
                             val cur = animOffsetY.value + dragDeltaY
                             val next = (cur + available.y).coerceAtMost(offscreenY)
                             dragDeltaY = next - animOffsetY.value
+                            syncTabletFreeze()
                             return Offset(0f, next - cur)
                         }
                         return Offset.Zero
@@ -808,15 +842,6 @@ private fun ModalSheetOverlay(
                     },
             )
             val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
-            val sheetCanvasBackdrop = if (showGrabberHeader && LocalGlassMode.current == GlassMode.Blur) {
-                rememberLayerBackdrop()
-            } else {
-                null
-            }
-            val sheetFreeze = remember { BackdropFreezeState() }
-            SideEffect {
-                sheetFreeze.frozen = entryAnimating || dismissing || abs(dragDeltaY) > 0.5f
-            }
             Box(
                 Modifier
                     .align(Alignment.Center)
@@ -846,17 +871,17 @@ private fun ModalSheetOverlay(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Final)
                                 val cur = animOffsetY.value + dragDeltaY
-                                val stranded = abs(dragDeltaY) > 0.5f || (!entryAnimating && abs(cur) > 0.5f)
+                                val stranded = abs(dragDeltaY) > 0.5f || (!tabletMotion.entryAnimating && abs(cur) > 0.5f)
                                 if (event.changes.none { it.pressed } &&
                                     latestShouldBeOpen &&
-                                    !settlingBack &&
+                                    !tabletMotion.settling &&
                                     stranded
                                 ) {
                                     scope.launch {
                                         withFrameNanos { }
                                         val curNow = animOffsetY.value + dragDeltaY
-                                        val stillStranded = abs(dragDeltaY) > 0.5f || (!entryAnimating && abs(curNow) > 0.5f)
-                                        if (latestShouldBeOpen && !settlingBack && stillStranded) {
+                                        val stillStranded = abs(dragDeltaY) > 0.5f || (!tabletMotion.entryAnimating && abs(curNow) > 0.5f)
+                                        if (latestShouldBeOpen && !tabletMotion.settling && stillStranded) {
                                             latestSettleTablet(0f)
                                         }
                                     }
@@ -865,20 +890,13 @@ private fun ModalSheetOverlay(
                         }
                     },
             ) {
-                // Disjoint Layer-0 backdrop records the sheet's opaque canvas so every `GlassCircleButton`
-                // (`[<]`, `[×]`) and `GlassButton` inside the sheet runs the full AGSL Liquid Glass shader
-                // with zero cyclic RenderNode self-sampling.
-                if (sheetCanvasBackdrop != null) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .layerBackdrop(sheetCanvasBackdrop)
-                            .background(sheetBg),
-                    )
-                }
+                // Provide `LocalWebBackdrop = null` so glass controls over the uniform opaque sheet
+                // canvas take the zero-FBO analytical `staticLiquidGlass` path (exact tone + specular
+                // + hairline rim, zero full-screen backdrop GraphicsLayer allocations).
                 CompositionLocalProvider(
-                    LocalWebBackdrop provides sheetCanvasBackdrop,
+                    LocalWebBackdrop provides null,
                     LocalBackdropFreeze provides sheetFreeze,
+                    LocalTransitionMotion provides tabletTransitionMotion,
                     LocalIsSidebarBackdropScope provides false,
                     LocalNestedGlass provides false,
                     LocalSheetHeaderDrag provides tabletHeaderDrag,
@@ -886,7 +904,9 @@ private fun ModalSheetOverlay(
                     LocalSheetCornerMetrics provides tabletCornerMetrics,
                     LocalSheetNotifyDismissing provides latestNotifyTabletDismissing,
                 ) {
-                    Column(Modifier.fillMaxSize()) { content() }
+                    SpinnersActiveScope(activeProvider = { !tabletTransitionMotion.animating }) {
+                        Column(Modifier.fillMaxSize()) { content() }
+                    }
                 }
             }
             return@BoxWithConstraints
@@ -903,39 +923,44 @@ private fun ModalSheetOverlay(
         val height = remember { Animatable(if (reducedMotion) targetOpenHeight else 0f) }
         val phoneFadeAlpha = remember { Animatable(if (reducedMotion) 0f else 1f) }
         var dragDeltaH by remember { mutableFloatStateOf(0f) }
-        var pendingPhoneExitVelocity by remember { mutableFloatStateOf(0f) }
         var phoneDismissing by remember { mutableStateOf(false) }
-        var phoneSettling by remember { mutableStateOf(false) }
-        var phoneEntryAnimating by remember { mutableStateOf(false) }
-        var phoneSettleJob by remember { mutableStateOf<Job?>(null) }
-        var phoneWasVisible by remember { mutableStateOf(visible) }
-        // Lock initial height during entry/exit slide so `initialLarge` sheets (`SettingsSheet`,
-        // `DeviceSettingsSheet`) slide purely on GPU `translationY` with ZERO per-frame relayouts
-        // or BlurMaskFilter SW mask re-uploads!
+        val phoneMotion = remember { SheetMotionFlags(wasVisible = visible) }
+        val sheetFreeze = remember { BackdropFreezeState() }
+        val phoneTransitionMotion = remember {
+            TransitionMotionState(initialAnimating = !reducedMotion && visible)
+        }
+        // Lock initial height during entry/exit slide so both `.large` and `.medium` sheets slide
+        // purely on outer GPU `translationY` with ZERO per-frame relayouts or shape/shadow invalidations!
         var activeDetentFloor by remember(targetOpenHeight, minOpenHeight) {
             mutableFloatStateOf(targetOpenHeight.coerceAtLeast(minOpenHeight))
         }
-        if (visible && !phoneWasVisible) {
+        if (visible && !phoneMotion.wasVisible) {
             phoneDismissing = false
-            phoneSettling = false
+            phoneMotion.settling = false
             activeDetentFloor = targetOpenHeight.coerceAtLeast(minOpenHeight)
         }
-        phoneWasVisible = visible
+        phoneMotion.wasVisible = visible
         val phoneShouldBeOpen = visible && !phoneDismissing
         val latestPhoneOpen by rememberUpdatedState(phoneShouldBeOpen)
         val latestPhoneOnDismiss by rememberUpdatedState(onDismiss)
         val latestOnDetentChanged by rememberUpdatedState(onDetentChanged)
         val scope = rememberCoroutineScope()
 
+        fun syncPhoneFreeze() {
+            sheetFreeze.frozen = phoneMotion.entryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
+            phoneTransitionMotion.ownAnimating = phoneMotion.entryAnimating || phoneDismissing
+        }
+
         fun cancelPhoneSettle() {
-            phoneSettleJob?.cancel()
-            phoneSettleJob = null
-            phoneSettling = false
+            phoneMotion.settleJob?.cancel()
+            phoneMotion.settleJob = null
+            phoneMotion.settling = false
         }
 
         fun notifyPhoneDismissing() {
             cancelPhoneSettle()
             phoneDismissing = true
+            syncPhoneFreeze()
         }
 
         fun requestPhoneDismiss() {
@@ -948,8 +973,9 @@ private fun ModalSheetOverlay(
         LaunchedEffect(phoneShouldBeOpen, effectiveAllowsMedium) {
             cancelPhoneSettle()
             if (phoneShouldBeOpen) {
-                pendingPhoneExitVelocity = 0f
-                phoneEntryAnimating = true
+                phoneMotion.pendingExitVelocity = 0f
+                phoneMotion.entryAnimating = true
+                syncPhoneFreeze()
                 try {
                     if (reducedMotion) {
                         height.snapTo(targetOpenHeight)
@@ -961,17 +987,25 @@ private fun ModalSheetOverlay(
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
+                        if (startH <= 1f) {
+                            // Commit initial sheet composition, layout, and RenderNode upload offscreen
+                            // before starting the spring clock so Frame 0 never drops or jumps.
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
                         height.animateTo(targetOpenHeight, presentSpec)
                         activeDetentFloor = minOpenHeight
                     }
                 } finally {
-                    phoneEntryAnimating = false
+                    phoneMotion.entryAnimating = false
+                    syncPhoneFreeze()
                 }
             } else {
-                phoneEntryAnimating = false
+                phoneMotion.entryAnimating = false
+                syncPhoneFreeze()
                 val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
-                val exitV = pendingPhoneExitVelocity
-                pendingPhoneExitVelocity = 0f
+                val exitV = phoneMotion.pendingExitVelocity
+                phoneMotion.pendingExitVelocity = 0f
                 // Keep current visual height locked while sliding down so exit is 100% pure GPU translate!
                 activeDetentFloor = maxOf(startH, minOpenHeight)
                 height.snapTo(startH)
@@ -1015,12 +1049,12 @@ private fun ModalSheetOverlay(
                 rawTarget
             }
             if (target == 0f) {
-                pendingPhoneExitVelocity = velocity.coerceAtLeast(0f)
+                phoneMotion.pendingExitVelocity = velocity.coerceAtLeast(0f)
                 requestPhoneDismiss()
             } else {
                 cancelPhoneSettle()
-                phoneSettling = true
-                phoneSettleJob = scope.launch {
+                phoneMotion.settling = true
+                phoneMotion.settleJob = scope.launch {
                     try {
                         if (!latestPhoneOpen) return@launch
                         if (effectiveAllowsMedium && allowsLarge) {
@@ -1029,9 +1063,11 @@ private fun ModalSheetOverlay(
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
+                        syncPhoneFreeze()
                         height.animateTo(target, presentSpec, -velocity)
                     } finally {
-                        phoneSettling = false
+                        phoneMotion.settling = false
+                        syncPhoneFreeze()
                     }
                 }
             }
@@ -1054,9 +1090,9 @@ private fun ModalSheetOverlay(
         val drag = rememberDraggableState { delta ->
             if (!latestPhoneOpen) return@rememberDraggableState
             cancelPhoneSettle()
-            if (phoneEntryAnimating) {
+            if (phoneMotion.entryAnimating) {
                 val curVisual = height.value + dragDeltaH
-                phoneEntryAnimating = false
+                phoneMotion.entryAnimating = false
                 scope.launch {
                     if (latestPhoneOpen) height.stop()
                 }
@@ -1066,6 +1102,7 @@ private fun ModalSheetOverlay(
             val cur = height.value + dragDeltaH
             val next = (cur - delta).coerceIn(0f, latestMaxOpenHeight)
             dragDeltaH = next - height.value
+            syncPhoneFreeze()
         }
         val headerDragController = remember(drag) {
             SheetHeaderDragController(drag = drag, onDragStopped = { latestPhoneSettle(it) })
@@ -1081,6 +1118,7 @@ private fun ModalSheetOverlay(
                         activeDetentFloor = minOpenHeight
                         val next = (cur - available.y).coerceAtMost(large)
                         dragDeltaH = next - height.value
+                        syncPhoneFreeze()
                         return Offset(0f, -(next - cur))
                     }
                     return Offset.Zero
@@ -1094,6 +1132,7 @@ private fun ModalSheetOverlay(
                         val cur = height.value + dragDeltaH
                         val next = (cur - available.y).coerceAtLeast(0f)
                         dragDeltaH = next - height.value
+                        syncPhoneFreeze()
                         return Offset(0f, cur - next)
                     }
                     return Offset.Zero
@@ -1109,8 +1148,37 @@ private fun ModalSheetOverlay(
                 }
             }
         }
-        // Read `height.value + dragDeltaH` strictly inside GPU `graphicsLayer` and `layout` phases
-        // so opening, dragging, and closing phone sheets trigger ZERO content recompositions!
+        // Snapshot-isolated derived states read ONLY in layout/draw phases: while sliding open or
+        // closed (`curH <= activeDetentFloor`), BOTH `panelHeightPxState` and `floatProgressState`
+        // stay constant across every animation frame -> ZERO relayouts, ZERO `onGloballyPositioned`
+        // storms, ZERO shadow/clip/rim invalidations; only the outer GPU `translationY` updates!
+        val panelHeightPxState = remember(maxOpenHeight, minOpenHeight) {
+            derivedStateOf {
+                val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
+                maxOf(curH, floorH).roundToInt()
+            }
+        }
+        val floatProgressState = remember(medium, large, effectiveAllowsMedium, allowsLarge, maxOpenHeight, minOpenHeight) {
+            derivedStateOf {
+                val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
+                val panelH = maxOf(curH, floorH)
+                val raw = when {
+                    !effectiveAllowsMedium -> 0f
+                    !allowsLarge -> 1f
+                    large > medium + 0.5f -> 1f - ((panelH - medium) / (large - medium)).coerceIn(0f, 1f)
+                    else -> 1f
+                }
+                when {
+                    raw <= 0.001f -> 0f
+                    raw >= 0.999f -> 1f
+                    else -> raw
+                }
+            }
+        }
+        // Read `height.value + dragDeltaH` strictly inside GPU `graphicsLayer` phases so opening,
+        // dragging, and closing phone sheets trigger ZERO content recompositions!
         Box(
             Modifier
                 .fillMaxSize()
@@ -1181,8 +1249,8 @@ private fun ModalSheetOverlay(
                 val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                 if (curH < large - 1f) {
                     cancelPhoneSettle()
-                    phoneSettling = true
-                    phoneSettleJob = scope.launch {
+                    phoneMotion.settling = true
+                    phoneMotion.settleJob = scope.launch {
                         try {
                             if (!latestPhoneOpen) return@launch
                             latestOnDetentChanged?.invoke(true)
@@ -1190,7 +1258,7 @@ private fun ModalSheetOverlay(
                             dragDeltaH = 0f
                             height.animateTo(large, presentSpec)
                         } finally {
-                            phoneSettling = false
+                            phoneMotion.settling = false
                         }
                     }
                 }
@@ -1211,9 +1279,7 @@ private fun ModalSheetOverlay(
                     alpha = phoneFadeAlpha.value
                 }
                 .layout { measurable, constraints ->
-                    val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
-                    val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
-                    val panelHPx = maxOf(curH, floorH).roundToInt().coerceIn(0, constraints.maxHeight)
+                    val panelHPx = panelHeightPxState.value.coerceIn(0, constraints.maxHeight)
                     val placeable = measurable.measure(
                         constraints.copy(minHeight = panelHPx, maxHeight = panelHPx),
                     )
@@ -1222,22 +1288,22 @@ private fun ModalSheetOverlay(
                     }
                 }
                 .iosDropShadow(
-                    shapeProvider = { shapeCache.shapeFor(currentFloating().floatProgress) },
+                    shapeProvider = { shapeCache.shapeFor(floatProgressState.value) },
                     radius = if (dark) 20.dp else 18.dp,
-                    offsetYPxProvider = { currentFloating().shadowOffsetYPx },
+                    offsetYPxProvider = { lerp(largeShadowOffsetYPx, 0f, floatProgressState.value) },
                     color = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
                     punchOutInterior = false,
                 )
                 // Everything inside stays clipped to the live 4-corner G2 continuous outline (dynamically
                 // interpolating bottom corners between `.medium` floating card and `.large` full bleed).
                 .graphicsLayer {
-                    shape = shapeCache.shapeFor(currentFloating().floatProgress)
+                    shape = shapeCache.shapeFor(floatProgressState.value)
                     clip = true
                 }
                 // 1:1 iOS `AppSheetPresentation.swift`: pure monochrome canvas + continuous 0.75dp rim
                 // drawn strictly in the draw phase for zero per-frame recompositions during drag.
                 .drawWithContent {
-                    val activeShape = shapeCache.shapeFor(currentFloating().floatProgress)
+                    val activeShape = shapeCache.shapeFor(floatProgressState.value)
                     drawRect(sheetBg)
                     drawContent()
                     val borderPx = 0.75.dp.toPx()
@@ -1253,17 +1319,17 @@ private fun ModalSheetOverlay(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Final)
                             val curH = (height.value + dragDeltaH).coerceIn(0f, latestMaxOpenHeight)
-                            val stranded = abs(dragDeltaH) > 0.5f || (!phoneEntryAnimating && !latestPhoneAtRest(curH))
+                            val stranded = abs(dragDeltaH) > 0.5f || (!phoneMotion.entryAnimating && !latestPhoneAtRest(curH))
                             if (event.changes.none { it.pressed } &&
                                 latestPhoneOpen &&
-                                !phoneSettling &&
+                                !phoneMotion.settling &&
                                 stranded
                             ) {
                                 scope.launch {
                                     withFrameNanos { }
                                     val hNow = (height.value + dragDeltaH).coerceIn(0f, latestMaxOpenHeight)
-                                    val stillStranded = abs(dragDeltaH) > 0.5f || (!phoneEntryAnimating && !latestPhoneAtRest(hNow))
-                                    if (latestPhoneOpen && !phoneSettling && stillStranded) {
+                                    val stillStranded = abs(dragDeltaH) > 0.5f || (!phoneMotion.entryAnimating && !latestPhoneAtRest(hNow))
+                                    if (latestPhoneOpen && !phoneMotion.settling && stillStranded) {
                                         latestPhoneSettle(0f)
                                     }
                                 }
@@ -1272,15 +1338,6 @@ private fun ModalSheetOverlay(
                     }
                 },
         ) {
-            val sheetCanvasBackdrop = if (showGrabberHeader && LocalGlassMode.current == GlassMode.Blur) {
-                rememberLayerBackdrop()
-            } else {
-                null
-            }
-            val sheetFreeze = remember { BackdropFreezeState() }
-            SideEffect {
-                sheetFreeze.frozen = phoneEntryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
-            }
             val navBottomPx = with(density) { navBottomDp.toPx() }
             val minMediumBottomPadPx = with(density) { 12.dp.toPx() }
             Box(Modifier.fillMaxSize()) {
@@ -1289,24 +1346,14 @@ private fun ModalSheetOverlay(
                 // Drag-to-dismiss lives cleanly on the centered top grabber strip, header center title bar, and
                 // scrolled-to-top `.nestedScroll(nested)`.
                 if (showGrabberHeader) {
-                    // Disjoint Layer-0 backdrop records the sheet's opaque canvas so every `GlassCircleButton`
-                    // (`[<]`, `[×]`) and `GlassButton` inside the sheet runs the full AGSL Liquid Glass shader.
-                    if (sheetCanvasBackdrop != null) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .layerBackdrop(sheetCanvasBackdrop)
-                                .background(sheetBg),
-                        )
-                    }
                     Column(
                         Modifier
                             .fillMaxSize()
                             // In `.medium`, the card floats `8dp` above the bottom edge, so deduct the
-                            // active floating margin in the layout phase (zero recompositions) while
-                            // preserving gesture-bar & curved-bezel clearance.
+                            // active floating margin in the layout phase (reads `floatProgressState` so
+                            // entry/exit slides trigger ZERO inner relayouts!).
                             .layout { measurable, constraints ->
-                                val gPx = currentFloating().floatingMarginPx
+                                val gPx = mediumMarginPx * floatProgressState.value
                                 val bottomPadPx = if (gPx > 0f) {
                                     (navBottomPx - gPx).coerceAtLeast(minMediumBottomPadPx).roundToInt()
                                 } else {
@@ -1323,8 +1370,9 @@ private fun ModalSheetOverlay(
                             },
                     ) {
                         CompositionLocalProvider(
-                            LocalWebBackdrop provides sheetCanvasBackdrop,
+                            LocalWebBackdrop provides null,
                             LocalBackdropFreeze provides sheetFreeze,
+                            LocalTransitionMotion provides phoneTransitionMotion,
                             LocalIsSidebarBackdropScope provides false,
                             LocalNestedGlass provides false,
                             LocalSheetHeaderDrag provides headerDragController,
@@ -1332,7 +1380,9 @@ private fun ModalSheetOverlay(
                             LocalSheetCornerMetrics provides phoneCornerMetrics,
                             LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                         ) {
-                            Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+                            SpinnersActiveScope(activeProvider = { !phoneTransitionMotion.animating }) {
+                                Column(Modifier.fillMaxWidth().weight(1f)) { content() }
+                            }
                         }
                     }
                     // Centered grabber drag strip leaves corner action zones 100% clear for `[<]` and `[×]`.
@@ -1357,7 +1407,9 @@ private fun ModalSheetOverlay(
                     // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
                     // over the opaque Web canvas without eating vertical height above Web's tab strip.
                     CompositionLocalProvider(
+                        LocalWebBackdrop provides null,
                         LocalBackdropFreeze provides sheetFreeze,
+                        LocalTransitionMotion provides phoneTransitionMotion,
                         LocalIsSidebarBackdropScope provides false,
                         LocalNestedGlass provides false,
                         LocalSheetHeaderDrag provides headerDragController,
@@ -1365,7 +1417,9 @@ private fun ModalSheetOverlay(
                         LocalSheetCornerMetrics provides phoneCornerMetrics,
                         LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                     ) {
-                        Column(Modifier.fillMaxSize()) { content() }
+                        SpinnersActiveScope(activeProvider = { !phoneTransitionMotion.animating }) {
+                            Column(Modifier.fillMaxSize()) { content() }
+                        }
                     }
                     Box(
                         Modifier

@@ -1,0 +1,13 @@
+// Channel-specific identity constants for Agents Anywhere iOS.
+// When `alpha/ios-alpha` is mirrored from `ios-v3`, ONLY this file differs so all Swift,
+// Xcode project, and Info.plist files remain byte-for-byte identical for 3-way sync.
+// Note: xcconfig treats `//` as a comment; `$()` breaks the sequence so URLs expand cleanly.
+
+AA_APP_CHANNEL = release
+AA_BUNDLE_ID_PREFIX = com.agentsanywhere.app
+AA_APP_DISPLAY_NAME = Agents Anywhere
+AA_NOTIF_EXT_DISPLAY_NAME = Agents Anywhere Notifications
+AA_LA_EXT_DISPLAY_NAME = Agents Anywhere Live Activity
+AA_URL_SCHEME = agents-anywhere
+AA_APP_GROUP_ID = group.com.agentsanywhere.app
+AA_DEFAULT_SERVER_URL = https:/$()/v3.agents-anywhere.com/api/control

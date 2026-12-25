@@ -97,7 +97,6 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
         }
       : { cc_switch: undefined }),
     usage: info.usage_supported || undefined,
-    side_question: info.side_question || undefined,
   }
 }
 

@@ -119,8 +119,47 @@ export function parseChangelogDocument(raw) {
 }
 
 /**
+ * Resolve the shared `changelog/` directory for both `web-v3/` (`../changelog`)
+ * and `alpha/web-alpha/` (`../../changelog`).
+ */
+export function resolveChangelogDir(webRoot) {
+  const direct = path.resolve(webRoot, "..", "changelog")
+  if (fs.existsSync(direct)) return direct
+  const parent = path.resolve(webRoot, "..", "..", "changelog")
+  if (fs.existsSync(parent)) return parent
+  return direct
+}
+
+/**
+ * Determine whether a changelog entry `entryVer` should be included for `targetVer`.
+ *
+ * - For Stable/Beta/RC builds, strictly include `entryVer <= targetVer` under SemVer 2.0.0.
+ * - For Alpha builds (`X.Y.Z-alpha.*`), strict SemVer would sort `alpha` below `beta` on the
+ *   same core `(X, Y, Z)` and hide every `X.Y.Z-beta.*` note; instead include all earlier core
+ *   versions, all sibling prereleases (`beta`/`rc`) on the same core `(X, Y, Z)`, and alpha
+ *   entries `<= targetVer`, while still hiding future core versions and unreleased final `X.Y.Z`.
+ */
+export function isChangelogVersionIncluded(entryVer, targetVer) {
+  const entry = typeof entryVer === "string" ? parseSemver(entryVer) : entryVer
+  const target = typeof targetVer === "string" ? parseSemver(targetVer) : targetVer
+  if (!entry || !target) {
+    throw new Error(`Invalid SemVer value: ${!entry ? entryVer : targetVer}`)
+  }
+  if (target.prerelease[0] !== "alpha") {
+    return compareSemver(entry, target) <= 0
+  }
+  if (entry.major !== target.major) return entry.major < target.major
+  if (entry.minor !== target.minor) return entry.minor < target.minor
+  if (entry.patch !== target.patch) return entry.patch < target.patch
+  // Same (major, minor, patch): exclude unreleased final X.Y.Z, filter alpha <= target, include beta/rc.
+  if (entry.prerelease.length === 0) return false
+  if (entry.prerelease[0] === "alpha") return compareSemver(entry, target) <= 0
+  return true
+}
+
+/**
  * Scan `<changelogDir>/<version>/changelog.md` (and optional `changelog.<locale>.md` files),
- * filter to `version <= localVersion`, and sort descending by SemVer.
+ * filter to included versions for `localVersion`, and sort descending by SemVer.
  */
 export function collectChangelogEntries({ changelogDir, localVersion }) {
   const targetVer = parseSemver(localVersion)
@@ -149,7 +188,7 @@ export function collectChangelogEntries({ changelogDir, localVersion }) {
       throw new Error(`Missing required changelog.md inside ${versionDir}`)
     }
 
-    if (compareSemver(parsedVer, targetVer) > 0) {
+    if (!isChangelogVersionIncluded(parsedVer, targetVer)) {
       continue
     }
 
@@ -236,11 +275,10 @@ if (isDirectExecution) {
   const check = args.includes("--check")
   const scriptDir = path.dirname(fileURLToPath(import.meta.url))
   const webRoot = path.resolve(scriptDir, "..")
-  const repoRoot = path.resolve(webRoot, "..")
 
   const pkg = JSON.parse(fs.readFileSync(path.join(webRoot, "package.json"), "utf8"))
   const localVersion = String(pkg.version ?? "").trim()
-  const changelogDir = path.join(repoRoot, "changelog")
+  const changelogDir = resolveChangelogDir(webRoot)
   const outputPath = path.join(webRoot, "lib/generated/changelog.ts")
 
   try {

@@ -30,7 +30,17 @@ import {
   useAnyTrackedAgentInstall,
   useTrackedAgentInstall,
 } from "@/lib/workbench/agent-install-tracker"
-import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
+import {
+  agentUpdatesStore,
+  isAgentUpdatesCheckDue,
+  useDeviceAgentUpdates,
+} from "@/lib/workbench/agent-updates"
+import {
+  describeAgentUpdateFeedback,
+  inspectAgentRestartResult,
+  summarizeUpdateFailure,
+  updateManagedByMessageKey,
+} from "@/lib/workbench/agent-update-feedback"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
 
@@ -103,13 +113,13 @@ export function DeviceAgents({
     .map((a) => a.id)
     .join(",")
 
-  // Silent background agent update check (6-hour device-side cache on Connector).
+  // Silent background agent update check (6-hour TTL matching Connector cache, re-checks on long-lived tabs).
   useEffect(() => {
     if (!online || loading || readOnly || !state.managed || !tunnelManager || !device) return
     if (usable.length === 0) return
-    if (updatesSnap.checkedOnce || updatesSnap.checkingAll) return
+    if (!isAgentUpdatesCheckDue(updatesSnap)) return
     void agentUpdatesStore.checkDevice(tunnelManager, device)
-  }, [device, loading, online, readOnly, state.managed, tunnelManager, updatesSnap.checkedOnce, updatesSnap.checkingAll, usable.length])
+  }, [device, loading, online, readOnly, state.managed, tunnelManager, updatesSnap, usable.length])
 
   // On-demand auth status probe for installed agents on the Device Agents page (the sole place unauthenticated status appears).
   useEffect(() => {
@@ -168,19 +178,13 @@ export function DeviceAgents({
     try {
       const { result, entry: updated } = await agentUpdatesStore.runUpdate(tunnelManager, device, id)
       if (updated) state.put(updated)
-      if (result.state === "succeeded") {
-        const nextVer = result.version ?? updatesSnap.updates[id]?.latest_version ?? ""
-        toast.success(
-          result.restarted
-            ? t("agent.updateSuccessRestarted", { agent: agentName, version: nextVer })
-            : t("agent.updateSuccess", { agent: agentName, version: nextVer })
-        )
+      const feedback = describeAgentUpdateFeedback(result, agentName, t, summarizeUpdateFailure(result))
+      if (feedback.level === "success") {
+        toast.success(feedback.message)
+      } else if (feedback.level === "warning") {
+        toast.warning(feedback.message)
       } else {
-        toast.error(
-          result.error
-            ? t("agent.updateFailedBecause", { error: result.error })
-            : t("agent.updateFailed", { code: result.exit_code ?? "?" })
-        )
+        toast.error(feedback.message)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -215,8 +219,18 @@ export function DeviceAgents({
     if (!tunnelManager || !device) return
     setRestarting(id)
     try {
-      state.put(await tunnelManager.restartAgent(device, id))
-      toast.success(t("agent.restarted"))
+      const next = await tunnelManager.restartAgent(device, id)
+      state.put(next)
+      const inspection = inspectAgentRestartResult(next)
+      if (!inspection.ok) {
+        toast.error(
+          inspection.error
+            ? t("agent.restartFailedBecause", { error: inspection.error })
+            : t("agent.restartFailed")
+        )
+      } else {
+        toast.success(t("agent.restarted"))
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
@@ -483,6 +497,7 @@ function UsableAgent({
   const needsRestart = Boolean(entry?.restart_required && a.enabled)
   const hasUpdate = Boolean(updateInfo?.update_available && updateInfo.latest_version)
   const canOneClickUpdate = Boolean(hasUpdate && updateInfo?.can_update)
+  const updateManagedHintKey = updateManagedByMessageKey(updateInfo?.update_managed_by)
   const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
   const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
   const canOpenAuthConfig = Boolean(
@@ -496,6 +511,7 @@ function UsableAgent({
     authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
 
   const meta = [
+    ...(updateManagedHintKey ? [t(updateManagedHintKey)] : []),
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
       : !a.installed

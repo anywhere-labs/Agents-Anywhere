@@ -1424,6 +1424,337 @@
         "title": "AdminSystemSettingsView",
         "type": "object"
       },
+      "AdminTelemetryAgentUsageItem": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "title": "AdminTelemetryAgentUsageItem",
+        "type": "object"
+      },
+      "AdminTelemetryConnectionItem": {
+        "properties": {
+          "connection": {
+            "title": "Connection",
+            "type": "string"
+          },
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "error_count": {
+            "default": 0,
+            "title": "Error Count",
+            "type": "integer"
+          },
+          "latency_buckets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Latency Buckets",
+            "type": "object"
+          },
+          "ok_count": {
+            "default": 0,
+            "title": "Ok Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "title": "AdminTelemetryConnectionItem",
+        "type": "object"
+      },
+      "AdminTelemetryDailyPoint": {
+        "properties": {
+          "active_devices": {
+            "default": 0,
+            "title": "Active Devices",
+            "type": "integer"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 0,
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date"
+        ],
+        "title": "AdminTelemetryDailyPoint",
+        "type": "object"
+      },
+      "AdminTelemetryDimensionItem": {
+        "properties": {
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "AdminTelemetryDimensionItem",
+        "type": "object"
+      },
+      "AdminTelemetryErrorItem": {
+        "properties": {
+          "devices": {
+            "default": 0,
+            "title": "Devices",
+            "type": "integer"
+          },
+          "error_code": {
+            "title": "Error Code",
+            "type": "string"
+          },
+          "events": {
+            "default": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "module": {
+            "title": "Module",
+            "type": "string"
+          }
+        },
+        "required": [
+          "module",
+          "error_code"
+        ],
+        "title": "AdminTelemetryErrorItem",
+        "type": "object"
+      },
+      "AdminTelemetryInsightsResponse": {
+        "properties": {
+          "active_anon_devices": {
+            "default": 0,
+            "title": "Active Anon Devices",
+            "type": "integer"
+          },
+          "agent_lifecycle": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryLifecycleItem"
+            },
+            "title": "Agent Lifecycle",
+            "type": "array"
+          },
+          "agents_active": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryAgentUsageItem"
+            },
+            "title": "Agents Active",
+            "type": "array"
+          },
+          "agents_installed": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Agents Installed",
+            "type": "array"
+          },
+          "android_webviews": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Android Webviews",
+            "type": "array"
+          },
+          "app_versions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "App Versions",
+            "type": "array"
+          },
+          "by_channel": {
+            "items": {
+              "$ref": "#/components/schemas/AdminKeyCountItem"
+            },
+            "title": "By Channel",
+            "type": "array"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "release",
+                  "beta",
+                  "alpha"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "client_errors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryErrorItem"
+            },
+            "title": "Client Errors",
+            "type": "array"
+          },
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryConnectionItem"
+            },
+            "title": "Connections",
+            "type": "array"
+          },
+          "daily_series": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDailyPoint"
+            },
+            "title": "Daily Series",
+            "type": "array"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "form_factors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Form Factors",
+            "type": "array"
+          },
+          "from_date": {
+            "title": "From Date",
+            "type": "string"
+          },
+          "os_versions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminTelemetryDimensionItem"
+            },
+            "title": "Os Versions",
+            "type": "array"
+          },
+          "server_time": {
+            "title": "Server Time",
+            "type": "string"
+          },
+          "to_date": {
+            "title": "To Date",
+            "type": "string"
+          },
+          "total_events": {
+            "default": 0,
+            "title": "Total Events",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_date",
+          "to_date",
+          "days",
+          "server_time"
+        ],
+        "title": "AdminTelemetryInsightsResponse",
+        "type": "object"
+      },
+      "AdminTelemetryLifecycleItem": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "error_count": {
+            "default": 0,
+            "title": "Error Count",
+            "type": "integer"
+          },
+          "ok_count": {
+            "default": 0,
+            "title": "Ok Count",
+            "type": "integer"
+          },
+          "op": {
+            "title": "Op",
+            "type": "string"
+          },
+          "top_errors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminKeyCountItem"
+            },
+            "title": "Top Errors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_id",
+          "op"
+        ],
+        "title": "AdminTelemetryLifecycleItem",
+        "type": "object"
+      },
       "AdminTopDriveUserItem": {
         "properties": {
           "display_name": {
@@ -2074,6 +2405,24 @@
         "title": "AssistantConversationMeta",
         "type": "object"
       },
+      "AssistantConversationTombstone": {
+        "properties": {
+          "deleted_at": {
+            "title": "Deleted At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "deleted_at"
+        ],
+        "title": "AssistantConversationTombstone",
+        "type": "object"
+      },
       "AssistantEncryptionStatusResponse": {
         "properties": {
           "enabled": {
@@ -2318,6 +2667,94 @@
         "title": "AssistantTokensBalanceView",
         "type": "object"
       },
+      "AssistantTokensDevicePollView": {
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantTokensView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "AssistantTokensDevicePollView",
+        "type": "object"
+      },
+      "AssistantTokensDeviceStartView": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "device_code": {
+            "title": "Device Code",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "integer"
+          },
+          "tokens_url": {
+            "title": "Tokens Url",
+            "type": "string"
+          },
+          "user_code": {
+            "title": "User Code",
+            "type": "string"
+          },
+          "verification_uri": {
+            "title": "Verification Uri",
+            "type": "string"
+          },
+          "verification_uri_complete": {
+            "title": "Verification Uri Complete",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokens_url",
+          "client_id",
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "verification_uri_complete",
+          "expires_in",
+          "interval"
+        ],
+        "title": "AssistantTokensDeviceStartView",
+        "type": "object"
+      },
       "AssistantTokensView": {
         "properties": {
           "available_sites": {
@@ -2433,6 +2870,15 @@
               "oidc"
             ],
             "title": "Auth Mode",
+            "type": "string"
+          },
+          "channel": {
+            "default": "release",
+            "enum": [
+              "release",
+              "alpha"
+            ],
+            "title": "Channel",
             "type": "string"
           },
           "needs_bootstrap": {
@@ -4635,6 +5081,13 @@
           "max_conversations": {
             "title": "Max Conversations",
             "type": "integer"
+          },
+          "tombstones": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantConversationTombstone"
+            },
+            "title": "Tombstones",
+            "type": "array"
           }
         },
         "required": [
@@ -4734,6 +5187,145 @@
         "title": "ListUserProvidersResponse",
         "type": "object"
       },
+      "LiveActivityTrackedSessionModel": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "device_color": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Color"
+          },
+          "device_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "encrypted": {
+            "default": false,
+            "title": "Encrypted",
+            "type": "boolean"
+          },
+          "last_opened_at_epoch": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Opened At Epoch"
+          },
+          "phase": {
+            "default": "running",
+            "maxLength": 32,
+            "title": "Phase",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at_epoch": {
+            "default": 0.0,
+            "title": "Started At Epoch",
+            "type": "number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "todo_done": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Done",
+            "type": "integer"
+          },
+          "todo_total": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Total",
+            "type": "integer"
+          },
+          "updated_at_epoch": {
+            "default": 0.0,
+            "title": "Updated At Epoch",
+            "type": "number"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "LiveActivityTrackedSessionModel",
+        "type": "object"
+      },
       "LoginRequest": {
         "properties": {
           "client_id": {
@@ -4781,6 +5373,11 @@
       },
       "LogoutRequest": {
         "properties": {
+          "all_sessions": {
+            "default": false,
+            "title": "All Sessions",
+            "type": "boolean"
+          },
           "refresh_token": {
             "minLength": 16,
             "title": "Refresh Token",
@@ -5377,6 +5974,41 @@
         "title": "OkResponse",
         "type": "object"
       },
+      "PollAssistantTokensDeviceRequest": {
+        "properties": {
+          "device_code": {
+            "maxLength": 512,
+            "minLength": 8,
+            "title": "Device Code",
+            "type": "string"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "maximum": 120.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "tokens_url": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Tokens Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokens_url",
+          "device_code"
+        ],
+        "title": "PollAssistantTokensDeviceRequest",
+        "type": "object"
+      },
       "PresignedHttpTarget": {
         "properties": {
           "expires_at": {
@@ -5811,6 +6443,11 @@
             "title": "Apns Live Activity Enabled",
             "type": "boolean"
           },
+          "apns_live_activity_push_to_start_enabled": {
+            "default": false,
+            "title": "Apns Live Activity Push To Start Enabled",
+            "type": "boolean"
+          },
           "ios_route": {
             "enum": [
               "apns",
@@ -5846,9 +6483,34 @@
       },
       "PushPreferencesResponse": {
         "properties": {
+          "notify_on_approval": {
+            "default": true,
+            "title": "Notify On Approval",
+            "type": "boolean"
+          },
+          "notify_on_complete": {
+            "default": true,
+            "title": "Notify On Complete",
+            "type": "boolean"
+          },
+          "notify_on_error": {
+            "default": true,
+            "title": "Notify On Error",
+            "type": "boolean"
+          },
+          "notify_on_question": {
+            "default": true,
+            "title": "Notify On Question",
+            "type": "boolean"
+          },
           "notify_shared_activity": {
             "default": false,
             "title": "Notify Shared Activity",
+            "type": "boolean"
+          },
+          "notify_sound": {
+            "default": true,
+            "title": "Notify Sound",
             "type": "boolean"
           }
         },
@@ -6118,8 +6780,118 @@
         "title": "PutAssistantTokensRequest",
         "type": "object"
       },
+      "PutLiveActivityStartTokenRequest": {
+        "properties": {
+          "alert_sound_enabled": {
+            "default": true,
+            "title": "Alert Sound Enabled",
+            "type": "boolean"
+          },
+          "apns_environment": {
+            "default": "production",
+            "enum": [
+              "production",
+              "sandbox"
+            ],
+            "title": "Apns Environment",
+            "type": "string"
+          },
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expand_on_alerts": {
+            "default": false,
+            "title": "Expand On Alerts",
+            "type": "boolean"
+          },
+          "expand_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Approval"
+          },
+          "expand_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Complete"
+          },
+          "expand_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Error"
+          },
+          "expand_on_progress": {
+            "default": false,
+            "title": "Expand On Progress",
+            "type": "boolean"
+          },
+          "expand_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Question"
+          },
+          "notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notifications Enabled"
+          },
+          "push_to_start_token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Push To Start Token",
+            "type": "string"
+          },
+          "question_sound_enabled": {
+            "default": false,
+            "title": "Question Sound Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client_id",
+          "push_to_start_token"
+        ],
+        "title": "PutLiveActivityStartTokenRequest",
+        "type": "object"
+      },
       "PutLiveActivityTokenRequest": {
-        "additionalProperties": false,
         "properties": {
           "activity_id": {
             "maxLength": 128,
@@ -6243,11 +7015,62 @@
             "title": "Expand On Progress",
             "type": "boolean"
           },
+          "expand_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Question"
+          },
+          "notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notifications Enabled"
+          },
+          "pinned_device_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Device Id"
+          },
+          "pinned_session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Session Id"
+          },
           "push_token": {
             "maxLength": 512,
             "minLength": 1,
             "title": "Push Token",
             "type": "string"
+          },
+          "question_sound_enabled": {
+            "default": false,
+            "title": "Question Sound Enabled",
+            "type": "boolean"
           },
           "session_id": {
             "anyOf": [
@@ -6260,6 +7083,21 @@
               }
             ],
             "title": "Session Id"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LiveActivityTrackedSessionModel"
+                },
+                "maxItems": 12,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
           },
           "started_at_epoch": {
             "default": 0.0,
@@ -6291,6 +7129,19 @@
             "minimum": 0.0,
             "title": "Todo Total",
             "type": "integer"
+          },
+          "total_active_count": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Active Count"
           }
         },
         "required": [
@@ -6322,8 +7173,22 @@
         "type": "object"
       },
       "PutMobilePushTokenRequest": {
-        "additionalProperties": false,
         "properties": {
+          "apns_environment": {
+            "anyOf": [
+              {
+                "enum": [
+                  "production",
+                  "sandbox"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apns Environment"
+          },
           "client_id": {
             "maxLength": 128,
             "minLength": 1,
@@ -6341,6 +7206,72 @@
               }
             ],
             "title": "Label"
+          },
+          "notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notifications Enabled"
+          },
+          "notify_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Approval"
+          },
+          "notify_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Complete"
+          },
+          "notify_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Error"
+          },
+          "notify_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Question"
+          },
+          "notify_sound": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Sound"
           },
           "platform": {
             "enum": [
@@ -6395,10 +7326,71 @@
       },
       "PutPushPreferencesRequest": {
         "properties": {
+          "notify_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Approval"
+          },
+          "notify_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Complete"
+          },
+          "notify_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Error"
+          },
+          "notify_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Question"
+          },
           "notify_shared_activity": {
-            "default": false,
-            "title": "Notify Shared Activity",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Shared Activity"
+          },
+          "notify_sound": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Sound"
           }
         },
         "title": "PutPushPreferencesRequest",
@@ -6679,6 +7671,17 @@
             "default": true,
             "title": "Ok",
             "type": "boolean"
+          },
+          "subscription_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscription Version"
           }
         },
         "required": [
@@ -7133,6 +8136,175 @@
           "expires_at"
         ],
         "title": "ShareInvitePreviewResponse",
+        "type": "object"
+      },
+      "StartAssistantTokensDeviceRequest": {
+        "properties": {
+          "tokens_url": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Url"
+          }
+        },
+        "title": "StartAssistantTokensDeviceRequest",
+        "type": "object"
+      },
+      "TelemetryBatchRequest": {
+        "properties": {
+          "anon_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Anon Id",
+            "type": "string"
+          },
+          "app_version": {
+            "default": "unknown",
+            "maxLength": 128,
+            "title": "App Version",
+            "type": "string"
+          },
+          "channel": {
+            "enum": [
+              "release",
+              "beta",
+              "alpha"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/TelemetryEventItem"
+            },
+            "maxItems": 50,
+            "title": "Events",
+            "type": "array"
+          },
+          "form_factor": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "unknown",
+            "title": "Form Factor"
+          },
+          "os_version": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "unknown",
+            "title": "Os Version"
+          },
+          "platform": {
+            "enum": [
+              "macos",
+              "linux",
+              "windows",
+              "web",
+              "desktop",
+              "ios",
+              "android"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": 1,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "webview_major": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webview Major"
+          }
+        },
+        "required": [
+          "anon_id",
+          "channel",
+          "platform"
+        ],
+        "title": "TelemetryBatchRequest",
+        "type": "object"
+      },
+      "TelemetryBatchResponse": {
+        "properties": {
+          "accepted": {
+            "default": 0,
+            "title": "Accepted",
+            "type": "integer"
+          },
+          "bucket_date": {
+            "title": "Bucket Date",
+            "type": "string"
+          },
+          "dropped": {
+            "default": 0,
+            "title": "Dropped",
+            "type": "integer"
+          },
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "bucket_date"
+        ],
+        "title": "TelemetryBatchResponse",
+        "type": "object"
+      },
+      "TelemetryEventItem": {
+        "properties": {
+          "count": {
+            "default": 1,
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "dims": {
+            "additionalProperties": true,
+            "title": "Dims",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TelemetryEventItem",
         "type": "object"
       },
       "TokensModelOverrideEntry": {
@@ -8141,6 +9313,88 @@
           }
         },
         "summary": "Get Admin Analytics Live",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/analytics/telemetry": {
+      "get": {
+        "operationId": "get_admin_analytics_telemetry_admin_analytics_telemetry_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 90,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "release",
+                    "beta",
+                    "alpha"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTelemetryInsightsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Admin Analytics Telemetry",
         "tags": [
           "admin"
         ]
@@ -10679,6 +11933,124 @@
         ]
       }
     },
+    "/assistant/tokens/device/poll": {
+      "post": {
+        "operationId": "poll_assistant_tokens_device_assistant_tokens_device_poll_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollAssistantTokensDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantTokensDevicePollView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll Assistant Tokens Device",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/assistant/tokens/device/start": {
+      "post": {
+        "operationId": "start_assistant_tokens_device_assistant_tokens_device_start_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartAssistantTokensDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantTokensDeviceStartView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Assistant Tokens Device",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
     "/assistant/tokens/overrides": {
       "put": {
         "operationId": "put_assistant_tokens_overrides_assistant_tokens_overrides_put",
@@ -11042,6 +12414,55 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/logout-all": {
+      "post": {
+        "operationId": "logout_all_auth_logout_all_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Logout All",
         "tags": [
           "auth"
         ]
@@ -15400,7 +16821,7 @@
     },
     "/push/live-activity": {
       "delete": {
-        "description": "Remove an ephemeral iOS Live Activity APNs update token when the activity ends.",
+        "description": "Remove an ephemeral iOS Live Activity APNs update token when the activity ends or is manually dismissed.",
         "operationId": "delete_live_activity_token_push_live_activity_delete",
         "parameters": [
           {
@@ -15412,6 +16833,50 @@
               "minLength": 1,
               "title": "Activity Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dismissed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dismissed",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "device_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Device Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
             }
           },
           {
@@ -15517,9 +16982,128 @@
         ]
       }
     },
+    "/push/live-activity-start-token": {
+      "delete": {
+        "description": "Remove an iOS 17.2+ Live Activity Push-to-Start token (e.g. on sign-out or opt-out).",
+        "operationId": "delete_live_activity_start_token_push_live_activity_start_token_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Live Activity Start Token",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Register or update an iOS 17.2+ Live Activity APNs Push-to-Start token for background island startup.",
+        "operationId": "put_live_activity_start_token_push_live_activity_start_token_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLiveActivityStartTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Live Activity Start Token",
+        "tags": [
+          "push"
+        ]
+      }
+    },
     "/push/preferences": {
       "get": {
-        "description": "Return synced notification preferences for this user (e.g., whether collaborator/shared activity notifies).",
+        "description": "Return synced notification preferences for this user (shared activity, categories, sound).",
         "operationId": "get_push_preferences_push_preferences_get",
         "parameters": [
           {
@@ -15567,7 +17151,7 @@
         ]
       },
       "put": {
-        "description": "Update synced notification preferences for this user.",
+        "description": "Update synced notification preferences for this user (supports partial updates and syncs active Live Activities).",
         "operationId": "put_push_preferences_push_preferences_put",
         "parameters": [
           {
@@ -15639,6 +17223,23 @@
               "minLength": 1,
               "title": "Client Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subscription_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subscription Version"
             }
           },
           {
@@ -15746,7 +17347,7 @@
     },
     "/push/token": {
       "delete": {
-        "description": "Remove a native Android / iOS push token for this client (e.g. on sign-out or opt-out).",
+        "description": "Remove a native Android / iOS push token for this client (also cleans up Push-to-Start token).",
         "operationId": "delete_mobile_push_token_push_token_delete",
         "parameters": [
           {
@@ -16017,6 +17618,48 @@
         "summary": "Accept Share Invite",
         "tags": [
           "shares"
+        ]
+      }
+    },
+    "/telemetry/batch": {
+      "post": {
+        "description": "Ingest an anonymous telemetry batch without reading any auth or user identity.\n\nClient IP is passed strictly as an ephemeral rate-limit key (hashed in Redis,\n60 req/min) and is never persisted in the database.",
+        "operationId": "ingest_telemetry_batch_telemetry_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelemetryBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelemetryBatchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ingest Telemetry Batch",
+        "tags": [
+          "telemetry"
         ]
       }
     }

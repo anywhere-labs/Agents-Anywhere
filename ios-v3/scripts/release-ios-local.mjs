@@ -21,7 +21,7 @@
  *   node ios-v3/scripts/release-ios-local.mjs --upload --wait --prepare-appstore [--submit-appstore]
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -64,6 +64,60 @@ function run(command, args, opts = {}) {
     throw new Error(`${command} ${args.join(" ")} exited with ${result.status ?? "null"}${detail}`);
   }
   return opts.capture ? (result.stdout ?? "") : "";
+}
+
+export function runStreamingCapture(command, args, opts = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(command, args, {
+      cwd: opts.cwd ?? REPO_ROOT,
+      env: opts.env ?? process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const maxCaptureBytes = 256 * 1024;
+    let output = "";
+    const append = (chunk) => {
+      const text = chunk.toString("utf8");
+      if (output.length < maxCaptureBytes) {
+        output += text.slice(0, maxCaptureBytes - output.length);
+      }
+    };
+    child.stdout.on("data", (chunk) => {
+      process.stdout.write(chunk);
+      append(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      process.stderr.write(chunk);
+      append(chunk);
+    });
+    child.on("error", rejectPromise);
+    child.on("close", (code, signal) => {
+      resolvePromise({ status: code, signal, output });
+    });
+  });
+}
+
+export function shouldRetryExportWithoutAscKey(output) {
+  const text = String(output ?? "");
+  return (
+    /Cloud signing permission error/i.test(text) ||
+    /does not have permission to create iOS Distribution certificates/i.test(text) ||
+    /No signing certificate\s+"iOS Distribution"\s+found/i.test(text) ||
+    /Cloud Managed Distribution Certificate/i.test(text)
+  );
+}
+
+export function buildExportArchiveArgs({ archivePath, exportPlistPath, exportDir, asc, useAscKey = true }) {
+  return [
+    "-exportArchive",
+    "-archivePath",
+    archivePath,
+    "-exportOptionsPlist",
+    exportPlistPath,
+    "-exportPath",
+    exportDir,
+    "-allowProvisioningUpdates",
+    ...(useAscKey && asc?.ready ? buildXcodeAuthArgs(asc) : []),
+  ];
 }
 
 export function parseEnvFile(content) {
@@ -202,6 +256,8 @@ export function parseArgs(argv) {
     releaseType: "MANUAL",
     skipWebBuild: false,
     skipPreflight: false,
+    skipArchive: false,
+    xcodeAccountExport: false,
     buildNumber: null,
     autoBumpBuild: false,
     bundleId: null,
@@ -249,6 +305,10 @@ export function parseArgs(argv) {
       opts.skipWebBuild = true;
     } else if (arg === "--skip-preflight") {
       opts.skipPreflight = true;
+    } else if (arg === "--skip-archive") {
+      opts.skipArchive = true;
+    } else if (arg === "--xcode-account-export") {
+      opts.xcodeAccountExport = true;
     } else if (arg === "--build-number") {
       opts.buildNumber = argv[++i] ?? null;
     } else if (arg === "--auto-bump-build") {
@@ -300,6 +360,8 @@ function printUsage() {
       "  --notes-en <text>           Override English What-to-Test / Whats New text",
       "  --skip-web-build            Reuse existing web-v3/out-mobile without running mobile:build",
       "  --skip-preflight            Skip ./ios-v3/scripts/preflight-release.sh",
+      "  --skip-archive              Reuse an existing .xcarchive (skips web build, preflight, and archive)",
+      "  --xcode-account-export      Export/upload with Xcode's signed-in Apple ID instead of ASC API Key flags",
       "",
       "Environment (.env.release.local is auto-loaded when present):",
       "  ASC_KEY_ID / APPLE_API_KEY_ID         10-char App Store Connect API Key ID",
@@ -522,65 +584,75 @@ async function main() {
     if (!opts.archiveOnly && !opts.upload) {
       fail("Specify an action: --check-asc, --dry-run, --archive-only, or --upload.");
     }
-    if (opts.upload && !asc.ready) {
-      fail("--upload requires App Store Connect API Key credentials (ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY_PATH).");
+    if (opts.upload && !asc.ready && !opts.xcodeAccountExport) {
+      fail(
+        "--upload requires App Store Connect API Key credentials (ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY_PATH), or pass --xcode-account-export to use Xcode's signed-in Apple ID.",
+      );
     }
 
-    // 1. Ensure MeshCall Swift SDK is linked
-    if (!existsSync(join(IOS_DIR, "Vendor", "meshcall-swift", "Package.swift"))) {
-      log("Bootstrapping Vendor/meshcall-swift...");
-      run("./ios-v3/scripts/bootstrap.sh", ["--clone"], { env });
-    }
-
-    // 2. Build fresh web-v3/out-mobile static embed bundle
-    if (!opts.skipWebBuild) {
-      log("Building fresh web-v3 mobile-embed bundle (out-mobile/)...");
-      run("corepack", ["yarn", "mobile:build"], {
-        cwd: join(REPO_ROOT, "web-v3"),
-        env: { ...env, AA_MOBILE_EMBED: "1" },
-      });
-    } else {
-      log("Skipping web-v3 mobile:build (--skip-web-build).");
-    }
-
-    // 3. Run release pre-flight checks
-    if (!opts.skipPreflight) {
-      log("Running ./ios-v3/scripts/preflight-release.sh...");
-      run("./ios-v3/scripts/preflight-release.sh", [], { env });
-    } else {
-      log("Skipping preflight-release.sh (--skip-preflight).");
-    }
-
-    // 4. Archive Release build
     const buildDir = join(IOS_DIR, "build");
-    mkdirSync(buildDir, { recursive: true });
     const safeDisplay = meta.displayVersion.replace(/[^A-Za-z0-9._-]/g, "-");
     const archivePath = opts.archivePath
       ? resolve(opts.archivePath)
       : join(buildDir, `AgentsAnywhere-${safeDisplay}-b${effectiveBuildNumber}.xcarchive`);
-    rmSync(archivePath, { recursive: true, force: true });
 
-    const archiveArgs = [
-      "-project",
-      XCODEPROJ,
-      "-scheme",
-      "AgentsAnywhere",
-      "-configuration",
-      "Release",
-      "-destination",
-      "generic/platform=iOS",
-      "-archivePath",
-      archivePath,
-      "-allowProvisioningUpdates",
-      ...buildXcodeAuthArgs(asc),
-      `DEVELOPMENT_TEAM=${teamId}`,
-      `AA_BUNDLE_ID_PREFIX=${bundleId}`,
-      `CURRENT_PROJECT_VERSION=${effectiveBuildNumber}`,
-      "archive",
-    ];
-    log(`Archiving iOS Release → ${archivePath} ...`);
-    run("xcodebuild", archiveArgs, { env });
-    log(`Archive succeeded: ${archivePath}`);
+    if (opts.skipArchive) {
+      if (!existsSync(archivePath)) {
+        fail(`--skip-archive specified, but archive was not found at ${archivePath}`);
+      }
+      log(`Reusing existing archive (--skip-archive): ${archivePath}`);
+    } else {
+      // 1. Ensure MeshCall Swift SDK is linked
+      if (!existsSync(join(IOS_DIR, "Vendor", "meshcall-swift", "Package.swift"))) {
+        log("Bootstrapping Vendor/meshcall-swift...");
+        run("./ios-v3/scripts/bootstrap.sh", ["--clone"], { env });
+      }
+
+      // 2. Build fresh web-v3/out-mobile static embed bundle
+      if (!opts.skipWebBuild) {
+        log("Building fresh web-v3 mobile-embed bundle (out-mobile/)...");
+        run("corepack", ["yarn", "mobile:build"], {
+          cwd: join(REPO_ROOT, "web-v3"),
+          env: { ...env, AA_MOBILE_EMBED: "1" },
+        });
+      } else {
+        log("Skipping web-v3 mobile:build (--skip-web-build).");
+      }
+
+      // 3. Run release pre-flight checks
+      if (!opts.skipPreflight) {
+        log("Running ./ios-v3/scripts/preflight-release.sh...");
+        run("./ios-v3/scripts/preflight-release.sh", [], { env });
+      } else {
+        log("Skipping preflight-release.sh (--skip-preflight).");
+      }
+
+      // 4. Archive Release build
+      mkdirSync(buildDir, { recursive: true });
+      rmSync(archivePath, { recursive: true, force: true });
+
+      const archiveArgs = [
+        "-project",
+        XCODEPROJ,
+        "-scheme",
+        "AgentsAnywhere",
+        "-configuration",
+        "Release",
+        "-destination",
+        "generic/platform=iOS",
+        "-archivePath",
+        archivePath,
+        "-allowProvisioningUpdates",
+        ...buildXcodeAuthArgs(asc),
+        `DEVELOPMENT_TEAM=${teamId}`,
+        `AA_BUNDLE_ID_PREFIX=${bundleId}`,
+        `CURRENT_PROJECT_VERSION=${effectiveBuildNumber}`,
+        "archive",
+      ];
+      log(`Archiving iOS Release → ${archivePath} ...`);
+      run("xcodebuild", archiveArgs, { env });
+      log(`Archive succeeded: ${archivePath}`);
+    }
 
     if (opts.archiveOnly && !opts.upload) {
       log("Done (--archive-only).");
@@ -594,19 +666,38 @@ async function main() {
     writeFileSync(exportPlistPath, exportPlistXml, "utf8");
     mkdirSync(exportDir, { recursive: true });
 
-    const exportArgs = [
-      "-exportArchive",
-      "-archivePath",
+    const useAscKeyForExport = asc.ready && !opts.xcodeAccountExport;
+    const exportArgs = buildExportArchiveArgs({
       archivePath,
-      "-exportOptionsPlist",
       exportPlistPath,
-      "-exportPath",
       exportDir,
-      "-allowProvisioningUpdates",
-      ...buildXcodeAuthArgs(asc),
-    ];
-    log("Uploading signed archive to App Store Connect / TestFlight...");
-    run("xcodebuild", exportArgs, { env });
+      asc,
+      useAscKey: useAscKeyForExport,
+    });
+    log(
+      useAscKeyForExport
+        ? "Uploading signed archive to App Store Connect / TestFlight..."
+        : "Uploading signed archive to App Store Connect / TestFlight (using Xcode Apple ID signing)...",
+    );
+    let exportRes = await runStreamingCapture("xcodebuild", exportArgs, { env });
+    if (exportRes.status !== 0 && useAscKeyForExport && shouldRetryExportWithoutAscKey(exportRes.output)) {
+      log(
+        "ASC API Key lacks Cloud Managed Distribution certificate permission; retrying -exportArchive with Xcode's signed-in Apple ID...",
+      );
+      rmSync(exportDir, { recursive: true, force: true });
+      mkdirSync(exportDir, { recursive: true });
+      const fallbackArgs = buildExportArchiveArgs({
+        archivePath,
+        exportPlistPath,
+        exportDir,
+        asc,
+        useAscKey: false,
+      });
+      exportRes = await runStreamingCapture("xcodebuild", fallbackArgs, { env });
+    }
+    if (exportRes.status !== 0) {
+      throw new Error(`xcodebuild -exportArchive exited with ${exportRes.status ?? exportRes.signal ?? "null"}`);
+    }
     log(`Upload accepted by App Store Connect for ${bundleId} ${meta.marketingVersion} (${effectiveBuildNumber}).`);
 
     if (!opts.wait && distributeGroups.length === 0 && !opts.prepareAppStore) {
@@ -697,7 +788,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((error) => {
     fail(error instanceof Error ? error.message : String(error));
   });

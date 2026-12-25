@@ -723,3 +723,509 @@ func TestShortHandlesImplicitLastIdempotencyAndWriteSafety(t *testing.T) {
 		t.Fatalf("legacy server backward compat failed: code=%d stderr=%q out=%s", code, stderr, jsonOut)
 	}
 }
+
+func TestMutatingCommandsValidateFlagsBeforeDispatchingRPC(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	homeDir := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.MkdirAll(homeDir, 0o700)
+
+	devMac := "11111111-1111-4111-8111-111111111111"
+	sid1 := "antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+
+	var totalToolCalls atomic.Int32
+	var createCalls atomic.Int32
+	var sendCalls atomic.Int32
+	var lastWaitTimeout atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": mcp.ProtocolVersion,
+					"serverInfo":      map[string]any{"name": "mock", "version": "3.0.0"},
+				},
+			})
+			return
+		}
+		writeTool := func(payload any) {
+			raw, _ := json.Marshal(payload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+					"isError":           false,
+				},
+			})
+		}
+
+		totalToolCalls.Add(1)
+		name, _ := req.Params["name"].(string)
+		args, _ := req.Params["arguments"].(map[string]any)
+		switch name {
+		case "list_devices":
+			writeTool(map[string]any{
+				"devices": []map[string]any{
+					{"id": devMac, "name": "mac", "platform": "macos", "presence": "online"},
+				},
+				"total": 1,
+			})
+		case "read_session":
+			writeTool(map[string]any{
+				"session": map[string]any{"id": args["session_id"], "device_id": args["device_id"], "title": "Main", "agent": "antigravity", "status": "idle"},
+				"turns":   []map[string]any{{"seq": 2, "status": "completed", "items": []map[string]any{{"type": "message", "text": "ok"}}}},
+			})
+		case "create_session":
+			createCalls.Add(1)
+			writeTool(map[string]any{
+				"device_id":  args["device_id"],
+				"session_id": sid1,
+				"session":    map[string]any{"id": sid1, "device_id": args["device_id"], "title": "New", "agent": args["agent"], "status": "running"},
+			})
+		case "send_message":
+			sendCalls.Add(1)
+			writeTool(map[string]any{"outcome": "started", "client_msg_id": args["client_msg_id"]})
+		case "wait_session":
+			if ts, ok := args["timeout_seconds"].(float64); ok {
+				lastWaitTimeout.Store(int32(ts))
+			}
+			writeTool(map[string]any{
+				"session":        map[string]any{"id": args["session_id"], "device_id": args["device_id"], "state": "idle"},
+				"timed_out":      false,
+				"waited_seconds": 1,
+				"turns":          []map[string]any{{"seq": 3, "status": "completed", "items": []map[string]any{{"type": "message", "text": "done"}}}},
+			})
+		default:
+			writeTool(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	// Pre-populate cached session handle s1 so `sessions send s1 ...` would otherwise jump straight to RPC.
+	config.RecordSessionList(dataDir, 0, []config.SessionCacheUpsert{{
+		SessionID:  sid1,
+		DeviceID:   devMac,
+		DeviceName: "mac",
+		Title:      "Main",
+		Agent:      "antigravity",
+	}})
+
+	runCLI := func(argv ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		full := append([]string{"--data-dir", dataDir, "--endpoint", srv.URL, "--token", "tok_test"}, argv...)
+		code := cli.Run(context.Background(), full, cli.IO{
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			Stdin:     strings.NewReader(""),
+			IsTTY:     false,
+			HomeDir:   homeDir,
+			EnvLookup: func(string) string { return "" },
+		})
+		return code, stdout.String(), stderr.String()
+	}
+
+	invalidCases := []struct {
+		name string
+		argv []string
+	}{
+		{"send wait timeout 0", []string{"sessions", "send", "s1", "hello", "--wait", "--timeout", "0", "--json"}},
+		{"send wait timeout -1", []string{"sessions", "send", "s1", "hello", "--wait", "--timeout", "-1", "--json"}},
+		{"send wait timeout >3600", []string{"sessions", "send", "s1", "hello", "--wait", "--timeout", "3601", "--json"}},
+		{"send wait max-chars too small", []string{"sessions", "send", "s1", "hello", "--wait", "--max-chars", "10", "--json"}},
+		{"send invalid delivery", []string{"sessions", "send", "s1", "hello", "--delivery", "bogus", "--json"}},
+		{"create wait timeout 0", []string{"sessions", "create", "mac", "codex", "-p", "hi", "--wait", "--timeout", "0", "--json"}},
+		{"create wait timeout -1", []string{"sessions", "create", "mac", "codex", "-p", "hi", "--wait", "--timeout", "-1", "--json"}},
+		{"create wait max-chars too small", []string{"sessions", "create", "mac", "codex", "-p", "hi", "--wait", "--max-chars", "100", "--json"}},
+		{"create invalid selection", []string{"sessions", "create", "mac", "codex", "--selection", "noequals", "--json"}},
+		{"wait timeout 0", []string{"sessions", "wait", "s1", "--timeout", "0", "--json"}},
+		{"wait timeout -1", []string{"sessions", "wait", "s1", "--timeout", "-1", "--json"}},
+		{"approve missing action", []string{"sessions", "approve", "s1", "apr-1", "--json"}},
+		{"approve invalid answers json", []string{"sessions", "approve", "s1", "apr-1", "--action", "allow", "--answers", "{bad", "--json"}},
+		{"exec timeout 0", []string{"exec", "mac", "--timeout", "0", "--json", "--", "echo", "hi"}},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeTotal := totalToolCalls.Load()
+			code, out, stderr := runCLI(tc.argv...)
+			if code != mcp.ExitUsage {
+				t.Fatalf("expected ExitUsage (%d), got code=%d out=%q stderr=%q", mcp.ExitUsage, code, out, stderr)
+			}
+			if !strings.Contains(out, `"code":"invalid_usage"`) {
+				t.Fatalf("expected invalid_usage JSON error, got out=%q stderr=%q", out, stderr)
+			}
+			if got := totalToolCalls.Load() - beforeTotal; got != 0 {
+				t.Fatalf("expected 0 MCP tool calls on invalid usage, got %d (create=%d send=%d)",
+					got, createCalls.Load(), sendCalls.Load())
+			}
+		})
+	}
+	if createCalls.Load() != 0 || sendCalls.Load() != 0 {
+		t.Fatalf("expected 0 side-effecting RPCs across all invalid cases, got create=%d send=%d",
+			createCalls.Load(), sendCalls.Load())
+	}
+
+	// Valid `sessions create --wait` and `sessions send --wait` without `--timeout` keep Go's 120s default
+	// (first wait_session slice capped at maxWaitSliceSec = 55s), and explicit valid `--timeout 10` passes 10s.
+	code, _, stderr := runCLI("sessions", "create", "mac", "codex", "-p", "hi", "--wait")
+	if code != 0 || createCalls.Load() != 1 || lastWaitTimeout.Load() != 55 {
+		t.Fatalf("default create --wait failed: code=%d createCalls=%d waitTimeout=%d stderr=%q",
+			code, createCalls.Load(), lastWaitTimeout.Load(), stderr)
+	}
+	lastWaitTimeout.Store(0)
+	code, _, stderr = runCLI("sessions", "send", "s1", "follow up", "--wait")
+	if code != 0 || sendCalls.Load() != 1 || lastWaitTimeout.Load() != 55 {
+		t.Fatalf("default send --wait failed: code=%d sendCalls=%d waitTimeout=%d stderr=%q",
+			code, sendCalls.Load(), lastWaitTimeout.Load(), stderr)
+	}
+	lastWaitTimeout.Store(0)
+	code, _, stderr = runCLI("sessions", "send", "s1", "short wait", "--wait", "--timeout", "10")
+	if code != 0 || sendCalls.Load() != 2 || lastWaitTimeout.Load() != 10 {
+		t.Fatalf("explicit timeout send --wait failed: code=%d sendCalls=%d waitTimeout=%d stderr=%q",
+			code, sendCalls.Load(), lastWaitTimeout.Load(), stderr)
+	}
+}
+
+func TestCrossDeviceSameSessionIDHandlesLastIndexAndAmbiguity(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	homeDir := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.MkdirAll(homeDir, 0o700)
+
+	devA := "11111111-1111-4111-8111-111111111111"
+	devB := "22222222-2222-4222-8222-222222222222"
+	sharedSID := "codex:copy"
+	uniqueSID := "codex:only-on-mac-1234"
+
+	type routedCall struct {
+		Tool      string
+		DeviceID  string
+		SessionID string
+	}
+	var calls []routedCall
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "serverInfo": map[string]any{"name": "mock", "version": "3.0.0"}},
+			})
+			return
+		}
+		writeTool := func(payload any) {
+			raw, _ := json.Marshal(payload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+					"isError":           false,
+				},
+			})
+		}
+
+		name, _ := req.Params["name"].(string)
+		args, _ := req.Params["arguments"].(map[string]any)
+		switch name {
+		case "list_devices":
+			writeTool(map[string]any{
+				"devices": []map[string]any{
+					{"id": devA, "name": "mac", "platform": "macos", "presence": "online"},
+					{"id": devB, "name": "gpu-box", "platform": "linux", "presence": "online"},
+				},
+				"total": 2,
+			})
+		case "list_sessions":
+			all := []map[string]any{
+				{"id": sharedSID, "title": "Shared Copy A", "agent": "codex", "device_id": devA, "device_name": "mac", "state": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339)},
+				{"id": sharedSID, "title": "Shared Copy B", "agent": "codex", "device_id": devB, "device_name": "gpu-box", "state": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339)},
+				{"id": uniqueSID, "title": "Mac Exclusive", "agent": "codex", "device_id": devA, "device_name": "mac", "state": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339)},
+			}
+			var filtered []map[string]any
+			if rawDevs, ok := args["device_ids"].([]any); ok && len(rawDevs) > 0 {
+				want := map[string]bool{}
+				for _, d := range rawDevs {
+					if ds, ok := d.(string); ok {
+						want[ds] = true
+					}
+				}
+				for _, s := range all {
+					if want[s["device_id"].(string)] {
+						filtered = append(filtered, s)
+					}
+				}
+			} else {
+				filtered = all
+			}
+			writeTool(map[string]any{"sessions": filtered, "total": len(filtered), "offset": 0, "has_more": false})
+		case "read_session":
+			devID, _ := args["device_id"].(string)
+			sid, _ := args["session_id"].(string)
+			calls = append(calls, routedCall{Tool: name, DeviceID: devID, SessionID: sid})
+			title := "Shared Copy A"
+			if devID == devB {
+				title = "Shared Copy B"
+			} else if sid == uniqueSID {
+				title = "Mac Exclusive"
+			}
+			writeTool(map[string]any{
+				"session": map[string]any{"id": sid, "device_id": devID, "title": title, "agent": "codex", "status": "idle"},
+				"turns":   []map[string]any{{"seq": 1, "status": "completed", "items": []map[string]any{{"type": "message", "text": "ok"}}}},
+			})
+		case "send_message":
+			devID, _ := args["device_id"].(string)
+			sid, _ := args["session_id"].(string)
+			calls = append(calls, routedCall{Tool: name, DeviceID: devID, SessionID: sid})
+			writeTool(map[string]any{"outcome": "started", "client_msg_id": args["client_msg_id"]})
+		case "stop_session":
+			devID, _ := args["device_id"].(string)
+			sid, _ := args["session_id"].(string)
+			calls = append(calls, routedCall{Tool: name, DeviceID: devID, SessionID: sid})
+			writeTool(map[string]any{"ok": true})
+		default:
+			writeTool(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	runCLI := func(argv ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		full := append([]string{"--data-dir", dataDir, "--endpoint", srv.URL, "--token", "tok_test"}, argv...)
+		code := cli.Run(context.Background(), full, cli.IO{
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			Stdin:     strings.NewReader(""),
+			IsTTY:     false,
+			HomeDir:   homeDir,
+			EnvLookup: func(string) string { return "" },
+		})
+		return code, stdout.String(), stderr.String()
+	}
+
+	// 1. Cold-cache bare ambiguous sessionId (live list_sessions returns codex:copy on both mac & gpu-box)
+	// MUST reject for both read and write with candidate devices & handles.
+	code, _, stderr := runCLI("sessions", "read", sharedSID)
+	if code != mcp.ExitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "mac") || !strings.Contains(stderr, "gpu-box") || !strings.Contains(stderr, "[s1]") || !strings.Contains(stderr, "[s2]") {
+		t.Fatalf("expected cold-cache bare read ambiguity error listing both devices and handles, got code=%d stderr=%q", code, stderr)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected 0 read_session RPCs on ambiguous bare ID, got %+v", calls)
+	}
+
+	// 2. `sessions` list assigns distinct handles s1 (mac) and s2 (gpu-box) and s3 (unique).
+	code, out, stderr := runCLI("sessions")
+	if code != 0 || stderr != "" {
+		t.Fatalf("sessions list failed: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "2. [s2]") || !strings.Contains(out, "3. [s3]") {
+		t.Fatalf("expected distinct handles s1/s2/s3 in sessions list:\n%s", out)
+	}
+
+	// 3. Short handles route read/send/stop to the EXACT bound device!
+	expectRoute := func(label string, wantTool, wantDev, wantSID string, argv ...string) {
+		t.Helper()
+		before := len(calls)
+		c, o, e := runCLI(argv...)
+		if c != 0 {
+			t.Fatalf("%s failed: code=%d out=%q stderr=%q", label, c, o, e)
+		}
+		if len(calls) != before+1 {
+			t.Fatalf("%s expected 1 routed call, got %d (%+v)", label, len(calls)-before, calls[before:])
+		}
+		got := calls[len(calls)-1]
+		if got.Tool != wantTool || got.DeviceID != wantDev || got.SessionID != wantSID {
+			t.Fatalf("%s routed to %+v, want tool=%s dev=%s sid=%s", label, got, wantTool, wantDev, wantSID)
+		}
+	}
+
+	expectRoute("read s1", "read_session", devA, sharedSID, "sessions", "read", "s1")
+	expectRoute("send s1", "send_message", devA, sharedSID, "sessions", "send", "s1", "hello mac")
+	expectRoute("stop s1", "stop_session", devA, sharedSID, "sessions", "stop", "s1")
+
+	expectRoute("read s2", "read_session", devB, sharedSID, "sessions", "read", "s2")
+	expectRoute("send s2", "send_message", devB, sharedSID, "sessions", "send", "s2", "hello gpu")
+	expectRoute("stop s2", "stop_session", devB, sharedSID, "sessions", "stop", "s2")
+
+	// 4. Implicit `last` targets devB (s2), then switches cleanly to devA (s1).
+	expectRoute("implicit last read (devB)", "read_session", devB, sharedSID, "sessions", "read")
+	expectRoute("read list index 1 (devA)", "read_session", devA, sharedSID, "sessions", "read", "1")
+	expectRoute("implicit last send (devA)", "send_message", devA, sharedSID, "sessions", "send", "follow up on mac")
+	expectRoute("read list index 2 (devB)", "read_session", devB, sharedSID, "sessions", "read", "2")
+
+	// 5. Explicit device + bare codex:copy resolves cleanly to the requested device.
+	expectRoute("explicit -d mac codex:copy", "read_session", devA, sharedSID, "sessions", "read", "-d", "mac", sharedSID)
+	expectRoute("explicit positional gpu-box codex:copy", "read_session", devB, sharedSID, "sessions", "read", "gpu-box", sharedSID)
+	expectRoute("explicit -d gpu-box send", "send_message", devB, sharedSID, "sessions", "send", "-d", "gpu-box", sharedSID, "targeted B")
+
+	// 6. Cached bare codex:copy WITHOUT device rejects on read, send, and stop with 0 RPC calls.
+	callsBefore := len(calls)
+	for _, argv := range [][]string{
+		{"sessions", "read", sharedSID},
+		{"sessions", "send", sharedSID, "ambiguous msg"},
+		{"sessions", "stop", sharedSID},
+	} {
+		c, _, e := runCLI(argv...)
+		if c != mcp.ExitUsage || !strings.Contains(e, "ambiguous") || !strings.Contains(e, "mac") || !strings.Contains(e, "gpu-box") {
+			t.Fatalf("expected ambiguity error for %v, got code=%d stderr=%q", argv, c, e)
+		}
+	}
+	if len(calls) != callsBefore {
+		t.Fatalf("expected 0 RPC calls on cached bare ambiguity, got %+v", calls[callsBefore:])
+	}
+
+	// 7. Partial cache (only devA cached) + bare write STILL verifies live list_sessions and rejects ambiguity!
+	config.ClearLookupCache(dataDir)
+	code, _, stderr = runCLI("sessions", "-d", "mac")
+	if code != 0 {
+		t.Fatalf("scoped sessions -d mac failed: code=%d stderr=%q", code, stderr)
+	}
+	callsBefore = len(calls)
+	code, _, stderr = runCLI("sessions", "send", sharedSID, "should catch live devB too")
+	if code != mcp.ExitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "gpu-box") {
+		t.Fatalf("expected live ambiguity check on bare write with partial cache, got code=%d stderr=%q", code, stderr)
+	}
+	if len(calls) != callsBefore {
+		t.Fatalf("expected 0 send_message RPCs when live write ambiguity detected")
+	}
+
+	// 8. Unambiguous bare sessionId still resolves cleanly without -d!
+	expectRoute("unambiguous bare read", "read_session", devA, uniqueSID, "sessions", "read", uniqueSID)
+	expectRoute("unambiguous bare send", "send_message", devA, uniqueSID, "sessions", "send", uniqueSID, "ping unique")
+}
+
+func TestCachePersistenceFailureFallsBackToFullIDInCLI(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	homeDir := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.MkdirAll(homeDir, 0o700)
+
+	// Block orches-cache.json atomic write by placing a non-empty directory at that path.
+	cacheDirBlocker := filepath.Join(dataDir, config.OrchesCacheFile)
+	if err := os.MkdirAll(cacheDirBlocker, 0o700); err != nil {
+		t.Fatalf("mkdir cache blocker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDirBlocker, "blocker"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+
+	devA := "11111111-1111-4111-8111-111111111111"
+	longSID := "antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "serverInfo": map[string]any{"name": "mock", "version": "3.0.0"}},
+			})
+			return
+		}
+		writeTool := func(payload any) {
+			raw, _ := json.Marshal(payload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+					"isError":           false,
+				},
+			})
+		}
+		name, _ := req.Params["name"].(string)
+		switch name {
+		case "list_devices":
+			writeTool(map[string]any{"devices": []map[string]any{{"id": devA, "name": "mac", "platform": "macos", "presence": "online"}}, "total": 1})
+		case "list_sessions":
+			writeTool(map[string]any{
+				"sessions": []map[string]any{{
+					"id": longSID, "title": "Fallback Test", "agent": "antigravity",
+					"device_id": devA, "device_name": "mac", "state": "idle",
+					"updated_at": time.Now().UTC().Format(time.RFC3339),
+				}},
+				"total": 1, "offset": 0, "has_more": false,
+			})
+		case "create_session":
+			writeTool(map[string]any{
+				"device_id":  devA,
+				"session_id": longSID,
+				"session":    map[string]any{"id": longSID, "device_id": devA, "title": "Created Fallback", "agent": "antigravity", "status": "idle"},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	runCLI := func(argv ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		full := append([]string{"--data-dir", dataDir, "--endpoint", srv.URL, "--token", "tok_test"}, argv...)
+		code := cli.Run(context.Background(), full, cli.IO{
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			Stdin:     strings.NewReader(""),
+			IsTTY:     false,
+			HomeDir:   homeDir,
+			EnvLookup: func(string) string { return "" },
+		})
+		return code, stdout.String(), stderr.String()
+	}
+
+	// `sessions` must NOT print phantom [s1] and must show the full session ID.
+	code, out, stderr := runCLI("sessions")
+	if code != 0 || stderr != "" {
+		t.Fatalf("sessions failed on unwritable cache: code=%d stderr=%q", code, stderr)
+	}
+	if strings.Contains(out, "[s1]") {
+		t.Fatalf("must not display unconfirmed handle [s1] when persistence fails:\n%s", out)
+	}
+	if !strings.Contains(out, "("+longSID+")") || !strings.Contains(out, "orches sessions read "+longSID) {
+		t.Fatalf("expected full session ID fallback when persistence fails:\n%s", out)
+	}
+
+	// `sessions --json` must NOT emit a phantom handle.
+	code, jsonOut, stderr := runCLI("sessions", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("sessions --json failed: code=%d stderr=%q", code, stderr)
+	}
+	if strings.Contains(jsonOut, `"handle"`) {
+		t.Fatalf("must not emit unconfirmed handle in JSON when persistence fails:\n%s", jsonOut)
+	}
+
+	// `sessions create` must NOT display phantom s1 and must use full session ID in target & Next hint.
+	code, out, stderr = runCLI("sessions", "create", "mac", "antigravity", "-t", "Created Fallback")
+	if code != 0 || stderr != "" {
+		t.Fatalf("sessions create failed on unwritable cache: code=%d stderr=%q", code, stderr)
+	}
+	if strings.Contains(out, "s1") {
+		t.Fatalf("must not display phantom handle s1 on create when persistence fails:\n%s", out)
+	}
+	if !strings.Contains(out, longSID) {
+		t.Fatalf("expected full session ID in create output when persistence fails:\n%s", out)
+	}
+}

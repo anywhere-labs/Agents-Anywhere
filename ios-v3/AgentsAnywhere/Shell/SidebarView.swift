@@ -193,15 +193,13 @@ struct SidebarView: View {
                     renamingProject = nil
                     if !trimmed.isEmpty {
                         Task {
-                            let pid: String?
-                            if let existing = proj.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: proj.deviceID, cwd: proj.cwd, name: proj.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(deviceID: proj.deviceID, projectID: pid, name: trimmed)
-                            }
+                            _ = try? await model.renameProject(
+                                deviceID: proj.deviceID,
+                                projectID: proj.projectID,
+                                cwd: proj.cwd,
+                                currentName: proj.name,
+                                newName: trimmed
+                            )
                         }
                     }
                 }
@@ -306,8 +304,9 @@ struct SidebarView: View {
                     }
                 }
 
-                SidebarCapsuleOrchesRow(
+                SidebarCapsuleMenuRow(
                     title: "Orches",
+                    symbol: "orches",
                     isSelected: isOrchesSelected
                 ) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -958,19 +957,13 @@ struct SidebarView: View {
                 if deviceOnline {
                     Button {
                         Task {
-                            let pid: String?
-                            if let existing = project.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(
-                                    deviceID: project.deviceID,
-                                    projectID: pid,
-                                    pinned: !project.pinned
-                                )
-                            }
+                            _ = try? await model.setProjectPinned(
+                                deviceID: project.deviceID,
+                                projectID: project.projectID,
+                                cwd: project.cwd,
+                                name: project.name,
+                                pinned: !project.pinned
+                            )
                         }
                     } label: {
                         Label(project.pinned ? "取消置顶项目" : "置顶项目", systemImage: project.pinned ? "pin.slash" : "pin")
@@ -1183,24 +1176,31 @@ struct SidebarView: View {
 
     private func hideProject(_ project: ResolvedSidebarProject) {
         let wasPinned = project.pinned
+        let lifecycle = model.captureProjectDeviceLifecycle(deviceID: project.deviceID)
         Task {
             do {
-                let pid = try await model.hideProject(
+                guard let pid = try await model.hideProject(
                     deviceID: project.deviceID,
                     projectID: project.projectID,
                     cwd: project.cwd,
-                    name: project.name
-                )
+                    name: project.name,
+                    lifecycle: lifecycle
+                ) else {
+                    return
+                }
                 model.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
                     Task {
                         do {
-                            try await model.updateProject(
+                            let restored = try await model.updateProject(
                                 deviceID: project.deviceID,
                                 projectID: pid,
                                 pinned: wasPinned ? true : nil,
-                                archived: false
+                                archived: false,
+                                lifecycle: lifecycle
                             )
-                            model.showToast("已恢复显示。", tone: "success")
+                            if restored {
+                                model.showToast("已恢复显示。", tone: "success")
+                            }
                         } catch {
                             model.showToast(error.localizedDescription, tone: "error")
                         }
@@ -1571,69 +1571,6 @@ private struct SidebarCapsuleMenuRow: View {
                 Text(title)
                     .font(isSelected ? .body.weight(.medium) : .body)
                     .foregroundStyle(muted ? .secondary : .primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 40)
-            .background {
-                if isSelected {
-                    Capsule()
-                        .fill(AppTheme.sidebarSelectionFill(colorScheme))
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Monochrome concentric-arc Orches vector matching `web-v3/components/workbench/orches-icon.tsx`.
-private struct OrchesMarkIcon: View {
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 18
-
-    var body: some View {
-        Canvas { ctx, canvasSize in
-            let s = min(canvasSize.width, canvasSize.height) / 24.0
-            let ox = (canvasSize.width - 24.0 * s) * 0.5
-            let oy = (canvasSize.height - 24.0 * s) * 0.5
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: ox + x * s, y: oy + y * s)
-            }
-            func openTopRightArc(radius r: CGFloat) -> Path {
-                let k: CGFloat = 0.5522847498 * r
-                var p = Path()
-                p.move(to: pt(12 + r, 12))
-                p.addCurve(to: pt(12, 12 + r), control1: pt(12 + r, 12 + k), control2: pt(12 + k, 12 + r))
-                p.addCurve(to: pt(12 - r, 12), control1: pt(12 - k, 12 + r), control2: pt(12 - r, 12 + k))
-                p.addCurve(to: pt(12, 12 - r), control1: pt(12 - r, 12 - k), control2: pt(12 - k, 12 - r))
-                return p
-            }
-            let stroke = StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round)
-            ctx.stroke(openTopRightArc(radius: 8.5), with: .foreground, style: stroke)
-            ctx.stroke(openTopRightArc(radius: 4.0), with: .foreground, style: stroke)
-            let dotRect = CGRect(x: ox + 17.0 * s, y: oy + 3.0 * s, width: 4.0 * s, height: 4.0 * s)
-            ctx.fill(Path(ellipseIn: dotRect), with: .foreground)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct SidebarCapsuleOrchesRow: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                OrchesMarkIcon()
-                    .foregroundStyle(.primary)
-                Text(title)
-                    .font(isSelected ? .body.weight(.medium) : .body)
-                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }

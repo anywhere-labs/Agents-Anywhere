@@ -173,7 +173,7 @@ struct AppUpdateSheet: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("Agents Anywhere v\(release.version)")
+                        Text("\(AppChannelConfig.current.displayName) v\(release.version)")
                             .font(.headline)
                             .foregroundStyle(.primary)
                             .monospacedDigit()
@@ -291,7 +291,7 @@ struct AppUpdateSheet: View {
                 .foregroundStyle(.secondary)
             Text("当前已是最新版本")
                 .font(.headline)
-            Text("Agents Anywhere v\(model.updateState.currentVersion)")
+            Text("\(AppChannelConfig.current.displayName) v\(model.updateState.currentVersion)")
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
             AppGlassButton("检查更新", systemImage: "arrow.clockwise", style: .regular, maxWidth: 180) {

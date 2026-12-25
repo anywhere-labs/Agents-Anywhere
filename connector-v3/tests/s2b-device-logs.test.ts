@@ -18,6 +18,7 @@ import {
 
 import type { CallerIdentity } from "../src/common/caller.js";
 import { MAX_ATTACHMENT_BYTES, MAX_FS_READ_BYTES, pushDriveFile } from "../src/runtime/device/device-ops.js";
+import { isTelemetryDisabledByEnv } from "../src/runtime/telemetry/telemetry-reporter.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { LogsService } from "../src/services/logs-service.js";
 import { LogStore, type LogEntry } from "../src/storage/log-store.js";
@@ -229,6 +230,8 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     device_name: "Studio Mac",
     device_color: "emerald",
     terminal_proxy: { mode: "system", url: null, no_proxy: null },
+    telemetry_enabled: true,
+    telemetry_env_disabled: isTelemetryDisabledByEnv(),
   });
   const renamedInfo = await call<Record<string, never>, { device_name: string; device_color: string | null; node_version: string; uptime_seconds: number; max_rpc_file_bytes: number }>("info", {});
   assert.equal(renamedInfo.device_name, "Studio Mac");

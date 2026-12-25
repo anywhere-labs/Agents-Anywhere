@@ -16,11 +16,13 @@ import {
   extractReleaseNotesFromChangelog,
 } from "./asc-api.mjs";
 import {
+  buildExportArchiveArgs,
   parseArgs,
   parseEnvFile,
   parseXcconfig,
   resolveAscCredentials,
   resolveBetaGroups,
+  shouldRetryExportWithoutAscKey,
 } from "./release-ios-local.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -304,4 +306,47 @@ test("resolveBetaGroups disambiguates same-named internal/external groups, suppo
 
   // Unknown group throws with full available list
   assert.throws(() => resolveBetaGroups(groups, ["MissingGroup"]), /not found/);
+});
+
+test("shouldRetryExportWithoutAscKey detects ASC cloud-signing permission errors and buildExportArchiveArgs omits key flags on fallback", () => {
+  assert.equal(
+    shouldRetryExportWithoutAscKey(
+      'error: exportArchive Cloud signing permission error: Your account does not have permission to create iOS Distribution certificates.',
+    ),
+    true,
+  );
+  assert.equal(
+    shouldRetryExportWithoutAscKey('error: exportArchive No signing certificate "iOS Distribution" found'),
+    true,
+  );
+  assert.equal(
+    shouldRetryExportWithoutAscKey("error: exportArchive Network connection lost"),
+    false,
+  );
+
+  const asc = { ready: true, keyPath: "/tmp/AuthKey.p8", keyId: "KEY1234567", issuerId: "issuer-1" };
+  const withKey = buildExportArchiveArgs({
+    archivePath: "/tmp/App.xcarchive",
+    exportPlistPath: "/tmp/ExportOptions.plist",
+    exportDir: "/tmp/export",
+    asc,
+    useAscKey: true,
+  });
+  assert.ok(withKey.includes("-authenticationKeyPath"));
+  assert.ok(withKey.includes("KEY1234567"));
+
+  const withoutKey = buildExportArchiveArgs({
+    archivePath: "/tmp/App.xcarchive",
+    exportPlistPath: "/tmp/ExportOptions.plist",
+    exportDir: "/tmp/export",
+    asc,
+    useAscKey: false,
+  });
+  assert.ok(!withoutKey.includes("-authenticationKeyPath"));
+  assert.ok(withoutKey.includes("-allowProvisioningUpdates"));
+
+  const args = parseArgs(["--upload", "--skip-archive", "--xcode-account-export"]);
+  assert.equal(args.upload, true);
+  assert.equal(args.skipArchive, true);
+  assert.equal(args.xcodeAccountExport, true);
 });

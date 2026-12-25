@@ -75,6 +75,19 @@ import {
 import type { SortMode } from "../../contracts/timeline-types.js";
 import { compactToolDiffs } from "./compact-diff.js";
 import {
+  filterCompatibleRememberedDraft,
+  filterRememberedSelections,
+  isCreateOnlySelectionId,
+  isDependentEffortSelection,
+  isModelSelection,
+  isPermissionSelection,
+  isRememberedSelectionCompatible as isRememberedSelectionCompatibleWithPrefixes,
+  prioritizeManagedModelSelections as prioritizeManagedModelSelectionsWithPrefixes,
+  selectionValues,
+  valueFitsSelection,
+  withSelectionValue,
+} from "./selection-policy.js";
+import {
   buildSessionExportResponse,
   loadSessionExportSource,
   SessionExportCache,
@@ -104,7 +117,9 @@ import {
   type ProbeBinary,
   type ProbeTool,
 } from "./agent-catalog.js";
-import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { AgentProcess, createDefaultAgentHandlerFactory, resolveAgyTransport, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { CodexBridgeManager } from "./codex-bridge-manager.js";
+import { DSH_RECONNECT_BACKOFF_MS, probeDshBridgeInstallation } from "./dsh-bridge.js";
 import type { AgentConfigEngine } from "../agent-config/index.js";
 import type { CcSwitchStore } from "./cc-switch.js";
 import {
@@ -118,6 +133,16 @@ import {
   SessionProgressWatcher,
   type ChecklistProgressSnapshot,
 } from "./session-progress-watcher.js";
+import {
+  SessionInteractionWatcher,
+  type InteractionNotification,
+  type PendingInteractionSummary,
+} from "./session-interaction-watcher.js";
+import {
+  classifyRuntimeErrorCode,
+  resolveCallerTelemetryConnection,
+  type TelemetrySink,
+} from "../telemetry/telemetry-reporter.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -170,56 +195,7 @@ function coldCapabilities(reason: string): SessionCapabilities {
   };
 }
 
-export function isPermissionSelection(sel: Pick<Selection, "id" | "role">): boolean {
-  return (
-    sel.role === "mode" ||
-    sel.role === "permission" ||
-    sel.role === "sandbox" ||
-    sel.id === "mode" ||
-    sel.id === "permission" ||
-    sel.id === "sandbox"
-  );
-}
-
-function filterRememberedSelections(
-  selections: readonly Selection[],
-  values: Record<string, unknown>,
-): Record<string, unknown> {
-  const permIds = new Set<string>(["mode", "permission", "sandbox"]);
-  for (const sel of selections) {
-    if (isPermissionSelection(sel)) permIds.add(sel.id);
-  }
-  const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(values)) {
-    if (!permIds.has(key)) out[key] = val;
-  }
-  return out;
-}
-
-function selectionValues(selections: readonly Selection[]): Record<string, SelectionValue> {
-  const values: Record<string, SelectionValue> = {};
-  for (const s of selections) {
-    if (s.kind === "multi") {
-      if (s.values !== undefined) values[s.id] = [...s.values];
-    } else if (s.value !== undefined) {
-      values[s.id] = s.value;
-    }
-  }
-  return values;
-}
-
-function valueFitsSelection(sel: Selection, value: SelectionValue): boolean {
-  if (sel.kind === "toggle") return typeof value === "boolean";
-  if (sel.kind === "multi") {
-    return Array.isArray(value) && (sel.options === undefined || value.every((v) => sel.options!.some((o) => o.value === v)));
-  }
-  return typeof value === "string" && (sel.options === undefined || sel.options.some((o) => o.value === value));
-}
-
-function withSelectionValue(sel: Selection, value: SelectionValue): Selection {
-  if (sel.kind === "multi") return { ...sel, values: value as string[] };
-  return { ...sel, value: value as string | boolean };
-}
+export { isPermissionSelection } from "./selection-policy.js";
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -243,6 +219,7 @@ export const AA_EXT = {
   lastActorRole: "aa/last_actor_role",
   lastActorUserId: "aa/last_actor_user_id",
   lastInterruptedAt: "aa/last_interrupted_at",
+  pendingInteractions: "aa/pending_interactions",
   resolvedBy: "aa/resolved_by",
   sleeping: "aa/sleeping",
   processStatus: "aa/process_status",
@@ -276,7 +253,14 @@ export interface AgentRuntimeInfo {
   session_count: number;
 }
 
-export type SessionPushEventType = "approval" | "activity" | "error" | "progress" | "interrupted";
+export type SessionPushEventType =
+  | "started"
+  | "progress"
+  | "approval"
+  | "question"
+  | "activity"
+  | "error"
+  | "interrupted";
 
 export interface SessionNotificationEvent {
   eventType: SessionPushEventType;
@@ -285,12 +269,20 @@ export interface SessionNotificationEvent {
   agentName: string;
   title: string;
   activeWatchers: number;
+  turnKey?: string;
+  eventId?: string;
+  interactionId?: string;
+  interactionRole?: string;
+  blocking?: boolean;
+  interactionTitle?: string;
   actorRole?: CallerRole;
   actorUserId?: string;
   todoDone?: number;
   todoTotal?: number;
   detail?: string;
 }
+
+export type { PendingInteractionSummary };
 
 export interface MultiAgentAapHubOptions {
   stateDb: StateDb;
@@ -311,6 +303,8 @@ export interface MultiAgentAapHubOptions {
   onSessionNotification?: (event: SessionNotificationEvent) => void;
   /** Invoked when a session auto-registers a new project in `state.db`. */
   onProjectsChanged?: () => void;
+  /** Optional anonymized telemetry sink for installed agents, session/turn counts, and launch outcomes. */
+  telemetry?: TelemetrySink;
   now?: () => number;
   /** Default 10 minutes. */
   refreshIntervalMs?: number;
@@ -331,12 +325,18 @@ export interface MultiAgentAapHubOptions {
   idempotencyTtlMs?: number;
   /** Minimum interval (ms) between throttled checklist progress notifications per session (default `2500`). */
   progressPushThrottleMs?: number;
+  /** Bounded backoff schedule (ms) for transient DSH plugin-reload reconnect (default `[250, 500, 1000, 2000, 4000]`). */
+  dshReconnectBackoffMs?: readonly number[];
+  /** Optional injected Codex desktop bridge manager (tests inject mocks). */
+  codexBridgeManager?: CodexBridgeManager;
 }
 
 interface AgentRuntime {
   id: string;
   process: AgentProcess;
   startPromise: Promise<void> | null;
+  startGeneration: number;
+  startDshAutoStart: boolean | null;
   lastDescriptor: AgentDescriptor | null;
   /** The child's own sessions, by child session id. */
   childSessions: Map<string, Session>;
@@ -348,6 +348,8 @@ interface AgentRuntime {
   lastRefreshAt: number;
   refreshing: Promise<void> | null;
   turnEndTimer: NodeJS.Timeout | null;
+  reconnectTimer: NodeJS.Timeout | null;
+  reconnectGeneration: number;
 }
 
 interface SessionsBusEvent {
@@ -406,12 +408,14 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly agentConfig: AgentConfigEngine | undefined;
   private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly factory: AgentHandlerFactory;
+  private readonly codexBridgeManager: CodexBridgeManager;
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly resolveCaller: () => CallerIdentity | undefined;
   private readonly onSessionNotification: ((event: SessionNotificationEvent) => void) | undefined;
   private readonly onProjectsChanged: (() => void) | undefined;
+  private readonly telemetry: TelemetrySink | undefined;
   private readonly now: () => number;
   private readonly refreshIntervalMs: number;
   private readonly refreshDebounceMs: number;
@@ -421,6 +425,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly watchMaxBufferedFrames: number;
   private readonly watchMaxBufferedBytes: number;
   private readonly streamThrottleMs: number;
+  private readonly dshReconnectBackoffMs: readonly number[];
 
   private readonly runtimes = new Map<string, AgentRuntime>();
   private readonly agentsBus = new Bus<AgentsWatchEvent>();
@@ -436,22 +441,22 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
   private readonly recentlyInterrupted = new Map<string, number>();
-  /** Sessions being forked for a hidden fork (`withHiddenFork`), per agent: source child id → forks in flight. */
-  private readonly hiddenForkSources = new Map<string, Map<string, number>>();
-  /**
-   * Sessions an agent reported for the first time while a hidden fork of it was being made, held back until the fork
-   * is known: an agent may report the fork before `forkSession` returns, and without its `forked_from` yet.
-   */
-  private readonly heldBackSessions = new Map<string, Map<string, Session>>();
   private readonly lastInterruptedAtBySession = new Map<string, string>();
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
   /** Per-session ISO timestamp floor for live created/forked/sent/restored sessions so stale adapter upserts never move them backwards. */
   private readonly sessionFreshnessFloor = new Map<string, string>();
   /** Refcounted newly targeted project cwds while `createSession`/`forkSession`/`runSessionAction` is in flight, so racing watch upserts insert at top. */
   private readonly pendingNewProjectCwds = new Map<string, number>();
+  private readonly createSessionStageIdempotency: TtlIdempotencyCache<{
+    childId: string;
+    composite: string;
+    session: Session;
+  }>;
   private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
   private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
   private readonly progressWatcher: SessionProgressWatcher;
+  private readonly interactionWatcher: SessionInteractionWatcher;
+  private readonly turnSeqBySession = new Map<string, number>();
 
   private sleeping = false;
   private lastActivityAt: number;
@@ -471,11 +476,19 @@ export class MultiAgentAapHub implements AapHandler {
     this.catalog = options.catalog ?? AGENT_CATALOG;
     this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
+    this.codexBridgeManager =
+      options.codexBridgeManager ??
+      new CodexBridgeManager({
+        stateDb: options.stateDb,
+        log: (level, message, fields) => this.log(level, message, fields),
+      });
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
+      forkParent: (agentId, childId) => this.stateDb.getNativeForkParent(agentId, childId),
       hasInteractionReceipt: (agentId, childId, id) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
       shouldAutoTitle: (agentId, childId) =>
         this.effectiveAutoTitle(agentId) === true && this.stateDb.canAutoTitleSession(this.composite(agentId, childId)),
+      codexBridgeManager: this.codexBridgeManager,
     });
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
@@ -483,6 +496,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
     this.onSessionNotification = options.onSessionNotification;
     this.onProjectsChanged = options.onProjectsChanged;
+    this.telemetry = options.telemetry;
     this.now = options.now ?? Date.now;
     this.refreshIntervalMs = options.refreshIntervalMs ?? 10 * 60_000;
     this.refreshDebounceMs = options.refreshDebounceMs ?? 2000;
@@ -492,6 +506,12 @@ export class MultiAgentAapHub implements AapHandler {
     this.watchMaxBufferedFrames = Math.max(1, options.watchMaxBufferedFrames ?? DEFAULT_WATCH_MAX_BUFFERED_FRAMES);
     this.watchMaxBufferedBytes = Math.max(1, options.watchMaxBufferedBytes ?? DEFAULT_WATCH_MAX_BUFFERED_BYTES);
     this.streamThrottleMs = Math.max(0, options.streamThrottleMs ?? DEFAULT_HUB_STREAM_THROTTLE_MS);
+    this.dshReconnectBackoffMs = options.dshReconnectBackoffMs ?? DSH_RECONNECT_BACKOFF_MS;
+    this.createSessionStageIdempotency = new TtlIdempotencyCache({
+      ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
+      maxEntries: 512,
+      now: this.now,
+    });
     this.createIdempotency = new TtlIdempotencyCache<CreateSessionResponse>({
       ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
       maxEntries: 512,
@@ -508,6 +528,13 @@ export class MultiAgentAapHub implements AapHandler {
       onProgress: (composite, progress) => this.handleChecklistProgress(composite, progress),
       log: (level, message, fields) => this.log(level, message, fields),
     });
+    this.interactionWatcher = new SessionInteractionWatcher({
+      isResolved: (composite, interactionId) => this.overlayOf(composite).resolvedInteractions.has(interactionId),
+      onInteraction: (composite, notif) => this.handleLiveInteraction(composite, notif),
+      onPendingChanged: (composite) => this.handlePendingInteractionsChanged(composite),
+      onFallbackApproval: (composite) => this.handleFallbackApproval(composite),
+      log: (level, message, fields) => this.log(level, message, fields),
+    });
     this.lastActivityAt = this.now();
   }
 
@@ -518,6 +545,7 @@ export class MultiAgentAapHub implements AapHandler {
     if (this.started || this.disposed) return;
     this.started = true;
     this.lastActivityAt = this.now();
+    this.codexBridgeManager.recoverStaleBackup();
     this.pruneAutoScratchProjects();
     void this.startEnabledOnBoot().catch(noop);
     if (this.tickIntervalMs > 0) {
@@ -563,16 +591,22 @@ export class MultiAgentAapHub implements AapHandler {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.progressWatcher.dispose();
+    this.interactionWatcher.dispose();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     await Promise.all(
       [...this.runtimes.values()].map(async (rt) => {
+        this.cancelDshReconnect(rt);
+        this.invalidateInFlightStart(rt);
         if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
         rt.turnEndTimer = null;
         rt.watchAbort?.abort();
         await rt.process.stop().catch(noop);
       }),
     );
+    // Note: Codex Desktop Bridge runs as an independent persistent background service
+    // (installed/uninstalled explicitly by the user), so Connector shutdown never stops it
+    // or modifies ~/.codex/config.toml.
   }
 
   private log(level: "debug" | "info" | "warn" | "error", message: string, fields?: Record<string, unknown>): void {
@@ -633,6 +667,8 @@ export class MultiAgentAapHub implements AapHandler {
       id: agentId,
       process,
       startPromise: null,
+      startGeneration: 0,
+      startDshAutoStart: null,
       lastDescriptor: null,
       childSessions: new Map(),
       aligned: new Set(),
@@ -641,6 +677,8 @@ export class MultiAgentAapHub implements AapHandler {
       lastRefreshAt: 0,
       refreshing: null,
       turnEndTimer: null,
+      reconnectTimer: null,
+      reconnectGeneration: 0,
     };
     const created = rt;
     process.onChange((p, prev) => this.onProcessChange(created, p, prev));
@@ -685,6 +723,30 @@ export class MultiAgentAapHub implements AapHandler {
   effectiveAgyAppDataDir(agentId: string): AgyAppDataDir | null {
     if (agentId !== "antigravity") return null;
     return this.stateDb.getAgentConfig(agentId)?.agyAppDataDir ?? "antigravity-cli";
+  }
+
+  /** Antigravity only: effective transport (`"acp"` default, or `"native"` Connect RPC). */
+  effectiveAgyTransport(agentId: string): "acp" | "native" | undefined {
+    if (agentId !== "antigravity") return undefined;
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    const mergedEnv = { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
+    return resolveAgyTransport(mergedEnv, cfg?.agyTransport);
+  }
+
+  /** Codex only: whether experimental local Go desktop bridge integration is enabled. */
+  effectiveCodexDesktopBridge(agentId: string): boolean | undefined {
+    if (agentId !== "codex") return undefined;
+    return this.stateDb.getAgentConfig(agentId)?.codexDesktopBridge === true;
+  }
+
+  getCodexBridgeManager(): CodexBridgeManager {
+    return this.codexBridgeManager;
+  }
+
+  /** Effective merged env for an agent (used for desktop bridge / sidecar status probes). */
+  effectiveAgentEnv(agentId: string): NodeJS.ProcessEnv {
+    const cfg = this.stateDb.getAgentConfig(agentId);
+    return { ...(this.env ?? process.env), ...(cfg?.env ?? {}) };
   }
 
   /** Apply a newly persisted `agyAppDataDir` to a running Antigravity adapter live without restarting it. */
@@ -794,9 +856,25 @@ export class MultiAgentAapHub implements AapHandler {
       return this.scanInFlight;
     }
     const commandOverrides = new Map<string, string>();
+    const agentConfigs = new Map<string, Pick<AgentConfigRecord, "command" | "args" | "env">>();
     for (const agent of this.catalog) {
-      const cmd = this.stateDb.getAgentConfig(agent.id)?.command?.trim();
-      if (cmd) commandOverrides.set(agent.id, cmd);
+      const cfg = this.stateDb.getAgentConfig(agent.id);
+      if (cfg) {
+        agentConfigs.set(agent.id, { command: cfg.command, args: cfg.args, env: cfg.env });
+        const cmd = cfg.command?.trim();
+        if (cmd) commandOverrides.set(agent.id, cmd);
+      }
+    }
+    const runningAgents = new Map<string, { program?: string | null; version?: string | null }>();
+    const prevById = new Map((this.lastScan ?? []).map((e) => [e.agent_id, e]));
+    for (const [id, rt] of this.runtimes) {
+      if (rt.process.status === "running") {
+        const prev = prevById.get(id);
+        runningAgents.set(id, {
+          program: prev?.program ?? null,
+          version: prev?.version ?? null,
+        });
+      }
     }
     const run = scanAgents({
       catalog: this.catalog,
@@ -804,12 +882,17 @@ export class MultiAgentAapHub implements AapHandler {
       cacheDb: this.cacheDb,
       forceRefresh,
       ...(commandOverrides.size > 0 ? { commandOverrides } : {}),
+      ...(agentConfigs.size > 0 ? { agentConfigs } : {}),
+      ...(runningAgents.size > 0 ? { runningAgents } : {}),
       ...(this.env ? { env: this.env } : {}),
       ...(this.probeBinary ? { probeBinary: this.probeBinary } : {}),
       ...(this.probeTool ? { probeTool: this.probeTool } : {}),
       now: this.now,
     }).then((entries) => {
       this.lastScan = entries;
+      this.telemetry?.recordInstalledAgents(
+        entries.filter((entry) => entry.installed).map((entry) => entry.agent_id),
+      );
       return entries;
     });
     if (!forceRefresh) {
@@ -822,10 +905,110 @@ export class MultiAgentAapHub implements AapHandler {
     return run;
   }
 
+  private isNativeDshAgent(agentId: string): boolean {
+    return !this.customAgent(agentId) && findCatalogAgent(this.catalog, agentId)?.native === "dsh";
+  }
+
+  private cancelDshReconnect(rt: AgentRuntime): void {
+    rt.reconnectGeneration += 1;
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+  }
+
+  private invalidateInFlightStart(rt: AgentRuntime): void {
+    rt.startGeneration += 1;
+    rt.startPromise = null;
+    rt.startDshAutoStart = null;
+  }
+
+  private scheduleDshAutoReconnect(rt: AgentRuntime): void {
+    this.cancelDshReconnect(rt);
+    if (this.dshReconnectBackoffMs.length === 0) return;
+    const gen = rt.reconnectGeneration;
+    const scheduleAttempt = (attemptIdx: number) => {
+      if (attemptIdx >= this.dshReconnectBackoffMs.length) return;
+      const delayMs = this.dshReconnectBackoffMs[attemptIdx]!;
+      rt.reconnectTimer = setTimeout(() => {
+        rt.reconnectTimer = null;
+        if (
+          this.disposed ||
+          this.sleeping ||
+          rt.reconnectGeneration !== gen ||
+          this.runtimes.get(rt.id) !== rt ||
+          !this.isEnabled(rt.id) ||
+          rt.process.status === "running" ||
+          rt.startPromise !== null
+        ) {
+          return;
+        }
+        void this.startAgent(rt, { dshAutoStart: false }).then(
+          () => {
+            if (!this.disposed && rt.reconnectGeneration === gen && this.runtimes.get(rt.id) === rt) {
+              this.log("info", "DSH auto-reconnected after transient disconnect", {
+                agent_id: rt.id,
+                attempt: attemptIdx + 1,
+              });
+            }
+          },
+          () => {
+            if (
+              !this.disposed &&
+              !this.sleeping &&
+              rt.reconnectGeneration === gen &&
+              this.runtimes.get(rt.id) === rt &&
+              this.isEnabled(rt.id) &&
+              rt.process.status !== "running" &&
+              rt.startPromise === null
+            ) {
+              scheduleAttempt(attemptIdx + 1);
+            }
+          },
+        );
+      }, delayMs);
+      rt.reconnectTimer.unref?.();
+    };
+    scheduleAttempt(0);
+  }
+
   async resolveSpec(agentId: string): Promise<AgentLaunchResolution> {
-    const scan = await this.scan(false).catch(() => this.lastScan ?? []);
+    let scan = await this.scan(false).catch(() => this.lastScan ?? []);
     const config: AgentConfigRecord | null = this.stateDb.getAgentConfig(agentId);
-    const scanEntry = scan.find((e) => e.agent_id === agentId);
+    let scanEntry = scan.find((e) => e.agent_id === agentId);
+
+    // When cached scan says DSH is not installed (e.g. scanned during a transient plugin reload window),
+    // perform a single fresh DSH discovery probe with the agent's effective args/env before failing.
+    if (this.isNativeDshAgent(agentId) && scanEntry?.installed === false && !config?.command) {
+      if (this.probeBinary) {
+        scan = await this.scan(true).catch(() => scan);
+        scanEntry = scan.find((e) => e.agent_id === agentId);
+      } else {
+        const fresh = await probeDshBridgeInstallation({
+          ...(this.env ? { env: this.env } : {}),
+          ...(config?.args ? { args: config.args } : {}),
+          ...(config?.env ? { agentEnv: config.env } : {}),
+        }).catch(() => ({ path: undefined, version: null, reason: "missing_proof" as const }));
+        if (fresh.path !== undefined) {
+          const updated: AgentScanEntry = {
+            ...scanEntry,
+            installed: true,
+            program: fresh.path,
+            version: fresh.version ?? scanEntry.version,
+          };
+          scanEntry = updated;
+          if (this.lastScan) {
+            this.lastScan = this.lastScan.map((e) => (e.agent_id === agentId ? updated : e));
+          }
+          try {
+            this.cacheDb.setAgentsScan([{ agentId, data: updated }]);
+          } catch {
+            // Best-effort cache refresh.
+          }
+        }
+      }
+    }
+
     const providerEnv =
       this.agentConfig?.activeLaunchEnv(agentId) ?? this.ccSwitch?.activeLaunchEnv(agentId);
     return resolveAgentLaunchSpec({
@@ -839,37 +1022,83 @@ export class MultiAgentAapHub implements AapHandler {
     });
   }
 
-  private startAgent(rt: AgentRuntime): Promise<void> {
+  private startAgent(rt: AgentRuntime, options?: { dshAutoStart?: boolean }): Promise<void> {
     if (rt.process.status === "running") return Promise.resolve();
-    if (rt.startPromise) return rt.startPromise;
+    const wantsDshAutoStart = options?.dshAutoStart !== false;
+    const supersedingBackgroundReconnect =
+      rt.startPromise !== null && rt.startDshAutoStart === false && wantsDshAutoStart;
+    if (rt.startPromise && !supersedingBackgroundReconnect) return rt.startPromise;
+    if (wantsDshAutoStart) {
+      this.cancelDshReconnect(rt);
+    }
+    const gen = ++rt.startGeneration;
+    rt.startDshAutoStart = wantsDshAutoStart;
+    const isCurrentStart = (): boolean =>
+      !this.disposed &&
+      this.runtimes.get(rt.id) === rt &&
+      rt.startGeneration === gen &&
+      this.isEnabled(rt.id);
+
     const promise = (async () => {
-      const resolved = await this.resolveSpec(rt.id);
-      if (this.disposed || !this.isEnabled(rt.id)) {
-        throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
-      }
-      if (!resolved.ok) {
-        rt.process.fail(resolved.error);
-        // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
-        if (/has no command to start|is not installed on this device/.test(resolved.error)) {
-          throw new AapError("not_found", resolved.error, { retryable: false, details: { reason: "agent_not_installed" } });
+      try {
+        if (supersedingBackgroundReconnect) {
+          // Abort any in-flight `dshAutoStart: false` process startup before launching freshly with `dshAutoStart: true`.
+          await rt.process.stop().catch(noop);
+          if (!isCurrentStart()) {
+            throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
+          }
         }
-        throw new AapError("internal", resolved.error, { retryable: false });
-      }
-      rt.process.title = this.agentName(rt.id);
-      const cachedCaps = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id);
-      const initialCatalog =
-        cachedCaps &&
-        (cachedCaps.sourceFingerprint === null || cachedCaps.sourceFingerprint === resolved.spec.fingerprint) &&
-        cachedCaps.data.selections.length > 0
-          ? { selections: cachedCaps.data.selections, commands: cachedCaps.data.commands }
-          : undefined;
-      await rt.process.start(resolved.spec, initialCatalog ? { initialCatalog } : undefined);
-      const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
-      if (liveAgyDir) {
-        rt.process.setCreateAppDataDir(liveAgyDir);
+        const resolved = await this.resolveSpec(rt.id);
+        if (!isCurrentStart()) {
+          throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
+        }
+        if (!resolved.ok) {
+          rt.process.fail(resolved.error);
+          // A program that is not on this device is the reader's to fix (install it), not a fault to retry.
+          if (/has no command to start|is not installed on this device/.test(resolved.error)) {
+            throw new AapError("not_found", resolved.error, { retryable: false, details: { reason: "agent_not_installed" } });
+          }
+          throw new AapError("internal", resolved.error, { retryable: false });
+        }
+        rt.process.title = this.agentName(rt.id);
+        // Do NOT cache or seed AAP `selections` in the upper-layer Connector host:
+        // each AAP adapter owns its own live probing/caching so stale session values never poison startup.
+        await rt.process.start(
+          resolved.spec,
+          options?.dshAutoStart !== undefined
+            ? { dshAutoStart: options.dshAutoStart }
+            : resolved.spec.native === "dsh"
+              ? { dshAutoStart: true }
+              : undefined,
+        );
+        if (this.disposed || this.runtimes.get(rt.id) !== rt || !this.isEnabled(rt.id)) {
+          await rt.process.stop().catch(noop);
+          throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
+        }
+        if (rt.startGeneration !== gen) {
+          throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
+        }
+        const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
+        if (liveAgyDir) {
+          rt.process.setCreateAppDataDir(liveAgyDir);
+        }
+        this.telemetry?.recordAgentLifecycle({ agentId: rt.id, op: "launch", outcome: "ok" });
+      } catch (err) {
+        if (!(err instanceof AapError && err.code === "cancelled")) {
+          this.telemetry?.recordAgentLifecycle({
+            agentId: rt.id,
+            op: "launch",
+            outcome: "error",
+            errorCode: classifyRuntimeErrorCode(err),
+          });
+        }
+        throw err;
       }
     })().finally(() => {
-      if (rt.startPromise === promise) rt.startPromise = null;
+      if (rt.startPromise === promise) {
+        rt.startPromise = null;
+        rt.startDshAutoStart = null;
+      }
     });
     rt.startPromise = promise;
     return promise;
@@ -1016,6 +1245,10 @@ export class MultiAgentAapHub implements AapHandler {
     if (this.now() - this.lastActivityAt < seconds * 1000) return false;
     this.sleeping = true;
     this.log("info", "idle: stopping agent processes", { idle_seconds: seconds });
+    for (const rt of this.runtimes.values()) {
+      this.cancelDshReconnect(rt);
+      this.invalidateInFlightStart(rt);
+    }
     for (const rt of running) {
       void rt.process.stop().catch(noop);
     }
@@ -1035,10 +1268,21 @@ export class MultiAgentAapHub implements AapHandler {
   // ── Process events ─────────────────────────────────────────────────────────────────────────────────────────────
 
   private onProcessChange(rt: AgentRuntime, p: AgentProcess, previous: AgentProcessStatus): void {
+    if (this.runtimes.get(rt.id) !== rt) return;
     if (p.status === "running" && previous !== "running") {
+      this.cancelDshReconnect(rt);
       this.onProcessReady(rt);
     } else if (p.status !== "running" && previous === "running") {
       this.onProcessDown(rt);
+      if (
+        p.status === "error" &&
+        this.isNativeDshAgent(rt.id) &&
+        this.isEnabled(rt.id) &&
+        !this.disposed &&
+        !this.sleeping
+      ) {
+        this.scheduleDshAutoReconnect(rt);
+      }
     }
     if (p.status === "error" || p.status === "disabled") {
       if (rt.childSessions.size > 0) rt.childSessions.clear();
@@ -1048,6 +1292,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   private onProcessDown(rt: AgentRuntime): void {
     this.progressWatcher.untrackAgent(rt.id);
+    this.interactionWatcher.untrackAgent(rt.id);
     rt.watchAbort?.abort();
     rt.watchAbort = null;
     rt.childSessions.clear();
@@ -1067,6 +1312,7 @@ export class MultiAgentAapHub implements AapHandler {
       if (!handler) return;
       try {
         const { agents } = await handler.getAgents({}, {});
+        if (this.disposed || this.runtimes.get(rt.id) !== rt) return;
         const own = agents.find((a) => a.id === rt.id) ?? agents[0];
         if (own) {
           rt.lastDescriptor = { ...own, id: rt.id };
@@ -1076,6 +1322,7 @@ export class MultiAgentAapHub implements AapHandler {
       } catch (err) {
         this.log("warn", "could not read agent descriptor", { agent_id: rt.id, error: errMessage(err) });
       }
+      if (this.disposed || this.runtimes.get(rt.id) !== rt) return;
       await this.refreshRuntime(rt, { force: true }).catch((err) =>
         this.log("warn", "initial session refresh failed", { agent_id: rt.id, error: errMessage(err) }),
       );
@@ -1115,66 +1362,127 @@ export class MultiAgentAapHub implements AapHandler {
     })();
   }
 
-  /**
-   * Whether a session the agent reports stays out of AA for now: dismissed (by the user, or a hidden fork), or new
-   * while a hidden fork is being made — then it is held back, and taken in once the fork is known unless it is the fork
-   * (`releaseHeldBackSessions`).
-   */
-  private isHiddenChild(rt: AgentRuntime, s: Session): boolean {
-    const composite = this.composite(rt.id, s.id);
-    if (this.stateDb.isSessionDismissed(composite)) return true;
-    if (!this.hiddenForkSources.get(rt.id)?.size) return false;
-    if (rt.childSessions.has(s.id) || this.stateDb.getSessionMeta(composite)) return false;
-    const held = this.heldBackSessions.get(rt.id) ?? new Map<string, Session>();
-    this.heldBackSessions.set(rt.id, held);
-    held.set(s.id, s);
-    return true;
-  }
-
-  private releaseHeldBackSessions(rt: AgentRuntime): void {
-    if (this.hiddenForkSources.get(rt.id)?.size) return;
-    const held = this.heldBackSessions.get(rt.id);
-    this.heldBackSessions.delete(rt.id);
-    for (const s of held?.values() ?? []) {
-      if (!this.stateDb.isSessionDismissed(this.composite(rt.id, s.id))) this.applyChildSession(rt, s, { fromSnapshot: false });
-    }
-  }
-
   private onChildSessionsEvent(rt: AgentRuntime, ev: SessionsWatchEvent): void {
     if (ev.type === "sessions_snapshot") {
-      const visible = ev.sessions.filter((s) => !this.isHiddenChild(rt, s));
+      const visible = ev.sessions.filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)));
       const next = new Map(visible.map((s) => [s.id, s] as const));
       for (const id of [...rt.childSessions.keys()]) if (!next.has(id)) rt.childSessions.delete(id);
       for (const s of visible) this.applyChildSession(rt, s, { fromSnapshot: true });
     } else if (ev.type === "session_upsert") {
-      if (this.isHiddenChild(rt, ev.session)) return;
+      if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;
       this.applyChildSession(rt, ev.session, { fromSnapshot: false });
     } else if (ev.type === "session_deleted") {
-      if (this.heldBackSessions.get(rt.id)?.delete(ev.session_id)) return;
-      if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session_id)) && !rt.childSessions.has(ev.session_id)) {
-        if (!this.stateDb.getSessionMeta(this.composite(rt.id, ev.session_id))) return;
-      }
-      this.progressWatcher.untrack(this.composite(rt.id, ev.session_id));
+      const composite = this.composite(rt.id, ev.session_id);
+      this.progressWatcher.untrack(composite);
+      this.interactionWatcher.removeSession(composite);
+      this.turnSeqBySession.delete(composite);
       rt.childSessions.delete(ev.session_id);
       this.removeSessionLocal(rt.id, ev.session_id);
     }
   }
 
-  private handleChecklistProgress(composite: string, progress: ChecklistProgressSnapshot): void {
-    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+  private turnSeqOf(composite: string): number {
+    let seq = this.turnSeqBySession.get(composite);
+    if (seq === undefined) {
+      seq = 1;
+      this.turnSeqBySession.set(composite, seq);
+    }
+    return seq;
+  }
+
+  private bumpTurnSeq(composite: string): number {
+    const next = (this.turnSeqBySession.get(composite) ?? 0) + 1;
+    this.turnSeqBySession.set(composite, next);
+    if (this.turnSeqBySession.size > 1000) {
+      const oldest = this.turnSeqBySession.keys().next().value;
+      if (oldest !== undefined) this.turnSeqBySession.delete(oldest);
+    }
+    return next;
+  }
+
+  private seedForkedInteractionHistory(agentId: string, childId: string, forkedFromChildId?: string): void {
+    const parentChildId = forkedFromChildId ?? this.stateDb.getNativeForkParent(agentId, childId);
+    if (!parentChildId) return;
+    const childComposite = this.composite(agentId, childId);
+    const parentComposite = this.composite(agentId, parentChildId);
+    const parentIds = new Set<string>(this.interactionWatcher.getKnownInteractionIds(parentComposite));
+    const parentIndexed = this.interactionIndex.get(parentComposite);
+    if (parentIndexed) {
+      for (const id of parentIndexed.keys()) parentIds.add(id);
+    }
+    for (const id of this.overlayOf(parentComposite).resolvedInteractions) {
+      parentIds.add(id);
+    }
+    if (parentIds.size > 0) {
+      this.interactionWatcher.seedKnownInteractions(childComposite, parentIds);
+    }
+  }
+
+  private lookupLiveChildSession(composite: string): { rt: AgentRuntime; s: Session } | null {
     const idx = composite.indexOf(":");
-    if (idx <= 0 || idx === composite.length - 1) return;
+    if (idx <= 0 || idx === composite.length - 1) return null;
     const rt = this.runtimes.get(composite.slice(0, idx));
     const s = rt?.childSessions.get(composite.slice(idx + 1));
-    if (!rt || !s || (s.status !== "running" && s.status !== "waiting_interaction")) return;
-    this.emitSessionNotification(rt, s, "progress", progress);
+    if (!rt || !s) return null;
+    return { rt, s };
+  }
+
+  private handleChecklistProgress(composite: string, progress: ChecklistProgressSnapshot): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    const { rt, s } = found;
+    if (s.status !== "running" && s.status !== "waiting_interaction") return;
+    this.emitSessionNotification(rt, s, "progress", { progress });
+  }
+
+  private handleLiveInteraction(composite: string, notif: InteractionNotification): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    const { rt, s } = found;
+    this.emitSessionNotification(rt, s, notif.eventType, {
+      eventId: `int:${composite}:${notif.interaction.id}`,
+      interactionId: notif.interaction.id,
+      interactionRole: notif.interaction.role,
+      blocking: notif.interaction.blocking !== false,
+      interactionTitle: notif.interaction.title,
+    });
+  }
+
+  private handleFallbackApproval(composite: string): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    const { rt, s } = found;
+    if (s.status !== "waiting_interaction") return;
+    const turnSeq = this.turnSeqOf(composite);
+    this.emitSessionNotification(rt, s, "approval", {
+      turnKey: String(turnSeq),
+      eventId: `turn:${composite}:${turnSeq}:approval`,
+      blocking: true,
+    });
+  }
+
+  private handlePendingInteractionsChanged(composite: string): void {
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    this.broadcastSession(found.rt.id, found.s);
   }
 
   private emitSessionNotification(
     rt: AgentRuntime,
     s: Session,
     eventType: SessionPushEventType,
-    extra?: ChecklistProgressSnapshot,
+    extra?: {
+      progress?: ChecklistProgressSnapshot;
+      turnKey?: string;
+      eventId?: string;
+      interactionId?: string;
+      interactionRole?: string;
+      blocking?: boolean;
+      interactionTitle?: string;
+    },
   ): void {
     if (!this.onSessionNotification) return;
     const composite = this.composite(rt.id, s.id);
@@ -1182,6 +1490,11 @@ export class MultiAgentAapHub implements AapHandler {
     const title = s.title?.trim() || agentName;
     const activeWatchers = this.sessionWatchers.get(composite) ?? 0;
     const actor = this.resolveSessionActor(composite);
+    const turnKey = extra?.turnKey ?? String(this.turnSeqOf(composite));
+    const eventId =
+      extra?.eventId ??
+      (eventType === "progress" ? undefined : `turn:${composite}:${turnKey}:${eventType}`);
+    const progress = extra?.progress;
     try {
       this.onSessionNotification({
         eventType,
@@ -1190,12 +1503,18 @@ export class MultiAgentAapHub implements AapHandler {
         agentName,
         title,
         activeWatchers,
+        turnKey,
+        ...(eventId ? { eventId } : {}),
+        ...(extra?.interactionId ? { interactionId: extra.interactionId } : {}),
+        ...(extra?.interactionRole ? { interactionRole: extra.interactionRole } : {}),
+        ...(extra?.blocking !== undefined ? { blocking: extra.blocking } : {}),
+        ...(extra?.interactionTitle ? { interactionTitle: extra.interactionTitle } : {}),
         ...(actor ? { actorRole: actor.role, ...(actor.userId ? { actorUserId: actor.userId } : {}) } : {}),
-        ...(extra
+        ...(progress
           ? {
-              todoDone: extra.todoDone,
-              todoTotal: extra.todoTotal,
-              ...(extra.detail ? { detail: extra.detail } : {}),
+              todoDone: progress.todoDone,
+              todoTotal: progress.todoTotal,
+              ...(progress.detail ? { detail: progress.detail } : {}),
             }
           : {}),
       });
@@ -1208,18 +1527,35 @@ export class MultiAgentAapHub implements AapHandler {
     const before = rt.childSessions.get(s.id);
     rt.childSessions.set(s.id, s);
     const composite = this.composite(rt.id, s.id);
+    this.seedForkedInteractionHistory(rt.id, s.id, s.forked_from?.session_id);
     const wasActive = before?.status === "running" || before?.status === "waiting_interaction";
     const isActive = s.status === "running" || s.status === "waiting_interaction";
     if (isActive) {
       if (this.onSessionNotification && rt.process.handler) {
-        this.progressWatcher.track(composite, rt.id, s.id, rt.process.handler);
+        if ((this.sessionWatchers.get(composite) ?? 0) === 0) {
+          this.interactionWatcher.track(composite, rt.id, s.id, rt.process.handler);
+        }
+        this.progressWatcher.track(composite, rt.id, s.id, rt.process.handler, {
+          suppressInitialSnapshot: Boolean(opts?.fromSnapshot),
+        });
       }
     } else {
       this.progressWatcher.untrack(composite);
+      this.interactionWatcher.clearSession(composite);
     }
     if (!wasActive && isActive) {
-      // A brand-new turn started (via AA or native CLI) — clear any previous manual-interrupt marker.
+      // A brand-new turn started (via AA or native CLI) — bump turn sequence and clear any previous manual-interrupt guard.
+      const turnSeq = this.bumpTurnSeq(composite);
       this.lastInterruptedAtBySession.delete(composite);
+      this.recentlyInterrupted.delete(composite);
+      if (!opts?.fromSnapshot) {
+        this.emitSessionNotification(rt, s, "started", {
+          turnKey: String(turnSeq),
+          eventId: `turn:${composite}:${turnSeq}:started`,
+        });
+      }
+    } else if (s.status === "running" && before?.status === "waiting_interaction") {
+      this.interactionWatcher.onResumedRunning(composite);
     }
     const interruptedAt = this.recentlyInterrupted.get(composite);
     const wasRecentlyInterrupted = interruptedAt !== undefined && this.now() - interruptedAt < 15_000;
@@ -1234,18 +1570,28 @@ export class MultiAgentAapHub implements AapHandler {
       this.scheduleTurnEndRefresh(rt);
     }
     if (!opts?.fromSnapshot) {
+      const turnSeq = this.turnSeqOf(composite);
       if (s.status === "waiting_interaction" && before?.status !== "waiting_interaction") {
-        this.emitSessionNotification(rt, s, "approval");
+        this.interactionWatcher.onWaitingInteractionStatus(composite);
       } else if (wasActive && !isActive && wasRecentlyInterrupted) {
         // Cross-device manual interrupt: silently dismiss iOS Live Activity without sending alert banners.
-        this.emitSessionNotification(rt, s, "interrupted");
+        this.emitSessionNotification(rt, s, "interrupted", {
+          turnKey: String(turnSeq),
+          eventId: `turn:${composite}:${turnSeq}:interrupted`,
+        });
       } else if (s.status === "error" && before?.status !== "error") {
         if (!wasRecentlyInterrupted) {
-          this.emitSessionNotification(rt, s, "error");
+          this.emitSessionNotification(rt, s, "error", {
+            turnKey: String(turnSeq),
+            eventId: `turn:${composite}:${turnSeq}:error`,
+          });
         }
       } else if (wasActive && s.status === "idle") {
         if (!wasRecentlyInterrupted) {
-          this.emitSessionNotification(rt, s, "activity");
+          this.emitSessionNotification(rt, s, "activity", {
+            turnKey: String(turnSeq),
+            eventId: `turn:${composite}:${turnSeq}:activity`,
+          });
         }
       }
     }
@@ -1373,18 +1719,19 @@ export class MultiAgentAapHub implements AapHandler {
       protocol_version: rt.process.protocolVersion,
       agent_capabilities: rt.lastDescriptor?.capabilities ?? previous?.agent_capabilities ?? null,
       session_capabilities: previous?.session_capabilities ?? null,
-      selections: previous?.selections ?? [],
       commands: previous?.commands ?? [],
       observed_at: new Date(this.now()).toISOString(),
       ...patch,
+      // Upper-layer Connector never caches `selections` across sessions or restarts; adapters own their catalogs.
+      selections: [],
     };
     this.cacheDb.setAgentCaps(rt.id, next, rt.process.fingerprint);
-    this.lastCapsJson.set(rt.id, JSON.stringify({ selections: next.selections, commands: next.commands }));
+    this.lastCapsJson.set(rt.id, JSON.stringify({ commands: next.commands }));
   }
 
   /**
-   * Learn selections and commands passively from hydrated sessions or live updates without overwriting
-   * an already-cached default permission mode with a historical/overridden session value.
+   * Learn session capabilities and slash commands passively from hydrated sessions or live updates.
+   * Selections are intentionally NOT cached here so single-session overrides never leak into future sessions.
    */
   private rememberObservedCaps(
     rt: AgentRuntime,
@@ -1394,32 +1741,18 @@ export class MultiAgentAapHub implements AapHandler {
       commands: readonly InspectContextResponse["commands"][number][];
     },
   ): void {
-    if (observed.selections.length === 0 && observed.commands.length === 0) return;
+    if (observed.commands.length === 0 && !observed.capabilities) return;
     const previous = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id)?.data;
-    const nextSelections =
-      observed.selections.length > 0
-        ? observed.selections.map((sel) => {
-            if (isPermissionSelection(sel)) {
-              const prevSel = previous?.selections.find((p) => p.id === sel.id);
-              const prevVal = prevSel?.kind === "multi" ? prevSel.values : prevSel?.value;
-              if (prevVal !== undefined && valueFitsSelection(sel, prevVal)) {
-                return withSelectionValue(sel, prevVal);
-              }
-            }
-            return sel;
-          })
-        : (previous?.selections ?? []);
     const lockedReadOnly =
       observed.capabilities?.send?.available === false &&
       (observed.capabilities.send.reason === "locked_by_other_writer" ||
         observed.capabilities.send.reason === "model_provider_not_configured");
     const nextCommands =
       !lockedReadOnly && observed.commands.length > 0 ? [...observed.commands] : (previous?.commands ?? []);
-    const digest = JSON.stringify({ selections: nextSelections, commands: nextCommands });
-    if (this.lastCapsJson.get(rt.id) === digest) return;
+    const digest = JSON.stringify({ commands: nextCommands });
+    if (this.lastCapsJson.get(rt.id) === digest && (!observed.capabilities || lockedReadOnly)) return;
     this.persistCaps(rt, {
       ...(!lockedReadOnly && observed.capabilities ? { session_capabilities: observed.capabilities } : {}),
-      selections: nextSelections,
       commands: nextCommands,
     });
   }
@@ -1522,11 +1855,11 @@ export class MultiAgentAapHub implements AapHandler {
     const rt = this.runtimes.get(agentId);
     const known = this.stateDb.listSessionsMeta({ agentId });
     if (rt) {
-      rt.watchAbort?.abort();
-      if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
-      rt.turnEndTimer = null;
-      await rt.process.stop().catch(noop);
+      this.cancelDshReconnect(rt);
+      this.invalidateInFlightStart(rt);
       this.runtimes.delete(agentId);
+      this.onProcessDown(rt);
+      await rt.process.stop().catch(noop);
     }
     this.cacheDb.deleteAgentCachedSessions(agentId);
     for (const meta of known) {
@@ -1554,9 +1887,14 @@ export class MultiAgentAapHub implements AapHandler {
     if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
     if (!this.isEnabled(agentId)) throw new AapError("invalid_argument", `Agent ${agentId} is not enabled`);
     const rt = this.runtimeFor(agentId);
+    this.cancelDshReconnect(rt);
+    this.invalidateInFlightStart(rt);
     this.lastActivityAt = this.now();
     this.sleeping = false;
     await rt.process.stop();
+    if (this.disposed || this.runtimes.get(agentId) !== rt || !this.isEnabled(agentId)) {
+      return this.runtimeInfo(agentId);
+    }
     this.cacheDb.invalidateAgentCaps(agentId);
     this.lastCapsJson.delete(agentId);
     await this.startAgent(rt).catch(noop);
@@ -1617,11 +1955,11 @@ export class MultiAgentAapHub implements AapHandler {
     return this.enabledAgentIds().map((id) => this.descriptorOf(this.runtimeFor(id)));
   }
 
-  private managedModelPrefix(agentId: string): string | undefined {
-    return (
-      this.agentConfig?.activeManagedModelPrefix(agentId) ??
-      this.ccSwitch?.activeManagedModelPrefix(agentId)
-    );
+  private managedModelPrefixes(agentId: string): string[] {
+    const enginePrefixes = this.agentConfig?.activeManagedModelPrefixes(agentId);
+    if (enginePrefixes && enginePrefixes.length > 0) return enginePrefixes;
+    const ccPrefix = this.ccSwitch?.activeManagedModelPrefix(agentId);
+    return ccPrefix ? [ccPrefix] : [];
   }
 
   private isRememberedSelectionCompatible(
@@ -1630,27 +1968,11 @@ export class MultiAgentAapHub implements AapHandler {
     selId: string,
     value: unknown,
   ): boolean {
-    const isModel = sel?.role === "model" || selId === "model";
-    if (!isModel || typeof value !== "string") return true;
-    const prefix = this.managedModelPrefix(agentId);
-    if (!prefix) return true;
-    return value.startsWith(prefix);
+    return isRememberedSelectionCompatibleWithPrefixes(this.managedModelPrefixes(agentId), sel, selId, value);
   }
 
   private prioritizeManagedModelSelections(agentId: string, selections: readonly Selection[]): Selection[] {
-    const prefix = this.managedModelPrefix(agentId);
-    if (!prefix || selections.length === 0) return [...selections];
-    return selections.map((sel) => {
-      if (sel.kind !== "single" || !sel.options?.length || (sel.role !== "model" && sel.id !== "model")) return sel;
-      const managed: NonNullable<typeof sel.options> = [];
-      const others: NonNullable<typeof sel.options> = [];
-      for (const opt of sel.options) {
-        if (opt.value.startsWith(prefix)) managed.push(opt);
-        else others.push(opt);
-      }
-      if (managed.length === 0 || others.length === 0) return sel;
-      return { ...sel, options: [...managed, ...others] };
-    });
+    return prioritizeManagedModelSelectionsWithPrefixes(this.managedModelPrefixes(agentId), selections);
   }
 
   // ── Session views ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -1669,6 +1991,7 @@ export class MultiAgentAapHub implements AapHandler {
     const updatedAt = meta?.updated_at && meta.updated_at > s.updated_at ? meta.updated_at : s.updated_at;
     const actor = this.resolveSessionActor(composite);
     const lastInterruptedAt = this.lastInterruptedAtBySession.get(composite);
+    const pendingInteractions = this.interactionWatcher.getPending(composite);
     return {
       ...rest,
       id: composite,
@@ -1699,6 +2022,7 @@ export class MultiAgentAapHub implements AapHandler {
             }
           : {}),
         ...(lastInterruptedAt ? { [AA_EXT.lastInterruptedAt]: lastInterruptedAt } : {}),
+        ...(pendingInteractions.length > 0 ? { [AA_EXT.pendingInteractions]: pendingInteractions } : {}),
       },
     };
   }
@@ -1736,99 +2060,6 @@ export class MultiAgentAapHub implements AapHandler {
           : {}),
       },
     };
-  }
-
-  /**
-   * The agent's own id of the transcript a session goes on in now. Usually the id it was listed under, but an agent
-   * may carry a conversation on in another transcript (Claude Code after compacting) and say so in
-   * `native_session_id`; without the agent's word (not running, not seen yet), the id it was listed under.
-   */
-  currentNativeSessionId(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): string {
-    const live = this.runtimes.get(meta.agent_id)?.childSessions.get(meta.native_session_id);
-    return live?.native_session_id || meta.native_session_id;
-  }
-
-  /**
-   * Sends a request the agent's adapter does not model straight to the agent, about one of its sessions (`params` is
-   * given the agent's own session id): an ACP extension method, such as an agent's own side question. The session is
-   * loaded in the agent first. Throws `unsupported_capability` when the agent is not spoken to over ACP.
-   */
-  async sessionExtRequest(composite: string, method: string, params: (nativeSessionId: string) => unknown, signal?: AbortSignal): Promise<unknown> {
-    return this.scoped(composite, async (handler, childId, rt) => {
-      const ext = rt.process.extRequest;
-      if (!ext) throw new AapError("unsupported_capability", `${this.agentName(rt.id)} takes no requests beyond its adapter's`);
-      await handler.getSnapshot({ session_id: childId }, signal ? { signal } : {});
-      return ext(method, params(childId), signal);
-    });
-  }
-
-  /**
-   * Runs `fn` on a hidden fork of a session, made by the agent's own adapter: the way to work on a copy of a
-   * conversation without anyone seeing it (side questions on agents with no way of their own). The fork is dismissed as
-   * soon as it exists, so it is never listed, stored or broadcast here, not even after a restart, and deleted from the
-   * agent when `fn` settles (interrupted first if it is still running). Throws `unsupported_capability` when the
-   * agent cannot both fork and delete the session, and the adapter's `busy` while a turn runs and it cannot fork.
-   */
-  async withHiddenFork<T>(
-    composite: string,
-    fn: (fork: { handler: AapHandler; sessionId: string; session: Session }) => Promise<T>,
-    options: { title?: string; signal?: AbortSignal } = {},
-  ): Promise<T> {
-    return this.scoped(composite, async (handler, childId, rt) => {
-      const source = rt.childSessions.get(childId) ?? (await handler.getSession({ session_id: childId }, {})).session;
-      const caps = source.capabilities;
-      if (!caps?.fork?.supported || !caps.delete?.supported) {
-        throw new AapError("unsupported_capability", `${this.agentName(rt.id)} cannot fork and delete this conversation`);
-      }
-      const forking = this.hiddenForkSources.get(rt.id) ?? new Map<string, number>();
-      this.hiddenForkSources.set(rt.id, forking);
-      forking.set(childId, (forking.get(childId) ?? 0) + 1);
-      let fork: Session;
-      try {
-        fork = (
-          await handler.forkSession(
-            { session_id: childId, ...(options.title ? { title: options.title } : {}) },
-            options.signal ? { signal: options.signal } : {},
-          )
-        ).session;
-        this.stateDb.dismissSession(this.composite(rt.id, fork.id));
-      } finally {
-        const left = (forking.get(childId) ?? 1) - 1;
-        if (left > 0) forking.set(childId, left);
-        else forking.delete(childId);
-        this.releaseHeldBackSessions(rt);
-      }
-      // Taken in all the same (reported by a refresh that started before the fork): take it out again.
-      if (rt.childSessions.delete(fork.id) || this.stateDb.getSessionMeta(this.composite(rt.id, fork.id))) {
-        this.removeSessionLocal(rt.id, fork.id);
-      }
-      try {
-        return await fn({ handler, sessionId: fork.id, session: fork });
-      } finally {
-        await this.deleteHiddenFork(rt, handler, fork.id);
-      }
-    });
-  }
-
-  private async deleteHiddenFork(rt: AgentRuntime, handler: AapHandler, forkId: string): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await handler.deleteSession({ session_id: forkId }, {});
-        this.stateDb.undismissSession(this.composite(rt.id, forkId));
-        return;
-      } catch (err) {
-        if (isNotFound(err)) {
-          this.stateDb.undismissSession(this.composite(rt.id, forkId));
-          return;
-        }
-        if (!(err instanceof AapError && err.code === "busy") || attempt === 2) {
-          this.log("warn", "could not delete a hidden fork; it stays dismissed", { agent_id: rt.id, error: errMessage(err) });
-          return;
-        }
-        await handler.interrupt({ session_id: forkId }, {}).catch(noop);
-        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
-      }
-    }
   }
 
   private viewOfMeta(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): Session {
@@ -1985,7 +2216,7 @@ export class MultiAgentAapHub implements AapHandler {
     // sessions the child's engine holds (created here, or listed earlier) count as present too
     const present = new Map(
       listed
-        .filter((s) => !this.isHiddenChild(rt, s))
+        .filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)))
         .map((s) => [s.id, s] as const),
     );
     const previousIds = new Set(this.stateDb.listSessionsMeta({ agentId: rt.id }).map((m) => m.native_session_id));
@@ -2201,6 +2432,7 @@ export class MultiAgentAapHub implements AapHandler {
   ): WatchEvent | null {
     switch (ev.type) {
       case "snapshot":
+        this.interactionWatcher.observeWatchEvent(composite, ev);
         return { type: "snapshot", snapshot: this.mapSnapshot(agentId, composite, ev.snapshot, options) };
       case "session_upsert":
         return {
@@ -2218,6 +2450,7 @@ export class MultiAgentAapHub implements AapHandler {
         return { ...ev, item: this.mapItem(composite, ev.item) };
       case "interactions_upsert":
         this.indexInteractions(composite, ev.interactions);
+        this.interactionWatcher.observeWatchEvent(composite, ev);
         return ev;
       case "slot_summary_upsert":
         if (options?.slotKinds && !options.slotKinds.includes(ev.slot.kind)) return null;
@@ -2392,14 +2625,8 @@ export class MultiAgentAapHub implements AapHandler {
     const running = await this.ensureRunning(agentId);
     const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
     const draft = params.draft_selections ?? {};
-    const rawRememberedDraft = filterRememberedSelections(cachedData?.selections ?? [], last) as Record<string, SelectionValue>;
-    const rememberedDraft: Record<string, SelectionValue> = {};
-    for (const [id, val] of Object.entries(rawRememberedDraft)) {
-      const sel = (cachedData?.selections ?? []).find((s) => s.id === id);
-      if (this.isRememberedSelectionCompatible(agentId, sel, id, val)) {
-        rememberedDraft[id] = val;
-      }
-    }
+    const managedPrefixes = this.managedModelPrefixes(agentId);
+    const rememberedDraft = filterCompatibleRememberedDraft(last, draft, managedPrefixes);
     const mergedDraft: Record<string, SelectionValue> = { ...rememberedDraft, ...draft };
     const hasDraft = Object.keys(mergedDraft).length > 0;
     const base = await this.needingAuth(running, () =>
@@ -2413,35 +2640,25 @@ export class MultiAgentAapHub implements AapHandler {
         ctx,
       ),
     );
-    if (base.selections.length > 0 || base.commands.length > 0) {
-      const hasPermissionDraft = Object.keys(draft).some((id) =>
-        isPermissionSelection({ id, role: base.selections.find((s) => s.id === id)?.role ?? "" }),
-      );
-      if (hasPermissionDraft) {
-        this.rememberObservedCaps(running, {
-          capabilities: base.capabilities,
-          selections: base.selections,
-          commands: base.commands,
-        });
-      } else {
-        this.persistCaps(running, {
-          session_capabilities: base.capabilities,
-          ...(base.selections.length > 0 ? { selections: base.selections } : {}),
-          ...(base.commands.length > 0 ? { commands: base.commands } : {}),
-        });
-      }
+    if (base.commands.length > 0) {
+      this.persistCaps(running, {
+        session_capabilities: base.capabilities,
+        commands: base.commands,
+      });
     }
-    const selections = this.prioritizeManagedModelSelections(
-      agentId,
-      base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []),
-    );
+    const selections = this.prioritizeManagedModelSelections(agentId, base.selections);
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
+    const modelChangedInDraft =
+      draft.model !== undefined && typeof draft.model === "string" && draft.model !== last.model;
     const applied = selections.map((sel) => {
+      if (sel.disabled) return sel;
       // Permission modes always follow the agent's own authoritative settings (e.g. settings.json / config.toml)
       // unless explicitly overridden in `draft_selections`, never a stale remembered value from a previous session.
-      // Similarly, when an AA-managed custom provider is active (e.g. MiniMax `custom_provider:aa-active/`),
+      // Similarly, when an AA-managed custom provider is active (across all its managed protocol prefixes),
       // ignore stale remembered official model IDs so they never override the active managed defaultModel.
-      const rawRemembered = isPermissionSelection(sel) ? undefined : (last[sel.id] as SelectionValue | undefined);
+      const skipRemembered =
+        isPermissionSelection(sel) || (modelChangedInDraft && isDependentEffortSelection(sel, sel.id));
+      const rawRemembered = skipRemembered ? undefined : (last[sel.id] as SelectionValue | undefined);
       const remembered =
         rawRemembered !== undefined && this.isRememberedSelectionCompatible(agentId, sel, sel.id, rawRemembered)
           ? rawRemembered
@@ -2537,19 +2754,43 @@ export class MultiAgentAapHub implements AapHandler {
     this.touch();
     const agentId = this.pickAgent(params.agent);
     const requestId = params.client_request_id?.trim();
-    const execute = async (): Promise<CreateSessionResponse> => {
+    const dedupKey = requestId ? `${agentId}\0${requestId}` : undefined;
+    // Any title at creation can disable the runtime's own naming (including external AAP agents).
+    const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
+    void _agent;
+
+    const createStage = async (): Promise<{ childId: string; composite: string; session: Session }> => {
       const rt = await this.ensureRunning(agentId);
       const handler = this.handlerOf(rt);
       const explicit = params.selections ?? {};
       const lastConfig = this.stateDb.getLastSessionConfig(agentId) ?? {};
-      // Any title at creation can disable the runtime's own naming (including external AAP agents).
-      const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
-      void _agent;
+      const managedPrefixes = this.managedModelPrefixes(agentId);
+      const compatibleRemembered = filterCompatibleRememberedDraft(lastConfig, explicit, managedPrefixes);
+      // Create-only selections (e.g. Antigravity `agent` persona, WorkBuddy `workspace`) cannot be applied via
+      // post-create `setSelections`; pass remembered create-only picks at creation time with clean fallback if stale.
+      const createOnlyRemembered: Record<string, SelectionValue> = {};
+      for (const [id, val] of Object.entries(compatibleRemembered)) {
+        if (!(id in explicit) && isCreateOnlySelectionId(id)) {
+          createOnlyRemembered[id] = val;
+        }
+      }
+      const createSelections: Record<string, SelectionValue> = { ...createOnlyRemembered, ...explicit };
       const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
       const pendingProject = this.beginPendingNewProjectCreate(agentId, cwd);
       let created: CreateSessionResponse;
       try {
-        created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
+        try {
+          created = await this.needingAuth(rt, () =>
+            handler.createSession({ ...rest, agent: agentId, cwd, selections: createSelections }, ctx),
+          );
+        } catch (err) {
+          if (Object.keys(createOnlyRemembered).length === 0 || !(err instanceof AapError) || err.code !== "invalid_argument") {
+            throw err;
+          }
+          created = await this.needingAuth(rt, () =>
+            handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx),
+          );
+        }
       } finally {
         pendingProject.release();
       }
@@ -2567,35 +2808,55 @@ export class MultiAgentAapHub implements AapHandler {
       rt.childSessions.set(childId, initialSession);
       this.persistChildSession(agentId, initialSession, false, { insertAt: "start", promoteAutoProject });
       this.recordSessionActor(composite);
+      if (this.telemetry) {
+        const catalogEntry = findCatalogAgent(this.catalog, agentId);
+        const customEntry = catalogEntry ? undefined : this.customAgent(agentId);
+        const transport = catalogEntry
+          ? catalogEntry.native
+            ? "native"
+            : "acp"
+          : customEntry
+            ? customEntry.protocol === "aap"
+              ? "native"
+              : "acp"
+            : "unknown";
+        this.telemetry.recordSessionCreated({
+          agentId,
+          transport,
+          connection: resolveCallerTelemetryConnection(this.resolveCaller()),
+        });
+      }
       // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
       if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
         this.stateDb.setSessionCustomTitle(composite, title);
       }
 
       // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
-      // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
+      // permission modes are never replayed from stale history so the agent's live settings stay authoritative,
+      // and stale dependent effort/thinking picks are dropped when the user explicitly chose a different model.
       let session = initialSession;
-      const rememberedEntries = Object.entries(lastConfig)
-        .filter(([id]) => !(id in explicit))
+      const rememberedEntries = Object.entries(compatibleRemembered)
+        .filter(([id]) => !(id in explicit) && !isCreateOnlySelectionId(id))
         .sort(([aId], [bId]) => {
           const aSel = session.selections.find((s) => s.id === aId);
           const bSel = session.selections.find((s) => s.id === bId);
-          const aIsModel = aSel?.role === "model" || aId === "model" ? 0 : 1;
-          const bIsModel = bSel?.role === "model" || bId === "model" ? 0 : 1;
+          const aIsModel = isModelSelection(aSel, aId) ? 0 : 1;
+          const bIsModel = isModelSelection(bSel, bId) ? 0 : 1;
           return aIsModel - bIsModel;
         });
       for (const [id, value] of rememberedEntries) {
         const sel = session.selections.find((s) => s.id === id);
         if (
           !sel ||
+          sel.disabled ||
           isPermissionSelection(sel) ||
           !this.isRememberedSelectionCompatible(agentId, sel, id, value) ||
-          !valueFitsSelection(sel, value as SelectionValue)
+          !valueFitsSelection(sel, value)
         ) {
           continue;
         }
         try {
-          const updated = await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
+          const updated = await handler.setSelections({ session_id: childId, values: { [id]: value } }, ctx);
           if (updated?.selections) {
             session = { ...session, selections: updated.selections };
             rt.childSessions.set(childId, session);
@@ -2621,14 +2882,31 @@ export class MultiAgentAapHub implements AapHandler {
       );
       this.persistCaps(rt, {
         session_capabilities: session.capabilities,
-        selections: session.selections,
         commands: session.commands,
       });
+      return { childId, composite, session };
+    };
+
+    const execute = async (): Promise<CreateSessionResponse> => {
+      const stage1 = dedupKey
+        ? (await this.createSessionStageIdempotency.run(dedupKey, createStage)).value
+        : await createStage();
+      const { childId, composite } = stage1;
+      const rt = await this.ensureRunning(agentId);
+      const handler = this.handlerOf(rt);
+      let session = rt.childSessions.get(childId) ?? stage1.session;
 
       let sendResult: SendResult | undefined;
       if (initialSend) {
         const sentNow = new Date(this.now()).toISOString();
-        sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
+        try {
+          sendResult = await this.send({ session_id: composite, ...initialSend }, ctx);
+        } catch (err) {
+          // Surface the already-created session while letting the send failure propagate so
+          // `createIdempotency` never caches a failed response and retries reuse `stage1`.
+          this.broadcastSession(agentId, session);
+          throw err;
+        }
         try {
           session = this.normalizeSessionTimestamps(
             (await handler.getSession({ session_id: childId }, ctx)).session,
@@ -2644,10 +2922,10 @@ export class MultiAgentAapHub implements AapHandler {
       return { session: this.mapSession(agentId, session), ...(sendResult ? { send_result: sendResult } : {}) };
     };
 
-    if (!requestId) {
+    if (!dedupKey) {
       return { response: await execute(), deduplicated: false };
     }
-    const { value, deduplicated } = await this.createIdempotency.run(`${agentId}\0${requestId}`, execute);
+    const { value, deduplicated } = await this.createIdempotency.run(dedupKey, execute);
     return { response: value, deduplicated };
   }
 
@@ -2793,6 +3071,7 @@ export class MultiAgentAapHub implements AapHandler {
         resolvedForkProject && !pendingProject.preExistingProjectCwds.has(resolvedForkProject),
       );
       this.sessionFreshnessFloor.set(composite, createdNow);
+      this.seedForkedInteractionHistory(rt.id, forkedSession.id, childId);
       rt.aligned.add(forkedSession.id);
       rt.childSessions.set(forkedSession.id, forkedSession);
       this.persistChildSession(rt.id, forkedSession, false, { insertAt: "start", promoteAutoProject });
@@ -2806,7 +3085,11 @@ export class MultiAgentAapHub implements AapHandler {
     params: { session_id: ID; after_turn_id: ID | null; mode?: "conversation" | "files" | "both" },
     ctx: CallOptions,
   ): Promise<{ epoch: string }> {
-    return this.scoped(params.session_id, (handler, childId) => handler.rewindSession({ ...params, session_id: childId }, ctx));
+    return this.scoped(params.session_id, async (handler, childId) => {
+      const res = await handler.rewindSession({ ...params, session_id: childId }, ctx);
+      this.exportCache.invalidate(params.session_id);
+      return res;
+    });
   }
 
   async runSessionAction(
@@ -3019,6 +3302,8 @@ export class MultiAgentAapHub implements AapHandler {
     if (!passive) {
       this.activeWatchers++;
       this.sessionWatchers.set(composite, (this.sessionWatchers.get(composite) ?? 0) + 1);
+      // Pause hub-internal background interaction stream while an active user watchSession feeds observeWatchEvent.
+      this.interactionWatcher.setExternalWatchActive(composite, true);
       // the user is looking at it: not unread
       const meta = this.stateDb.getSessionMeta(composite);
       if (meta?.unread) {
@@ -3143,8 +3428,22 @@ export class MultiAgentAapHub implements AapHandler {
       if (!passive) {
         this.activeWatchers--;
         const n = (this.sessionWatchers.get(composite) ?? 1) - 1;
-        if (n <= 0) this.sessionWatchers.delete(composite);
-        else this.sessionWatchers.set(composite, n);
+        if (n <= 0) {
+          this.sessionWatchers.delete(composite);
+          this.interactionWatcher.setExternalWatchActive(composite, false);
+          const liveChild = rt.childSessions.get(childId);
+          if (
+            this.onSessionNotification &&
+            !this.disposed &&
+            rt.process.handler &&
+            liveChild &&
+            (liveChild.status === "running" || liveChild.status === "waiting_interaction")
+          ) {
+            this.interactionWatcher.track(composite, rt.id, childId, rt.process.handler);
+          }
+        } else {
+          this.sessionWatchers.set(composite, n);
+        }
         this.lastActivityAt = this.now();
       }
     }
@@ -3190,11 +3489,35 @@ export class MultiAgentAapHub implements AapHandler {
           kind: "user_message",
           clientMsgId: params.client_msg_id,
         });
-        const result = await handler.send({ ...params, session_id: childId }, ctx);
+        const prevTurnCount = rt.childSessions.get(childId)?.turn_count ?? 0;
+        let result: SendResult;
+        try {
+          result = await handler.send({ ...params, session_id: childId }, ctx);
+        } catch (err) {
+          this.telemetry?.recordAgentLifecycle({
+            agentId: rt.id,
+            op: "turn",
+            outcome: "error",
+            errorCode: classifyRuntimeErrorCode(err),
+          });
+          throw err;
+        }
         this.ensureMeta(rt, params.session_id, childId);
         // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
         const existing = this.stateDb.getSessionMeta(params.session_id);
         const cached = rt.childSessions.get(childId);
+        if (this.telemetry) {
+          const postTurnCount = cached?.turn_count ?? 0;
+          const turnCount = Math.max(1, postTurnCount > prevTurnCount ? postTurnCount : prevTurnCount + 1);
+          this.telemetry.recordTurnSent({
+            agentId: rt.id,
+            connection: resolveCallerTelemetryConnection(this.resolveCaller()),
+            turnCount,
+          });
+          if (params.delivery === "steer") {
+            this.telemetry.recordFeatureUsed("steer");
+          }
+        }
         const prevFloor = this.sessionFreshnessFloor.get(params.session_id);
         if (!prevFloor || sentNow > prevFloor) {
           this.sessionFreshnessFloor.set(params.session_id, sentNow);
@@ -3275,7 +3598,6 @@ export class MultiAgentAapHub implements AapHandler {
         rt.id,
         filterRememberedSelections(res.selections, { ...last, ...canonicalValues }),
       );
-      this.rememberObservedCaps(rt, { selections: res.selections, commands: [] });
       return { selections: this.prioritizeManagedModelSelections(rt.id, res.selections) };
     });
   }
@@ -3301,6 +3623,7 @@ export class MultiAgentAapHub implements AapHandler {
           kind: "interaction",
           extra: { interaction_id: params.interaction_id, action_id: params.action_id, ...(itemId ? { item_id: itemId } : {}) },
         });
+        this.interactionWatcher.markResolved(params.session_id, params.interaction_id);
         const cached = rt.childSessions.get(childId);
         if (cached) this.broadcastSession(rt.id, cached);
       }

@@ -42,6 +42,8 @@ export interface LocalAdminStatus {
   lan_running?: boolean;
   lan_port?: number | null;
   lan_device_id?: string | null;
+  telemetry_enabled?: boolean;
+  telemetry_env_disabled?: boolean;
 }
 
 export const LocalAdminStatusSchema: JsonSchema = {
@@ -205,6 +207,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
         "string",
         "null"
       ]
+    },
+    "telemetry_enabled": {
+      "type": "boolean"
+    },
+    "telemetry_env_disabled": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -2111,6 +2119,31 @@ export const LocalAdminClearCacheResponseSchema: JsonSchema = {
   },
   "required": [
     "cleared"
+  ]
+};
+
+export interface LocalAdminServiceSetTelemetryRequest {
+  enabled: boolean;
+}
+
+export interface LocalAdminTelemetryResponse {
+  telemetry_enabled: boolean;
+  telemetry_env_disabled: boolean;
+}
+
+export const LocalAdminTelemetryResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "telemetry_enabled": {
+      "type": "boolean"
+    },
+    "telemetry_env_disabled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "telemetry_enabled",
+    "telemetry_env_disabled"
   ]
 };
 
@@ -4283,6 +4316,23 @@ export class LocalAdminClient {
       "clear_cache",
       {},
       { idempotent: true, ...options, responseSchema: LocalAdminClearCacheResponseSchema },
+    );
+  }
+
+  /**
+   * Enable or disable this device's Product Improvement Program (anonymous telemetry & diagnostics) preference. Environment opt-out variables (AA_TELEMETRY / DO_NOT_TRACK) still take precedence when set.
+   */
+  public set_telemetry(
+    enabled: boolean,
+    options?: CallOptions,
+  ): Promise<LocalAdminTelemetryResponse> {
+    return this.rpc.unary<LocalAdminServiceSetTelemetryRequest, LocalAdminTelemetryResponse>(
+      "aa.v3.LocalAdmin",
+      "set_telemetry",
+      {
+        enabled: enabled,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminTelemetryResponseSchema },
     );
   }
 

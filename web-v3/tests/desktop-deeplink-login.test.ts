@@ -215,9 +215,22 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
     expect(pageSrc).not.toMatch(/text-\[\d+px\]/)
     expect(pageSrc.match(/data-desktop-handoff-unofficial-badge=""/g)?.length).toBe(1)
 
+    const qrHookSrc = readFileSync(path.join(root, "components/workbench/use-mobile-login-qr.ts"), "utf8")
+    expect(qrHookSrc).toContain('err.code === "full_access_required"')
+
     const qrDialogSrc = readFileSync(path.join(root, "components/workbench/mobile-login-qr-dialog.tsx"), "utf8")
-    expect(qrDialogSrc).toContain('err.code === "full_access_required"')
+    expect(qrDialogSrc).toContain("useMobileLoginQr")
     expect(qrDialogSrc).toContain("mobileLogin.upgradeFullAccessAction")
+
+    const mobilePageSrc = readFileSync(path.join(root, "components/workbench/mobile-connect-page.tsx"), "utf8")
+    expect(mobilePageSrc).toContain("openMobileLoginQr")
+    expect(mobilePageSrc).toContain("MobileDownloadQrDialog")
+
+    const mobileDownloadDialogSrc = readFileSync(
+      path.join(root, "components/workbench/mobile-download-qr-dialog.tsx"),
+      "utf8"
+    )
+    expect(mobileDownloadDialogSrc).toContain("officialDownloadPageUrl")
 
     const updateProviderSrc = readFileSync(
       path.join(root, "components/desktop/desktop-update-provider.tsx"),

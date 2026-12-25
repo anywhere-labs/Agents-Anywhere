@@ -1,7 +1,7 @@
 <!-- aa:block id="docs-index.header" -->
 # Agents Anywhere v3 Developer & AI Coding Tool Documentation (English)
 
-> [简体中文文档](../zh-CN/README.md) · Current mainline version: **`3.0.0-beta.11`** ([Release Notes](../releases/3.0.0-beta.11.md) · [Changelog](../../CHANGELOG.md))
+> [简体中文文档](../zh-CN/README.md) · Current mainline version: **`3.0.1`** ([Release Notes](../releases/3.0.1.md) · [Changelog](../../CHANGELOG.md))
 
 This documentation suite is written for **experienced developers and AI coding agents**: high factual density, crisp architectural boundaries, contract/RPC/HTTP indexes, source maps, and known engineering gotchas—so you don't have to read the whole codebase to diagnose or modify a subsystem. End-user prose lives inside the in-app Help Center (`/help`, source under `web-v3/lib/help/`).
 <!-- /aa:block -->

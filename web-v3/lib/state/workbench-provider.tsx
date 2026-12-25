@@ -36,6 +36,10 @@ import {
   refreshLocalSession,
   registerWithPassword,
 } from "@/lib/api/control-http"
+import {
+  AccountSessionGuard,
+  patchExistingAccountInList,
+} from "@/lib/auth/account-session-guard"
 import { refreshOidcSession } from "@/lib/auth/oidc"
 import { SESSION_EXPIRED_FLAG, SessionExpiredError } from "@/lib/auth/session"
 import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
@@ -50,6 +54,10 @@ import {
 } from "@/lib/mesh/device-tunnel"
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
+import {
+  reconcileWebPushAllowlist,
+  unbindAccountsWebPushOnSignOut,
+} from "@/lib/notifications/web-push-auth"
 import {
   applyDeviceSessionsWatchEvent,
   applySessionMergeEvent,
@@ -95,10 +103,24 @@ import {
 import {
   classifyDeviceUpsertTransition,
   mergeCloudDeviceUpsert,
-  projectRecordsEqual,
   reconcileCloudDeviceList,
   reconcileDeviceColorPreferences,
+  runGuardedCloudDevicesRefresh,
 } from "@/lib/workbench/device-sync"
+import {
+  applyDeviceProjectsSnapshot,
+  applyDeviceProjectsWatchEvent,
+  beginDeviceProjectsSnapshot,
+  beginDeviceProjectsWatch,
+  beginProjectMutation,
+  commitProjectMutation,
+  createDeviceProjectsState,
+  removeDeviceProjects,
+  resetDeviceProjectsAccount,
+  retainDeviceProjects,
+  rollbackProjectMutation,
+  type DeviceProjectsState,
+} from "@/lib/workbench/project-list-state"
 import { isPlaceholderDeviceName } from "@/lib/workbench/device-name"
 import {
   explicitProjectCwdSet,
@@ -183,6 +205,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const revokingDeviceIdsRef = useRef<Set<string>>(new Set())
 
   const controlRef = useRef<ControlPlaneClient | null>(null)
+  const controlAccountIdRef = useRef<string | null>(null)
   const tunnelsRef = useRef<DeviceTunnelManager | null>(null)
   const localConnRef = useRef<DesktopLocalConnection | null>(null)
   const [controlClient, setControlClient] = useState<ControlPlaneClient | null>(null)
@@ -215,15 +238,24 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const attemptedProjectCwdsRef = useRef<Map<string, number>>(new Map())
   const lastVisibilityProjectsRefreshRef = useRef(0)
 
+  const projectsStateRef = useRef<DeviceProjectsState>(createDeviceProjectsState(OFFLINE_ACCOUNT_ID))
+
+  const updateProjectsState = useCallback(
+    (updater: (prev: DeviceProjectsState) => DeviceProjectsState) => {
+      const prev = projectsStateRef.current
+      const next = updater(prev)
+      projectsStateRef.current = next
+      if (next.byDevice !== prev.byDevice) {
+        deviceProjectsMapRef.current = next.byDevice
+        setDeviceProjectsMap(next.byDevice)
+      }
+      return next
+    },
+    []
+  )
+
   const setDesktopStateIfChanged = useCallback((next: DesktopStateSnapshot | null) => {
     setDesktopState((prev) => (desktopStateEqual(prev, next) ? prev : next))
-  }, [])
-
-  const setProjectsForDevice = useCallback((deviceId: string, nextProjects: ProjectRecordView[]) => {
-    setDeviceProjectsMap((prev) => {
-      if (projectRecordsEqual(prev[deviceId], nextProjects)) return prev
-      return { ...prev, [deviceId]: nextProjects }
-    })
   }, [])
 
   const updateEncryptedMeshState = useCallback((deviceId: string, next: EncryptedMeshState | null) => {
@@ -281,12 +313,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (prevId && prevId !== conn?.deviceId) {
         void tunnelsRef.current?.closeDevice(prevId)
         setMergeState((prev) => removeDeviceSessions(prev, prevId))
-        setDeviceProjectsMap((prev) => {
-          if (!(prevId in prev)) return prev
-          const copy = { ...prev }
-          delete copy[prevId]
-          return copy
-        })
+        updateProjectsState((prev) => removeDeviceProjects(prev, prevId))
         const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
         void vault.deleteDeviceSessionCache(effectiveAccountId, prevId)
       } else if (conn?.deviceId) {
@@ -303,7 +330,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       unsubLocal()
       unsubResume?.()
     }
-  }, [setDesktopStateIfChanged])
+  }, [setDesktopStateIfChanged, updateProjectsState])
 
   // Synthesize Desktop SSO account when Connector is logged in (spec §2.3).
   // Depend only on primitive status fields so routine watch_status ticks never churn activeAccount references.
@@ -584,6 +611,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setAccounts(savedAccounts)
         setActiveAccountId(resolvedActiveId)
         setPreferences(prefs)
+        void reconcileWebPushAllowlist({ accounts: savedAccounts, clientId: identity.clientId }).catch(() => undefined)
       } finally {
         if (alive) setReady(true)
       }
@@ -593,7 +621,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const refreshInFlightRef = useRef(new Map<string, Promise<string>>())
+  const accountGuardRef = useRef<AccountSessionGuard>(new AccountSessionGuard())
   const expiredAccountsRef = useRef(new Set<string>())
   const authChannelRef = useRef<BroadcastChannel | null>(null)
 
@@ -631,7 +659,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
     if (!evaluation.shouldPromptSignIn) return
     void (async () => {
+      accountGuardRef.current.invalidateAll()
+      activeAccountRef.current = null
+      const priorAccounts = await vault.listAccounts().catch(() => [])
+      const priorIdentity = await vault.getOrCreateClientIdentity().catch(() => null)
       await vault.clearAllAccountSessions().catch(() => undefined)
+      await unbindAccountsWebPushOnSignOut({
+        accountsToSignOut: priorAccounts,
+        remainingAccounts: [],
+        clientId: priorIdentity?.clientId ?? null,
+      }).catch(() => undefined)
       invalidateDriveQuota({ clear: true })
       setDesktopSsoUser(null)
       setAccounts([])
@@ -665,6 +702,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const msg = event.data
       if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return
       if (msg.type === "session_expired") {
+        accountGuardRef.current.invalidateAccount(msg.accountId)
         expiredAccountsRef.current.add(msg.accountId)
         try {
           sessionStorage.setItem(SESSION_EXPIRED_FLAG, msg.email ?? "")
@@ -676,20 +714,26 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           if (!alive) return
           setAccounts(rest)
           setActiveAccountId((prev) => (prev === msg.accountId ? (rest[0]?.accountId ?? null) : prev))
+          void reconcileWebPushAllowlist({ accounts: rest, clientId: null }).catch(() => undefined)
         })
       } else if (msg.type === "signed_out") {
+        accountGuardRef.current.invalidateAccount(msg.accountId)
         expiredAccountsRef.current.delete(msg.accountId)
         invalidateDriveQuota({ clear: true })
         void vault.listAccounts().then((rest) => {
           if (!alive) return
           setAccounts(rest)
           setActiveAccountId((prev) => (prev === msg.accountId ? (rest[0]?.accountId ?? null) : prev))
+          void reconcileWebPushAllowlist({ accounts: rest, clientId: null }).catch(() => undefined)
         })
       } else if (msg.type === "signed_out_all") {
+        accountGuardRef.current.invalidateAll()
         expiredAccountsRef.current.clear()
+        activeAccountRef.current = null
         invalidateDriveQuota({ clear: true })
         setAccounts([])
         setActiveAccountId(null)
+        void reconcileWebPushAllowlist({ accounts: [], clientId: null }).catch(() => undefined)
       } else if (msg.type === "session_updated") {
         expiredAccountsRef.current.delete(msg.accountId)
         void vault.listAccounts().then((all) => {
@@ -711,14 +755,25 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const expireSession = useCallback(async (session: StoredAccountSession) => {
     if (session.authMode === "desktop_sso") return
+    const expectedEpoch = session.loginEpoch ?? null
+    const removed = await vault.removeAccountSession(session.accountId, { expectedEpoch })
+    if (!removed) return
+    accountGuardRef.current.invalidateAccount(session.accountId)
     expiredAccountsRef.current.add(session.accountId)
-    await vault.removeAccountSession(session.accountId)
     try {
       sessionStorage.setItem(SESSION_EXPIRED_FLAG, session.user?.email ?? "")
     } catch {
       // Ignore storage failures
     }
     const rest = await vault.listAccounts()
+    const currentClientId =
+      clientIdentity?.clientId ?? (await vault.getOrCreateClientIdentity().catch(() => null))?.clientId ?? null
+    await unbindAccountsWebPushOnSignOut({
+      accountsToSignOut: [session],
+      remainingAccounts: rest,
+      clientId: currentClientId,
+      clearLocalPref: false,
+    }).catch(() => undefined)
     invalidateDriveQuota({ clear: true })
     setAccounts(rest)
     setActiveAccountId((prev) => (prev === session.accountId ? (rest[0]?.accountId ?? null) : prev))
@@ -727,7 +782,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       accountId: session.accountId,
       email: session.user?.email ?? undefined,
     })
-  }, [broadcastAuthSync])
+    if (session.authMode === "local" && session.refreshToken) {
+      await logoutLocalSession(session.serverUrl, session.refreshToken).catch(() => undefined)
+    }
+  }, [broadcastAuthSync, clientIdentity?.clientId])
 
   const getFreshAccessToken = useCallback(async (): Promise<string> => {
     const current = activeAccountRef.current
@@ -737,9 +795,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (current.authMode === "desktop_sso") {
       const bridge = getDesktopBridge()
       if (!bridge) throw new Error("Desktop bridge unavailable")
-      const inflight = refreshInFlightRef.current.get(current.accountId)
-      if (inflight) return inflight
-      const task = (async () => {
+      return accountGuardRef.current.runDeduplicated(current.accountId, async () => {
         try {
           const tok = await bridge.auth.getAccessToken(60)
           return tok.access_token
@@ -758,98 +814,42 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           }
           throw err
         }
-      })()
-      refreshInFlightRef.current.set(current.accountId, task)
-      try {
-        return await task
-      } finally {
-        if (refreshInFlightRef.current.get(current.accountId) === task) {
-          refreshInFlightRef.current.delete(current.accountId)
-        }
-      }
+      })
     }
 
-    if (expiredAccountsRef.current.has(current.accountId)) throw new SessionExpiredError()
-    if (current.expiresAt - Date.now() > 60_000) {
-      return current.accessToken
-    }
-    if (!current.refreshToken) {
-      if (current.expiresAt <= Date.now()) {
-        await expireSession(current)
-        throw new SessionExpiredError()
-      }
-      return current.accessToken
-    }
-    const inflight = refreshInFlightRef.current.get(current.accountId)
-    if (inflight) return inflight
-
-    const task = withCrossTabLock(`aa-v3-token-refresh:${current.accountId}`, async () => {
-      const stored =
-        (await vault.listAccounts()).find((a) => a.accountId === current.accountId) ?? current
-      let next: StoredAccountSession
-      let didRefresh = false
-      if (stored.expiresAt - Date.now() > 60_000) {
-        const liveUser =
-          activeAccountRef.current?.accountId === stored.accountId
-            ? activeAccountRef.current.user
-            : stored.user
-        next = { ...stored, user: liveUser }
-      } else if (!stored.refreshToken) {
-        if (stored.expiresAt <= Date.now()) {
-          await expireSession(stored)
-          throw new SessionExpiredError()
+    return accountGuardRef.current.refreshAccessToken({
+      current,
+      vault,
+      withLock: withCrossTabLock,
+      refreshCredentials: async (stored) => {
+        if (stored.authMode === "oidc") {
+          return refreshOidcSession(stored)
         }
-        return stored.accessToken
-      } else {
-        try {
-          if (stored.authMode === "oidc") {
-            next = await refreshOidcSession(stored)
-          } else {
-            const refreshed = await refreshLocalSession(stored.serverUrl, stored.refreshToken)
-            next = {
-              ...stored,
-              accessToken: refreshed.access_token,
-              refreshToken: refreshed.refresh_token,
-              expiresAt: Date.now() + refreshed.expires_in * 1000,
-              user: refreshed.user,
-              lastUsedAt: Date.now(),
-            }
-          }
-          didRefresh = true
-        } catch (err) {
-          if (err instanceof SessionExpiredError || (err instanceof ControlApiError && err.status === 401)) {
-            await expireSession(stored)
-            throw new SessionExpiredError()
-          }
-          throw err
+        const refreshed = await refreshLocalSession(stored.serverUrl, stored.refreshToken!)
+        return {
+          ...stored,
+          accessToken: refreshed.access_token,
+          refreshToken: refreshed.refresh_token,
+          expiresAt: Date.now() + refreshed.expires_in * 1000,
+          user: refreshed.user,
         }
-      }
-      if (didRefresh) {
-        await vault.saveAccountSession(next)
-        invalidateDriveQuota()
-        broadcastAuthSync({ type: "session_updated", accountId: next.accountId })
-      }
-      const tokenChanged =
-        didRefresh ||
-        next.accessToken !== current.accessToken ||
-        next.expiresAt !== current.expiresAt ||
-        next.refreshToken !== current.refreshToken
-      if (activeAccountRef.current?.accountId === next.accountId && tokenChanged) {
+      },
+      isExpiredAccount: (accountId) => expiredAccountsRef.current.has(accountId),
+      expireSession,
+      getActiveAccount: () => activeAccountRef.current,
+      setActiveAccount: (next) => {
         activeAccountRef.current = next
-      }
-      if (tokenChanged) {
-        setAccounts((prev) => prev.map((a) => (a.accountId === next.accountId ? next : a)))
-      }
-      return next.accessToken
+      },
+      patchAccountInList: (next) => {
+        setAccounts((prev) => patchExistingAccountInList(prev, next))
+      },
+      onSessionPersisted: (next, isStillActive) => {
+        if (isStillActive) invalidateDriveQuota()
+        broadcastAuthSync({ type: "session_updated", accountId: next.accountId })
+      },
+      isAuthExpiredError: (err) =>
+        err instanceof SessionExpiredError || (err instanceof ControlApiError && err.status === 401),
     })
-    refreshInFlightRef.current.set(current.accountId, task)
-    try {
-      return await task
-    } finally {
-      if (refreshInFlightRef.current.get(current.accountId) === task) {
-        refreshInFlightRef.current.delete(current.accountId)
-      }
-    }
   }, [broadcastAuthSync, expireSession, refreshDesktopState])
 
   const lastMeRefreshRef = useRef<{ accountId: string; at: number }>({ accountId: "", at: 0 })
@@ -858,6 +858,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     async (force = false): Promise<UserView | null> => {
       const acct = activeAccountRef.current
       if (!acct) return null
+      const expectedEpoch = acct.loginEpoch ?? null
       const nowMs = Date.now()
       if (
         !force &&
@@ -870,7 +871,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       try {
         const tok = await getFreshAccessToken()
         const freshUser = await fetchMe(acct.serverUrl, tok, { force })
-        if (activeAccountRef.current?.accountId !== acct.accountId) return null
+        if (
+          activeAccountRef.current?.accountId !== acct.accountId ||
+          (activeAccountRef.current?.loginEpoch ?? null) !== expectedEpoch
+        ) {
+          return null
+        }
         const prevUser = activeAccountRef.current.user
         const userChanged = JSON.stringify(prevUser) !== JSON.stringify(freshUser)
         const entitlementsChanged =
@@ -880,13 +886,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           if (acct.authMode === "desktop_sso") {
             setDesktopSsoUser({ accountId: acct.accountId, user: freshUser })
           } else {
-            await withCrossTabLock(`aa-v3-token-refresh:${acct.accountId}`, async () => {
-              const latest = (await vault.listAccounts()).find((a) => a.accountId === acct.accountId)
-              if (latest) await vault.saveAccountSession({ ...latest, user: freshUser })
+            await accountGuardRef.current.persistRefreshedProfile({
+              accountId: acct.accountId,
+              expectedEpoch,
+              freshUser,
+              vault,
+              withLock: withCrossTabLock,
+              getActiveAccount: () => activeAccountRef.current,
+              setActiveAccount: (next) => {
+                activeAccountRef.current = next
+              },
+              patchAccountInList: (next) => {
+                setAccounts((prev) => patchExistingAccountInList(prev, next))
+              },
             })
-            const live = activeAccountRef.current
-            if (live?.accountId === acct.accountId) activeAccountRef.current = { ...live, user: freshUser }
-            setAccounts((prev) => prev.map((a) => (a.accountId === acct.accountId ? { ...a, user: freshUser } : a)))
           }
         }
         if (force || entitlementsChanged) {
@@ -1076,6 +1089,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const abort = new AbortController()
     if (!ready || !clientIdentity || (!activeAccount && !desktopMode)) {
+      updateProjectsState((prev) => resetDeviceProjectsAccount(prev, OFFLINE_ACCOUNT_ID))
       queueMicrotask(() => {
         if (abort.signal.aborted) return
         setCloudDevices([])
@@ -1084,7 +1098,6 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setDevicesLoaded(ready && !activeAccount && !desktopMode)
         setDeviceTrusts({})
         setMergeState(createSessionMergeState())
-        setDeviceProjectsMap({})
         activatedEncryptedRef.current = new Set()
         setActivatedEncryptedIds(new Set())
         encryptedMeshStatesRef.current = {}
@@ -1103,6 +1116,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         void controlRef.current?.close()
         void tunnelsRef.current?.closeAll()
         controlRef.current = null
+        controlAccountIdRef.current = null
         tunnelsRef.current = null
         setControlClient(null)
         setTunnelManager(null)
@@ -1114,6 +1128,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
     const acct = activeAccount
     const effectiveAccountId = acct?.accountId ?? OFFLINE_ACCOUNT_ID
+    if (projectsStateRef.current.accountId !== effectiveAccountId) {
+      // Preserve local device's cached projects when transitioning to offline Desktop for the same machine,
+      // while resetting account scope so snapshots from the prior cloud account can never land here.
+      updateProjectsState((prev) =>
+        resetDeviceProjectsAccount(prev, effectiveAccountId, {
+          preserveDeviceId: !acct ? localConnRef.current?.deviceId : null,
+        })
+      )
+    }
     const control = acct
       ? new ControlPlaneClient({
           serverUrl: acct.serverUrl,
@@ -1144,6 +1167,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       () => activeAccountRef.current?.user.display_name ?? null
     )
     controlRef.current = control
+    controlAccountIdRef.current = acct?.accountId ?? null
     tunnelsRef.current = tunnels
     queueMicrotask(() => {
       if (abort.signal.aborted) return
@@ -1188,13 +1212,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         deviceSnapshotKeyRef.current = ""
         setMeshConnected(Boolean(localConnRef.current))
         setMeshError(null)
-        setDeviceProjectsMap((prev) => {
-          if (!localIdNow) return Object.keys(prev).length === 0 ? prev : {}
-          const localOnly = prev[localIdNow]
-          const keys = Object.keys(prev)
-          if (keys.length === 0 || (keys.length === 1 && keys[0] === localIdNow)) return prev
-          return localOnly ? { [localIdNow]: localOnly } : {}
-        })
+        updateProjectsState((prev) =>
+          retainDeviceProjects(prev, localIdNow ? new Set([localIdNow]) : new Set())
+        )
         if (localIdNow) {
           void vault.pruneDeviceSessionCaches(effectiveAccountId, [localIdNow])
         }
@@ -1280,12 +1300,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           void tunnels.closeDevice(nextDev.id)
           deviceInfoCache.clear(tunnels, nextDev.id)
           setMergeState((prev) => removeDeviceSessions(prev, nextDev.id))
-          setDeviceProjectsMap((prev) => {
-            if (!(nextDev.id in prev)) return prev
-            const copy = { ...prev }
-            delete copy[nextDev.id]
-            return copy
-          })
+          updateProjectsState((prev) => removeDeviceProjects(prev, nextDev.id))
           void vault.deleteDeviceSessionCache(acct.accountId, nextDev.id)
         }
 
@@ -1402,15 +1417,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 if (d.is_lan) validIds.add(d.id)
               }
               setMergeState((prev) => retainDeviceSessions(prev, validIds))
-              setDeviceProjectsMap((prev) => {
-                let changed = false
-                const next: Record<string, ProjectRecordView[]> = {}
-                for (const [id, list] of Object.entries(prev)) {
-                  if (validIds.has(id)) next[id] = list
-                  else changed = true
-                }
-                return changed ? next : prev
-              })
+              updateProjectsState((prev) => retainDeviceProjects(prev, validIds))
               void vault.pruneDeviceSessionCaches(acct.accountId, validIds)
               const snapshotKey = combined
                 .map((d) => `${d.id}:${d.presence}:${d.mode_hint ?? ""}:${d.is_local ? 1 : 0}`)
@@ -1454,12 +1461,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 deviceInfoCache.clear(tunnels, ev.device_id)
                 updateEncryptedMeshState(ev.device_id, null)
                 setMergeState((prev) => removeDeviceSessions(prev, ev.device_id))
-                setDeviceProjectsMap((prev) => {
-                  if (!(ev.device_id in prev)) return prev
-                  const copy = { ...prev }
-                  delete copy[ev.device_id]
-                  return copy
-                })
+                updateProjectsState((prev) => removeDeviceProjects(prev, ev.device_id))
                 void vault.deleteDeviceSessionCache(acct.accountId, ev.device_id)
               }
             }
@@ -1505,6 +1507,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       abort.abort()
       clearAttachmentPreviews()
       threadMemory.reset()
+      if (controlRef.current === control) {
+        controlRef.current = null
+        controlAccountIdRef.current = null
+      }
+      if (tunnelsRef.current === tunnels) {
+        tunnelsRef.current = null
+      }
       void control?.close()
       void tunnels.closeAll()
     }
@@ -1575,7 +1584,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         .join("|"),
     [devices]
   )
+  const prevLanDeviceIdsRef = useRef<Set<string>>(new Set())
   useIsomorphicLayoutEffect(() => {
+    const nextLanIds = new Set(devices.filter((d) => d.is_lan).map((d) => d.id))
+    for (const prevLanId of prevLanDeviceIdsRef.current) {
+      if (!nextLanIds.has(prevLanId) && !devices.some((d) => d.id === prevLanId)) {
+        updateProjectsState((prev) => removeDeviceProjects(prev, prevLanId))
+      }
+    }
+    prevLanDeviceIdsRef.current = nextLanIds
     if (!tunnelManager) return
     tunnelManager.setLanPeerIds(lanPeers.map((p) => p.peer_device_id))
     const hostEntries: Array<[string, TunnelDeviceTarget]> = []
@@ -1594,7 +1611,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       ])
     }
     tunnelManager.setCloudRelayedPeers(hostEntries)
-  }, [tunnelManager, lanPeers, devices])
+  }, [tunnelManager, lanPeers, devices, updateProjectsState])
 
   useEffect(() => {
     if (!tunnelManager || !lanPeerOnlineKey) return
@@ -1627,6 +1644,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (!activeAccountRef.current) {
       const validIds = new Set([dev.id, ...devicesRef.current.filter((d) => d.is_lan).map((d) => d.id)])
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
+      updateProjectsState((prev) => retainDeviceProjects(prev, validIds))
       void vault.pruneDeviceSessionCaches(effectiveAccountId, validIds)
     }
     void refreshSessionsInternal(
@@ -1639,7 +1657,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (!activeAccountRef.current) {
       setMeshConnected(true)
     }
-  }, [localDeviceId, localDeviceMode, tunnelManager, refreshSessionsInternal])
+  }, [localDeviceId, localDeviceMode, tunnelManager, refreshSessionsInternal, updateProjectsState])
 
   const refreshDeviceProjects = useCallback(async (deviceId?: string) => {
     const tunnels = tunnelsRef.current
@@ -1664,9 +1682,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       })
       await Promise.all(
         targets.map(async (dev) => {
+          const started = beginDeviceProjectsSnapshot(projectsStateRef.current, dev.id)
+          projectsStateRef.current = started.state
           try {
             const res = await tunnels.listProjects(dev, true)
-            setProjectsForDevice(dev.id, res.projects)
+            updateProjectsState((prev) => applyDeviceProjectsSnapshot(prev, started.token, res.projects))
           } catch {
             // Keep last known projects for this device
           }
@@ -1675,7 +1695,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     } finally {
       projectsRefreshRef.current.delete(key)
     }
-  }, [setProjectsForDevice])
+  }, [updateProjectsState])
   useIsomorphicLayoutEffect(() => {
     refreshDeviceProjectsRef.current = refreshDeviceProjects
   }, [refreshDeviceProjects])
@@ -1793,6 +1813,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         let attempt = 0
         let sawFirstSnapshot = false
         while (!abort.signal.aborted) {
+          if (!devicesRef.current.some((d) => d.id === dev.id)) return
+          const watchSession = beginDeviceProjectsWatch(projectsStateRef.current, dev.id)
+          projectsStateRef.current = watchSession.state
           const streamStartedAt = Date.now()
           try {
             for await (const ev of tunnelManager.watchDevice(dev, abort.signal)) {
@@ -1801,7 +1824,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 attempt = 0
               }
               if ((ev.type === "snapshot" || ev.type === "projects_updated") && ev.projects) {
-                setProjectsForDevice(dev.id, ev.projects)
+                updateProjectsState((prev) =>
+                  applyDeviceProjectsWatchEvent(
+                    prev,
+                    watchSession.token.accountId,
+                    dev.id,
+                    ev.projects!,
+                    watchSession.token.accountEpoch,
+                    watchSession.token.deviceGeneration
+                  )
+                )
               }
               if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
                 const info = ev.info
@@ -1918,17 +1950,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         liveWatchDevices.delete(dev.id)
       }
     }
-  }, [tunnelManager, watchedDevicesKey, refreshDesktopState, refreshDeviceProjects, setProjectsForDevice])
+  }, [tunnelManager, watchedDevicesKey, refreshDesktopState, refreshDeviceProjects, updateProjectsState])
 
   const refreshDevices = useCallback(async (opts?: { refreshSessions?: boolean }) => {
     await refreshDesktopState()
-    const control = controlRef.current
     const tunnels = tunnelsRef.current
     const acct = activeAccountRef.current
     if (!tunnels) return
-    if (!control || !acct) {
+    if (!acct) {
+      if (projectsStateRef.current.accountId !== OFFLINE_ACCOUNT_ID) return
       const validIds = new Set(devicesRef.current.map((d) => d.id))
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
+      updateProjectsState((prev) =>
+        prev.accountId === OFFLINE_ACCOUNT_ID ? retainDeviceProjects(prev, validIds) : prev
+      )
       void vault.pruneDeviceSessionCaches(OFFLINE_ACCOUNT_ID, validIds)
       if (opts?.refreshSessions) {
         await refreshSessionsInternal(
@@ -1941,51 +1976,84 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       }
       return
     }
-    try {
-      const prevCloudById = new Map(cloudDevicesRef.current.map((d) => [d.id, d]))
-      const list = await control.listDevices()
-      prevCloudDeviceIdsRef.current = new Set(list.map((d) => d.id))
-      const reconciled = reconcileCloudDeviceList(cloudDevicesRef.current, list)
-      if (reconciled !== cloudDevicesRef.current) {
-        cloudDevicesRef.current = reconciled
-        setCloudDevices(reconciled)
-      }
-      setDevicesLoaded(true)
-      setMeshConnected(true)
-      setMeshError(null)
-      const cloudIds = new Set(list.map((d) => d.id))
-      const lanCombined = devicesRef.current.filter(
-        (d) =>
-          d.is_lan &&
-          d.id !== localConnRef.current?.deviceId &&
-          !cloudIds.has(d.id) &&
-          !(d.lan_cloud_device_id && cloudIds.has(d.lan_cloud_device_id))
-      )
-      const combined = localConnRef.current
-        ? [
-            ...devicesRef.current.filter((d) => d.is_local),
-            ...reconciled.filter((d) => d.id !== localConnRef.current?.deviceId),
-            ...lanCombined,
-          ]
-        : [...reconciled, ...lanCombined]
-      const validIds = new Set(combined.map((d) => d.id))
-      setMergeState((prev) => retainDeviceSessions(prev, validIds))
-      void vault.pruneDeviceSessionCaches(acct.accountId, validIds)
-      const newlyReachable = combined.filter((d) => {
-        if (d.presence !== "online") return false
-        const prev = prevCloudById.get(d.id)
-        return !prev || prev.presence !== "online"
-      })
-      if (opts?.refreshSessions) {
-        await refreshSessionsInternal(acct.accountId, control, tunnels, combined, deviceTrustsRef.current)
-      } else if (newlyReachable.length > 0) {
-        await refreshSessionsInternal(acct.accountId, control, tunnels, newlyReachable, deviceTrustsRef.current)
-      }
-    } catch (err) {
-      setMeshConnected(false)
-      setMeshError(err instanceof Error ? err.message : String(err))
-    }
-  }, [refreshDesktopState, refreshSessionsInternal])
+    const prevCloudById = new Map(cloudDevicesRef.current.map((d) => [d.id, d]))
+    await runGuardedCloudDevicesRefresh({
+      getScope: () => {
+        const liveAcctId = activeAccountRef.current?.accountId ?? null
+        return {
+          control: controlRef.current,
+          tunnels: tunnelsRef.current,
+          accountId: liveAcctId,
+          controlAccountId: controlAccountIdRef.current,
+          projectsAccountId: projectsStateRef.current.accountId,
+          accountEpoch: projectsStateRef.current.accountEpoch,
+          authGeneration: liveAcctId ? accountGuardRef.current.getGeneration(liveAcctId) : -1,
+        }
+      },
+      isAuthCurrent: (accountId, capturedGen) =>
+        accountGuardRef.current.isCurrent(accountId, capturedGen),
+      onSuccess: async (list, captured) => {
+        prevCloudDeviceIdsRef.current = new Set(list.map((d) => d.id))
+        const reconciled = reconcileCloudDeviceList(cloudDevicesRef.current, list)
+        if (reconciled !== cloudDevicesRef.current) {
+          cloudDevicesRef.current = reconciled
+          setCloudDevices(reconciled)
+        }
+        setDevicesLoaded(true)
+        setMeshConnected(true)
+        setMeshError(null)
+        const cloudIds = new Set(list.map((d) => d.id))
+        const lanCombined = devicesRef.current.filter(
+          (d) =>
+            d.is_lan &&
+            d.id !== localConnRef.current?.deviceId &&
+            !cloudIds.has(d.id) &&
+            !(d.lan_cloud_device_id && cloudIds.has(d.lan_cloud_device_id))
+        )
+        const combined = localConnRef.current
+          ? [
+              ...devicesRef.current.filter((d) => d.is_local),
+              ...reconciled.filter((d) => d.id !== localConnRef.current?.deviceId),
+              ...lanCombined,
+            ]
+          : [...reconciled, ...lanCombined]
+        const validIds = new Set(combined.map((d) => d.id))
+        setMergeState((prev) => retainDeviceSessions(prev, validIds))
+        updateProjectsState((prev) =>
+          prev.accountId === captured.accountId && prev.accountEpoch === captured.accountEpoch
+            ? retainDeviceProjects(prev, validIds)
+            : prev
+        )
+        void vault.pruneDeviceSessionCaches(captured.accountId, validIds)
+        const newlyReachable = combined.filter((d) => {
+          if (d.presence !== "online") return false
+          const prev = prevCloudById.get(d.id)
+          return !prev || prev.presence !== "online"
+        })
+        if (opts?.refreshSessions) {
+          await refreshSessionsInternal(
+            captured.accountId,
+            captured.control,
+            captured.tunnels,
+            combined,
+            deviceTrustsRef.current
+          )
+        } else if (newlyReachable.length > 0) {
+          await refreshSessionsInternal(
+            captured.accountId,
+            captured.control,
+            captured.tunnels,
+            newlyReachable,
+            deviceTrustsRef.current
+          )
+        }
+      },
+      onError: (err) => {
+        setMeshConnected(false)
+        setMeshError(err instanceof Error ? err.message : String(err))
+      },
+    })
+  }, [refreshDesktopState, refreshSessionsInternal, updateProjectsState])
 
   const refreshSessions = useCallback(
     async (deviceId?: string) => {
@@ -2084,6 +2152,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       updateEncryptedMeshState(deviceId, { status: "connecting" })
       const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
       const localE2eeSet = new Set(Object.keys(trusts))
+      const projectSnapshot = beginDeviceProjectsSnapshot(projectsStateRef.current, dev.id)
+      projectsStateRef.current = projectSnapshot.state
       try {
         const [sessionsPayload, projectsRes] = await Promise.all([
           tunnels.listSessions(dev),
@@ -2102,7 +2172,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         if (!dev.is_local) {
           void vault.saveDeviceSessionCache(effectiveAccountId, dev.id, sessionsPayload)
         }
-        setProjectsForDevice(dev.id, projectsRes.projects)
+        updateProjectsState((prev) =>
+          applyDeviceProjectsSnapshot(prev, projectSnapshot.token, projectsRes.projects)
+        )
         updateEncryptedMeshState(deviceId, { status: "ready" })
       } catch (err) {
         const code = err instanceof PairingError ? err.code : "e2e_handshake_failed"
@@ -2126,7 +2198,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         connectingEncryptedRef.current.delete(deviceId)
       }
     },
-    [setProjectsForDevice, updateEncryptedMeshState]
+    [updateEncryptedMeshState, updateProjectsState]
   )
   useIsomorphicLayoutEffect(() => {
     connectEncryptedDeviceRef.current = connectEncryptedDeviceInternal
@@ -2157,18 +2229,17 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const tunnels = tunnelsRef.current
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
-      const created = await tunnels.ensureProject(dev, cwd, name)
-      setDeviceProjectsMap((prev) => {
-        const list = prev[deviceId] ?? []
-        const exists = list.some((p) => p.id === created.id)
-        return {
-          ...prev,
-          [deviceId]: exists ? list.map((p) => (p.id === created.id ? created : p)) : [created, ...list],
-        }
+      let token!: ReturnType<typeof beginProjectMutation>["token"]
+      updateProjectsState((prev) => {
+        const started = beginProjectMutation(prev, deviceId, { kind: "ensure" })
+        token = started.token
+        return started.state
       })
+      const created = await tunnels.ensureProject(dev, cwd, name)
+      updateProjectsState((prev) => commitProjectMutation(prev, { token, project: created }))
       return created
     },
-    [findOnlineDevice]
+    [findOnlineDevice, updateProjectsState]
   )
 
   const updateDeviceProject = useCallback(
@@ -2182,17 +2253,26 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const dev = findOnlineDevice(deviceId)
       const effectivePatch =
         patch.archived === true && patch.pinned === undefined ? { ...patch, pinned: false } : patch
-      const updated = await tunnels.updateProject(dev, projectId, effectivePatch)
-      setDeviceProjectsMap((prev) => {
-        const list = prev[deviceId] ?? []
-        const next = list.some((p) => p.id === projectId)
-          ? list.map((p) => (p.id === projectId ? updated : p))
-          : [updated, ...list]
-        return { ...prev, [deviceId]: next }
+      let token!: ReturnType<typeof beginProjectMutation>["token"]
+      updateProjectsState((prev) => {
+        const started = beginProjectMutation(prev, deviceId, {
+          kind: "update",
+          projectId,
+          patch: effectivePatch,
+        })
+        token = started.token
+        return started.state
       })
-      return updated
+      try {
+        const updated = await tunnels.updateProject(dev, projectId, effectivePatch)
+        updateProjectsState((prev) => commitProjectMutation(prev, { token, project: updated }))
+        return updated
+      } catch (err) {
+        updateProjectsState((prev) => rollbackProjectMutation(prev, token))
+        throw err
+      }
     },
-    [findOnlineDevice]
+    [findOnlineDevice, updateProjectsState]
   )
 
   const reorderDeviceProject = useCallback(
@@ -2200,15 +2280,23 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const tunnels = tunnelsRef.current
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
-      const updated = await tunnels.reorderProject(dev, projectId, prevId, nextId)
-      setDeviceProjectsMap((prev) => {
-        const list = prev[deviceId] ?? []
-        return { ...prev, [deviceId]: list.map((p) => (p.id === projectId ? updated : p)) }
+      let token!: ReturnType<typeof beginProjectMutation>["token"]
+      updateProjectsState((prev) => {
+        const started = beginProjectMutation(prev, deviceId, { kind: "reorder", projectId })
+        token = started.token
+        return started.state
       })
-      void refreshDeviceProjects(deviceId)
-      return updated
+      try {
+        const updated = await tunnels.reorderProject(dev, projectId, prevId, nextId)
+        updateProjectsState((prev) => commitProjectMutation(prev, { token, project: updated }))
+        void refreshDeviceProjects(deviceId)
+        return updated
+      } catch (err) {
+        updateProjectsState((prev) => rollbackProjectMutation(prev, token))
+        throw err
+      }
     },
-    [findOnlineDevice, refreshDeviceProjects]
+    [findOnlineDevice, refreshDeviceProjects, updateProjectsState]
   )
 
   const deleteDeviceProject = useCallback(
@@ -2216,13 +2304,21 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const tunnels = tunnelsRef.current
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
-      await tunnels.deleteProject(dev, projectId)
-      setDeviceProjectsMap((prev) => ({
-        ...prev,
-        [deviceId]: (prev[deviceId] ?? []).filter((p) => p.id !== projectId),
-      }))
+      let token!: ReturnType<typeof beginProjectMutation>["token"]
+      updateProjectsState((prev) => {
+        const started = beginProjectMutation(prev, deviceId, { kind: "delete", projectId })
+        token = started.token
+        return started.state
+      })
+      try {
+        await tunnels.deleteProject(dev, projectId)
+        updateProjectsState((prev) => commitProjectMutation(prev, { token }))
+      } catch (err) {
+        updateProjectsState((prev) => rollbackProjectMutation(prev, token))
+        throw err
+      }
     },
-    [findOnlineDevice]
+    [findOnlineDevice, updateProjectsState]
   )
 
   const reorderDeviceSession = useCallback(
@@ -2301,14 +2397,23 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         user: res.user,
         lastUsedAt: Date.now(),
       }
+      accountGuardRef.current.invalidateAccount(session.accountId)
       expiredAccountsRef.current.delete(session.accountId)
-      await vault.saveAccountSession(session)
+      const saved = await vault.saveAccountSession(session)
       await vault.updatePreferences({ defaultServerUrl: serverUrl })
       const all = await vault.listAccounts()
-      setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
+      const hydratedList = all.map((a) =>
+        a.accountId === saved.accountId ? { ...a, user: session.user } : a
+      )
+      const liveSaved = hydratedList.find((a) => a.accountId === saved.accountId) ?? {
+        ...saved,
+        user: session.user,
+      }
+      activeAccountRef.current = liveSaved
+      setAccounts(hydratedList)
       invalidateDriveQuota({ clear: true })
-      setActiveAccountId(session.accountId)
-      broadcastAuthSync({ type: "session_updated", accountId: session.accountId })
+      setActiveAccountId(saved.accountId)
+      broadcastAuthSync({ type: "session_updated", accountId: saved.accountId })
     },
     [broadcastAuthSync, clientIdentity]
   )
@@ -2340,35 +2445,58 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         user: res.user,
         lastUsedAt: Date.now(),
       }
+      accountGuardRef.current.invalidateAccount(session.accountId)
       expiredAccountsRef.current.delete(session.accountId)
-      await vault.saveAccountSession(session)
+      const saved = await vault.saveAccountSession(session)
       await vault.updatePreferences({ defaultServerUrl: serverUrl })
       const all = await vault.listAccounts()
-      setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
+      const hydratedList = all.map((a) =>
+        a.accountId === saved.accountId ? { ...a, user: session.user } : a
+      )
+      const liveSaved = hydratedList.find((a) => a.accountId === saved.accountId) ?? {
+        ...saved,
+        user: session.user,
+      }
+      activeAccountRef.current = liveSaved
+      setAccounts(hydratedList)
       invalidateDriveQuota({ clear: true })
-      setActiveAccountId(session.accountId)
-      broadcastAuthSync({ type: "session_updated", accountId: session.accountId })
+      setActiveAccountId(saved.accountId)
+      broadcastAuthSync({ type: "session_updated", accountId: saved.accountId })
     },
     [broadcastAuthSync, clientIdentity]
   )
 
   const saveOidcAccount = useCallback(async (session: StoredAccountSession) => {
+    accountGuardRef.current.invalidateAccount(session.accountId)
     expiredAccountsRef.current.delete(session.accountId)
-    await vault.saveAccountSession(session)
+    const saved = await vault.saveAccountSession(session)
     await vault.updatePreferences({ defaultServerUrl: session.serverUrl })
     const all = await vault.listAccounts()
-    setAccounts(all.map((a) => (a.accountId === session.accountId ? { ...a, user: session.user } : a)))
+    const hydratedList = all.map((a) =>
+      a.accountId === saved.accountId ? { ...a, user: session.user } : a
+    )
+    const liveSaved = hydratedList.find((a) => a.accountId === saved.accountId) ?? {
+      ...saved,
+      user: session.user,
+    }
+    activeAccountRef.current = liveSaved
+    setAccounts(hydratedList)
     invalidateDriveQuota({ clear: true })
-    setActiveAccountId(session.accountId)
-    broadcastAuthSync({ type: "session_updated", accountId: session.accountId })
+    setActiveAccountId(saved.accountId)
+    broadcastAuthSync({ type: "session_updated", accountId: saved.accountId })
   }, [broadcastAuthSync])
 
   const switchAccount = useCallback(
     async (accountId: string) => {
       const target = allAccounts.find((a) => a.accountId === accountId)
       if (!target) return
+      activeAccountRef.current = target
       if (target.authMode !== "desktop_sso") {
-        await vault.saveAccountSession({ ...target, lastUsedAt: Date.now() })
+        const selected = await vault.selectAccountSession(accountId)
+        if (!selected) return
+        const nextWithLiveUser: StoredAccountSession = { ...selected, user: target.user }
+        activeAccountRef.current = nextWithLiveUser
+        setAccounts((prev) => patchExistingAccountInList(prev, nextWithLiveUser))
       } else {
         await vault.setActiveAccountId(accountId)
       }
@@ -2387,6 +2515,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         target?.authMode === "desktop_sso" ||
         (desktopSsoAccount !== null && desktopSsoAccount.accountId === id)
       const hasStoredSession = accounts.some((a) => a.accountId === id)
+
+      // Synchronously invalidate the account's generation & detach any in-flight refresh BEFORE any await.
+      accountGuardRef.current.invalidateAccount(id)
 
       if (isDesktopSsoMatch) {
         const bridge = getDesktopBridge()
@@ -2417,27 +2548,70 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
           }
           await refreshDesktopState()
         }
+        if (projectsStateRef.current.accountId === id) {
+          updateProjectsState((prev) =>
+            resetDeviceProjectsAccount(prev, OFFLINE_ACCOUNT_ID, {
+              preserveDeviceId: localConnRef.current?.deviceId,
+            })
+          )
+        }
         setDesktopSsoUser(null)
         invalidateDriveQuota({ clear: true })
       }
 
       if (hasStoredSession) {
         const stored = accounts.find((a) => a.accountId === id)
+        // Remove from IDB FIRST so concurrent/cross-tab in-flight refreshes see the deletion immediately
+        // and cannot resurrect the account while the server-side revoke request is in flight.
+        await vault.removeAccountSession(id)
+        const rest = await vault.listAccounts()
+        if (projectsStateRef.current.accountId === id) {
+          const nextAccountId = rest[0]?.accountId ?? OFFLINE_ACCOUNT_ID
+          updateProjectsState((prev) =>
+            resetDeviceProjectsAccount(prev, nextAccountId, {
+              preserveDeviceId: !rest[0] ? localConnRef.current?.deviceId : null,
+            })
+          )
+        }
+        if (activeAccountRef.current?.accountId === id) {
+          activeAccountRef.current = rest[0] ?? null
+        }
+        setAccounts(rest)
+        invalidateDriveQuota({ clear: true })
+        setActiveAccountId((prev) => (prev === id ? (rest[0]?.accountId ?? null) : prev))
+        if (stored) {
+          await unbindAccountsWebPushOnSignOut({
+            accountsToSignOut: [stored],
+            remainingAccounts: rest,
+            clientId: clientIdentity?.clientId ?? null,
+          }).catch(() => undefined)
+        }
+        broadcastAuthSync({ type: "signed_out", accountId: id })
         if (stored?.authMode === "local" && stored.refreshToken) {
           await logoutLocalSession(stored.serverUrl, stored.refreshToken).catch(() => undefined)
         }
-        await vault.removeAccountSession(id)
-        const rest = await vault.listAccounts()
-        setAccounts(rest)
-        invalidateDriveQuota({ clear: true })
-        setActiveAccountId(rest[0]?.accountId ?? null)
-        broadcastAuthSync({ type: "signed_out", accountId: id })
       }
     },
-    [accounts, allAccounts, broadcastAuthSync, desktopSsoAccount, desktopState?.status?.active_profile_id, refreshDesktopState]
+    [
+      accounts,
+      allAccounts,
+      broadcastAuthSync,
+      clientIdentity?.clientId,
+      desktopSsoAccount,
+      desktopState?.status?.active_profile_id,
+      refreshDesktopState,
+      updateProjectsState,
+    ]
   )
 
   const signOutAllAccounts = useCallback(async () => {
+    // Synchronously invalidate all account generations & detach every in-flight refresh BEFORE any await.
+    accountGuardRef.current.invalidateAll()
+    const accountsSnapshot = [...accounts]
+    const localRevocations = accountsSnapshot
+      .filter((acct) => acct.authMode === "local" && Boolean(acct.refreshToken))
+      .map((acct) => ({ serverUrl: acct.serverUrl, refreshToken: acct.refreshToken! }))
+
     const bridge = getDesktopBridge()
     if (bridge && desktopState?.status?.logged_in) {
       const profileIdToClear = desktopState?.status?.active_profile_id ?? null
@@ -2466,17 +2640,34 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       await refreshDesktopState()
       setDesktopSsoUser(null)
     }
-    for (const acct of accounts) {
-      if (acct.authMode === "local" && acct.refreshToken) {
-        await logoutLocalSession(acct.serverUrl, acct.refreshToken).catch(() => undefined)
-      }
-    }
     await vault.clearAllAccountSessions()
+    updateProjectsState((prev) =>
+      resetDeviceProjectsAccount(prev, OFFLINE_ACCOUNT_ID, {
+        preserveDeviceId: localConnRef.current?.deviceId,
+      })
+    )
+    activeAccountRef.current = null
     invalidateDriveQuota({ clear: true })
     setAccounts([])
     setActiveAccountId(null)
+    await unbindAccountsWebPushOnSignOut({
+      accountsToSignOut: accountsSnapshot,
+      remainingAccounts: [],
+      clientId: clientIdentity?.clientId ?? null,
+    }).catch(() => undefined)
     broadcastAuthSync({ type: "signed_out_all" })
-  }, [accounts, broadcastAuthSync, desktopState?.status?.active_profile_id, desktopState?.status?.logged_in, refreshDesktopState])
+    for (const item of localRevocations) {
+      await logoutLocalSession(item.serverUrl, item.refreshToken).catch(() => undefined)
+    }
+  }, [
+    accounts,
+    broadcastAuthSync,
+    clientIdentity?.clientId,
+    desktopState?.status?.active_profile_id,
+    desktopState?.status?.logged_in,
+    refreshDesktopState,
+    updateProjectsState,
+  ])
 
   const startSasPairing = useCallback(
     async (deviceId: string, clientLabel?: string): Promise<SasPairingRequest> => {
@@ -2529,6 +2720,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const removeLocalDeviceTrust = useCallback(
     async (deviceId: string) => {
       const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+      updateProjectsState((prev) => removeDeviceProjects(prev, deviceId))
       await tunnelsRef.current?.closeDevice(deviceId)
       if (tunnelsRef.current) {
         deviceInfoCache.clear(tunnelsRef.current, deviceId)
@@ -2550,14 +2742,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       }
       connectingEncryptedRef.current.delete(deviceId)
       updateEncryptedMeshState(deviceId, null)
-      setDeviceProjectsMap((prev) => {
-        if (!(deviceId in prev)) return prev
-        const next = { ...prev }
-        delete next[deviceId]
-        return next
-      })
     },
-    [updateEncryptedMeshState]
+    [updateEncryptedMeshState, updateProjectsState]
   )
 
   const clearRevokedRepairDevice = useCallback(() => {
@@ -2761,7 +2947,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const resetBrowserVault = useCallback(async () => {
     const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+    const priorClientId = clientIdentity?.clientId ?? null
     const trustIds = Object.keys(deviceTrustsRef.current)
+    await unbindAccountsWebPushOnSignOut({
+      accountsToSignOut: accounts,
+      remainingAccounts: [],
+      clientId: priorClientId,
+      clearLocalPref: false,
+    }).catch(() => undefined)
     await tunnelsRef.current?.closeAll()
     const fresh = await vault.regenerateClientIdentity()
     for (const devId of trustIds) {
@@ -2772,6 +2965,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       for (const devId of trustIds) next = removeDeviceSessions(next, devId)
       return next
     })
+    updateProjectsState((prev) => {
+      let next = prev
+      for (const devId of trustIds) next = removeDeviceProjects(next, devId)
+      return next
+    })
     setClientIdentity(fresh)
     setDeviceTrusts({})
     deviceTrustsRef.current = {}
@@ -2780,7 +2978,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     encryptedMeshStatesRef.current = {}
     setEncryptedMeshStates({})
     connectingEncryptedRef.current.clear()
-  }, [])
+  }, [accounts, clientIdentity?.clientId, updateProjectsState])
 
   const retryMesh = useCallback(() => {
     setMeshError(null)

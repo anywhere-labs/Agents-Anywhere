@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from sqlalchemy import and_, delete, func, insert, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aa_control.core.drive import drive_parent
+from aa_control.core.errors import ForbiddenError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
 from aa_control.infra.db.repos.drive_fs import (
     DriveFilesystemRepoMixin,
     _to_drive_file,
+    _wall_clock_now,
 )
 from aa_control.infra.db.repos.drive_fs import (
     _DriveNamespace as _DriveNamespace,
@@ -49,6 +52,35 @@ def _to_drive_share_link(row: Any) -> DriveShareLinkRow:
         last_downloaded_at=row["last_downloaded_at"],
         revoked_at=row["revoked_at"],
         created_at=str(row["created_at"]),
+    )
+
+
+async def _query_drive_usage(conn: AsyncConnection, user_id: str, now_ts: int) -> DriveUsageSnapshot:
+    ready_row = (
+        await conn.execute(
+            select(
+                func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0),
+                func.count(),
+            ).where(
+                schema.drive_files.c.user_id == user_id,
+                schema.drive_files.c.status == "ready",
+                schema.drive_files.c.expires_at > now_ts,
+            )
+        )
+    ).one()
+    pending_bytes = (
+        await conn.execute(
+            select(func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0)).where(
+                schema.drive_files.c.user_id == user_id,
+                schema.drive_files.c.status == "pending",
+                schema.drive_files.c.upload_expires_at > now_ts,
+            )
+        )
+    ).scalar_one()
+    return DriveUsageSnapshot(
+        used_bytes=int(ready_row[0]),
+        reserved_bytes=int(pending_bytes),
+        file_count=int(ready_row[1]),
     )
 
 
@@ -117,32 +149,7 @@ class DriveRepoMixin(DriveFilesystemRepoMixin):
 
     async def get_drive_usage(self, user_id: str, *, now_ts: int) -> DriveUsageSnapshot:
         async with self._engine.connect() as conn:
-            ready_row = (
-                await conn.execute(
-                    select(
-                        func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0),
-                        func.count(),
-                    ).where(
-                        schema.drive_files.c.user_id == user_id,
-                        schema.drive_files.c.status == "ready",
-                        schema.drive_files.c.expires_at > now_ts,
-                    )
-                )
-            ).one()
-            pending_bytes = (
-                await conn.execute(
-                    select(func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0)).where(
-                        schema.drive_files.c.user_id == user_id,
-                        schema.drive_files.c.status == "pending",
-                        schema.drive_files.c.upload_expires_at > now_ts,
-                    )
-                )
-            ).scalar_one()
-            return DriveUsageSnapshot(
-                used_bytes=int(ready_row[0]),
-                reserved_bytes=int(pending_bytes),
-                file_count=int(ready_row[1]),
-            )
+            return await _query_drive_usage(conn, user_id, now_ts)
 
     async def create_drive_file(
         self,
@@ -166,9 +173,28 @@ class DriveRepoMixin(DriveFilesystemRepoMixin):
         ttl_seconds: int,
         upload_expires_at: int,
         expires_at: int,
+        quota_bytes: int | None = None,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> DriveFileRow:
-        now = utc_now_iso()
-        async with self._engine.begin() as conn:
+        async with self._drive_account_tx(user_id) as conn:
+            effective_now = (
+                clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+            )
+            effective_upload_expires_at = upload_expires_at
+            effective_expires_at = expires_at
+            if clock is not None and now_ts is not None and effective_now > now_ts:
+                delta = effective_now - now_ts
+                effective_upload_expires_at = upload_expires_at + delta
+                effective_expires_at = expires_at + delta
+            now = utc_now_iso()
+            if quota_bytes is not None:
+                usage = await _query_drive_usage(conn, user_id, effective_now)
+                if (usage.used_bytes + usage.reserved_bytes + size_bytes) > quota_bytes:
+                    raise ForbiddenError(
+                        f"cloud drive quota exceeded ({quota_bytes} bytes allowed)",
+                        code="drive_quota_exceeded",
+                    )
             await conn.execute(
                 insert(schema.drive_files).values(
                     id=file_id,
@@ -191,8 +217,8 @@ class DriveRepoMixin(DriveFilesystemRepoMixin):
                     encrypted_meta=encrypted_meta,
                     source_device_id=source_device_id,
                     ttl_seconds=ttl_seconds,
-                    upload_expires_at=upload_expires_at,
-                    expires_at=expires_at,
+                    upload_expires_at=effective_upload_expires_at,
+                    expires_at=effective_expires_at,
                     created_at=now,
                     completed_at=None,
                     updated_at=now,
@@ -234,27 +260,132 @@ class DriveRepoMixin(DriveFilesystemRepoMixin):
             rows = (await conn.execute(stmt)).mappings().all()
             return [_to_drive_file(r) for r in rows]
 
-    async def delete_drive_file(self, file_id: str) -> bool:
+    async def delete_drive_file(self, file_id: str, *, expected_status: str | None = None) -> bool:
+        stmt = delete(schema.drive_files).where(schema.drive_files.c.id == file_id)
+        if expected_status is not None:
+            stmt = stmt.where(schema.drive_files.c.status == expected_status)
         async with self._engine.begin() as conn:
-            res = await conn.execute(delete(schema.drive_files).where(schema.drive_files.c.id == file_id))
+            res = await conn.execute(stmt)
             return res.rowcount > 0
 
-    async def mark_drive_files_deleted(self, file_ids: Sequence[str]) -> int:
+    async def mark_drive_files_deleted(self, file_ids: Sequence[str], *, user_id: str | None = None) -> int:
         """Soft-delete files: they vanish from listings, paths and quota at once; the cleanup worker (or the caller,
         right away) removes their objects and then their rows."""
         tbl = schema.drive_files
         marked = 0
         ids = list(file_ids)
+        if not ids:
+            return 0
         now = utc_now_iso()
-        async with self._engine.begin() as conn:
+
+        async def _mark(conn: AsyncConnection) -> int:
+            count = 0
             for start in range(0, len(ids), 500):
                 res = await conn.execute(
                     update(tbl)
                     .where(tbl.c.id.in_(ids[start : start + 500]), tbl.c.status != "deleted")
                     .values(status="deleted", updated_at=now)
                 )
-                marked += res.rowcount
+                count += res.rowcount
+            return count
+
+        if user_id is not None:
+            async with self._drive_account_tx(user_id) as conn:
+                marked = await _mark(conn)
+        else:
+            async with self._engine.begin() as conn:
+                marked = await _mark(conn)
         return marked
+
+    async def claim_pending_drive_file_for_abort(
+        self,
+        *,
+        file_id: str,
+        user_id: str,
+        require_expired: bool = False,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
+    ) -> DriveFileRow | None:
+        """Atomically mark a pending upload as ``deleted`` inside the per-account lock before object purge.
+
+        Returns the claimed ``deleted`` row only if the row was still ``pending`` (and expired when
+        ``require_expired=True``), guaranteeing an already-``ready`` file can never be deleted.
+        """
+        tbl = schema.drive_files
+        async with self._drive_account_tx(user_id) as conn:
+            current_now = clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+            where_clauses: list[Any] = [
+                tbl.c.id == file_id,
+                tbl.c.user_id == user_id,
+                tbl.c.status == "pending",
+            ]
+            if require_expired:
+                where_clauses.append(tbl.c.upload_expires_at <= current_now)
+            res = await conn.execute(
+                update(tbl).where(*where_clauses).values(status="deleted", updated_at=utc_now_iso())
+            )
+            if res.rowcount <= 0:
+                return None
+            claimed = (await conn.execute(select(tbl).where(tbl.c.id == file_id))).mappings().first()
+            return _to_drive_file(claimed) if claimed is not None else None
+
+    async def claim_drive_file_for_cleanup(
+        self,
+        *,
+        file_id: str,
+        user_id: str,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
+    ) -> DriveFileRow | None:
+        """Atomically verify and claim a drive file row for object cleanup under the per-account lock.
+
+        Re-reads both the row and wall clock inside the lock:
+        - ``deleted`` rows are already uncompletable and eligible for object + row purge.
+        - ``pending`` rows are claimed ONLY if ``upload_expires_at <= now``, transitioning them to
+          ``status = 'deleted'`` before any object deletion happens.
+        - ``ready`` rows are claimed ONLY if ``expires_at <= now``, transitioning them to ``status = 'deleted'``.
+        - Live ``ready`` or unexpired ``pending`` rows return ``None`` and are never touched.
+        """
+        tbl = schema.drive_files
+        async with self._drive_account_tx(user_id) as conn:
+            current_now = clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+            row_map = (await conn.execute(select(tbl).where(tbl.c.id == file_id))).mappings().first()
+            if row_map is None:
+                return None
+            row = _to_drive_file(row_map)
+            if row.user_id != user_id:
+                return None
+            if row.status == "deleted":
+                return row
+            if row.status == "pending" and row.upload_expires_at <= current_now:
+                res = await conn.execute(
+                    update(tbl)
+                    .where(
+                        tbl.c.id == file_id,
+                        tbl.c.status == "pending",
+                        tbl.c.upload_expires_at <= current_now,
+                    )
+                    .values(status="deleted", updated_at=utc_now_iso())
+                )
+                if res.rowcount <= 0:
+                    return None
+                claimed = (await conn.execute(select(tbl).where(tbl.c.id == file_id))).mappings().first()
+                return _to_drive_file(claimed) if claimed is not None else None
+            if row.status == "ready" and row.expires_at <= current_now:
+                res = await conn.execute(
+                    update(tbl)
+                    .where(
+                        tbl.c.id == file_id,
+                        tbl.c.status == "ready",
+                        tbl.c.expires_at <= current_now,
+                    )
+                    .values(status="deleted", updated_at=utc_now_iso())
+                )
+                if res.rowcount <= 0:
+                    return None
+                claimed = (await conn.execute(select(tbl).where(tbl.c.id == file_id))).mappings().first()
+                return _to_drive_file(claimed) if claimed is not None else None
+            return None
 
     # ------------------------------------------------------------------
     # Cloud Drive short revocable public download links

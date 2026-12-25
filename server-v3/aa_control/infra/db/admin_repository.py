@@ -1164,9 +1164,15 @@ class AdminRepository:
             ]
 
             ac = schema.assistant_conversations
-            asst_total = int((await conn.execute(select(func.count()).select_from(ac))).scalar_one())
+            asst_total = int(
+                (await conn.execute(select(func.count()).select_from(ac).where(ac.c.deleted == 0))).scalar_one()
+            )
             asst_enc = int(
-                (await conn.execute(select(func.count()).select_from(ac).where(ac.c.encrypted == 1))).scalar_one()
+                (
+                    await conn.execute(
+                        select(func.count()).select_from(ac).where(ac.c.encrypted == 1, ac.c.deleted == 0)
+                    )
+                ).scalar_one()
             )
             asst_e2ee_users = int(
                 (await conn.execute(select(func.count()).select_from(schema.assistant_key_envelopes))).scalar_one()

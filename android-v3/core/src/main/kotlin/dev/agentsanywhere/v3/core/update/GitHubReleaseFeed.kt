@@ -49,19 +49,28 @@ object GitHubReleaseFeed {
 
     private val SHA256_LINE_REGEX = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$""")
 
-    fun apkAssetName(version: String): String {
+    fun apkAssetName(
+        version: String,
+        alphaChannel: Boolean = dev.agentsanywhere.v3.core.AppChannelConfig.current.isAlpha,
+    ): String {
         val clean = version.trim().removePrefix("v").removePrefix("V")
-        return "AgentsAnywhere-$clean-android.apk"
+        val prefix = if (alphaChannel) {
+            dev.agentsanywhere.v3.core.AppChannelConfig.ALPHA_APK_ASSET_PREFIX
+        } else {
+            dev.agentsanywhere.v3.core.AppChannelConfig.DEFAULT_APK_ASSET_PREFIX
+        }
+        return "$prefix-$clean-android.apk"
     }
 
     fun apkDownloadUrl(
         tag: String,
         version: String,
         downloadBaseUrl: String = DEFAULT_DOWNLOAD_BASE_URL,
+        alphaChannel: Boolean = dev.agentsanywhere.v3.core.AppChannelConfig.current.isAlpha,
     ): String {
         val base = downloadBaseUrl.trimEnd('/')
         val encodedTag = encodePathSegment(tag)
-        val encodedAsset = encodePathSegment(apkAssetName(version))
+        val encodedAsset = encodePathSegment(apkAssetName(version, alphaChannel = alphaChannel))
         return "$base/$encodedTag/$encodedAsset"
     }
 
@@ -201,21 +210,30 @@ object GitHubReleaseFeed {
         return map
     }
 
+    fun isAlphaRelease(version: String): Boolean =
+        AppUpdateVersion.prereleaseChannelOf(version) == dev.agentsanywhere.v3.core.AppChannelConfig.ALPHA_CHANNEL
+
     /**
      * Returns all candidate newer releases sorted from highest SemVer to lowest, respecting
-     * [allowPrerelease] channel filtering.
+     * [allowPrerelease] channel filtering. When [alphaOnly] is true (Alpha Android channel),
+     * strictly filters to `-alpha.*` tags so Alpha builds never offer Beta/Stable overwrites.
      */
     fun rankCandidateUpdates(
         entries: List<ReleaseFeedEntry>,
         currentVersion: String,
         allowPrerelease: Boolean,
+        alphaOnly: Boolean = dev.agentsanywhere.v3.core.AppChannelConfig.current.isAlpha,
     ): List<ReleaseFeedEntry> {
         val seenTags = HashSet<String>()
         return entries
             .asSequence()
             .filter { entry ->
                 if (!seenTags.add(entry.tag)) return@filter false
-                if (!allowPrerelease && AppUpdateVersion.isPrerelease(entry.version)) return@filter false
+                if (alphaOnly) {
+                    if (!isAlphaRelease(entry.version)) return@filter false
+                } else {
+                    if (!allowPrerelease && AppUpdateVersion.isPrerelease(entry.version)) return@filter false
+                }
                 val cmp = AppUpdateVersion.compare(entry.version, currentVersion)
                 cmp != null && cmp > 0
             }
@@ -229,7 +247,13 @@ object GitHubReleaseFeed {
         entries: List<ReleaseFeedEntry>,
         currentVersion: String,
         allowPrerelease: Boolean,
-    ): ReleaseFeedEntry? = rankCandidateUpdates(entries, currentVersion, allowPrerelease).firstOrNull()
+        alphaOnly: Boolean = dev.agentsanywhere.v3.core.AppChannelConfig.current.isAlpha,
+    ): ReleaseFeedEntry? = rankCandidateUpdates(
+        entries = entries,
+        currentVersion = currentVersion,
+        allowPrerelease = allowPrerelease,
+        alphaOnly = alphaOnly,
+    ).firstOrNull()
 
     private fun decodeXmlEntitiesOnly(input: String): String = input
         .replace("&lt;", "<")

@@ -39,6 +39,7 @@ import {
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
 import { formatCliLoginCommand } from "@/lib/cli-commands"
+import { APP_CONFIG } from "@/lib/config"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
@@ -254,10 +255,9 @@ export function OrchesCliLanding({
     cliStatus?.commands?.orches?.managed || cliStatus?.commands?.anywhereCli?.managed
   )
   const cliUpToDate = Boolean(cliStatus?.installed && cliStatus?.upToDate)
-  const installedSkillsCount = cliStatus?.skillTargets.filter((s) => s.installed).length ?? 0
-  const hasOutdatedSkills = Boolean(
-    cliStatus?.skillTargets.some((s) => s.detected && (!s.installed || !s.up_to_date))
-  )
+  const cliSkillTargets = Array.isArray(cliStatus?.skillTargets) ? cliStatus.skillTargets : []
+  const installedSkillsCount = cliSkillTargets.filter((s) => s.installed).length
+  const hasOutdatedSkills = cliSkillTargets.some((s) => s.detected && (!s.installed || !s.up_to_date))
   const fullyReady = cliUpToDate && installedSkillsCount > 0 && !hasOutdatedSkills
 
   /** Single-click setup: install/update CLI binary if needed, then immediately sync all Agent Skills. */
@@ -373,7 +373,7 @@ export function OrchesCliLanding({
     ? activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
     : typeof window !== "undefined" && window.location.origin.startsWith("http")
       ? window.location.origin
-      : "https://v3.agents-anywhere.com"
+      : APP_CONFIG.cloudServerUrl.replace(/\/api\/control\/?$/, "")
 
   const headlessLoginCommand = formatCliLoginCommand("orches", serverOrigin)
   const manualCliCommands = `${headlessLoginCommand}\norches skill install`
@@ -580,7 +580,7 @@ export function OrchesCliLanding({
     <div
       className={
         embedMode
-          ? "mx-auto w-full max-w-4xl px-4 pt-[calc(var(--aa-inset-top,0px)+0.75rem)] pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))] sm:px-6"
+          ? "mx-auto w-full max-w-4xl px-0 pt-0 pb-6"
           : "mx-auto w-full max-w-4xl px-5 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(4rem,env(safe-area-inset-bottom,0px))] sm:px-8 md:px-10 md:pt-24"
       }
     >
@@ -1113,8 +1113,11 @@ export function OrchesCliLanding({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10" />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18">
+      <ProgressiveBlur direction="top" variant="regular" className="z-10 hidden md:block" />
+      <div
+        data-soft-edge-scroller=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18"
+      >
         {pageBody}
       </div>
       <ConfirmDialog

@@ -1033,8 +1033,11 @@ function DeviceWorkbenchPageInner() {
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {!workspaceFullscreen && <ProgressiveBlur direction="top" className="z-10 hidden md:block" />}
+      {!workspaceFullscreen && (
+        <ProgressiveBlur direction="top" variant="compact" layers={2} className="z-10 hidden md:block" />
+      )}
       <div
+        data-soft-edge-scroller={!workspaceFullscreen ? "" : undefined}
         className={cn(
           "flex min-h-0 flex-1 flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]",
           workspaceFullscreen

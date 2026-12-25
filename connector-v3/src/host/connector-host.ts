@@ -24,6 +24,12 @@ import {
 } from "meshcall";
 import type { RunningServer } from "meshcall";
 
+import {
+  getChannelProfile,
+  resolveChannel,
+  type AppChannel,
+  type ChannelIdentity,
+} from "../common/channel.js";
 import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../common/device-name.js";
 import {
   clearSystemProxyCache,
@@ -38,12 +44,11 @@ import {
   bareOriginControlFallback,
   canonicalizeServerUrl,
   computeProfileId,
-  DEFAULT_CLOUD_SERVER_URL,
   normalizeCliServerUrl,
   resolveDataDir,
 } from "../common/paths.js";
 import { devicePlatform } from "../runtime/device/device-ops.js";
-import { DEFAULT_LOCAL_MCP_PORT, LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
+import { LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
 import { TerminalManager } from "../runtime/terminal/terminal-manager.js";
 import { PreviewManager, type FrpcRunner } from "../runtime/preview/preview-manager.js";
 import { AGENT_CATALOG } from "../runtime/agents/agent-catalog.js";
@@ -54,12 +59,7 @@ import {
   type MultiAgentAapHubOptions,
   type SessionNotificationEvent,
 } from "../runtime/agents/multi-agent-aap-hub.js";
-import {
-  buildNotifyPushPayload,
-  isInvalidArgumentPushError,
-  isLiveActivityOnlyEvent,
-  stripExtendedNotifyPushFields,
-} from "./push-notify.js";
+import { SessionPushDispatcher } from "./push-notify.js";
 import { getCurrentCaller, type CallerIdentity } from "../common/caller.js";
 import {
   AAP_MESHCALL_AGENTS_SERVICE,
@@ -151,7 +151,6 @@ import {
   LanRouterHost,
   parseEndpointString,
   dedupeEndpoints,
-  DEFAULT_LAN_PORT,
   type LanBindMode,
   type LanDiscoveredDevice,
   type LanEndpointSpec,
@@ -164,6 +163,12 @@ import {
   type StartLanPeerPairingResult,
 } from "../runtime/lan/index.js";
 
+import {
+  TelemetryReporter,
+  classifyRuntimeErrorCode,
+  isTelemetryDisabledByEnv,
+  type TelemetryReporterOptions,
+} from "../runtime/telemetry/telemetry-reporter.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 export { CONNECTOR_VERSION };
 
@@ -178,6 +183,7 @@ const NOTIFY_PUSH_TIMEOUT_MS = 5_000;
 
 export interface ConnectorHostOptions {
   dataDir: string;
+  channel?: AppChannel;
   mode?: LockHostMode;
   connectorVersion?: string;
   host?: string;
@@ -220,6 +226,8 @@ export interface ConnectorHostOptions {
     disableMdns?: boolean;
     allowPortFallback?: boolean;
   };
+  /** Optional overrides for the built-in anonymized telemetry reporter (primarily for tests). */
+  telemetryOptions?: Partial<TelemetryReporterOptions>;
 }
 
 export interface ConnectorReadyPayload {
@@ -335,6 +343,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export class ConnectorHost implements LocalAdminController, DeviceAdminController {
   readonly options: ConnectorHostOptions;
+  readonly channel: AppChannel;
+  readonly #channelProfile: ChannelIdentity;
   readonly dataDir: string;
   readonly hostMode: LockHostMode;
   readonly connectorVersion: string;
@@ -366,6 +376,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #lanMdns: LanMdnsAdvertiser | null = null;
   #lanPeers!: LanPeerPool;
   #lanLastError: string | null = null;
+  #telemetry: TelemetryReporter | null = null;
 
   #localAdminService!: LocalAdminService;
   #deviceAdminService!: DeviceAdminService;
@@ -398,14 +409,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #remoteGeneration = 0;
   #presence: PresenceLoop | null = null;
   #routerToken: { token: string; expiresAtMs: number } | null = null;
-  #pushCooldowns = new Map<string, number>();
-  #pushSessionQueues = new Map<
-    string,
-    { running: boolean; inFlightType: SessionNotificationEvent["eventType"] | null; pending: SessionNotificationEvent[] }
-  >();
-  #pushMethodMissingLogged = false;
-  #pushServerRejectsActorRole = false;
-  #pushServerRejectsLiveActivityEvents = false;
+  #pushDispatcher!: SessionPushDispatcher;
 
   #connection: Connection = "offline";
   #lastError: string | null = null;
@@ -422,6 +426,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   constructor(options: ConnectorHostOptions) {
     this.options = options;
+    this.channel = resolveChannel(options.channel ? { channel: options.channel } : undefined);
+    this.#channelProfile = getChannelProfile(this.channel);
     this.dataDir = options.dataDir;
     this.hostMode = options.mode ?? "cli";
     this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
@@ -446,6 +452,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
   get logStore(): LogStore {
     return this.#logStore;
+  }
+  get telemetry(): TelemetryReporter | null {
+    return this.#telemetry;
   }
   get localRouter(): LocalRouterHost {
     return this.#router;
@@ -532,6 +541,25 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           );
         }
         this.#cloud = this.options.cloudClient ?? new CloudClient({ fetchImpl: this.#serviceFetch });
+        this.#telemetry = new TelemetryReporter({
+          isEnabled: () => this.#stateDb.getSettings().telemetryEnabled,
+          getAnonId: (now) => this.#stateDb.getOrRotateTelemetryAnonId(now),
+          getServerUrl: () => this.#activeProfile()?.serverUrl ?? null,
+          getHeartbeatContext: () => {
+            const binding = this.#activeProfile()?.binding;
+            const mode = binding ? (binding.mode === "encrypted" ? "encrypted" : "standard") : "local_only";
+            return {
+              mode,
+              lanEnabled: this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort).enabled,
+            };
+          },
+          getInstalledAgentIds: () =>
+            this.#hub?.lastScanEntries().filter((entry) => entry.installed).map((entry) => entry.agent_id) ?? [],
+          channel: this.channel,
+          appVersion: this.connectorVersion,
+          fetchImpl: this.#serviceFetch,
+          ...(this.options.telemetryOptions ?? {}),
+        });
         this.#agentConfig = new AgentConfigEngine({
           dataDir: this.dataDir,
           ...(this.options.agentConfigOptions ?? {}),
@@ -559,6 +587,26 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           },
           ...(this.options.frpcRunner ? { frpcRunner: this.options.frpcRunner } : {}),
         });
+        this.#pushDispatcher = new SessionPushDispatcher({
+          controlService: CONTROL_SERVICE,
+          getContext: () => {
+            if (this.#stopping) return null;
+            const binding = this.#activeProfile()?.binding;
+            const mesh = this.#remoteMesh;
+            if (!binding || !mesh || !this.remoteConnected) return null;
+            return {
+              deviceId: binding.deviceId,
+              deviceSalt: binding.deviceSecret || binding.deviceId,
+              mode: binding.mode,
+              deviceName: this.#activeDeviceName(),
+              mesh,
+            };
+          },
+          onAttentionEvent: () => this.#presence?.reportNow(),
+          cooldownMs: this.options.notifyPushCooldownMs ?? DEFAULT_NOTIFY_PUSH_COOLDOWN_MS,
+          timeoutMs: NOTIFY_PUSH_TIMEOUT_MS,
+          log: (level, message) => this.#log(level, message),
+        });
         this.#hub = new MultiAgentAapHub({
           stateDb: this.#stateDb,
           cacheDb: this.#cacheDb,
@@ -567,12 +615,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           agentConfig: this.#agentConfig,
           catalog: AGENT_CATALOG,
           onSessionNotification: (event) => {
-            this.#enqueueSessionNotification(event);
+            this.#pushDispatcher.enqueue(event);
           },
           onProjectsChanged: () => {
             this.#deviceService?.notifyProjectsChanged();
             this.#presence?.reportNow();
           },
+          ...(this.#telemetry ? { telemetry: this.#telemetry } : {}),
           ...(this.options.agentHandlerFactory ? { handlerFactory: this.options.agentHandlerFactory } : {}),
           ...(this.options.hubOptions ?? {}),
         });
@@ -593,6 +642,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           getSelfLanDeviceId: () => this.#stateDb.getOrCreateLanIdentity().deviceId,
           getSelfDeviceName: () => this.#activeDeviceName(),
           getDefaultClientLabel: () => this.#activeDeviceName(),
+          defaultPort: this.#channelProfile.defaultLanPort,
           onPeerChanged: () => {
             this.#deviceService?.notifySettingsChanged();
             this.#emitStatus();
@@ -625,7 +675,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
           httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
         });
+        const localRouterStartedAt = Date.now();
         await this.#router.start();
+        this.#telemetry?.recordConnectionResult({
+          connection: "local",
+          outcome: "ok",
+          latencyMs: Date.now() - localRouterStartedAt,
+        });
         checkNotStopped();
         await this.#mountLocalAdmin();
         checkNotStopped();
@@ -643,7 +699,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
         await this.#syncLocalMcpServer();
         checkNotStopped();
-        if (this.#stateDb.getLanSettings().enabled) {
+        if (this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort).enabled) {
           await this.#startLanRuntime().catch((err) => {
             this.#lanLastError = err instanceof Error ? err.message : String(err);
             this.#log("warn", "LAN service failed to start on boot", { error: this.#lanLastError });
@@ -668,6 +724,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
         this.#readyPayload = this.#buildReady(tunnel.credential, tunnel.expires_at_unix_ms);
         this.#log("info", "connector ready", { mode: this.hostMode });
+        this.#telemetry?.start();
 
         void this.#maybeAutoConnectRemote();
         return this.#readyPayload;
@@ -747,6 +804,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#mutex);
     await quiet(() => this.#appearanceSyncPromise);
     await quiet(() => this.#disconnectRemoteInternal());
+    await quiet(() => this.#telemetry?.stop());
     await quiet(() => this.#stopLanRuntime());
     await quiet(() => this.#lanPeers?.dispose());
     await quiet(() => this.#localMcp?.stop());
@@ -784,6 +842,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       catalog: AGENT_CATALOG,
       agentConfig: this.#agentConfig,
       resolveCaller,
+      ...(this.#telemetry ? { telemetry: this.#telemetry } : {}),
     });
     const terminals = new TerminalsService({ terminals: this.#terminals, stateDb: this.#stateDb, resolveCaller });
     const device = new DeviceService({
@@ -823,6 +882,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           void this.#syncAppearanceToCloud();
           this.#lanMdns?.announce(120);
         }
+        if (changed?.telemetryEnabledChanged && !this.#stateDb.getSettings().telemetryEnabled) {
+          this.#telemetry?.clearBuffer();
+        }
         this.#presence?.reportNow();
         this.#emitStatus();
       },
@@ -836,6 +898,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       },
       lanPeers: this.#lanPeers,
       getLanEndpoints: () => this.#advertisedLanEndpoints(),
+      getOrchesInstallerOptions: () => ({ channel: this.channel }),
       ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
@@ -948,7 +1011,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       const parsed = Number.parseInt(rawEnv, 10);
       if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) return parsed;
     }
-    return DEFAULT_LOCAL_MCP_PORT;
+    return this.#channelProfile.defaultLocalMcpPort;
   }
 
   async #syncLocalMcpServer(): Promise<void> {
@@ -963,11 +1026,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #buildLocalMcpConfig(): LocalAdminLocalMcpConfig {
     const allowLocalMcp = this.#effectiveAllowLocalMcp();
     const mode = this.#activeProfile()?.binding?.mode ?? null;
-    const defaultDir = resolveDataDir();
-    const extraDirArgs = path.resolve(this.dataDir) !== path.resolve(defaultDir) ? ["--data-dir", this.dataDir] : [];
+    const releaseDefaultDir = resolveDataDir(undefined, {}, { channel: "release" });
+    const extraDirArgs =
+      path.resolve(this.dataDir) !== path.resolve(releaseDefaultDir) ? ["--data-dir", this.dataDir] : [];
     const argvEntry = process.argv[1] ? path.resolve(process.argv[1]) : "";
     const hasScriptEntry = /\.(?:[cm]?js)$/i.test(argvEntry);
-    const stdioCommand = hasScriptEntry ? process.execPath : "anywhere-cli";
+    const stdioCommand = hasScriptEntry ? process.execPath : this.#channelProfile.cliCommandNames[1];
     const stdioArgs = hasScriptEntry
       ? [argvEntry, "mcp", "serve", ...extraDirArgs]
       : ["mcp", "serve", ...extraDirArgs];
@@ -1188,6 +1252,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       lan_running: this.#lanGateway?.isRunning ?? false,
       lan_port: this.#lanGateway?.port ?? null,
       lan_device_id: this.#stateDb.getOrCreateLanIdentity().deviceId,
+      telemetry_enabled: this.#stateDb.getSettings().telemetryEnabled,
+      telemetry_env_disabled: isTelemetryDisabledByEnv(process.env),
     } as LocalAdminStatus;
   }
 
@@ -1249,7 +1315,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           : (this.#activeProfile()?.serverUrl ||
               this.options.defaultServerUrl ||
               process.env.AA_SERVER_URL?.trim() ||
-              DEFAULT_CLOUD_SERVER_URL);
+              this.#channelProfile.defaultCloudServerUrl);
       let serverUrl = normalizeCliServerUrl(rawServer);
       if (serverUrl === "") {
         throw new InvalidArgumentError("server_url is required (no active profile or default server configured)", {
@@ -2166,6 +2232,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     if (!profile || !profile.auth || !binding?.enrollOnline) return;
     await this.#disconnectRemoteInternal();
     const generation = ++this.#remoteGeneration;
+    const connectStartedAt = Date.now();
     this.#setConnection("connecting");
     try {
       const entries = await this.#latestRouterTokens();
@@ -2238,6 +2305,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       this.#startPresence(profile, entries, generation);
       this.#startRemoteLinkMonitor(generation);
       this.#setConnection("online");
+      this.#telemetry?.recordConnectionResult({
+        connection: "cloud",
+        outcome: "ok",
+        latencyMs: Date.now() - connectStartedAt,
+      });
       const pendingAppearance = this.#stateDb.getPendingCloudAppearanceSync();
       if (pendingAppearance.name || pendingAppearance.color) {
         void this.#syncAppearanceToCloud();
@@ -2258,6 +2330,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
+      this.#telemetry?.recordConnectionResult({
+        connection: "cloud",
+        outcome: "error",
+        latencyMs: Date.now() - connectStartedAt,
+        errorCode: classifyRuntimeErrorCode(error),
+      });
       this.#setConnection("error", message);
       this.#log("warn", `remote connect failed: ${message}`);
       if (throwOnError) throw error;
@@ -2317,156 +2395,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#presence.start();
   }
 
-  #enqueueSessionNotification(event: SessionNotificationEvent): void {
-    // Serialize notification RPCs per session AND coalesce queued `progress` bursts under slow networks
-    // so a stalled `progress` stream never builds an unbounded backlog ahead of `activity` / `error` / `interrupted`.
-    const key = event.sessionId;
-    let state = this.#pushSessionQueues.get(key);
-    if (!state) {
-      state = { running: false, inFlightType: null, pending: [] };
-      this.#pushSessionQueues.set(key, state);
-    }
-    const pending = state.pending;
-    if (event.eventType === "progress") {
-      this.#pushCooldowns.delete(`${event.sessionId}:activity`);
-      this.#pushCooldowns.delete(`${event.sessionId}:error`);
-      if (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
-        // Coalesce consecutive unsent progress updates to only the latest snapshot.
-        pending[pending.length - 1] = event;
-      } else {
-        pending.push(event);
-      }
-    } else if (event.eventType === "interrupted") {
-      // `interrupted` terminates the Live Activity, so any unsent trailing progress updates are obsolete.
-      while (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
-        pending.pop();
-      }
-      pending.push(event);
-    } else if (event.eventType === "activity" || event.eventType === "error") {
-      // Drop obsolete unsent trailing progress updates UNLESS the immediately preceding event was a terminal
-      // state (`activity`/`error`), in which case keep ONE progress transition so the server observes Turn 2.
-      while (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
-        const beforeType =
-          pending.length >= 2 ? pending[pending.length - 2]!.eventType : state.inFlightType;
-        if (beforeType === "activity" || beforeType === "error") {
-          break;
-        }
-        pending.pop();
-      }
-      pending.push(event);
-    } else {
-      pending.push(event);
-    }
-
-    if (state.running) return;
-    state.running = true;
-    void (async () => {
-      try {
-        while (state.pending.length > 0) {
-          const nextEvent = state.pending.shift()!;
-          state.inFlightType = nextEvent.eventType;
-          try {
-            await this.#handleSessionNotification(nextEvent);
-          } catch {
-            // `#handleSessionNotification` handles its own logging; never break the session drain loop.
-          }
-        }
-      } finally {
-        state.running = false;
-        state.inFlightType = null;
-        if (state.pending.length === 0 && this.#pushSessionQueues.get(key) === state) {
-          this.#pushSessionQueues.delete(key);
-        }
-      }
-    })();
-  }
-
-  async #handleSessionNotification(event: SessionNotificationEvent): Promise<void> {
-    if (this.#stopping) return;
-    const profile = this.#activeProfile();
-    const binding = profile?.binding;
-    const mesh = this.#remoteMesh;
-    if (!binding || !mesh || !this.remoteConnected) return;
-
-    const isLiveActivityEvent = isLiveActivityOnlyEvent(event.eventType);
-    if (event.eventType === "progress") {
-      // Clear local terminal cooldowns BEFORE any encrypted-mode or legacy-server early return, so a fast
-      // follow-up turn's completion or error is never swallowed within the 4s cooldown window.
-      this.#pushCooldowns.delete(`${event.sessionId}:activity`);
-      this.#pushCooldowns.delete(`${event.sessionId}:error`);
-    }
-    if (isLiveActivityEvent && this.#pushServerRejectsLiveActivityEvents) return;
-    // Encrypted-mode redline: never leak Todo progress timing or metadata off an encrypted device.
-    if (binding.mode === "encrypted" && event.eventType === "progress") return;
-
-    const now = Date.now();
-    const cooldownMs = this.options.notifyPushCooldownMs ?? DEFAULT_NOTIFY_PUSH_COOLDOWN_MS;
-    if (cooldownMs > 0 && !isLiveActivityEvent) {
-      const key = `${event.sessionId}:${event.eventType}`;
-      const prev = this.#pushCooldowns.get(key);
-      if (prev !== undefined && now - prev < cooldownMs) return;
-      this.#pushCooldowns.set(key, now);
-      if (this.#pushCooldowns.size > 200) {
-        for (const [k, ts] of this.#pushCooldowns) {
-          if (now - ts >= cooldownMs) this.#pushCooldowns.delete(k);
-        }
-      }
-    }
-
-    const payload = buildNotifyPushPayload({
-      deviceId: binding.deviceId,
-      mode: binding.mode,
-      deviceName: this.#activeDeviceName(),
-      event,
-      includeActorRole: !this.#pushServerRejectsActorRole,
-      includeProgressFields: !this.#pushServerRejectsLiveActivityEvents,
-    });
-
-    if (event.eventType === "approval") {
-      this.#presence?.reportNow();
-    }
-
-    try {
-      await mesh.unary(CONTROL_SERVICE, "notify_push", payload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
-    } catch (error) {
-      if (isMethodNotFound(error)) {
-        if (!this.#pushMethodMissingLogged) {
-          this.#pushMethodMissingLogged = true;
-          this.#log("warn", `control plane does not implement ${CONTROL_SERVICE}/notify_push yet`);
-        }
-        return;
-      }
-      if (isInvalidArgumentPushError(error) && isLiveActivityEvent) {
-        this.#pushServerRejectsLiveActivityEvents = true;
-        this.#log(
-          "info",
-          `control plane rejected ${event.eventType} on ${CONTROL_SERVICE}/notify_push; disabling Live Activity progress/interrupt pushes for this connection`,
-        );
-        return;
-      }
-      const { legacyPayload, droppedActorRole, droppedProgressFields } = stripExtendedNotifyPushFields(payload);
-      if (isInvalidArgumentPushError(error) && (droppedActorRole || droppedProgressFields)) {
-        if (droppedActorRole) this.#pushServerRejectsActorRole = true;
-        if (droppedProgressFields) this.#pushServerRejectsLiveActivityEvents = true;
-        this.#log(
-          "info",
-          `control plane rejected extended fields on ${CONTROL_SERVICE}/notify_push; retrying without them for backward compatibility`,
-        );
-        try {
-          await mesh.unary(CONTROL_SERVICE, "notify_push", legacyPayload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
-          return;
-        } catch (retryError) {
-          this.#log(
-            "warn",
-            `push notification dispatch failed after legacy retry: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
-          );
-          return;
-        }
-      }
-      this.#log("warn", `push notification dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
   async #disconnectRemoteInternal(): Promise<void> {
     this.#remoteGeneration += 1;
     if (this.#remoteLinkMonitor) {
@@ -2482,8 +2410,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteProfileId = null;
     this.#remoteMode = null;
     this.#routerToken = null;
-    this.#pushServerRejectsActorRole = false;
-    this.#pushServerRejectsLiveActivityEvents = false;
+    this.#pushDispatcher.resetConnectionState();
     await presence?.stop().catch(() => undefined);
     await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);
@@ -2559,6 +2486,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         ...(input.expectedSasCode !== undefined ? { expectedSasCode: input.expectedSasCode } : {}),
       });
       if (result.paired_client !== null) {
+        this.#telemetry?.recordFeatureUsed("lan_pairing");
         this.#emitStatus();
       }
       return result;
@@ -2608,17 +2536,33 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#log("info", "cache cleared");
   }
 
+  async setTelemetry(enabled: boolean): Promise<{ telemetryEnabled: boolean; telemetryEnvDisabled: boolean }> {
+    return this.#exclusive(async () => {
+      const updated = this.#stateDb.updateSettings({ telemetryEnabled: enabled }, { markCloudSync: false });
+      const envDisabled = isTelemetryDisabledByEnv(process.env);
+      if (!updated.telemetryEnabled || envDisabled) {
+        this.#telemetry?.clearBuffer();
+      }
+      this.#deviceService?.notifySettingsChanged();
+      this.#emitStatus();
+      return {
+        telemetryEnabled: updated.telemetryEnabled,
+        telemetryEnvDisabled: envDisabled,
+      };
+    });
+  }
+
   // ── LAN service & outbound LAN/VPN peers (independent of cloud profiles) ───────────────────────────────────────
 
   #advertisedLanEndpoints(portOverride?: number): LanEndpointSpec[] {
-    const port = portOverride ?? this.#lanGateway?.port ?? this.#stateDb.getLanSettings().port;
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
+    const port = portOverride ?? this.#lanGateway?.port ?? settings.port;
     if (!port || port <= 0) return [];
-    const settings = this.#stateDb.getLanSettings();
     return buildAdvertisedEndpoints(settings, port, inspectNetworkInterfaces());
   }
 
   #resolveLanBindHosts(): string[] {
-    const settings = this.#stateDb.getLanSettings();
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
     if (settings.bindMode !== "selected" || settings.selectedInterfaces.length === 0) {
       return ["0.0.0.0"];
     }
@@ -2637,7 +2581,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async #startLanRuntime(): Promise<void> {
     if (this.#lanGateway?.isRunning) return;
-    const settings = this.#stateDb.getLanSettings();
+    const lanStartedAt = Date.now();
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
     const identity = this.#stateDb.getOrCreateLanIdentity();
 
     const lanRouter = new LanRouterHost({
@@ -2683,6 +2628,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         getPlatform: () => devicePlatform(),
         getConnectorVersion: () => this.connectorVersion,
         getEndpoints: (actualPort) => this.#advertisedLanEndpoints(actualPort),
+        defaultPort: this.#channelProfile.defaultLanPort,
         onClientPaired: () => {
           this.#emitStatus();
         },
@@ -2704,6 +2650,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
       if (settings.mdnsEnabled && !this.options.lanOptions?.disableMdns) {
         const mdns = new LanMdnsAdvertiser({
+          serviceType: this.#channelProfile.lanMdnsServiceType,
           getDescriptor: () => {
             const activePort = this.#lanGateway?.port;
             if (!activePort) return null;
@@ -2729,6 +2676,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       }
 
       this.#log("info", "LAN gateway started", { port: bound.port, hosts: bound.hosts });
+      this.#telemetry?.recordConnectionResult({
+        connection: "lan",
+        outcome: "ok",
+        latencyMs: Date.now() - lanStartedAt,
+      });
       this.#emitStatus();
     } catch (err) {
       await gateway?.stop().catch(() => undefined);
@@ -2736,6 +2688,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       await businessMesh?.close().catch(() => undefined);
       await lanRouter.stop().catch(() => undefined);
       this.#lanLastError = err instanceof Error ? err.message : String(err);
+      this.#telemetry?.recordConnectionResult({
+        connection: "lan",
+        outcome: "error",
+        latencyMs: Date.now() - lanStartedAt,
+        errorCode: classifyRuntimeErrorCode(err),
+      });
       this.#emitStatus();
       throw err;
     }
@@ -2763,11 +2721,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   getLanStatus(): LanStatus {
-    const settings = this.#stateDb.getLanSettings();
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
     const identity = this.#stateDb.getOrCreateLanIdentity();
     const interfaces = inspectNetworkInterfaces();
     const actualPort = this.#lanGateway?.port ?? null;
-    const effectivePort = actualPort ?? (settings.port > 0 ? settings.port : DEFAULT_LAN_PORT);
+    const effectivePort = actualPort ?? (settings.port > 0 ? settings.port : this.#channelProfile.defaultLanPort);
     const endpoints = buildAdvertisedEndpoints(settings, effectivePort, interfaces);
     return {
       enabled: settings.enabled,
@@ -2803,8 +2761,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     allowBeingRelayed?: boolean;
   }): Promise<LanStatus> {
     return this.#exclusive(async () => {
-      const prev = this.#stateDb.getLanSettings();
-      const next = this.#stateDb.updateLanSettings(patch);
+      const prev = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
+      const next = this.#stateDb.updateLanSettings(patch, this.#channelProfile.defaultLanPort);
       const needsRestart =
         prev.port !== next.port ||
         prev.bindMode !== next.bindMode ||
@@ -2820,6 +2778,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         if (next.mdnsEnabled && !this.options.lanOptions?.disableMdns) {
           await this.#lanMdns?.stop().catch(() => undefined);
           const mdns = new LanMdnsAdvertiser({
+            serviceType: this.#channelProfile.lanMdnsServiceType,
             getDescriptor: () => {
               const activePort = this.#lanGateway?.port;
               if (!activePort) return null;
@@ -2918,6 +2877,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       : await discoverLanDevicesViaMdns({
           timeoutMs: input.timeoutMs,
           excludeDeviceIds: selfIds,
+          serviceType: this.#channelProfile.lanMdnsServiceType,
         });
 
     const knownIds = new Set<string>(input.knownDeviceIds ?? []);
@@ -2987,7 +2947,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       const nonCustom = existing.endpoints.filter((e) => e.kind !== "custom");
       const custom: LanEndpointSpec[] = [];
       for (const raw of input.customEndpoints) {
-        const parsed = parseEndpointString(raw, DEFAULT_LAN_PORT, "custom");
+        const parsed = parseEndpointString(raw, this.#channelProfile.defaultLanPort, "custom");
         if (parsed) custom.push({ ...parsed, kind: "custom", label: "Custom" });
       }
       nextEndpoints = dedupeEndpoints([...custom, ...nonCustom]);

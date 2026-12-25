@@ -58,6 +58,11 @@ import type { DeviceRecord } from "@/lib/types/v3"
 import { guardImeFormEnter } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import {
+  applyPreviewWatchEvent,
+  createPreviewWatchState,
+  type PreviewWatchState,
+} from "@/lib/workbench/preview-events"
+import {
   DEFAULT_PORT_RANGE,
   PORT_RANGE_PRESETS,
   readSavedPortRange,
@@ -117,7 +122,8 @@ export function DevicePreviewsPanel({
   const [portsUnsupported, setPortsUnsupported] = useState(false)
 
   // ── FRP Previews State ──
-  const [previews, setPreviews] = useState<PreviewInfo[]>([])
+  const [previewState, setPreviewState] = useState<PreviewWatchState>(() => createPreviewWatchState())
+  const previews = previewState.previews
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
@@ -163,7 +169,7 @@ export function DevicePreviewsPanel({
     setError(null)
     try {
       const res = await tunnelManager.listPreviews(device)
-      setPreviews(res.previews)
+      setPreviewState((prev) => applyPreviewWatchEvent(prev, { type: "snapshot", previews: res.previews }))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -188,13 +194,14 @@ export function DevicePreviewsPanel({
 
   useEffect(() => {
     if (!frpAvailable || !tunnelManager || !device) {
-      setPreviews([])
+      setPreviewState(createPreviewWatchState())
       setError(null)
       setLoading(false)
       return
     }
     const abort = new AbortController()
     let active = true
+    setPreviewState(createPreviewWatchState())
     setLoading(true)
     setError(null)
     void (async () => {
@@ -202,21 +209,7 @@ export function DevicePreviewsPanel({
         for await (const ev of tunnelManager.watchPreviews(device, abort.signal)) {
           if (!active || abort.signal.aborted) break
           setLoading(false)
-          if (ev.type === "snapshot" && ev.previews) {
-            setPreviews(ev.previews)
-          } else if ((ev.type === "opened" || ev.type === "updated") && ev.preview) {
-            setPreviews((prev) => {
-              const next = prev.filter((p) => p.preview_id !== ev.preview!.preview_id)
-              return [ev.preview!, ...next]
-            })
-          } else if (ev.type === "closed" && ev.preview_id) {
-            setPreviews((prev) => prev.filter((p) => p.preview_id !== ev.preview_id))
-          } else if (ev.type === "error" && ev.preview) {
-            setPreviews((prev) => {
-              const next = prev.filter((p) => p.preview_id !== ev.preview!.preview_id)
-              return [ev.preview!, ...next]
-            })
-          }
+          setPreviewState((prev) => applyPreviewWatchEvent(prev, ev, { updateStrategy: "prepend" }))
         }
       } catch (err) {
         if (!active || abort.signal.aborted) return
@@ -294,12 +287,14 @@ export function DevicePreviewsPanel({
           visibility: "private",
           ...(row.processName ? { title: `${row.processName} :${row.port}` } : {}),
         })
-        setPreviews((prev) => [created, ...prev.filter((item) => item.preview_id !== created.preview_id)])
+        setPreviewState((prev) =>
+          applyPreviewWatchEvent(prev, { type: "opened", preview: created }, { updateStrategy: "prepend" })
+        )
         toast.success(t("previews.opened"))
       } else if (row.preview) {
         const id = row.preview.preview_id
         await tunnelManager.closePreview(device, id)
-        setPreviews((prev) => prev.filter((item) => item.preview_id !== id))
+        setPreviewState((prev) => applyPreviewWatchEvent(prev, { type: "closed", preview_id: id }))
         toast.success(t("previews.closed"))
       }
     } catch (err) {
@@ -324,7 +319,9 @@ export function DevicePreviewsPanel({
         visibility: privateOnly ? "private" : visibility,
         ...(titleInput.trim() ? { title: titleInput.trim() } : {}),
       })
-      setPreviews((prev) => [created, ...prev.filter((p) => p.preview_id !== created.preview_id)])
+      setPreviewState((prev) =>
+        applyPreviewWatchEvent(prev, { type: "opened", preview: created }, { updateStrategy: "prepend" })
+      )
       setPortInput("")
       setTitleInput("")
       setAddOpen(false)
@@ -344,7 +341,9 @@ export function DevicePreviewsPanel({
         preview_id: p.preview_id,
         visibility: nextVis,
       })
-      setPreviews((prev) => prev.map((x) => (x.preview_id === updated.preview_id ? updated : x)))
+      setPreviewState((prev) =>
+        applyPreviewWatchEvent(prev, { type: "updated", preview: updated }, { updateStrategy: "in_place" })
+      )
       toast.success(t("common.saved"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -355,7 +354,7 @@ export function DevicePreviewsPanel({
     if (!tunnelManager || !device) return
     try {
       await tunnelManager.closePreview(device, previewId)
-      setPreviews((prev) => prev.filter((p) => p.preview_id !== previewId))
+      setPreviewState((prev) => applyPreviewWatchEvent(prev, { type: "closed", preview_id: previewId }))
       toast.success(t("previews.closed"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))

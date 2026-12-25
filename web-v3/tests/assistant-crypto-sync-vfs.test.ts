@@ -107,6 +107,25 @@ describe("Dual-fingerprint 3-way Assistant sync decision matrix", () => {
     expect(
       resolveSyncDecision({ localHash: "h2", syncedHash: "h1", cloudHash: "h3", isOpen: false })
     ).toBe("fork_local")
+    // Cloud tombstone cases (Round-3 P1-2)
+    expect(
+      resolveSyncDecision({ localHash: null, syncedHash: null, cloudHash: null, isOpen: false, cloudDeleted: true })
+    ).toBe("noop")
+    expect(
+      resolveSyncDecision({ localHash: "h1", syncedHash: "h1", cloudHash: null, isOpen: false, cloudDeleted: true })
+    ).toBe("delete_local")
+    expect(
+      resolveSyncDecision({ localHash: "h1", syncedHash: "h1", cloudHash: null, isOpen: true, cloudDeleted: true })
+    ).toBe("delete_local")
+    expect(
+      resolveSyncDecision({ localHash: "h2", syncedHash: "h1", cloudHash: null, isOpen: false, cloudDeleted: true })
+    ).toBe("fork_local")
+    expect(
+      resolveSyncDecision({ localHash: "h2", syncedHash: "h1", cloudHash: null, isOpen: true, cloudDeleted: true })
+    ).toBe("fork_local")
+    expect(
+      resolveSyncDecision({ localHash: "h1", syncedHash: null, cloudHash: null, isOpen: false, cloudDeleted: true })
+    ).toBe("fork_local")
   })
 })
 

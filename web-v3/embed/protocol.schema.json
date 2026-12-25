@@ -477,6 +477,9 @@
             "overflow"
           ]
         },
+        "tone": {
+          "$ref": "#/definitions/ConfigTone"
+        },
         "disabled": {
           "type": "boolean"
         },
@@ -495,25 +498,7 @@
         "options": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "value": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "description": {
-                "type": "string"
-              },
-              "group": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "value",
-              "name"
-            ]
+            "$ref": "#/definitions/ConfigOptionChoice"
           }
         }
       },
@@ -522,6 +507,49 @@
         "name",
         "current",
         "options"
+      ]
+    },
+    "ConfigTone": {
+      "type": "string",
+      "enum": [
+        "default",
+        "accent",
+        "success",
+        "warning",
+        "danger"
+      ]
+    },
+    "ConfigOptionChoice": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "short_label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/ConfigTone"
+        },
+        "badges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "value",
+        "name"
       ]
     },
     "SessionCapabilitiesView": {

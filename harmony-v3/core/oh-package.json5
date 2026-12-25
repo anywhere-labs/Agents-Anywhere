@@ -1,0 +1,11 @@
+{
+  "name": "@aa/core",
+  "version": "3.0.0",
+  "description": "Agents Anywhere v3 HarmonyOS core client (auth, MeshCall contracts, E2E Noise_IK tunnel pool, aa.native/3 bridge).",
+  "main": "Index.ets",
+  "author": "Agents Anywhere",
+  "license": "MIT",
+  "dependencies": {
+    "meshcall": "file:../vendor/meshcall-arkts/meshcall"
+  }
+}

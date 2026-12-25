@@ -55,7 +55,7 @@ Full schema: [`server-v3/generated/aa-v3-control.meshcall.json`](../../server-v3
 <!-- /aa:block -->
 
 <!-- aa:block id="proto.http-api" -->
-## Server v3 HTTP API Endpoint Groups (95 Paths)
+## Server v3 HTTP API Endpoint Groups (96 Paths)
 
 Full OpenAPI spec: [`server-v3/generated/openapi.json`](../../server-v3/generated/openapi.json) (mounted behind `/api/control/*` in production, except root `/d/<code>` short links and `/.well-known/*`).
 
@@ -68,7 +68,7 @@ Full OpenAPI spec: [`server-v3/generated/openapi.json`](../../server-v3/generate
 | `/drive/*` | 16 | `full` / Public (`/d/<code>`) | S3/RustFS SigV4 presigned uploads/downloads, folder hierarchy (`/Transfers` + `/Orches`), quota enforcement, revocable public short download links (`/d/<code>`) |
 | `/assistant/*` | 8 | `full` | Orches conversation sync, KEK/DEK PIN encryption envelopes, Tokens Anywhere PKCE key reuse |
 | `/previews/*` | 3 | `full` | 3-tier policy (global → entitlements → per-user admin override) port preview CRUD & `__Host-aa_preview` gateway auth |
-| `/push/*` | 6 | `full` | Push capability discovery (`/push/config`), JPush/APNs/Web Push token registration, shared-activity notification opt-in |
+| `/push/*` | 7 | `full` | Push capability discovery (`/push/config`), JPush/APNs/Web Push & iOS 17.2+ Live Activity Push-to-Start token registration (`/push/live-activity-start-token`), unified category & shared-activity preferences (`/push/preferences`) |
 | `/mcp/*`, `/oauth/*`, `/.well-known/*` | 8 | OAuth 2.1 PKCE / `full` | Cloud Streamable HTTP `/mcp` (22 tools, `normal` + `allow_mcp` only), RFC 9728/8414 discovery, dynamic client registration & grant revocation |
 | `/admin/*`, `/announcement` | 18 | `admin` / `full` | Live KPIs, daily analytics trends, user/fleet administration, metadata-only audit logs, runtime toggles, preview admin & announcements |
 | `/internal/*`, `/healthz`, `/readyz` | 6 | Internal Secret / Public | `frps` HTTP plugin verification (requires non-empty `AA_PREVIEW_FRP_PLUGIN_SECRET`), preview proxy internal auth, liveness/readiness probes |
@@ -87,10 +87,11 @@ When updating any cross-language rule or cryptographic framing, **edit the JSON 
 | `device-palette.json` | 16-swatch semantic palette order, notification hex & primary-8 UTF-16 `* 31` hash fallback | `server-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `composer-mentions-vectors.json` | `@[label](#rN)` + `<aa-refs>` prompt compile & parse golden vectors | `web-v3`, `ios-v3`, `android-v3` |
 | `lan-tunnel-proof-vectors.json` | Local Direct `Noise_IK` tunnel proof & anti-replay verification vectors | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `notifications-and-live-activity.json` | 7 canonical event types, stable `event_id` & E2EE `enc:<sha256_24>` dedup, foreground/background channel routing, multi-session Live Activity 5-tier priority & `alert_focus`, E2EE/collaborator redaction | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 <!-- /aa:block -->
 
 <!-- aa:block id="proto.migrations-and-compat" -->
-## Database Migrations (`v3_1`–`v3_11`) & Backward-Compatibility Redlines
+## Database Migrations (`v3_1`–`v3_13`) & Backward-Compatibility Redlines
 
 `server-v3/migrations/versions/v3_N.py` forms a strict linear **Expand-First** chain:
 
@@ -107,6 +108,8 @@ When updating any cross-language rule or cryptographic framing, **edit the JSON 
 | `v3_9` | Cross-user device sharing (`device_shares`, `device_share_invites`) |
 | `v3_10` | `users.notify_shared_activity` opt-in column (default off) |
 | `v3_11` | `drive_share_links` for revocable public Cloud Drive short links (`/d/<code>`) |
+| `v3_12` | Persistent deletion tombstones (`deleted`, `deleted_at`) on `assistant_conversations` |
+| `v3_13` | Per-category synced notification preference columns on `users` (`notify_on_approval`, `notify_on_question`, `notify_on_complete`, `notify_on_error`, `notify_sound`, default enabled) |
 
 **Production Mixed-Version Redlines**:
 1. **Additive responses only; new fields MUST be optional**: Swift `Codable` and Kotlin `kotlinx.serialization` (`ignoreUnknownKeys = true`) must decode new fields optionally and degrade gracefully when absent.

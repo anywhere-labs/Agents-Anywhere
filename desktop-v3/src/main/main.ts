@@ -85,6 +85,7 @@ import {
   serveStatic,
 } from "./app-protocol.js";
 import { ConnectorSupervisor } from "./connector-supervisor.js";
+import { getDesktopChannelProfile, resolveDesktopChannel } from "./channel.js";
 import {
   getDesktopCliStatus,
   installDesktopCli,
@@ -92,7 +93,7 @@ import {
   uninstallDesktopCli,
   type CliInstallerOptions,
 } from "./cli-installer.js";
-import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
+import { deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
 import {
   cleanupTempPreviewDir,
   listLocalOpenWithApps,
@@ -105,6 +106,7 @@ import {
 import {
   ActiveNotificationTracker,
   formatDockBadge,
+  isDesktopWindowFocused,
   sanitizeNotificationCount,
   sanitizeNotificationPayload,
 } from "./notifications.js";
@@ -121,11 +123,13 @@ import { executeFactoryReset, sanitizeBackupPayload } from "./factory-reset.js";
 import { fallbackPageHtml } from "./fallback-page.js";
 import {
   resolveBuildInfoPath,
+  resolveBundledCodexBridgeBinPath,
   resolveBundledFrpcPath,
   resolveBundledOrchesBinPath,
   resolveConfigPath,
   resolveConnectorCliEntry,
   resolveConnectorDataDir,
+  sanitizeCrossChannelEnv,
   resolveConnectorEntry,
   resolveConnectorLogsDir,
   resolveIconPath,
@@ -134,6 +138,7 @@ import {
 } from "./paths.js";
 import {
   desktopInstallation,
+  machineStatePath,
   MachineStateStore,
   resolveDesktopExecutablePath,
 } from "./machine-state.js";
@@ -156,9 +161,38 @@ import {
   type DesktopUpdateConfig,
 } from "./update-service.js";
 
-const APP_NAME = "Agents Anywhere";
-const APP_USER_MODEL_ID = "dev.agentsanywhere.desktop.v3";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function readBuildInfo(): { serverVersion: string; channel?: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(resolveBuildInfoPath(app.getAppPath()), "utf8")) as {
+      serverVersion?: string;
+      channel?: string;
+    };
+    const channel =
+      typeof parsed.channel === "string" && parsed.channel.trim() ? parsed.channel.trim() : undefined;
+    if (typeof parsed.serverVersion === "string" && parsed.serverVersion.trim()) {
+      return { serverVersion: parsed.serverVersion.trim(), ...(channel ? { channel } : {}) };
+    }
+    if (channel) {
+      return { serverVersion: app.getVersion(), channel };
+    }
+  } catch {
+    // Fallback to app version when build-info.json is not present.
+  }
+  return { serverVersion: app.getVersion() };
+}
+
+const INITIAL_BUILD_INFO = readBuildInfo();
+// Packaged builds lock channel identity to the packaged bundle (`build-info.json` / default)
+// so an ambient `AA_CHANNEL=release` inherited from a Stable terminal never downgrades Alpha.
+const DESKTOP_CHANNEL = app.isPackaged
+  ? resolveDesktopChannel(process.argv, {}, INITIAL_BUILD_INFO.channel)
+  : resolveDesktopChannel(process.argv, process.env, INITIAL_BUILD_INFO.channel);
+const CHANNEL_PROFILE = getDesktopChannelProfile(DESKTOP_CHANNEL);
+const APP_NAME = CHANNEL_PROFILE.appName;
+const APP_USER_MODEL_ID = CHANNEL_PROFILE.appId;
+const ACTIVE_DEEP_LINK_SCHEME = CHANNEL_PROFILE.deepLinkScheme;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -182,10 +216,11 @@ let tray: Tray | null = null;
 let lastTraySignature = "";
 let quitting = false;
 let supervisorStopped = false;
+let supervisorStopPromise: Promise<void> | null = null;
 let conflictDialogOpen = false;
 let shellEnv: NodeJS.ProcessEnv = { ...process.env };
 const pendingDeepLinks: string[] = [];
-const initialDeepLink = deepLinkFromArgv(process.argv);
+const initialDeepLink = deepLinkFromArgv(process.argv, ACTIVE_DEEP_LINK_SCHEME);
 if (initialDeepLink) pendingDeepLinks.push(initialDeepLink);
 let rendererReadyForDeepLinks = false;
 let boundsSaveTimer: NodeJS.Timeout | null = null;
@@ -236,6 +271,16 @@ function tr(zh: string, en: string): string {
 // ── Config, Origins & Theme Helpers ──────────────────────────────────────────────────────────────────────────────
 
 function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig } {
+  const resolveDefaultControlUrl = (raw?: string): string => {
+    const trimmed = raw?.trim() ?? "";
+    if (
+      DESKTOP_CHANNEL === "alpha" &&
+      (!trimmed || trimmed === getDesktopChannelProfile("release").defaultControlUrl)
+    ) {
+      return CHANNEL_PROFILE.defaultControlUrl;
+    }
+    return trimmed;
+  };
   try {
     const parsed = JSON.parse(readFileSync(resolveConfigPath(app.getAppPath()), "utf8")) as {
       defaultControlUrl?: string;
@@ -246,7 +291,7 @@ function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig
     const prereleaseFeedUrl =
       process.env.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL?.trim() || cfg.prereleaseFeedUrl;
     return {
-      defaultControlUrl: parsed.defaultControlUrl ?? "",
+      defaultControlUrl: resolveDefaultControlUrl(parsed.defaultControlUrl),
       updates: {
         ...cfg,
         ...(feedUrl ? { feedUrl } : {}),
@@ -255,7 +300,7 @@ function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig
     };
   } catch {
     return {
-      defaultControlUrl: "",
+      defaultControlUrl: resolveDefaultControlUrl(""),
       updates: {
         ...(process.env.AA_DESKTOP_UPDATE_FEED_URL?.trim()
           ? { feedUrl: process.env.AA_DESKTOP_UPDATE_FEED_URL.trim() }
@@ -266,20 +311,6 @@ function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig
       },
     };
   }
-}
-
-function readBuildInfo(): { serverVersion: string } {
-  try {
-    const parsed = JSON.parse(readFileSync(resolveBuildInfoPath(app.getAppPath()), "utf8")) as {
-      serverVersion?: string;
-    };
-    if (typeof parsed.serverVersion === "string" && parsed.serverVersion.trim()) {
-      return { serverVersion: parsed.serverVersion.trim() };
-    }
-  } catch {
-    // Fallback to app version when build-info.json is not present.
-  }
-  return { serverVersion: app.getVersion() };
 }
 
 function appUrl(route = "/"): string {
@@ -520,6 +551,11 @@ function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
           }),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.cjs"),
+      additionalArguments: [
+        `--aa-channel=${DESKTOP_CHANNEL}`,
+        `--aa-app-name=${APP_NAME}`,
+        `--aa-deep-link-scheme=${ACTIVE_DEEP_LINK_SCHEME}`,
+      ],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -543,18 +579,32 @@ function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
   };
 
   splashOverlay?.destroy();
-  splashOverlay = new SplashOverlayController(win, nativeTheme.shouldUseDarkColors, revealWindowOnce);
+  splashOverlay = new SplashOverlayController(
+    win,
+    nativeTheme.shouldUseDarkColors,
+    revealWindowOnce,
+    APP_NAME,
+  );
   win.once("ready-to-show", revealWindowOnce);
 
   win.on("resize", () => scheduleBoundsSave(win));
   win.on("move", () => scheduleBoundsSave(win));
   win.on("maximize", () => saveWindowBoundsNow(win));
   win.on("unmaximize", () => saveWindowBoundsNow(win));
+  const broadcastWindowFocus = () => {
+    broadcast(IPC.notificationsWindowFocusEvent, isDesktopWindowFocused(mainWindow, sideBrowser));
+  };
   win.on("focus", () => {
     if (process.platform === "win32" && !win.isDestroyed()) {
       win.flashFrame(false);
     }
+    broadcastWindowFocus();
   });
+  win.on("blur", broadcastWindowFocus);
+  win.on("show", broadcastWindowFocus);
+  win.on("hide", broadcastWindowFocus);
+  win.on("minimize", broadcastWindowFocus);
+  win.on("restore", broadcastWindowFocus);
 
   win.on("close", (event) => {
     flushBoundsSave(win);
@@ -752,8 +802,7 @@ function applyBadgeCount(count: number): void {
 }
 
 function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
-  const needsNotification =
-    !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+  const needsNotification = !isDesktopWindowFocused(mainWindow, sideBrowser);
   if (needsNotification && Notification.isSupported()) {
     const body = pairing.sas_code
       ? tr(
@@ -917,8 +966,8 @@ function updateMenuItem(opts?: { withIcon?: boolean }): MenuItemConstructorOptio
             title: tr("检查更新", "Check for Updates"),
             message: tr("已是最新版本", "You’re Up to Date"),
             detail: tr(
-              `Agents Anywhere v${next.currentVersion} 已是当前最新版本。`,
-              `Agents Anywhere v${next.currentVersion} is currently the newest version available.`,
+              `${APP_NAME} v${next.currentVersion} 已是当前最新版本。`,
+              `${APP_NAME} v${next.currentVersion} is currently the newest version available.`,
             ),
             buttons: [tr("好", "OK")],
           };
@@ -1065,7 +1114,7 @@ function createTray(): void {
 
 function createMenu(): void {
   const isMac = process.platform === "darwin";
-  const dataDir = resolveConnectorDataDir();
+  const dataDir = resolveConnectorDataDir(process.env, DESKTOP_CHANNEL);
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
@@ -1131,7 +1180,7 @@ function createMenu(): void {
 
 function installProtocol(): void {
   const webRoot = resolveWebRoot(app.getAppPath());
-  const fallbackHtml = fallbackPageHtml();
+  const fallbackHtml = fallbackPageHtml(APP_NAME);
 
   protocol.handle(APP_SCHEME, async (request) => {
     const url = new URL(request.url);
@@ -1206,6 +1255,7 @@ function installIpc(): void {
     supervisor.resolveConflict(action as ConflictAction),
   );
   handleIpc(IPC.connectorRefreshLocalConnection, () => supervisor.refreshLocalConnection());
+  handleIpc(IPC.connectorSetTelemetry, (enabled) => supervisor.setTelemetry(Boolean(enabled)));
 
   // SSO account custody & enrollment
   handleIpc(IPC.authStatus, () => supervisor.authStatus());
@@ -1468,7 +1518,10 @@ function installIpc(): void {
       const payload = (rawPayload ?? { exportedAt: new Date().toISOString() }) as FactoryResetBackupPayload;
       const sanitized = sanitizeBackupPayload(payload, settings.get());
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-").slice(0, 19);
-      const defaultPath = path.join(app.getPath("documents"), `agents-anywhere-backup-${stamp}.json`);
+      const defaultPath = path.join(
+        app.getPath("documents"),
+        `${CHANNEL_PROFILE.backupPrefix}-${stamp}.json`,
+      );
       const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
       const res = targetWin
         ? await dialog.showSaveDialog(targetWin, {
@@ -1575,6 +1628,7 @@ function installIpc(): void {
 
   // One-click CLI PATH installer (`orches` & `anywhere-cli`) & bundled Agent Skill installer
   const cliInstallerOpts = (): CliInstallerOptions => ({
+    channel: DESKTOP_CHANNEL,
     execPath: process.execPath,
     cliEntry: resolveConnectorCliEntry({
       isPackaged: app.isPackaged,
@@ -1665,6 +1719,7 @@ function installIpc(): void {
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;
+    if (!activeNotifications.claimPayload(payload)) return false;
     let customIcon: Electron.NativeImage | undefined;
     if (payload.iconDataUrl) {
       try {
@@ -1686,9 +1741,9 @@ function installIpc(): void {
     });
     activeNotifications.track(note, () => {
       showWindow(payload.route);
-    });
+    }, { tag: payload.tag });
     note.show();
-    const winUnfocused = !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+    const winUnfocused = !isDesktopWindowFocused(mainWindow, sideBrowser);
     if (winUnfocused) {
       if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.flashFrame(true);
@@ -1701,6 +1756,9 @@ function installIpc(): void {
   handleIpc(IPC.notificationsSetBadge, (rawCount): void => {
     applyBadgeCount(sanitizeNotificationCount(rawCount));
   });
+  handleIpc(IPC.notificationsIsWindowFocused, (): boolean =>
+    isDesktopWindowFocused(mainWindow, sideBrowser),
+  );
 
   // Push events from ConnectorSupervisor to tray & renderer windows
   supervisor.on("state", (state: DesktopStateSnapshot) => {
@@ -1718,15 +1776,18 @@ function installIpc(): void {
 // ── App Lifecycle ────────────────────────────────────────────────────────────────────────────────────────────────
 
 function openDeepLink(raw: string): void {
-  const route = deepLinkRoute(raw);
+  const route = deepLinkRoute(raw, ACTIVE_DEEP_LINK_SCHEME);
   if (route) showWindow(route);
 }
 
 async function recordDesktopInstallation(): Promise<void> {
   try {
-    const store = new MachineStateStore(undefined, (message) => {
-      console.warn(`[desktop-v3] ${message}`);
-    });
+    const store = new MachineStateStore(
+      machineStatePath(undefined, CHANNEL_PROFILE.dotDirName),
+      (message) => {
+        console.warn(`[desktop-v3] ${message}`);
+      },
+    );
     await store.recordInstallation(
       desktopInstallation({
         executablePath: resolveDesktopExecutablePath({
@@ -1738,10 +1799,10 @@ async function recordDesktopInstallation(): Promise<void> {
         packaged: app.isPackaged,
         platform: process.platform,
         appId: APP_USER_MODEL_ID,
-        scheme: DEEP_LINK_SCHEME,
+        scheme: ACTIVE_DEEP_LINK_SCHEME,
         version: app.getVersion(),
         silentLaunchArgs: [HIDDEN_LAUNCH_ARG],
-        dataDir: resolveConnectorDataDir(),
+        dataDir: resolveConnectorDataDir(process.env, DESKTOP_CHANNEL),
       }),
     );
   } catch (error) {
@@ -1751,14 +1812,20 @@ async function recordDesktopInstallation(): Promise<void> {
   }
 }
 
+// Configure channel-specific appName and userData BEFORE requestSingleInstanceLock() so
+// Stable and Alpha (including `yarn dev` vs `yarn dev --alpha`) own separate SingletonLocks.
+app.setName(APP_NAME);
+if (!app.isPackaged || DESKTOP_CHANNEL === "alpha") {
+  app.setPath("userData", path.join(app.getPath("appData"), APP_NAME));
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.setName(APP_NAME);
   if (
     process.platform === "darwin" &&
     hasSilentLaunchArg(process.argv) &&
-    deepLinkFromArgv(process.argv) === null
+    deepLinkFromArgv(process.argv, ACTIVE_DEEP_LINK_SCHEME) === null
   ) {
     // Prevent macOS Dock bounce when spawned explicitly with --hidden / --silent / --background.
     app.setActivationPolicy?.("accessory");
@@ -1767,13 +1834,15 @@ if (!app.requestSingleInstanceLock()) {
     app.setAppUserModelId(APP_USER_MODEL_ID);
   }
   if (process.defaultApp && process.argv[1]) {
-    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+    const protocolArgs = [path.resolve(process.argv[1])];
+    if (DESKTOP_CHANNEL === "alpha") protocolArgs.push("--alpha");
+    app.setAsDefaultProtocolClient(ACTIVE_DEEP_LINK_SCHEME, process.execPath, protocolArgs);
   } else {
-    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+    app.setAsDefaultProtocolClient(ACTIVE_DEEP_LINK_SCHEME);
   }
 
   app.on("second-instance", (_event, argv) => {
-    const route = deepLinkFromArgv(argv);
+    const route = deepLinkFromArgv(argv, ACTIVE_DEEP_LINK_SCHEME);
     if (shouldShowWindowOnSecondInstance(argv, route)) {
       showWindow(route ?? undefined);
     }
@@ -1782,7 +1851,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (app.isReady()) openDeepLink(url);
     else {
-      const route = deepLinkRoute(url);
+      const route = deepLinkRoute(url, ACTIVE_DEEP_LINK_SCHEME);
       if (route) pendingDeepLinks.push(route);
     }
   });
@@ -1914,8 +1983,10 @@ if (!app.requestSingleInstanceLock()) {
         appRoot: app.getAppPath(),
       }),
       execPath: process.execPath,
-      dataDir: resolveConnectorDataDir(),
+      dataDir: resolveConnectorDataDir(process.env, DESKTOP_CHANNEL),
+      ...(DESKTOP_CHANNEL === "alpha" ? { extraServeArgs: ["--alpha"] } : {}),
       env: () => {
+        const safeShellEnv = sanitizeCrossChannelEnv(shellEnv, DESKTOP_CHANNEL);
         const cliEntry = resolveConnectorCliEntry({
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
@@ -1925,14 +1996,27 @@ if (!app.requestSingleInstanceLock()) {
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
           appRoot: app.getAppPath(),
-          env: shellEnv,
+          env: safeShellEnv,
+        });
+        const bundledCodexBridge = resolveBundledCodexBridgeBinPath({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appRoot: app.getAppPath(),
+          env: safeShellEnv,
         });
         return {
-          ...shellEnv,
-          ...(bundledFrpc && !shellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
-          ...(bundledOrches && !shellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
-          ...(!shellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
-          ...(!shellEnv.AA_CONNECTOR_EXEC_PATH?.trim() ? { AA_CONNECTOR_EXEC_PATH: process.execPath } : {}),
+          ...safeShellEnv,
+          AA_CHANNEL: DESKTOP_CHANNEL,
+          ...(DESKTOP_CHANNEL === "alpha" && !safeShellEnv.AA_LOCAL_MCP_PORT?.trim()
+            ? { AA_LOCAL_MCP_PORT: String(CHANNEL_PROFILE.defaultLocalMcpPort) }
+            : {}),
+          ...(bundledFrpc && !safeShellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
+          ...(bundledOrches && !safeShellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
+          ...(bundledCodexBridge && !safeShellEnv.AA_CODEX_BRIDGE_BIN?.trim()
+            ? { AA_CODEX_BRIDGE_BIN: bundledCodexBridge }
+            : {}),
+          ...(!safeShellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
+          ...(!safeShellEnv.AA_CONNECTOR_EXEC_PATH?.trim() ? { AA_CONNECTOR_EXEC_PATH: process.execPath } : {}),
           AA_CONNECTOR_USE_ELECTRON_NODE: "1",
         };
       },
@@ -1976,9 +2060,11 @@ if (!app.requestSingleInstanceLock()) {
       openExternal: (url) => safeOpenExternal(url),
       tr,
       onEvent: (event) => broadcast(IPC.browserEvent, event),
+      onFocusChange: () =>
+        broadcast(IPC.notificationsWindowFocusEvent, isDesktopWindowFocused(mainWindow, sideBrowser)),
     });
 
-    const buildInfo = readBuildInfo();
+    const buildInfo = INITIAL_BUILD_INFO;
     const autoUpdaterAdapter = app.isPackaged
       ? await createElectronAutoUpdaterAdapter().catch(() => null)
       : null;
@@ -1987,9 +2073,11 @@ if (!app.requestSingleInstanceLock()) {
     updates = new DesktopUpdateService({
       directory: path.join(app.getPath("userData"), "updates"),
       currentVersion: app.getVersion(),
+      channel: DESKTOP_CHANNEL,
       serverVersion: buildInfo.serverVersion,
       defaultControlUrl: config.defaultControlUrl,
       platform: process.platform,
+      arch: process.arch,
       isPackaged: app.isPackaged,
       config: config.updates,
       initialAutoDownload: currentSettings.updateAutoDownload,
@@ -2023,13 +2111,25 @@ if (!app.requestSingleInstanceLock()) {
         tray = null;
         if (!supervisorStopped && supervisor) {
           supervisorStopped = true;
-          await supervisor.stopForQuit().catch(() => undefined);
+          const stopPromise = supervisor.stopForQuit().catch(() => undefined);
+          supervisorStopPromise = stopPromise;
+          try {
+            await stopPromise;
+          } finally {
+            if (supervisorStopPromise === stopPromise) {
+              supervisorStopPromise = null;
+            }
+          }
         }
       },
       onQuitAndInstallFailed: async () => {
+        if (quitFlow?.isQuitting) return;
         quitting = false;
-        if (!tray) createTray();
-        if (supervisorStopped && supervisor) {
+        if (!tray || tray.isDestroyed()) createTray();
+        if (supervisorStopPromise) {
+          await supervisorStopPromise.catch(() => undefined);
+        }
+        if (supervisorStopped && supervisor && !quitting && !quitFlow?.isQuitting) {
           supervisorStopped = false;
           void supervisor.start().catch(() => undefined);
         }
@@ -2076,7 +2176,7 @@ if (!app.requestSingleInstanceLock()) {
     isInstallingUpdate: () => updates?.getState().status === "installing",
     confirmQuit: async () => {
       const ownership = supervisor?.getState().ownership ?? "stopped";
-      const options = buildQuitDialogContent(tr, ownership);
+      const options = buildQuitDialogContent(tr, ownership, APP_NAME);
       // A hidden window must not own a tray-triggered confirmation dialog.
       const result =
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()

@@ -15,11 +15,18 @@ import { fileURLToPath } from "node:url";
 
 import { build as esbuild } from "esbuild";
 
-import { isExcludedConnectorPackage } from "./mac-release-utils.mjs";
+import { isExcludedConnectorPackage, resolveCodexBridgeSourceDir } from "./mac-release-utils.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
-const src = path.resolve(process.env.AA_DESKTOP_CONNECTOR_SRC ?? path.join(root, "..", "connector-v3"));
+const isAlphaDir =
+  path.basename(root).endsWith("-alpha") || path.basename(path.dirname(root)) === "alpha";
+const alphaConnectorDir = path.join(root, "..", "connector-alpha");
+const defaultConnectorDir =
+  isAlphaDir && existsSync(alphaConnectorDir)
+    ? alphaConnectorDir
+    : path.join(root, "..", "connector-v3");
+const src = path.resolve(process.env.AA_DESKTOP_CONNECTOR_SRC ?? defaultConnectorDir);
 const target = path.join(root, "build", "connector");
 
 function run(cmd, args, options = {}) {
@@ -146,6 +153,21 @@ await esbuild({
     "meshcall-router-*",
   ],
 });
+
+// Copy Antigravity native Sidecar plugin runtime scripts next to `cli-bundle.mjs` so
+// `installAgySidecar()`'s `new URL("sidecar.js", import.meta.url)` works inside packaged Electron bundles.
+const agyPkgDir = resolvePackageDir("@anywhere-labs/aap-adapter-agy", src);
+const agyNativeDir = agyPkgDir ? path.join(agyPkgDir, "dist", "src", "native") : null;
+const stagedAgySidecarFiles = [];
+if (agyNativeDir) {
+  for (const fileName of ["sidecar.js", "connect.js"]) {
+    const srcFile = path.join(agyNativeDir, fileName);
+    if (existsSync(srcFile)) {
+      cpSync(srcFile, path.join(target, "dist", "src", fileName));
+      stagedAgySidecarFiles.push(fileName);
+    }
+  }
+}
 
 const keepRuntimeFiles = (srcFile, fromPkgDir) => {
   const rel = path.relative(fromPkgDir, srcFile);
@@ -285,7 +307,10 @@ for (const pkgName of requiredFrpcPackages) {
 }
 
 // Build & stage the native Go `orches` CLI binary into `build/connector/bin/orches-<platform>-<arch>[.exe]`.
-const orchesSrc = path.resolve(process.env.AA_ORCHES_SRC ?? path.join(root, "..", "orches-cli"));
+const alphaOrchesDir = path.join(root, "..", "orches-cli-alpha");
+const defaultOrchesDir =
+  isAlphaDir && existsSync(alphaOrchesDir) ? alphaOrchesDir : path.join(root, "..", "orches-cli");
+const orchesSrc = path.resolve(process.env.AA_ORCHES_SRC ?? defaultOrchesDir);
 const orchesTargets = universalMac
   ? [
       { platform: "darwin", arch: "arm64" },
@@ -311,7 +336,10 @@ if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) 
   if (goCheck.status === 0) {
     const binDir = path.join(target, "bin");
     mkdirSync(binDir, { recursive: true });
-    const ldflags = `-s -w -X github.com/anywhere-labs/agents-anywhere/orches-cli/internal/version.Version=${desktopManifest.version}`;
+    const goModText = readFileSync(path.join(orchesSrc, "go.mod"), "utf8");
+    const goModule =
+      /^module\s+(\S+)/m.exec(goModText)?.[1] ?? "github.com/anywhere-labs/agents-anywhere/orches-cli";
+    const ldflags = `-s -w -X ${goModule}/internal/version.Version=${desktopManifest.version}`;
     for (const { platform, arch } of orchesTargets) {
       const goos = platform === "win32" ? "windows" : platform;
       const goarch = arch === "x64" ? "amd64" : arch;
@@ -330,6 +358,47 @@ if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) 
   } else {
     console.warn("warning: `go` toolchain not found; skipping native orches CLI binary (Electron shim fallback active)");
   }
+}
+
+// Build & stage the native Go `codex-bridge` binary into `build/connector/bin/codex-bridge-<platform>-<arch>[.exe]`.
+const codexBridgeSrc = resolveCodexBridgeSourceDir(root);
+const stagedCodexBridgeBins = [];
+const prebuiltCodexBridge = process.env.AA_CODEX_BRIDGE_BIN?.trim();
+if (prebuiltCodexBridge && orchesTargets.length === 1 && existsSync(prebuiltCodexBridge)) {
+  const { platform, arch } = orchesTargets[0];
+  const ext = platform === "win32" ? ".exe" : "";
+  const binDir = path.join(target, "bin");
+  const outBin = path.join(binDir, `codex-bridge-${platform}-${arch}${ext}`);
+  mkdirSync(binDir, { recursive: true });
+  cpSync(prebuiltCodexBridge, outBin);
+  if (platform !== "win32") chmodSync(outBin, 0o755);
+  stagedCodexBridgeBins.push(path.basename(outBin));
+} else if (orchesTargets.length > 0 && existsSync(path.join(codexBridgeSrc, "go.mod"))) {
+  const goCheck = spawnSync("go", ["version"], { encoding: "utf8" });
+  if (goCheck.status === 0) {
+    const binDir = path.join(target, "bin");
+    mkdirSync(binDir, { recursive: true });
+    for (const { platform, arch } of orchesTargets) {
+      const goos = platform === "win32" ? "windows" : platform;
+      const goarch = arch === "x64" ? "amd64" : arch;
+      const ext = platform === "win32" ? ".exe" : "";
+      const outBin = path.join(binDir, `codex-bridge-${platform}-${arch}${ext}`);
+      run("go", ["build", "-trimpath", "-ldflags", "-s -w", "-o", outBin, "."], {
+        cwd: codexBridgeSrc,
+        env: { ...process.env, CGO_ENABLED: "0", GOOS: goos, GOARCH: goarch },
+      });
+      if (platform !== "win32") chmodSync(outBin, 0o755);
+      stagedCodexBridgeBins.push(path.basename(outBin));
+    }
+  } else if (process.env.AA_REQUIRE_CODEX_BRIDGE_BIN === "1") {
+    console.error("AA_REQUIRE_CODEX_BRIDGE_BIN=1 is set, but `go` toolchain was not found on PATH");
+    process.exit(1);
+  } else {
+    console.warn("warning: `go` toolchain not found; skipping native codex-bridge binary");
+  }
+} else if (orchesTargets.length > 0 && process.env.AA_REQUIRE_CODEX_BRIDGE_BIN === "1") {
+  console.error(`AA_REQUIRE_CODEX_BRIDGE_BIN=1 is set, but codex-bridge source was not found at ${codexBridgeSrc}`);
+  process.exit(1);
 }
 
 writeFileSync(
@@ -364,6 +433,14 @@ if (!process.env.AA_FRPC_BIN?.trim()) {
     process.platform === "win32" ? "frpc.exe" : "frpc",
   );
   if (__aaExistsSync(__aaFrpcBin)) process.env.AA_FRPC_BIN = __aaFrpcBin;
+}
+if (!process.env.AA_CODEX_BRIDGE_BIN?.trim()) {
+  const __aaCodexBridgeBin = __aaPath.join(
+    __aaPath.dirname(__aaFileURLToPath(import.meta.url)),
+    "bin",
+    \`codex-bridge-\${process.platform}-\${process.arch}\${process.platform === "win32" ? ".exe" : ""}\`,
+  );
+  if (__aaExistsSync(__aaCodexBridgeBin)) process.env.AA_CODEX_BRIDGE_BIN = __aaCodexBridgeBin;
 }
 `;
 
@@ -419,7 +496,7 @@ const routers = existsSync(path.join(target, "node_modules"))
 const bundleMiB = (statSync(bundlePath).size / (1024 * 1024)).toFixed(2);
 const totalFiles = countFiles(target);
 console.log(
-  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"}; orches: ${stagedOrchesBins.join(", ") || "shim-fallback"})`,
+  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"}; orches: ${stagedOrchesBins.join(", ") || "shim-fallback"}; codex-bridge: ${stagedCodexBridgeBins.join(", ") || "none"}; agy-sidecar: ${stagedAgySidecarFiles.join(", ") || "none"})`,
 );
 if (routers.length === 0) {
   console.warn("warning: no meshcall-router binary package found; local Router may fail to start");

@@ -1,5 +1,6 @@
 package dev.anywherelabs.uikit
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -21,12 +22,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -51,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -119,6 +124,72 @@ internal fun resolveDrawerTarget(
     return projected >= threshold
 }
 
+internal const val DEFAULT_SIDEBAR_EXIT_ARM_MS: Long = 2_000L
+
+internal enum class SidebarBackAction {
+    OPEN_SIDEBAR,
+    CLOSE_SIDEBAR_AND_ARM_EXIT,
+    PASS_THROUGH,
+}
+
+internal data class SidebarBackDecision(
+    val action: SidebarBackAction,
+    val nextExitArmedUntilMs: Long,
+    val showExitHint: Boolean,
+)
+
+internal fun isSidebarExitArmed(nowMs: Long, exitArmedUntilMs: Long): Boolean =
+    exitArmedUntilMs > 0L && nowMs < exitArmedUntilMs
+
+/**
+ * Pure Back-press policy for [AdaptiveSplitShell] (unit-tested in `:ui-kit:testDebugUnitTest`):
+ * - When [openSidebarOnBack] is enabled:
+ *   1. Sidebar closed & exit NOT armed -> open sidebar first.
+ *   2. Sidebar open -> close sidebar, arm exit for [exitArmWindowMs], and prompt "press back again to exit".
+ *   3. Sidebar closed & exit armed -> pass through to system Back so the app exits cleanly.
+ * - When [openSidebarOnBack] is disabled (default for standalone ui-kit callers): closes an open
+ *   sidebar on Back and otherwise passes through.
+ */
+internal fun shouldInterceptSidebarBack(
+    sidebarOpen: Boolean,
+    openSidebarOnBack: Boolean,
+    backAllowed: Boolean,
+    nowMs: Long,
+    exitArmedUntilMs: Long,
+): Boolean {
+    if (sidebarOpen) return true
+    if (!backAllowed || !openSidebarOnBack) return false
+    return !isSidebarExitArmed(nowMs, exitArmedUntilMs)
+}
+
+internal fun resolveSidebarBackPress(
+    sidebarOpen: Boolean,
+    openSidebarOnBack: Boolean,
+    nowMs: Long,
+    exitArmedUntilMs: Long,
+    exitArmWindowMs: Long = DEFAULT_SIDEBAR_EXIT_ARM_MS,
+): SidebarBackDecision {
+    if (!openSidebarOnBack) {
+        return if (sidebarOpen) {
+            SidebarBackDecision(SidebarBackAction.CLOSE_SIDEBAR_AND_ARM_EXIT, 0L, showExitHint = false)
+        } else {
+            SidebarBackDecision(SidebarBackAction.PASS_THROUGH, 0L, showExitHint = false)
+        }
+    }
+    if (sidebarOpen) {
+        val nextDeadline = nowMs + exitArmWindowMs.coerceAtLeast(1L)
+        return SidebarBackDecision(
+            action = SidebarBackAction.CLOSE_SIDEBAR_AND_ARM_EXIT,
+            nextExitArmedUntilMs = nextDeadline,
+            showExitHint = true,
+        )
+    }
+    if (isSidebarExitArmed(nowMs, exitArmedUntilMs)) {
+        return SidebarBackDecision(SidebarBackAction.PASS_THROUGH, 0L, showExitHint = false)
+    }
+    return SidebarBackDecision(SidebarBackAction.OPEN_SIDEBAR, 0L, showExitHint = false)
+}
+
 internal object SidebarDrawerGesturePolicy {
     /**
      * Left-edge activation zone for the compact phone slide-over drawer (`48dp`):
@@ -171,8 +242,13 @@ fun AdaptiveSplitShell(
     open: Boolean,
     splitSidebarOpen: Boolean = true,
     gestureEnabled: Boolean = true,
+    gestureAllowed: (() -> Boolean)? = null,
     isHorizontalScrollLocked: (downX: Float, downY: Float) -> Boolean = { _, _ -> false },
     isUnfoldedPosture: Boolean = false,
+    openSidebarOnBack: Boolean = false,
+    backAllowed: Boolean = true,
+    backResetKey: Any? = null,
+    onExitBackHint: (() -> Unit)? = null,
     onOpenChange: (Boolean) -> Unit,
     onSplitSidebarOpenChange: (Boolean) -> Unit = {},
     sidebar: @Composable () -> Unit,
@@ -181,12 +257,99 @@ fun AdaptiveSplitShell(
     val c = UIKit.colors
     val dark = LocalDark.current
     val currentIsHorizontalScrollLocked by rememberUpdatedState(isHorizontalScrollLocked)
+    val currentGestureAllowed by rememberUpdatedState(gestureAllowed)
+    val currentOnExitBackHint by rememberUpdatedState(onExitBackHint)
+    val overlayCount = LocalOverlayCount.current
+    var exitArmedUntilMs by remember { mutableLongStateOf(0L) }
+    var exitArmed by remember { mutableStateOf(false) }
+
+    // Monotonic re-arm loop so the exit confirmation window never expires early or stays stuck armed.
+    LaunchedEffect(exitArmedUntilMs) {
+        val deadline = exitArmedUntilMs
+        if (deadline <= 0L) {
+            exitArmed = false
+            return@LaunchedEffect
+        }
+        exitArmed = true
+        while (true) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            delay(remaining)
+        }
+        if (exitArmedUntilMs == deadline) {
+            exitArmedUntilMs = 0L
+            exitArmed = false
+        }
+    }
+
+    // Disarm exit confirmation whenever destination changes, overlays appear, or back handling disables.
+    LaunchedEffect(backResetKey, openSidebarOnBack, backAllowed) {
+        if (exitArmedUntilMs != 0L) {
+            exitArmedUntilMs = 0L
+            exitArmed = false
+        }
+    }
+    LaunchedEffect(overlayCount) {
+        if (overlayCount == null) return@LaunchedEffect
+        snapshotFlow { overlayCount.value > 0 }.collect { hasOverlay ->
+            if (hasOverlay && exitArmedUntilMs != 0L) {
+                exitArmedUntilMs = 0L
+                exitArmed = false
+            }
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
-        val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
         val density = LocalDensity.current
         val spring = remember {
             iosSpring<Float>(UIKitMotion.drawerSpring.response, UIKitMotion.drawerSpring.dampingRatio, 0.0005f)
+        }
+
+        val activeSidebarOpen = if (isExpandedLayout) splitSidebarOpen else open
+        LaunchedEffect(activeSidebarOpen) {
+            if (activeSidebarOpen && exitArmedUntilMs != 0L) {
+                exitArmedUntilMs = 0L
+                exitArmed = false
+            }
+        }
+
+        val interceptBack = shouldInterceptSidebarBack(
+            sidebarOpen = activeSidebarOpen,
+            openSidebarOnBack = openSidebarOnBack,
+            backAllowed = backAllowed,
+            nowMs = if (exitArmed) 0L else 1L,
+            exitArmedUntilMs = if (exitArmed) 1L else 0L,
+        )
+        // Registered BEFORE `sidebar()` and `content(...)` so inner BackHandlers (WebView history,
+        // sidebar Pane-2 drill-down, sheets, dialogs, menus) always take higher LIFO priority.
+        BackHandler(enabled = interceptBack) {
+            val now = SystemClock.elapsedRealtime()
+            val decision = resolveSidebarBackPress(
+                sidebarOpen = activeSidebarOpen,
+                openSidebarOnBack = openSidebarOnBack,
+                nowMs = now,
+                exitArmedUntilMs = exitArmedUntilMs,
+            )
+            when (decision.action) {
+                SidebarBackAction.OPEN_SIDEBAR -> {
+                    exitArmedUntilMs = 0L
+                    exitArmed = false
+                    if (isExpandedLayout) onSplitSidebarOpenChange(true) else onOpenChange(true)
+                }
+                SidebarBackAction.CLOSE_SIDEBAR_AND_ARM_EXIT -> {
+                    exitArmedUntilMs = decision.nextExitArmedUntilMs
+                    exitArmed = decision.nextExitArmedUntilMs > 0L
+                    if (isExpandedLayout) onSplitSidebarOpenChange(false) else onOpenChange(false)
+                    if (decision.showExitHint) {
+                        currentOnExitBackHint?.invoke()
+                    }
+                }
+                SidebarBackAction.PASS_THROUGH -> {
+                    exitArmedUntilMs = 0L
+                    exitArmed = false
+                }
+            }
         }
 
         if (isExpandedLayout) {
@@ -200,7 +363,14 @@ fun AdaptiveSplitShell(
             val splitProgress = remember { Animatable(if (splitSidebarOpen) 1f else 0f) }
             val splitBackdropFreeze = remember { BackdropFreezeState() }
             LaunchedEffect(splitSidebarOpen) {
-                splitProgress.animateTo(if (splitSidebarOpen) 1f else 0f, spring)
+                val target = if (splitSidebarOpen) 1f else 0f
+                if (abs(splitProgress.value - target) <= 0.001f) return@LaunchedEffect
+                if (splitProgress.value <= 0.001f || splitProgress.value >= 0.999f) {
+                    // Let sidebar mount / destination switch commit its first frame before launching spring.
+                    withFrameNanos { }
+                    withFrameNanos { }
+                }
+                splitProgress.animateTo(target, spring)
             }
             val sidebarWidth = 312.dp
             val sidebarWidthPx = with(density) { sidebarWidth.toPx() }
@@ -210,11 +380,14 @@ fun AdaptiveSplitShell(
             val splitSliding by remember {
                 derivedStateOf { splitProgress.value > 0.002f && splitProgress.value < 0.998f }
             }
-            val spinnersActive by remember(overlayCovering) {
-                derivedStateOf { !overlayCovering && splitProgress.value > 0.98f }
-            }
-            LaunchedEffect(splitSliding, overlayCovering) {
-                splitBackdropFreeze.frozen = splitSliding || overlayCovering
+            LaunchedEffect(overlayCount) {
+                snapshotFlow {
+                    val sliding = splitProgress.value > 0.002f && splitProgress.value < 0.998f
+                    val covering = (overlayCount?.value ?: 0) > 0
+                    sliding || covering
+                }.collect { frozen ->
+                    splitBackdropFreeze.frozen = frozen
+                }
             }
             LaunchedEffect(showSplitSidebar) {
                 if (showSplitSidebar) splitBackdropFreeze.openEpoch++
@@ -235,8 +408,9 @@ fun AdaptiveSplitShell(
                     .pointerInput(tabletEdgeWidthPx, tabletSlop) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val allowSplit = currentSplitEdgeGestureEnabled && (currentGestureAllowed?.invoke() ?: true)
                             if (!SidebarDrawerGesturePolicy.canStartEdgeOpen(
-                                    gestureEnabled = currentSplitEdgeGestureEnabled,
+                                    gestureEnabled = allowSplit,
                                     downX = down.position.x,
                                     edgeWidthPx = tabletEdgeWidthPx,
                                 )
@@ -273,8 +447,10 @@ fun AdaptiveSplitShell(
             ) {
                 Row(Modifier.fillMaxSize()) {
                     if (showSplitSidebar) {
+                        SpinnersActiveScope(
+                            activeProvider = { (overlayCount?.value ?: 0) == 0 && splitProgress.value > 0.98f },
+                        ) {
                         CompositionLocalProvider(
-                            LocalSpinnersActive provides spinnersActive,
                             LocalSidebarSurface provides tabletSurface,
                             LocalIsSidebarBackdropScope provides true,
                         ) {
@@ -309,9 +485,12 @@ fun AdaptiveSplitShell(
                                 }
                             }
                         }
+                        }
                     }
                     Box(Modifier.weight(1f).fillMaxHeight().background(c.background)) {
-                        CompositionLocalProvider(LocalSpinnersActive provides (!splitSliding && !overlayCovering)) {
+                        SpinnersActiveScope(
+                            activeProvider = { !splitSliding && (overlayCount?.value ?: 0) == 0 },
+                        ) {
                             content(true)
                         }
                     }
@@ -369,8 +548,14 @@ fun AdaptiveSplitShell(
         val drawerSettledOpen by remember {
             derivedStateOf { !dragging && progress.value > 0.98f }
         }
-        LaunchedEffect(drawerSliding, overlayCovering) {
-            backdropFreeze.frozen = drawerSliding || overlayCovering
+        LaunchedEffect(overlayCount) {
+            snapshotFlow {
+                val sliding = dragging || (progress.value > 0.001f && progress.value < 0.999f)
+                val covering = (overlayCount?.value ?: 0) > 0
+                sliding || covering
+            }.collect { frozen ->
+                backdropFreeze.frozen = frozen
+            }
         }
         LaunchedEffect(drawerVisible) {
             if (drawerVisible) {
@@ -386,18 +571,25 @@ fun AdaptiveSplitShell(
             gestureSettlingTarget = null
             animJob?.cancel()
             val target = if (open) 1f else 0f
-            if (abs(progress.value - target) > 0.001f) {
+            val needsSlide = abs(progress.value - target) > 0.001f
+            val startingFromRest = progress.value <= 0.001f || progress.value >= 0.999f
+            if (needsSlide) {
                 backdropFreeze.frozen = true
             }
             animJob = scope.launch {
                 try {
+                    if (needsSlide && startingFromRest) {
+                        // Let freshly revealed sidebar / destination page switch finish its first layout &
+                        // RenderNode upload before starting the drawer spring clock.
+                        withFrameNanos { }
+                        withFrameNanos { }
+                    }
                     progress.animateTo(target, spring)
                 } finally {
                     if (!dragging) backdropFreeze.frozen = false
                 }
             }
         }
-        BackHandler(enabled = open) { onOpenChange(false) }
         val phoneSurface = remember(c.background, dark) {
             SidebarSurface(
                 background = c.background,
@@ -441,7 +633,7 @@ fun AdaptiveSplitShell(
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val startP = progress.value.coerceIn(0f, 1f)
                 val isOpenNow = currentOpen
-                val allowGesture = currentGestureEnabled
+                val allowGesture = currentGestureEnabled && (currentGestureAllowed?.invoke() ?: true)
                 val splitX = revealPx * startP
 
                 val mode = when {
@@ -609,8 +801,10 @@ fun AdaptiveSplitShell(
         CompositionLocalProvider(LocalBackdropFreeze provides backdropFreeze) {
         Box(Modifier.fillMaxSize().then(rootGestureModifier)) {
             // 1. Sidebar layer underneath — pauses spinners while sliding/closed and reuses frozen VRAM backdrop.
+            SpinnersActiveScope(
+                activeProvider = { drawerSettledOpen && (overlayCount?.value ?: 0) == 0 },
+            ) {
             CompositionLocalProvider(
-                LocalSpinnersActive provides (drawerSettledOpen && !overlayCovering),
                 LocalSidebarSurface provides phoneSurface,
                 LocalIsSidebarBackdropScope provides true,
             ) {
@@ -638,6 +832,7 @@ fun AdaptiveSplitShell(
                             .background(c.background),
                     )
                 }
+            }
             }
 
             // 2. Zero-allocation C¹-continuous rounded-corner shadow hugging the card's exact
@@ -672,7 +867,9 @@ fun AdaptiveSplitShell(
                     }
                     .background(UIKit.colors.background),
             ) {
-                CompositionLocalProvider(LocalSpinnersActive provides (!drawerSliding && !overlayCovering)) {
+                SpinnersActiveScope(
+                    activeProvider = { !drawerSliding && (overlayCount?.value ?: 0) == 0 },
+                ) {
                     content(false)
                 }
                 if (drawerVisible) {

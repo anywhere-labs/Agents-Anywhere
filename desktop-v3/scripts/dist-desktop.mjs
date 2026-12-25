@@ -77,7 +77,7 @@ function run(command, args, env, cwd = PROJECT_ROOT) {
   }
 }
 
-function locatePackagedMacApp() {
+function locatePackagedMacApp(productName = readDesktopProductName()) {
   const macDirs = readdirSync(OUTPUT_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith("mac") && !entry.name.endsWith("-temp"))
     .map((entry) => entry.name)
@@ -87,7 +87,7 @@ function locatePackagedMacApp() {
       return a.localeCompare(b);
     });
   return macDirs
-    .map((name) => join(OUTPUT_DIR, name, "Agents Anywhere.app"))
+    .map((name) => join(OUTPUT_DIR, name, `${productName}.app`))
     .find((candidate) => existsSync(candidate)) ?? null;
 }
 
@@ -254,6 +254,17 @@ function readDesktopAppId() {
   }
 }
 
+function readDesktopProductName() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, "package.json"), "utf8"));
+    return typeof pkg?.build?.productName === "string" && pkg.build.productName.trim()
+      ? pkg.build.productName.trim()
+      : "Agents Anywhere";
+  } catch {
+    return "Agents Anywhere";
+  }
+}
+
 async function verifyMac({
   signed,
   notarized,
@@ -261,14 +272,15 @@ async function verifyMac({
   targetArch,
   dmgArtifact,
   expectedMacTeamIds = [],
+  productName = readDesktopProductName(),
 }) {
-  const app = locatePackagedMacApp();
+  const app = locatePackagedMacApp(productName);
   if (!app) {
     fail("The packaged application was not found under release/, so it could not be verified.");
   }
 
   if (universal) {
-    const mainBinary = join(app, "Contents", "MacOS", "Agents Anywhere");
+    const mainBinary = join(app, "Contents", "MacOS", productName);
     const lipo = spawnSync("lipo", ["-info", mainBinary], { encoding: "utf8" });
     const out = `${lipo.stdout ?? ""}${lipo.stderr ?? ""}`.trim();
     log(`Universal binary check: ${out}`);
@@ -321,7 +333,7 @@ async function verifyMac({
     // A single-arch package must not carry another architecture's binaries (e.g. a cross-built x64
     // package picking up the arm64 runner's native packages).
     const expected = (targetArch ?? process.arch) === "x64" ? "x86_64" : "arm64";
-    const mainBinary = join(app, "Contents", "MacOS", "Agents Anywhere");
+    const mainBinary = join(app, "Contents", "MacOS", productName);
     for (const bin of [mainBinary, ...connectorBinaries]) {
       const lipo = spawnSync("lipo", ["-archs", bin], { encoding: "utf8" });
       const archs = (lipo.stdout ?? "").trim().split(/\s+/).filter(Boolean);
@@ -400,6 +412,7 @@ async function main() {
   const notarized = platform === "mac" && credentials.notarization !== "none";
   const signingConfig = readDesktopSigningConfig();
   const appId = readDesktopAppId();
+  const productName = readDesktopProductName();
   const macSigningTrust =
     platform === "mac"
       ? resolveMacSigningTrust({
@@ -501,7 +514,7 @@ async function main() {
   for (const artifact of artifacts) log(`Artifact: ${relative(PROJECT_ROOT, artifact)}`);
 
   if (platform === "mac") {
-    const app = locatePackagedMacApp();
+    const app = locatePackagedMacApp(productName);
     const dmgArtifact = artifacts.find((p) => p.endsWith(".dmg"));
     const zipArtifact = artifacts.find((p) => p.endsWith(".zip"));
     if (notarized) {
@@ -546,7 +559,7 @@ async function main() {
           rmSync(`${zipArtifact}.blockmap`, { force: true });
           run(
             "ditto",
-            ["-c", "-k", "--sequesterRsrc", "--keepParent", "Agents Anywhere.app", zipArtifact],
+            ["-c", "-k", "--sequesterRsrc", "--keepParent", `${productName}.app`, zipArtifact],
             process.env,
             dirname(app),
           );
@@ -577,6 +590,7 @@ async function main() {
       dmgArtifact,
       expectedMacTeamIds:
         signed && macSigningTrust?.shouldInjectRequirement ? macSigningTrust.teamIds : [],
+      productName,
     });
   }
 }

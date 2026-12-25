@@ -83,6 +83,8 @@ struct DeviceSettingsSheet: View {
     @State private var path: [DeviceSettingsSection] = []
     @State private var didSeedInitialSection = false
     @State private var confirmsUnpair = false
+    @State private var confirmsSignOutDevice = false
+    @State private var signingOutDevice = false
     @State private var webHost: PrewarmedSettingsWebHost
 
     init(model: AppModel, request: DeviceSettingsRequest) {
@@ -292,6 +294,10 @@ struct DeviceSettingsSheet: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 10, trailing: 0))
                 }
 
+                if !isShared {
+                    DeviceTelemetrySettingsSection(model: model, deviceID: request.deviceID)
+                }
+
                 if !isLan && isEncrypted && model.isDevicePaired(request.deviceID) {
                     Section {
                         Button(role: .destructive) {
@@ -310,6 +316,28 @@ struct DeviceSettingsSheet: View {
                         }
                     } footer: {
                         Text("取消配对将断开与该设备的加密连接并清除本地信任与缓存；如需彻底撤销远端记录，也可在「远程与加密」中移除本端。")
+                    }
+                }
+
+                if !isLan && !isShared {
+                    Section {
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            confirmsSignOutDevice = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                AppSymbol("rectangle.portrait.and.arrow.forward", size: 17)
+                                    .foregroundStyle(.red)
+                                    .frame(width: 22, alignment: .center)
+                                Text(signingOutDevice ? "正在登出…" : "在此设备上登出")
+                                    .font(.body)
+                                    .foregroundStyle(.red)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .disabled(signingOutDevice)
+                    } footer: {
+                        Text("将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。")
                     }
                 }
             }
@@ -423,6 +451,11 @@ struct DeviceSettingsSheet: View {
             }
             .task {
                 webHost.configureDismiss { dismiss() }
+                webHost.configureNavigation { tab, _, _ in
+                    if tab == "sign_out_device", !isLan, !isShared {
+                        confirmsSignOutDevice = true
+                    }
+                }
                 if let dev = device, model.isDeviceAccessible(dev) {
                     Task { await model.refreshDeviceProjects(deviceID: request.deviceID) }
                 }
@@ -446,9 +479,31 @@ struct DeviceSettingsSheet: View {
         } message: {
             Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
         }
+        .alert("在「\(deviceName)」上登出？", isPresented: $confirmsSignOutDevice) {
+            Button("取消", role: .cancel) {}
+            Button("登出", role: .destructive) {
+                guard !signingOutDevice else { return }
+                signingOutDevice = true
+                let targetID = request.deviceID
+                let targetName = deviceName
+                Task {
+                    defer { signingOutDevice = false }
+                    do {
+                        try await model.deleteDevice(deviceID: targetID)
+                        model.showToast("已在「\(targetName)」上登出。", tone: "success")
+                        dismiss()
+                    } catch {
+                        model.showToast(error.localizedDescription, tone: "danger")
+                    }
+                }
+            }
+        } message: {
+            Text("将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。你的本地项目与历史对话不会受影响。")
+        }
         .onDisappear {
             webHost.teardown()
             Task { [model, deviceID = request.deviceID] in
+                guard model.devices.contains(where: { $0.id == deviceID }) else { return }
                 await model.refreshDeviceMetadata(deviceID: deviceID)
             }
         }

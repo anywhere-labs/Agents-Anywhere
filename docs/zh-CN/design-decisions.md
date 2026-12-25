@@ -79,8 +79,8 @@ v3 改由 `AgentConfigEngine` **零守护进程直写各 Agent 原生配置文�
 | 环节 | 强制剥离与隔离动作 | 源码位置 |
 | --- | --- | --- |
 | **设备在线与摘要（Redis）** | 加密设备不保存、不返回 `summary` 与正常模式摘要；设备由 `normal → encrypted` 切换瞬间，原子删除 `aa:v3:digest:device:<id>`，对拥有者与所有协作者立即生效。 | `server-v3/aa_control/services/device_service.py`、`infra/redis_store.py` |
-| **Connector 推送上报** | `encrypted` 模式下不离机发送 `session_id`、`agent_id`、`title`、`body`，仅发 `{ device_id, event_type, actor_role? }`。 | `connector-v3/src/host/connector-host.ts` |
-| **服务端推送与灵动岛** | `register_live_activity_token` 将 `session_id/title/agent_*` 全部置空、`todo_*` 置 0，并以通配键 `session_key = "*"` 索引；`notify_from_device` 二次剥离并仅按 `user:device:event_type` 去重；平台构造器（`payload.py`）忽略信封字段，只用固定常量（`Agents Anywhere` / `加密设备 · {device_name}`）与设备级落地路径 `/devices/<id>` 重建载荷。 | `server-v3/aa_control/services/push_service.py`、`infra/push/payload.py` |
+| **Connector 推送上报** | `encrypted` 模式下不离机发送 `session_id`、`agent_id`、`title`、`body`、`detail`、`interaction_*`、`blocking` 或 `todo_*`，仅发 `{ device_id, event_type, actor_role?, event_id? }`（其中 `event_id` 经设备盐值单向哈希为不透明 `enc:<sha256_24>`，见 `contracts/aa-v3/notifications-and-live-activity.json`）。 | `connector-v3/src/host/connector-host.ts`、`push-notify.ts` |
+| **服务端推送与多会话灵动岛** | `register_live_activity_token` 与多会话状态归并将 `session_id/title/agent_*` 全部置空、`todo_*` 置 0；`notify_from_device` 二次剥离并仅按 `enc:<sha256_24>` 或 `user:device:event_type` 去重；平台构造器（`payload.py`）忽略信封字段，只用固定常量（`Agents Anywhere` / 通用文案 / 灵动岛「已加密」）与设备级落地路径 `/devices/<id>` 重建载荷，且绝不在 `started`/`progress`/`interrupted` 时展开加密设备横幅。 | `server-v3/aa_control/services/push_service.py`、`core/live_activity_merge.py`、`infra/push/payload.py` |
 | **Cloud MCP 彻底排除** | 加密设备禁止授予 MCP 权限、从 MCP 设备列表排除并在调用路径硬拒绝（`allowCloudMcp` 恒为 `false`）。 | `server-v3/aa_control/services/mcp_service.py`、`state-db.ts` |
 
 ### 客户端降级拦截弹窗的设计逻辑
@@ -107,10 +107,11 @@ v3 改由 `AgentConfigEngine` **零守护进程直写各 Agent 原生配置文�
 - **首帧与翻页预算**（`timeline-budget.ts`）：首屏默认拉取最近 `12` 轮（`INITIAL_SNAPSHOT_DEFAULT_TURNS`），并受限于 `SNAPSHOT_TAIL_BUDGET`（**120 条目 / 256 KB**）与翻页 `HISTORY_PAGE_TAIL_BUDGET`（**120 条目 / 512 KB**），采用 O(budget) 提前终止估算避免对数 MB 对象做整串 `JSON.stringify`，且始终保留至少最新 1 轮确保向后翻页严格收敛。
 - **服务端 Diff 压缩**（`compact-diff.ts`）：当整文件前后对比超过 `1536` 字节（`COMPACT_DIFF_MIN_BYTES`）时，在设备端先行压缩为统一 diff 补丁（限制 Myers 编辑距离 `MAX_MYERS_EDIT_DISTANCE = 4096`，缓存上限 `256` 条），避免前端计算 LCS 超过 `CLIENT_LCS_LINE_PRODUCT_LIMIT = 350_000` 卡死浏览器或 WebView。
 
-### 手动打断 15 秒噪音抑制与灵动岛静默关岛
-用户主动点击「停止/打断」后，底层 Agent 往往在几百毫秒内进入 `idle` 或报 `cancelled/error`。若不区分“主动打断”与“自然完成/出错”，手机和桌面就会立刻叮咚响一声「任务已完成/出错」并把未读红点点亮：
-- **15 秒抑制窗口**（`multi-agent-aap-hub.ts`、`dispatcher.ts`、`SessionNotificationPolicy.swift`、`NotificationPolicy.kt` 统一为 `15_000ms`）：`interrupt()` 记录本机时间戳并跨端广播 `ext["aa/last_interrupted_at"]`（LRU 上限 500；新回合发送立即清除）。窗口内 `active → idle/error` 跳过标未读与完成/异常提醒（**永不抑制审批 `approval`**）。
-- **静默关岛而非滞留终态**：iOS `LiveActivityCoordinator` 在当前前台正查看该会话结束时直接以 `.immediate` 关闭灵动岛（避免滞留 5 分钟 `postCompletionRetentionSeconds = 300` 终态横幅），并通过 `hasSameVisibleContent` 过滤无视觉变化的 `updatedAtEpoch` 心跳；Android `AppState` 对被手动打断的 `error` 状态降级为静默 `liveUpdates.dismiss(...)`。
+### 通知事件模型、跨端去重、15 秒手动打断抑制与多会话实时活动
+全端共享 `contracts/aa-v3/notifications-and-live-activity.json` 作为 7 类规范事件（`started`、`progress`、`approval`、`question`、`activity`、`error`、`interrupted`）的单一真相源：
+- **非阻塞 Agent 提问与连续审批独立提醒**（`session-interaction-watcher.ts`、`session-observer.ts`、`dispatcher.ts`）：通过 `ext["aa/pending_interactions"]` 精确区分阻塞审批（`approval`）与非阻塞提问（`blocking === false && role === "question"`，`question` 默认静音不打断运行）；每条交互分配稳定 `event_id`（`int:<device>:<session>:<id>`），连续独立审批立即逐条触发而不受 4 秒冷却折叠，同一 `event_id` 在 5–15 分钟 TTL 内跨重试去重（无 `event_id` 的旧端回退 4 秒/5 秒窗口）；首次快照、断线重连、历史回放与分叉会话静默建基线，绝不重弹已处理提醒。
+- **跨通道去重、前后台策略与桌面端聚焦判定**（`dispatcher.ts`、`public/sw.js`、`desktop-v3/src/main/notifications.ts`）：网页本地 `Notification`、Service Worker Web Push 与桌面原生通知统一使用 `aa-ev-<event_id>` 标签与有界 `eventId` 去重；前台正在查看目标对话时始终静音（仅展示对话内控件），查看其他对话时遵循「仅在后台时提醒」，桌面端 `isDesktopWindowFocused()` 将主窗内聚焦的 `sideBrowser`（`WebContentsView`）正确识别为前台，防止误判后台重弹。
+- **15 秒手动打断抑制与多会话灵动岛 / 实时通知**：`interrupt()` 记录本机时间戳并跨端广播 `ext["aa/last_interrupted_at"]`（LRU 上限 500；新回合发送立即清除），15 秒窗口内跳过标未读与完成/异常提醒（永不抑制审批）。iOS 灵动岛支持最多 3 行可见多会话 + 溢出计数（优先级：`pinned > waiting_approval > waiting_question > last_opened > running`）、固定会话期间其他会话审批/提问临时 `alert_focus` 精准跳转、iOS 17.2+ 跨设备自动上岛（Push-to-Start）以及仅在最后一条会话结束时发送 `event: "end"`；Android 同步支持多任务独立实时通知与按任务精准跳转。
 
 ### 单调时钟 vs 墙钟 Re-Arming 约定
 JavaScript 的 `setTimeout` 基于**单调时钟**，而业务截止时间（如配对过期 `expiresAtMs`）基于 `Date.now()` **墙钟**；在系统休眠唤醒、高负载或 NTP 校时后，`setTimeout` 可能提前醒来导致业务漏过期或提前误触发。

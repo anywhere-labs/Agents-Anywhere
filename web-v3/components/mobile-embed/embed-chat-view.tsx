@@ -332,6 +332,13 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
         bridge.copy(text)
         bridge.haptic("success")
       },
+      exportContext:
+        deviceId && sessionId && bridge.hasHostCapability("nav.export_context")
+          ? () => {
+              bridge.haptic("light")
+              bridge.navExportContext(deviceId, sessionId)
+            }
+          : undefined,
       haptic: (style) => bridge.haptic(style),
       sessionMeta:
         sessionMetaId && sessionMetaAgent !== undefined
@@ -362,6 +369,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaId,
       sessionMetaTitle,
       t,
+      theme,
       sharedDevice,
       sharedOwnerName,
       remoteLoopback.openUrl,

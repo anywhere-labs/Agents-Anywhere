@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +53,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.BuildConfig
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
@@ -77,14 +82,10 @@ import dev.anywherelabs.uikit.GlassSwitch
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.LocalGlassFrost
-import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
@@ -93,7 +94,6 @@ import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.GlassConfirmDialog
 import dev.anywherelabs.uikit.GlassProgressBar
-import dev.anywherelabs.uikit.GlassSlider
 import dev.anywherelabs.uikit.GroupedCheckRow
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedNavigationRow
@@ -104,9 +104,9 @@ import dev.anywherelabs.uikit.InsetGroupedList
 import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.anywherelabs.uikit.localizedFrostDescription
 import dev.anywherelabs.uikit.rememberNavigationStack
-import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URI
 import java.time.Duration
@@ -130,6 +130,7 @@ internal sealed interface SettingsPage {
     data object General : SettingsPage { override val title = "通用" }
     data object Appearance : SettingsPage { override val title = "显示与亮度" }
     data object LiquidGlass : SettingsPage { override val title = "液态玻璃" }
+    data object LiquidGlassMore : SettingsPage { override val title = "更多选项" }
     data object ChatFontSize : SettingsPage { override val title = "聊天字体大小" }
     data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
     data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
@@ -137,6 +138,7 @@ internal sealed interface SettingsPage {
     data object SendWhileRunning : SettingsPage { override val title = "运行中发送方式" }
     data object Notifications : SettingsPage { override val title = "通知与后台" }
     data object Encryption : SettingsPage { override val title = "高级" }
+    data object Telemetry : SettingsPage { override val title = "用户体验改进计划" }
     data object About : SettingsPage { override val title = "关于" }
 }
 
@@ -150,6 +152,7 @@ internal fun resolveSettingsNavPage(rawSection: String?, isSignedIn: Boolean): S
         "general", "appearance", "local" -> SettingsPage.General
         "notifications", "alerts", "push" -> SettingsPage.Notifications
         "advanced", "encryption", "vault" -> SettingsPage.Encryption
+        "telemetry", "improvement", "diagnostics" -> SettingsPage.Telemetry
         "about", "releases", "changelog" -> SettingsPage.About
         else -> null
     }
@@ -165,6 +168,17 @@ internal fun resolveSettingsSheetInitialStack(
         mapped != null -> listOf(SettingsPage.Root, mapped)
         debugInitialAbout -> listOf(SettingsPage.Root, SettingsPage.About)
         debugInitialPage == "general" -> listOf(SettingsPage.Root, SettingsPage.General)
+        debugInitialPage == "liquid_glass" -> listOf(
+            SettingsPage.Root,
+            SettingsPage.General,
+            SettingsPage.LiquidGlass,
+        )
+        debugInitialPage == "liquid_glass_more" -> listOf(
+            SettingsPage.Root,
+            SettingsPage.General,
+            SettingsPage.LiquidGlass,
+            SettingsPage.LiquidGlassMore,
+        )
         debugInitialPage == "subagent_detail" -> listOf(
             SettingsPage.Root,
             SettingsPage.General,
@@ -241,13 +255,6 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         var driveQuotaSummary by remember(visible) { mutableStateOf<String?>(null) }
         var providersBridge by remember { mutableStateOf<NativeWebViewBridge?>(null) }
 
-        val currentProvidersTarget = currentPage.providersTabAndPath()
-        LaunchedEffect(visible, currentProvidersTarget != null) {
-            if (visible && currentProvidersTarget != null && providersBridge == null) {
-                providersBridge = state.acquireSheetBridge()
-            }
-        }
-
         DisposableEffect(visible) {
             if (visible) {
                 state.onSettingsWebNav = { tab, routePath, slotId ->
@@ -310,6 +317,9 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         LaunchedEffect(visible, signedIn) {
             if (!visible || signedIn == null) return@LaunchedEffect
+            // Defer non-urgent background metadata refresh past the 380ms sheet entry spring so
+            // network responses never trigger a mid-slide recomposition of `SettingsRootPage`.
+            delay(380L)
             launch { state.ensureServerWebOriginLoaded(signedIn.serverUrl) }
             runCatching { state.fetchDriveQuota() }.onSuccess { q ->
                 driveQuota = q
@@ -377,7 +387,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         ) { page ->
             if (page == SettingsPage.Root) {
                 SheetLargeTitleHeader(title = page.title, showCloseButton = false)
-            } else {
+            } else if (page != SettingsPage.LiquidGlass) {
                 val liveForPage = isLiveBridgeRouteFor(page)
                 val isEditorPage = page is SettingsPage.ProviderNewCustom || page is SettingsPage.ProviderEdit
                 val resolvedTitle = if (liveForPage && isEditorPage) {
@@ -420,18 +430,21 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 SettingsPage.Providers -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "providers",
                 )
 
                 SettingsPage.ProviderNewCustom -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "new-custom",
                 )
 
                 is SettingsPage.ProviderEdit -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "edit",
                     path = page.profileId,
                 )
@@ -439,6 +452,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 SettingsPage.SyncPin -> SettingsProvidersWebPage(
                     state = state,
                     sheetBridge = providersBridge,
+                    onBridgeAcquired = { providersBridge = it },
                     tab = "syncPin",
                 )
 
@@ -461,7 +475,13 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.Appearance -> SettingsAppearancePage(state = state)
 
-                SettingsPage.LiquidGlass -> SettingsLiquidGlassPage(glass = glass)
+                SettingsPage.LiquidGlass -> SettingsLiquidGlassPage(
+                    glass = glass,
+                    onBack = { stack.pop() },
+                    onOpenMore = { stack.push(SettingsPage.LiquidGlassMore) },
+                )
+
+                SettingsPage.LiquidGlassMore -> SettingsLiquidGlassMorePage(glass = glass)
 
                 SettingsPage.ChatFontSize -> SettingsChatFontSizePage(state = state)
 
@@ -508,9 +528,11 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     onSelect = { state.updateSendWhileRunning(it) },
                 )
 
-                SettingsPage.Notifications -> SettingsNotificationsPage(state = state)
+                SettingsPage.Notifications -> NotificationsSettingsPage(state = state)
 
                 SettingsPage.Encryption -> SettingsEncryptionPage(state = state)
+
+                SettingsPage.Telemetry -> SettingsTelemetryPage(state = state)
 
                 SettingsPage.About -> SettingsAboutPage(
                     state = state,
@@ -535,18 +557,17 @@ private fun SettingsRootPage(
     val c = UIKit.colors
     val context = LocalContext.current
     val trustedCount = remember(state.trustStoreRevision) { state.trustStore.all().size }
-    val notifGranted = state.liveUpdates.hasNotificationPermission()
+    val notifGranted = remember(state.pushState) { state.liveUpdates.hasNotificationPermission() }
     val availability = state.pushState.availability(
         userEnabled = state.pushEnabled && state.privacyConsented,
         osPermissionGranted = notifGranted,
     )
-    val pushShort = when (availability) {
-        PushAvailability.ENABLED -> "已开启"
-        PushAvailability.USER_DISABLED -> "已关闭"
-        PushAvailability.SERVER_DISABLED, PushAvailability.SDK_NOT_CONFIGURED -> "仅前台"
-        PushAvailability.PERMISSION_REQUIRED, PushAvailability.ERROR -> "需检查"
-        PushAvailability.PENDING_TOKEN -> "连接中"
-    }
+    val pushShort = resolveNotificationsRootBadge(
+        pushEnabled = state.pushEnabled,
+        liveUpdatesEnabled = state.liveUpdatesEnabled,
+        isSignedInCloud = state.isSignedInCloud,
+        availability = availability,
+    )
 
     Column(
         Modifier
@@ -723,6 +744,8 @@ private fun SettingsRootPage(
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
             GroupedDivider()
+            SettingsTelemetryInlineRow(state = state)
+            GroupedDivider()
             GroupedNavigationRow(
                 "帮助中心",
                 "CircleHelp",
@@ -760,7 +783,7 @@ private fun SettingsRootPage(
         }
 
         UIKitText(
-            "Agents Anywhere · ${BuildConfig.VERSION_NAME}",
+            "${AppChannelConfig.current.appName} · ${BuildConfig.VERSION_NAME}",
             font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             tabularNums = true,
@@ -900,20 +923,26 @@ private fun SettingsAccountPage(
 private fun SettingsProvidersWebPage(
     state: AppState,
     sheetBridge: NativeWebViewBridge?,
+    onBridgeAcquired: (NativeWebViewBridge) -> Unit,
     tab: String,
     path: String? = null,
 ) {
-    if (sheetBridge == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            UIKitSpinner(20.dp)
+    val deferredBridge = if (sheetBridge == null) rememberDeferredSheetBridge(state, "settings_providers") else null
+    LaunchedEffect(deferredBridge) {
+        if (deferredBridge != null && sheetBridge == null) {
+            onBridgeAcquired(deferredBridge)
         }
+    }
+    val activeBridge = sheetBridge ?: deferredBridge
+    if (activeBridge == null) {
+        Box(Modifier.fillMaxSize().background(UIKit.colors.sheetBackgroundOpaque))
         return
     }
     val dark = LocalDark.current
     val config = LocalConfiguration.current
 
-    LaunchedEffect(sheetBridge, dark, config.fontScale, sheetBridge.isReady) {
-        sheetBridge.setTheme(
+    LaunchedEffect(activeBridge, dark, config.fontScale, activeBridge.isReady) {
+        activeBridge.setTheme(
             dark = dark,
             topDp = 0f,
             bottomDp = 0f,
@@ -921,11 +950,11 @@ private fun SettingsProvidersWebPage(
             reduceMotion = false,
             highContrast = false,
         )
-        if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
+        if (activeBridge.isReady) activeBridge.setSafeTop(0f)
     }
 
-    LaunchedEffect(sheetBridge, tab, path) {
-        sheetBridge.navigate(
+    LaunchedEffect(activeBridge, tab, path) {
+        activeBridge.navigate(
             BridgeRoute(
                 kind = "providers",
                 tab = tab,
@@ -938,7 +967,7 @@ private fun SettingsProvidersWebPage(
 
     CompositionLocalProvider(LocalWebBackdrop provides null) {
         WebViewHost(
-            bridge = sheetBridge,
+            bridge = activeBridge,
             owner = "settings_providers:$tab:${path.orEmpty()}",
             modifier = Modifier.fillMaxSize(),
             backdrop = null,
@@ -1271,16 +1300,79 @@ private fun SettingsAppearancePage(
     }
 }
 
-// ── Dedicated Android Liquid Glass Subpage (`通用 › 显示与外观 › 液态玻璃`) ──
+// ── Dedicated Android Liquid Glass Subpage (`设置 › 通用 › 液态玻璃`) ──
 
 @Composable
 private fun SettingsLiquidGlassPage(
     glass: GlassSettings,
+    onBack: () -> Unit,
+    onOpenMore: () -> Unit,
 ) {
-    val c = UIKit.colors
-    val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
-    val effectiveOn = glass.supported && glass.enabled && (!glass.powerSave || glass.ignorePowerSaver)
+    val corners = LocalSheetCornerMetrics.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LiquidGlassShowcaseStage(
+        glass = glass,
+        topEdgeSafeInset = corners.buttonRowTopInset + 10.dp,
+        bottomEdgeSafeInset = navBottom + 24.dp,
+        topChrome = {
+            SheetSubpageHeader(
+                title = "液态玻璃",
+                onBack = onBack,
+            )
+        },
+        bottomChrome = {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+            ) {
+                GroupedSection(
+                    footer = when {
+                        !glass.supported -> "当前系统版本不支持液态玻璃，已使用实色表面。"
+                        glass.enabled -> "偏「透明」更通透，偏「色调」更易读。"
+                        else -> "关闭后界面改用高对比实色表面。"
+                    },
+                ) {
+                    if (glass.supported && glass.enabled) {
+                        LiquidGlassIntensitySlider(
+                            glass = glass,
+                            showHeader = true,
+                            showFootnote = false,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        )
+                        GroupedDivider(indent = 18.dp)
+                    }
+                    GroupedToggleRow(
+                        title = "液态玻璃",
+                        checked = glass.enabled && glass.supported,
+                        enabled = glass.supported,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            glass.updateEnabled(it)
+                        },
+                    )
+                    if (glass.supported) {
+                        GroupedDivider(indent = 18.dp)
+                        GroupedNavigationRow(
+                            title = "更多选项",
+                            onClick = onOpenMore,
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
+    val c = UIKit.colors
+    val haptics = LocalHapticFeedback.current
 
     Column(
         Modifier
@@ -1289,172 +1381,12 @@ private fun SettingsLiquidGlassPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Real live optical Liquid Glass preview on a calm monochrome AA conversation canvas
-        GroupedSection(header = "效果预览") {
-            val previewBackdrop = rememberLayerBackdrop()
-            val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
-            val previewCanvas = c.background
-            val previewBubbleFill = c.groupedFill
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(176.dp)
-                    .background(previewCanvas),
-            ) {
-                // Authentic monochrome AA conversation backdrop recorded into `previewBackdrop`
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .then(if (effectiveOn) Modifier.layerBackdrop(previewBackdrop) else Modifier)
-                        .background(previewCanvas)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                ) {
-                    Column(
-                        Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            Box(
-                                Modifier
-                                    .clip(continuousRect(14.dp))
-                                    .background(previewBubbleFill)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                UIKitText("帮我整理今天的发布检查清单", font = UIKitFonts.footnote, color = c.label, maxLines = 1)
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            UIKitText(
-                                "已完成核对，以下 3 项已就绪：",
-                                font = UIKitFonts.footnote,
-                                weight = 500,
-                                color = c.label,
-                                maxLines = 1,
-                            )
-                            UIKitText(
-                                "1. 核心单测与安装包构建已全部通过，可以随时进入发版流程。",
-                                font = UIKitFonts.caption,
-                                color = c.secondaryLabel,
-                                maxLines = 1,
-                            )
-                        }
-                        // Crisp monochrome code block rising right behind the floating glass composer bar
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(continuousRect(12.dp))
-                                .background(previewBubbleFill)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            UIKitSymbol("SquareTerminal", size = 14.dp, tint = c.secondaryLabel)
-                            UIKitText(
-                                "git status -sb · 全部检查通过",
-                                font = UIKitFonts.caption,
-                                color = c.label,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                // Live soft-edge top fade preview reflecting「柔和边缘效果」
-                if (glass.softEdge) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .background(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to previewCanvas.copy(alpha = 0.92f),
-                                    0.55f to previewCanvas.copy(alpha = 0.35f),
-                                    1f to Color.Transparent,
-                                ),
-                            ),
-                    )
-                }
-
-                // Real floating Liquid Glass controls refracting and blurring the live conversation backdrop
-                CompositionLocalProvider(
-                    LocalGlassMode provides previewMode,
-                    LocalGlassFrost provides glass.frost,
-                    LocalWebBackdrop provides (if (effectiveOn) previewBackdrop else null),
-                ) {
-                    Row(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(44.dp)
-                                .glass(CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            UIKitSymbol("Plus", size = 18.dp, tint = c.label)
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .glass(ContinuousCapsule)
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            UIKitSymbol("Sparkles", size = 16.dp, tint = c.label)
-                            UIKitText(
-                                if (effectiveOn) "液态玻璃 · ${glass.localizedFrostDescription()} (${(glass.frost * 100).roundToInt()}%)" else "实色质感表面",
-                                font = UIKitFonts.subheadline,
-                                weight = 500,
-                                color = c.label,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(c.primaryControlBackground),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                UIKitSymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Master switch + iOS-27-aligned Tint Amount slider
-        GroupedSection(header = "外观与色调") {
-            GroupedToggleRow(
-                title = "液态玻璃效果",
-                subtitle = when {
-                    !glass.supported -> "当前设备系统低于 Android 12，已自动使用实色表面"
-                    Build.VERSION.SDK_INT >= 33 -> "Android 13+ 实时动态模糊与边缘折射"
-                    else -> "Android 12 实时动态模糊表面"
-                },
-                checked = glass.enabled && glass.supported,
-                enabled = glass.supported,
-                onCheckedChange = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    glass.updateEnabled(it)
-                },
-            )
-            GroupedDivider(indent = 18.dp)
+        GroupedSection(
+            footer = "在系统无障碍中开启「减少透明度」或关闭动画时，此应用会自动切换为高对比实色表面。",
+        ) {
             GroupedToggleRow(
                 title = "柔和边缘效果",
-                subtitle = if (glass.softEdge) {
-                    "顶栏与侧栏边缘启用渐变模糊与柔和淡出"
-                } else {
-                    "关闭后保持清晰边界，滚动时更省电"
-                },
+                subtitle = "顶栏与侧栏边缘柔和过渡，文字不生硬截断",
                 checked = glass.softEdge,
                 enabled = true,
                 onCheckedChange = {
@@ -1462,72 +1394,11 @@ private fun SettingsLiquidGlassPage(
                     glass.updateSoftEdge(it)
                 },
             )
-            if (glass.supported && glass.enabled) {
+            if (glass.enabled) {
                 GroupedDivider(indent = 18.dp)
-                Column(
-                    Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        UIKitText("色调值", font = UIKitFonts.body, color = c.label)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            UIKitText(
-                                "${glass.localizedFrostDescription()} · ${(glass.frost * 100).roundToInt()}%",
-                                font = UIKitFonts.subheadline,
-                                color = c.secondaryLabel,
-                                tabularNums = true,
-                            )
-                            if (!glass.isDefaultFrost) {
-                                UIKitText(
-                                    "恢复默认",
-                                    font = UIKitFonts.footnote,
-                                    weight = 500,
-                                    color = c.label,
-                                    modifier = Modifier
-                                        .clip(ContinuousCapsule)
-                                        .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
-                                        .pressable(Press.Dim) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                            glass.resetFrost()
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-                    GlassSlider(
-                        value = glass.frost,
-                        defaultTick = GlassSettings.DEFAULT_FROST,
-                        onValueChange = { glass.updateFrost(it) },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        UIKitText("透明", font = UIKitFonts.caption2, color = c.secondaryLabel)
-                        UIKitText("默认", font = UIKitFonts.caption2, color = if (glass.isDefaultFrost) c.label else c.secondaryLabel)
-                        UIKitText("色调", font = UIKitFonts.caption2, color = c.secondaryLabel)
-                    }
-                    UIKitText(
-                        "「透明」更通透，「色调」可增加不透明度，提升内容与控制项的对比度。",
-                        font = UIKitFonts.caption,
-                        color = c.secondaryLabel,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-        }
-
-        // Granular options
-        if (glass.supported && glass.enabled) {
-            GroupedSection(header = "性能与功耗") {
                 GroupedToggleRow(
-                    title = "面板和菜单的玻璃",
-                    subtitle = "关闭后弹窗与菜单改用实色背景，更省电；顶栏与输入框保持不变",
+                    title = "弹窗与菜单使用玻璃",
+                    subtitle = "关闭后弹窗与菜单改用实色表面，更省电",
                     checked = glass.sheetGlass,
                     enabled = true,
                     onCheckedChange = {
@@ -1537,8 +1408,8 @@ private fun SettingsLiquidGlassPage(
                 )
                 GroupedDivider(indent = 18.dp)
                 GroupedToggleRow(
-                    title = "省电模式下保持玻璃",
-                    subtitle = if (glass.powerSave) "系统当前处于省电模式，开启后将继续渲染实时模糊" else "系统开启省电模式时默认自动降级为实色以节省电量",
+                    title = "省电模式下保持开启",
+                    subtitle = "系统省电模式下默认暂停玻璃效果以省电",
                     checked = glass.ignorePowerSaver,
                     enabled = true,
                     onCheckedChange = {
@@ -1548,13 +1419,6 @@ private fun SettingsLiquidGlassPage(
                 )
             }
         }
-
-        UIKitText(
-            "液态玻璃会在顶栏、输入框、排队条、侧边栏底部栏与弹出菜单实时折射下方内容。开启系统「减少透明度」或关闭动画时将自动回退为高对比实色。",
-            font = UIKitFonts.footnote,
-            color = c.secondaryLabel,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -1786,123 +1650,7 @@ private fun SettingsChoiceListPage(
     }
 }
 
-// ── Notifications Subpage ──
-
-@Composable
-private fun SettingsNotificationsPage(state: AppState) {
-    val c = UIKit.colors
-    val ctx = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var notifPermissionGranted by remember { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
-    var ignoringBatteryOpt by remember { mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)) }
-    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notifPermissionGranted = granted
-        if (granted) state.updatePushEnabled(true)
-    }
-
-    // Hydrate synced shared/collaborator notification preference from server whenever this page opens.
-    LaunchedEffect(Unit) {
-        state.syncPushPreferencesFromServer(force = true)
-    }
-
-    // Re-check OS notification & battery optimization status when returning from system Settings.
-    DisposableEffect(lifecycleOwner, ctx) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                notifPermissionGranted = state.liveUpdates.hasNotificationPermission()
-                ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val availability = state.pushState.availability(
-        userEnabled = state.pushEnabled && state.privacyConsented,
-        osPermissionGranted = notifPermissionGranted,
-    )
-    val statusSummary = when (availability) {
-        PushAvailability.ENABLED -> "已开启，端到端加密设备仅发送不含正文的提醒"
-        PushAvailability.USER_DISABLED -> if (!state.privacyConsented) "开启后即可在任务完成或需要审批时收到提醒" else "已关闭消息推送"
-        PushAvailability.PERMISSION_REQUIRED -> "系统尚未授予通知权限，点击下方按钮开启"
-        PushAvailability.SERVER_DISABLED -> "当前服务器未开启消息推送服务"
-        PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未包含推送服务"
-        PushAvailability.PENDING_TOKEN -> "正在开启消息推送…"
-        PushAvailability.ERROR -> "暂时无法开启消息推送，请稍后重试"
-    }
-    val keepAliveSubtitle = when {
-        state.keepAliveServiceActive -> "当前正在后台保持连接，空闲后自动暂停"
-        state.keepAliveTimedOut -> "已达系统今日后台时长上限，切回前台后自动恢复"
-        state.backgroundKeepAliveEnabled -> "有任务运行或终端打开时不易断连，耗电略增"
-        else -> "切出应用后将尽快释放连接，由推送提醒进度"
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        GroupedSection(
-            header = "推送通道",
-            footer = "对开启端到端加密的设备，推送通知仅发送不含正文的通用提醒，确保对话内容不会经过推送服务商。",
-        ) {
-            GroupedToggleRow(
-                title = "消息推送通知",
-                subtitle = statusSummary,
-                checked = state.pushEnabled && state.privacyConsented && availability != PushAvailability.SERVER_DISABLED,
-                enabled = availability != PushAvailability.SERVER_DISABLED,
-                onCheckedChange = { enabled ->
-                    if (enabled && !state.privacyConsented) state.grantPrivacyConsent()
-                    state.updatePushEnabled(enabled)
-                },
-            )
-            if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                GroupedDivider(indent = 18.dp)
-                Box(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
-                    GlassButton(
-                        title = "授予系统通知权限",
-                        height = 42.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                    )
-                }
-            }
-        }
-
-        GroupedSection(header = "共享与协作") {
-            GroupedToggleRow(
-                title = "接收共享与协作通知",
-                subtitle = "协作者使用你的设备，或他人共享给你的设备产生动态时提醒。",
-                checked = state.notifySharedActivity,
-                enabled = !state.notifySharedActivitySaving,
-                onCheckedChange = { state.updateNotifySharedActivity(it) },
-            )
-        }
-
-        GroupedSection(
-            header = "后台连接",
-            footer = "仅在有 Agent 正在运行、等待审批或打开远程终端时生效；所有任务空闲 1 分钟后自动停止，不会全天候驻留后台。",
-        ) {
-            GroupedToggleRow(
-                title = "任务运行期间保持连接",
-                subtitle = keepAliveSubtitle,
-                checked = state.backgroundKeepAliveEnabled,
-                enabled = true,
-                onCheckedChange = { state.updateBackgroundKeepAliveEnabled(it) },
-            )
-            GroupedDivider(indent = 18.dp)
-            GroupedNavigationRow(
-                title = "电池用量设置",
-                subtitle = if (ignoringBatteryOpt) "系统不会在锁屏后主动冻结连接" else "设为「无限制」可减少锁屏断连，待机耗电略增",
-                value = if (ignoringBatteryOpt) "已设为无限制" else "去设置",
-                valueColor = if (ignoringBatteryOpt) c.green else c.secondaryLabel,
-                onClick = { BatteryOptimizationHelper.openBatterySettings(ctx) },
-            )
-        }
-    }
-}
+// ── Notifications Subpage extracted to `NotificationsSettingsPage.kt` ──
 
 // ── Encryption & Advanced Subpage ──
 
@@ -2048,7 +1796,11 @@ private fun SettingsAboutPage(
         ) {
             AAWordmark(fontSize = 30f)
             UIKitText(
-                "版本 ${BuildConfig.VERSION_NAME} · Android v3",
+                if (AppChannelConfig.current.isAlpha) {
+                    "版本 ${BuildConfig.VERSION_NAME} · Android v3 · Alpha"
+                } else {
+                    "版本 ${BuildConfig.VERSION_NAME} · Android v3"
+                },
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 tabularNums = true,
@@ -2161,7 +1913,24 @@ private fun SettingsAboutPage(
                             )
                         }
 
-                        !latestClean.isNullOrBlank() && (
+                        update.status == AppUpdateStatus.PACKAGE_UNAVAILABLE -> {
+                            val releaseUrl = update.releasePageUrl?.takeIf { it.isNotBlank() }
+                                ?: dev.agentsanywhere.v3.core.update.GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
+                            SettingsUpdatePill(
+                                title = "前往发布页面",
+                                symbol = "ArrowUpRight",
+                                prominent = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (!SystemBrowserLauncher.open(context, releaseUrl)) {
+                                        state.copyToClipboard(releaseUrl)
+                                        state.showToast("未找到可用浏览器，已复制版本发布页链接")
+                                    }
+                                },
+                            )
+                        }
+
+                        !latestClean.isNullOrBlank() && update.hasVerifiedDirectApk && (
                             update.status == AppUpdateStatus.AVAILABLE ||
                                 update.status == AppUpdateStatus.ERROR
                         ) -> {
@@ -2225,17 +1994,18 @@ private fun SettingsAboutPage(
                 onCheckedChange = { state.updateAutoDownload(it) },
             )
 
-            GroupedDivider(indent = 16.dp)
+            if (!AppChannelConfig.current.isAlpha) {
+                GroupedDivider(indent = 16.dp)
 
-            GroupedToggleRow(
-                title = "接收预览版更新",
-                subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
-                checked = update.allowPrerelease,
-                enabled = update.status != AppUpdateStatus.CHECKING &&
-                    update.status != AppUpdateStatus.VERIFYING &&
-                    update.status != AppUpdateStatus.INSTALLING,
-                onCheckedChange = { state.updateAllowPrerelease(it) },
-            )
+                GroupedToggleRow(
+                    title = "接收预览版更新",
+                    subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
+                    checked = update.allowPrerelease,
+                    enabled = update.status != AppUpdateStatus.VERIFYING &&
+                        update.status != AppUpdateStatus.INSTALLING,
+                    onCheckedChange = { state.updateAllowPrerelease(it) },
+                )
+            }
         }
 
         GroupedSection(
@@ -2281,7 +2051,7 @@ private fun formatLastCheckedAgo(epochMs: Long?): String? {
     }
 }
 
-private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
+internal fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
     val lastChecked = formatLastCheckedAgo(update.lastCheckedAtMs)
     return when (update.status) {
         AppUpdateStatus.CHECKING -> "正在检查更新…"
@@ -2297,6 +2067,9 @@ private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?
             val base = if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean" else "发现新版本"
             if (update.isIgnored) "$base（已忽略提醒）" else base
         }
+        AppUpdateStatus.PACKAGE_UNAVAILABLE ->
+            if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean，安装包暂不可用"
+            else "发现新版本，安装包暂不可用"
         AppUpdateStatus.ERROR -> "检查或下载未完成"
         AppUpdateStatus.UP_TO_DATE -> if (lastChecked != null) "已是最新版本 · 上次检查：$lastChecked" else "已是最新版本"
         AppUpdateStatus.IDLE -> if (lastChecked != null) "上次检查：$lastChecked" else "自动检查新版本更新"

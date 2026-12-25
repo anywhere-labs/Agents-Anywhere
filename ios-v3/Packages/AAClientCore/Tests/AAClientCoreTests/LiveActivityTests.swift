@@ -101,26 +101,30 @@ struct LiveActivityTests {
         #expect(LiveActivityDeepLink.parse(encURL!) == .device(deviceID: "dev-enc"))
     }
 
-    @Test("Arbitrator prioritizes pinned > recently opened active > waiting approval > recent active")
+    @Test("Arbitrator prioritizes pinned > waiting approval > waiting question > recently opened > running")
     func arbitratorPriorityOrder() {
         let bgRunning = LiveActivityCandidate(deviceID: "d1", sessionID: "s1", phase: .running, updatedAtEpoch: 500, isForegroundObserved: false)
         let fgRunning = LiveActivityCandidate(deviceID: "d1", sessionID: "s2", phase: .running, updatedAtEpoch: 400, isForegroundObserved: true, lastOpenedAtEpoch: 450)
+        let bgQuestion = LiveActivityCandidate(deviceID: "d2", sessionID: "s4", phase: .waitingQuestion, updatedAtEpoch: 350, isForegroundObserved: false)
         let bgWaiting = LiveActivityCandidate(deviceID: "d2", sessionID: "s3", phase: .waitingApproval, updatedAtEpoch: 300, isForegroundObserved: false)
 
-        // Recently opened active session is Compact primary; unopened waiting_approval takes row 2 (and triggers amber keyline).
-        let withOpened = LiveActivityArbitrator.selectOrdered(from: [bgRunning, fgRunning, bgWaiting], pinnedKey: nil)
-        #expect(withOpened.ordered.map(\.key) == ["d1:s2", "d2:s3", "d1:s1"])
-        #expect(withOpened.totalActiveCount == 3)
+        // Canonical 5-tier priority (#1263): waiting_approval > waiting_question > recently opened > running.
+        let unpinned = LiveActivityArbitrator.selectOrdered(from: [bgRunning, fgRunning, bgQuestion, bgWaiting], pinnedKey: nil)
+        #expect(unpinned.ordered.map(\.key) == ["d2:s3", "d2:s4", "d1:s2"])
+        #expect(unpinned.totalActiveCount == 4)
+        #expect(unpinned.overflowCount == 1)
+        #expect(unpinned.alertFocusCandidate == nil)
 
-        // When no recently opened session is active, waiting_approval becomes primary fallback.
+        // When no recently opened session is active, waiting_approval outranks running.
         let fallbackNoOpened = LiveActivityArbitrator.selectOrdered(from: [bgRunning, bgWaiting], pinnedKey: nil)
         #expect(fallbackNoOpened.ordered.map(\.key) == ["d2:s3", "d1:s1"])
 
-        // Manual pin beats everything as primary; waiting_approval still outranks plain running in remaining rows.
+        // Manual pin stays in slot 0; waiting_approval is promoted to slot 1 and becomes alertFocusCandidate.
         let pinned = LiveActivityArbitrator.selectOrdered(from: [bgRunning, fgRunning, bgWaiting], pinnedKey: "d1:s1")
         #expect(pinned.ordered.map(\.key) == ["d1:s1", "d2:s3", "d1:s2"])
+        #expect(pinned.alertFocusCandidate?.key == "d2:s3")
 
-        // Between two recently opened active sessions, the more recently opened wins Compact primary
+        // Between two recently opened active running sessions, the more recently opened wins Compact primary
         // even if the earlier-opened one was updated more recently.
         let olderOpened = LiveActivityCandidate(deviceID: "d1", sessionID: "s-old", phase: .running, updatedAtEpoch: 900, lastOpenedAtEpoch: 100)
         let newerOpened = LiveActivityCandidate(deviceID: "d2", sessionID: "s-new", phase: .running, updatedAtEpoch: 700, lastOpenedAtEpoch: 200)
@@ -138,8 +142,9 @@ struct LiveActivityTests {
             LiveActivityCandidate(deviceID: "d5", sessionID: "s5", phase: .running, updatedAtEpoch: 200),
         ]
         let selection = LiveActivityArbitrator.selectOrdered(from: candidates, pinnedKey: nil)
-        #expect(selection.ordered.map(\.key) == ["d1:s1", "d2:s2", "d3:s3"])
+        #expect(selection.ordered.map(\.key) == ["d2:s2", "d1:s1", "d3:s3"])
         #expect(selection.totalActiveCount == 5)
+        #expect(selection.overflowCount == 2)
 
         // Multiple active sessions on the SAME encrypted device collapse into 1 row so encrypted session count is never leaked.
         let encryptedCandidates = [
@@ -151,9 +156,10 @@ struct LiveActivityTests {
         let deduped = LiveActivityArbitrator.selectOrdered(from: encryptedCandidates, pinnedKey: nil)
         #expect(deduped.ordered.count == 2)
         #expect(deduped.totalActiveCount == 2)
-        #expect(deduped.ordered[0].key == "plain-mac:p1")
-        #expect(deduped.ordered[1].deviceID == "enc-mac")
-        #expect(deduped.ordered[1].phase == .waitingApproval)
+        // Waiting approval on enc-mac outranks plain running last_opened session.
+        #expect(deduped.ordered[0].deviceID == "enc-mac")
+        #expect(deduped.ordered[0].phase == .waitingApproval)
+        #expect(deduped.ordered[1].key == "plain-mac:p1")
     }
 
     @Test("Hides todo progress once all todos are completed during running")
@@ -686,5 +692,470 @@ struct LiveActivityTests {
         #expect(legacyMerged.todoDone == nil)
         #expect(legacyMerged.todoTotal == nil)
         #expect(legacyMerged.todoDetail == nil)
+    }
+
+    @Test("LiveActivityAlertPlanner expands on completion, error, approval (incl. row 2), and optional silent progress with cooldown & E2EE redline")
+    func alertPlannerDecisionsAndRedline() throws {
+        let running = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "crimson",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "优化推送延迟",
+            rawDetail: "正在执行：排查队列",
+            todoDone: 1,
+            todoTotal: 4,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1010
+        )
+
+        // 1. Completion expands with default sound when soundEnabled = true, or silent sound when soundEnabled = false.
+        let completed = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "crimson",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .completed,
+            rawTitle: "优化推送延迟",
+            rawDetail: "回复已完成",
+            todoDone: 4,
+            todoTotal: 4,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1050
+        )
+        let completeAlert = try #require(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: running.state,
+                nextState: completed.state,
+                fallbackContext: completed.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: false, soundEnabled: true),
+                nowEpoch: 1050,
+                lastProgressAlertEpoch: nil
+            )
+        )
+        #expect(completeAlert.reason == .completed)
+        #expect(completeAlert.title == "回复已完成")
+        #expect(completeAlert.body == "优化推送延迟 · Mac Studio")
+        #expect(completeAlert.playsDefaultSound == true)
+        #expect(completeAlert.soundFilename == nil)
+
+        let mutedComplete = try #require(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: running.state,
+                nextState: completed.state,
+                fallbackContext: completed.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: false, soundEnabled: false),
+                nowEpoch: 1050,
+                lastProgressAlertEpoch: nil
+            )
+        )
+        #expect(mutedComplete.playsDefaultSound == false)
+        #expect(mutedComplete.soundFilename == LiveActivityAlertSoundName.silent)
+
+        // Respects notifyOnComplete == false
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: running.state,
+                nextState: completed.state,
+                fallbackContext: completed.context,
+                preferences: LiveActivityAlertPreferences(notifyOnComplete: false),
+                nowEpoch: 1050,
+                lastProgressAlertEpoch: nil
+            ) == nil
+        )
+
+        // 2. Error expands with E2EE redline enforced on encrypted devices.
+        let encRunning = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-enc",
+            deviceName: "Mac Studio",
+            deviceColor: "violet",
+            sessionID: "secret-sid",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: true,
+            phase: .running,
+            rawTitle: "TOP SECRET",
+            rawDetail: nil,
+            todoDone: 0,
+            todoTotal: 0,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1010
+        )
+        let encError = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-enc",
+            deviceName: "Mac Studio",
+            deviceColor: "violet",
+            sessionID: "secret-sid",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: true,
+            phase: .error,
+            rawTitle: "TOP SECRET",
+            rawDetail: nil,
+            todoDone: 0,
+            todoTotal: 0,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1060
+        )
+        let encAlert = try #require(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: encRunning.state,
+                nextState: encError.state,
+                fallbackContext: encError.context,
+                preferences: LiveActivityAlertPreferences(),
+                nowEpoch: 1060,
+                lastProgressAlertEpoch: nil
+            )
+        )
+        #expect(encAlert.reason == .error)
+        #expect(encAlert.title == "Agents Anywhere")
+        #expect(!encAlert.body.contains("TOP SECRET"))
+        #expect(encAlert.targetEncrypted == true)
+        #expect(encAlert.targetSessionID == nil)
+
+        // 3. Multi-session: row 2 newly entering `.waitingApproval` triggers expansion once, not repeatedly.
+        let row1Running = LiveActivityPrivacy.buildSessionItem(
+            deviceID: "d1", deviceName: "Mac Studio", deviceColor: "crimson",
+            sessionID: "s1", agentID: "antigravity", agentName: "Antigravity",
+            encrypted: false, phase: .running, rawTitle: "主任务",
+            rawDetail: nil, todoDone: 1, todoTotal: 3, startedAtEpoch: 1000, includeDetail: false
+        )
+        let row2Running = LiveActivityPrivacy.buildSessionItem(
+            deviceID: "d2", deviceName: "Dev Server", deviceColor: "emerald",
+            sessionID: "s2", agentID: "claude", agentName: "Claude Code",
+            encrypted: false, phase: .running, rawTitle: "部署脚本",
+            rawDetail: nil, todoDone: 0, todoTotal: 0, startedAtEpoch: 1005, includeDetail: false
+        )
+        let row2Waiting = LiveActivityPrivacy.buildSessionItem(
+            deviceID: "d2", deviceName: "Dev Server", deviceColor: "emerald",
+            sessionID: "s2", agentID: "claude", agentName: "Claude Code",
+            encrypted: false, phase: .waitingApproval, rawTitle: "部署脚本",
+            rawDetail: nil, todoDone: 0, todoTotal: 0, startedAtEpoch: 1005, includeDetail: false
+        )
+        let multiBefore = try #require(LiveActivityPrivacy.buildMultiSession(items: [row1Running, row2Running], totalActiveCount: 2, updatedAtEpoch: 1010))
+        let multiAfter = try #require(LiveActivityPrivacy.buildMultiSession(items: [row1Running, row2Waiting], totalActiveCount: 2, updatedAtEpoch: 1020))
+
+        let approvalAlert = try #require(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: multiBefore.state,
+                nextState: multiAfter.state,
+                fallbackContext: multiAfter.context,
+                preferences: LiveActivityAlertPreferences(),
+                nowEpoch: 1020,
+                lastProgressAlertEpoch: nil
+            )
+        )
+        #expect(approvalAlert.reason == .waitingApproval)
+        #expect(approvalAlert.title == "等待审批")
+        #expect(approvalAlert.targetDeviceID == "d2")
+        #expect(approvalAlert.targetSessionID == "s2")
+
+        // Staying in waitingApproval does not re-trigger alert.
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: multiAfter.state,
+                nextState: multiAfter.state,
+                fallbackContext: multiAfter.context,
+                preferences: LiveActivityAlertPreferences(),
+                nowEpoch: 1030,
+                lastProgressAlertEpoch: nil
+            ) == nil
+        )
+
+        // 4. Progress toggle OFF -> never alerts on progress.
+        let runningStep2 = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "crimson",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "优化推送延迟",
+            rawDetail: "正在执行：改 BLPOP",
+            todoDone: 2,
+            todoTotal: 4,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1020
+        )
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: running.state,
+                nextState: runningStep2.state,
+                fallbackContext: runningStep2.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: false),
+                nowEpoch: 1020,
+                lastProgressAlertEpoch: nil
+            ) == nil
+        )
+
+        // Progress toggle ON -> initial mount (previousState == nil) does not alert.
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: nil,
+                nextState: runningStep2.state,
+                fallbackContext: runningStep2.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: true),
+                nowEpoch: 1020,
+                lastProgressAlertEpoch: nil
+            ) == nil
+        )
+
+        // Progress toggle ON -> detail-only change (same 1/4 counters) does not alert.
+        let detailOnlyChange = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "crimson",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "优化推送延迟",
+            rawDetail: "正在执行：微调步骤文案",
+            todoDone: 1,
+            todoTotal: 4,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1015
+        )
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: running.state,
+                nextState: detailOnlyChange.state,
+                fallbackContext: detailOnlyChange.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: true),
+                nowEpoch: 1015,
+                lastProgressAlertEpoch: nil
+            ) == nil
+        )
+
+        // Progress toggle ON -> counter advance triggers silent alert (`aa-silent.caf`), subject to cooldown.
+        let progressAlert = try #require(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: running.state,
+                nextState: runningStep2.state,
+                fallbackContext: runningStep2.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: true, soundEnabled: true, progressCooldownSeconds: 5),
+                nowEpoch: 1020,
+                lastProgressAlertEpoch: nil
+            )
+        )
+        #expect(progressAlert.reason == .progress)
+        #expect(progressAlert.playsDefaultSound == false)
+        #expect(progressAlert.soundFilename == LiveActivityAlertSoundName.silent)
+        #expect(progressAlert.title.hasPrefix("2/4 · "))
+
+        // Cooldown suppresses another progress expansion 2s later, allows it after 5s.
+        let runningStep3 = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "crimson",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "优化推送延迟",
+            rawDetail: "正在执行：验证",
+            todoDone: 3,
+            todoTotal: 4,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1022
+        )
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: runningStep2.state,
+                nextState: runningStep3.state,
+                fallbackContext: runningStep3.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: true, progressCooldownSeconds: 5),
+                nowEpoch: 1022,
+                lastProgressAlertEpoch: 1020
+            ) == nil
+        )
+        #expect(
+            LiveActivityAlertPlanner.evaluate(
+                previousState: runningStep2.state,
+                nextState: runningStep3.state,
+                fallbackContext: runningStep3.context,
+                preferences: LiveActivityAlertPreferences(expandOnProgress: true, progressCooldownSeconds: 5),
+                nowEpoch: 1026,
+                lastProgressAlertEpoch: 1020
+            )?.reason == .progress
+        )
+    }
+
+    @Test("PutLiveActivityTokenRequest encodes optional expansion preferences and strips them cleanly for legacy servers")
+    func putLiveActivityTokenRequestExtendedFieldsAndStrip() throws {
+        let (ctx, state) = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "crimson",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "测试展开配置",
+            rawDetail: nil,
+            todoDone: 1,
+            todoTotal: 3,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1010
+        )
+        let extended = PutLiveActivityTokenRequest(
+            clientID: "ios-1",
+            activityID: "act-1",
+            pushToken: "deadbeef",
+            context: ctx,
+            state: state,
+            apnsEnvironment: "production",
+            expandOnProgress: true,
+            expandOnAlerts: true,
+            alertSoundEnabled: false
+        )
+        #expect(extended.hasExtendedFields == true)
+        let extJSON = String(decoding: try JSONEncoder().encode(extended), as: UTF8.self)
+        #expect(extJSON.contains("\"expand_on_progress\":true"))
+        #expect(extJSON.contains("\"expand_on_alerts\":true"))
+        #expect(extJSON.contains("\"alert_sound_enabled\":false"))
+
+        let stripped = extended.strippingExtendedFields()
+        #expect(stripped.hasExtendedFields == false)
+        let legacyJSON = String(decoding: try JSONEncoder().encode(stripped), as: UTF8.self)
+        #expect(!legacyJSON.contains("expand_on_progress"))
+        #expect(!legacyJSON.contains("expand_on_alerts"))
+        #expect(!legacyJSON.contains("alert_sound_enabled"))
+    }
+}
+
+private final class LiveActivityHTTPStubURLProtocol: URLProtocol, @unchecked Sendable {
+    private final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var handler: (@Sendable (URLRequest, Data?) throws -> (Int, Data))?
+    }
+
+    private static let box = Box()
+
+    static func setHandler(_ block: (@Sendable (URLRequest, Data?) throws -> (Int, Data))?) {
+        box.lock.withLock { box.handler = block }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let block = Self.box.lock.withLock { Self.box.handler }
+        guard let block else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        var bodyData = request.httpBody
+        if bodyData == nil, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            var collected = Data()
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buffer, maxLength: buffer.count)
+                if n > 0 { collected.append(buffer, count: n) } else { break }
+            }
+            bodyData = collected
+        }
+        do {
+            let (status, data) = try block(request, bodyData)
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(string: "https://example.com")!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+@Suite("ControlHTTPClient Live Activity Registration Backward Compatibility", .serialized)
+struct LiveActivityHTTPCompatTests {
+    @Test("PUT /push/live-activity strips extended expansion fields and retries once on legacy server HTTP 422")
+    func putLiveActivityTokenRetriesWithoutExtendedFieldsOn422() async throws {
+        defer { LiveActivityHTTPStubURLProtocol.setHandler(nil) }
+
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var bodies: [String] = []
+        }
+        let counter = Counter()
+
+        LiveActivityHTTPStubURLProtocol.setHandler { req, bodyData in
+            #expect(req.httpMethod == "PUT")
+            #expect(req.url?.path == "/api/control/push/live-activity")
+            let bodyText = bodyData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let attempt = counter.lock.withLock { () -> Int in
+                counter.bodies.append(bodyText)
+                return counter.bodies.count
+            }
+            if attempt == 1 {
+                // Simulate older server-v3 (`extra="forbid"`) rejecting newly added fields.
+                return (422, Data(#"{"detail":[{"type":"extra_forbidden","loc":["body","expand_on_progress"]}]}"#.utf8))
+            }
+            return (200, Data(#"{"ok":true,"ttl_seconds":28800}"#.utf8))
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LiveActivityHTTPStubURLProtocol.self]
+        let client = try ControlHTTPClient(serverURLString: "https://v3.example.com/api/control", session: URLSession(configuration: config))
+
+        let (ctx, state) = LiveActivityPrivacy.buildSanitized(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "blue",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            phase: .running,
+            rawTitle: "测试旧服兼容",
+            rawDetail: nil,
+            todoDone: 0,
+            todoTotal: 0,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1010
+        )
+        let payload = PutLiveActivityTokenRequest(
+            clientID: "ios-1",
+            activityID: "act-1",
+            pushToken: "deadbeef",
+            context: ctx,
+            state: state,
+            apnsEnvironment: "production",
+            expandOnProgress: true,
+            expandOnAlerts: true,
+            alertSoundEnabled: true
+        )
+
+        let resp = try await client.putLiveActivityToken(accessToken: "tok_1", payload: payload)
+        #expect(resp.ok == true)
+        #expect(resp.ttlSeconds == 28800)
+
+        let recorded = counter.lock.withLock { counter.bodies }
+        #expect(recorded.count == 2)
+        #expect(recorded[0].contains("expand_on_progress"))
+        #expect(!recorded[1].contains("expand_on_progress"))
+        #expect(!recorded[1].contains("expand_on_alerts"))
+        #expect(!recorded[1].contains("alert_sound_enabled"))
     }
 }

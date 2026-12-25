@@ -87,6 +87,7 @@ import {
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { invalidateDeviceImages, loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
+import { withPicks } from "@/lib/workbench/prepared-agent"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { resolveOpenTarget } from "@/lib/file-refs"
@@ -115,7 +116,6 @@ import {
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { conversationTitle } from "@/lib/workbench/title"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
-import { useSideQuestions } from "@/lib/workbench/use-side-questions"
 import { DEFAULT_CHAT_DETAIL, DEFAULT_SUBAGENT_DETAIL, toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addBrowserTab,
@@ -124,16 +124,13 @@ import {
   addSubagentTab,
   closePanelTab,
   fromSessionLayout,
-  isLocalOnlyPanelKind,
   mergeSessionPanelTabs,
   navigatePanelTab,
   readCachedSessionPanel,
   resolveActiveAfterRemoteTabs,
   setPanelTabBrowserMeta,
   setPanelTabTerminalId,
-  syncedPanelTabs,
   toSessionLayoutTab,
-  withLocalOnlyTabs,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
 import { canonicalFileTabPathKey, resolveDevicePath } from "@/lib/workbench/tree"
@@ -601,8 +598,10 @@ export default function SessionWorkspacePage() {
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
   const reloading = reloadingSessionId === sessionId
   const activeSessionRef = useRef(sessionId)
+  const configSeqRef = useRef(0)
   useEffect(() => {
     activeSessionRef.current = sessionId
+    configSeqRef.current += 1
   }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [exportContextOpen, setExportContextOpen] = useState(false)
@@ -1303,9 +1302,26 @@ export default function SessionWorkspacePage() {
   const handleConfig = useCallback(
     (configId: string, value: SelectionValue) => {
       if (!tunnelManager || !tunnelDevice) return
+      const targetSessionId = sessionId
+      const seq = ++configSeqRef.current
+      const prevSession = store.get().session
+      if (prevSession && prevSession.id === targetSessionId && prevSession.config?.length) {
+        const optimisticConfig = withPicks(prevSession.config, { [configId]: value })
+        if (optimisticConfig !== prevSession.config) {
+          store.apply({ type: "session", session: { ...prevSession, config: optimisticConfig } })
+        }
+      }
       void call(async () => {
-        const updated = await tunnelManager.setSessionConfig(tunnelDevice, sessionId, configId, value)
-        store.apply({ type: "session", session: updated })
+        try {
+          const updated = await tunnelManager.setSessionConfig(tunnelDevice, targetSessionId, configId, value)
+          if (activeSessionRef.current !== targetSessionId || configSeqRef.current !== seq) return
+          store.apply({ type: "session", session: updated })
+        } catch (err) {
+          if (activeSessionRef.current === targetSessionId && configSeqRef.current === seq && prevSession) {
+            store.apply({ type: "session", session: prevSession })
+          }
+          throw err
+        }
       })
     },
     [call, sessionId, store, tunnelDevice, tunnelManager]
@@ -1804,8 +1820,7 @@ export default function SessionWorkspacePage() {
       }
       const prevTabs = panelTabsRef.current
       const prevActive = panelActiveRef.current
-      // Local-only tabs (side questions' `btw`) are never in the device's layout: keep them where they were.
-      const remoteTabs = withLocalOnlyTabs(prevTabs, fromSessionLayout(nextLayout)).map((tab) => {
+      const remoteTabs = fromSessionLayout(nextLayout).map((tab) => {
         if (tab.kind !== "file") return tab
         const prev = prevTabs.find((t) => t.id === tab.id && t.kind === "file")
         if (prev && prev.line !== undefined) {
@@ -1864,8 +1879,7 @@ export default function SessionWorkspacePage() {
   const runTabMutation = useCallback(
     (
       optimistic: { tabs: PanelTabSpec[]; active: string | null; open?: boolean },
-      /** `null`: only local-only tabs changed, so there is nothing to tell the device. */
-      rpc: (() => Promise<WorkbenchSessionMeta>) | null,
+      rpc: () => Promise<WorkbenchSessionMeta>,
       opts?: { preferredActiveOnResolve?: (remoteTabs: PanelTabSpec[]) => string | null }
     ) => {
       const tabs = optimistic.tabs
@@ -1880,7 +1894,7 @@ export default function SessionWorkspacePage() {
       if (optimistic.open !== undefined) {
         setPanelOpenLocal(optimistic.open)
       }
-      if (!rpc || !tunnelManager || !tunnelDevice || offline) return
+      if (!tunnelManager || !tunnelDevice || offline) return
 
       const capturedKey = panelSessionKey
       pendingTabOpsRef.current += 1
@@ -1921,28 +1935,6 @@ export default function SessionWorkspacePage() {
     (kind: PanelViewKind) => {
       const currentTabs = panelTabsRef.current
       const currentActive = panelActiveRef.current
-      if (isLocalOnlyPanelKind(kind)) {
-        const existing = currentTabs.find((t) => t.kind === kind)
-        if (existing) {
-          setLocalPanelFocus(existing.id)
-          return
-        }
-        const activeBlank = currentTabs.find((tab) => tab.id === currentActive && tab.kind === "blank")
-        if (activeBlank) {
-          // The new-tab page turns into the local-only tab: the device forgets the blank tab, this client keeps the
-          // new one (under a fresh id, so a layout still carrying the blank tab cannot collide with it).
-          const created: PanelTabSpec = { id: kind, kind }
-          const tabs = currentTabs.map((tab) => (tab.id === activeBlank.id ? created : tab))
-          runTabMutation(
-            { tabs, active: created.id },
-            () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [activeBlank.id], { fallbackTabs: tabs }),
-            { preferredActiveOnResolve: () => created.id }
-          )
-          return
-        }
-        runTabMutation(addPanelTab(currentTabs, currentActive, kind, newPanelTabId), null)
-        return
-      }
       if (kind === "files" || kind === "diff") {
         const existing = currentTabs.find((t) => t.kind === kind)
         if (existing) {
@@ -2019,9 +2011,7 @@ export default function SessionWorkspacePage() {
       const next = closePanelTab(currentTabs, panelActiveRef.current, id)
       runTabMutation(
         next,
-        tab && isLocalOnlyPanelKind(tab.kind)
-          ? null
-          : () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [id], { fallbackTabs: next.tabs })
+        () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [id], { fallbackTabs: next.tabs })
       )
       // A terminal tab owns its device terminal: closing the tab ends it, the way closing the terminal did before.
       if (tab?.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
@@ -2045,12 +2035,9 @@ export default function SessionWorkspacePage() {
       const removed = currentTabs.filter((t) => idSet.has(t.id))
       const remaining = currentTabs.filter((t) => !idSet.has(t.id))
       const nextActive = resolveActiveAfterRemoteTabs(currentTabs, currentActive, remaining)
-      const syncedIds = syncedPanelTabs(removed).map((t) => t.id)
       runTabMutation(
         { tabs: remaining, active: nextActive },
-        syncedIds.length === 0
-          ? null
-          : () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, syncedIds, { fallbackTabs: remaining })
+        () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [...idSet], { fallbackTabs: remaining })
       )
       for (const tab of removed) {
         if (tab.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
@@ -2083,19 +2070,15 @@ export default function SessionWorkspacePage() {
       if (reordered.length === currentTabs.length && reordered.every((t, i) => t.id === currentTabs[i]?.id)) {
         return
       }
-      const syncedBefore = syncedPanelTabs(currentTabs)
-      const syncedAfter = syncedPanelTabs(reordered)
       runTabMutation(
         { tabs: reordered, active: panelActiveRef.current },
-        syncedAfter.every((t, i) => t.id === syncedBefore[i]?.id)
-          ? null
-          : () =>
-              tunnelManager!.reorderSessionTabs(
-                tunnelDevice!,
-                sessionId,
-                syncedAfter.map((t) => t.id),
-                { fallbackTabs: reordered }
-              )
+        () =>
+          tunnelManager!.reorderSessionTabs(
+            tunnelDevice!,
+            sessionId,
+            reordered.map((t) => t.id),
+            { fallbackTabs: reordered }
+          )
       )
     },
     [runTabMutation, sessionId, tunnelDevice, tunnelManager]
@@ -2443,6 +2426,7 @@ export default function SessionWorkspacePage() {
           }
         : undefined,
       fork: canFork ? forkAt : undefined,
+      exportContext: () => setExportContextOpen(true),
       getSlot:
         tunnelManager && tunnelDevice
           ? (slotId) => tunnelManager.getSlot(tunnelDevice, sessionId, slotId)
@@ -2470,32 +2454,10 @@ export default function SessionWorkspacePage() {
   }>({ key: "", status: "idle", commands: [] })
   const commandsInflightRef = useRef<{ key: string; promise: Promise<CommandDescriptor[]> } | null>(null)
 
-  // ── Side questions (/btw) ──
-  // Answered on the device from this conversation's context, never added to it and never interrupting a turn. They
-  // live in the side panel's btw tab: `/btw <question>` opens it and asks there, a bare `/btw` opens it to type.
-  const canSideQuestion = Boolean(info.status?.runtimes?.find((r) => r.id === agentId)?.side_question)
-  const sideQuestions = useSideQuestions({ tunnelManager, device: tunnelDevice, sessionId })
-  const askSideQuestion = sideQuestions.ask
-  const [sideQuestionFocus, setSideQuestionFocus] = useState(0)
-  const openSideQuestions = useCallback(
-    (question: string) => {
-      openPanelView("btw")
-      setPanel(true)
-      setSideQuestionFocus((n) => n + 1)
-      if (question) void askSideQuestion(question)
-    },
-    [askSideQuestion, openPanelView, setPanel]
-  )
-
   const buildComposerCommands = useCallback(
     (rawCommands: readonly CommandDescriptorView[]): ComposerCommand[] => {
       const list: ComposerCommand[] = []
       const seen = new Set<string>()
-      // Ours, not the agent's: an agent command of the same name would go into the conversation as a turn.
-      if (canSideQuestion) {
-        seen.add("btw")
-        list.push({ name: "btw", description: t("composer.cmdBtw"), run: (arg) => openSideQuestions(arg) })
-      }
       for (const cmd of rawCommands) {
         if (cmd.disabled) continue
         const cmdName = cmd.name.replace(/^\//, "")
@@ -2541,7 +2503,7 @@ export default function SessionWorkspacePage() {
       }
       return list
     },
-    [call, canCompact, canFork, canInterrupt, canRename, canSideQuestion, compact, forkAt, handleStop, handleSubmit, lastAssistantId, openSideQuestions, rename, running, sessionId, t, tunnelDevice, tunnelManager]
+    [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, sessionId, t, tunnelDevice, tunnelManager]
   )
 
   const activeLazyCommands = lazyCommandsState.key === commandsCacheKey ? lazyCommandsState : null
@@ -2714,13 +2676,6 @@ export default function SessionWorkspacePage() {
         onMissingCwd={reportMissingCwd}
         onClose={handleClosePanel}
         clearWinTitlebar={!isMobile}
-        sideQuestions={{
-          questions: sideQuestions,
-          available: canSideQuestion,
-          disabled: readOnly,
-          agent: agentName || "Agent",
-          focusNonce: sideQuestionFocus,
-        }}
         className="h-full"
       />
     </ThreadEnvContext.Provider>
@@ -2808,7 +2763,11 @@ export default function SessionWorkspacePage() {
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <MessageScrollerProvider actionsRef={scrollerActionsRef}>
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" {...drop.handlers}>
+        <div
+          data-soft-edge-scroll-scope=""
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          {...drop.handlers}
+        >
           <DropOverlay show={drop.over} />
 
           {connectError?.code === "e2e_not_paired" || connectError?.code === "tunnel_revoked" ? (
@@ -2879,6 +2838,7 @@ export default function SessionWorkspacePage() {
                     )}
                     <MessageScrollerViewport
                       ref={setViewportRef}
+                      data-soft-edge-scroller=""
                       className={cn(
                         "scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6",
                         preFillingFirstScreen && "pointer-events-none opacity-0"

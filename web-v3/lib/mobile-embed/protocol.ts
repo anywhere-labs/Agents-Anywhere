@@ -156,9 +156,12 @@ export interface ChromePrefsMessage {
   notifications_enabled?: boolean
   notify_only_when_background?: boolean
   notify_sound?: boolean
+  notify_question_sound?: boolean
   notify_on_approval?: boolean
+  notify_on_question?: boolean
   notify_on_complete?: boolean
   notify_on_error?: boolean
+  notify_shared_activity?: boolean
 }
 
 export interface ChromeRouteMessage extends BridgeRoute {
@@ -441,6 +444,13 @@ export interface NavPairDeviceMessage {
   device_id: string
 }
 
+export interface NavExportContextMessage {
+  v: 3
+  type: "nav.export_context"
+  device_id: string
+  session_id: string
+}
+
 export interface NavOpenRouteMessage {
   v: 3
   type: "nav.open_route"
@@ -572,6 +582,7 @@ export type WebToNativeMessage =
   | NavOpenNewSessionMessage
   | NavOpenDeviceSettingsMessage
   | NavPairDeviceMessage
+  | NavExportContextMessage
   | NavOpenRouteMessage
   | UiConfirmMessage
   | UiMenuMessage

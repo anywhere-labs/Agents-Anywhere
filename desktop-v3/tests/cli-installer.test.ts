@@ -7,6 +7,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  DEFAULT_DESKTOP_CHANNEL,
+  getDesktopChannelProfile,
+} from "../src/main/channel.js";
+import {
   getDesktopCliStatus,
   installDesktopCli,
   installDesktopCliSkill,
@@ -18,7 +22,15 @@ import {
 } from "../src/main/cli-installer.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONNECTOR_CLI_ENTRY = path.resolve(__dirname, "..", "..", "..", "connector-v3", "dist", "src", "cli.js");
+const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
+const CONNECTOR_DIR =
+  (path.basename(DESKTOP_ROOT).endsWith("-alpha") || path.basename(path.resolve(DESKTOP_ROOT, "..")) === "alpha") &&
+  existsSync(path.resolve(DESKTOP_ROOT, "..", "connector-alpha"))
+    ? path.resolve(DESKTOP_ROOT, "..", "connector-alpha")
+    : path.resolve(DESKTOP_ROOT, "..", "connector-v3");
+const CONNECTOR_CLI_ENTRY = path.join(CONNECTOR_DIR, "dist", "src", "cli.js");
+const DEFAULT_CHANNEL_PROFILE = getDesktopChannelProfile(DEFAULT_DESKTOP_CHANNEL);
+const ALPHA_FLAG_RE = DEFAULT_DESKTOP_CHANNEL === "alpha" ? " --alpha" : "";
 
 test("renderPosixShim and renderWindowsShim safely quote paths with spaces and carry managed markers", () => {
   const posix = renderPosixShim(
@@ -48,7 +60,12 @@ test("renderPosixShim and renderWindowsShim safely quote paths with spaces and c
   );
   assert.match(nativePosix, new RegExp(POSIX_SHIM_MARKER));
   assert.doesNotMatch(nativePosix, /ELECTRON_RUN_AS_NODE/);
-  assert.match(nativePosix, /exec '\/Applications\/Agents Anywhere\.app\/Contents\/Resources\/connector\/bin\/orches-darwin-arm64' "\$@"/);
+  assert.match(
+    nativePosix,
+    new RegExp(
+      `exec '/Applications/Agents Anywhere\\.app/Contents/Resources/connector/bin/orches-darwin-arm64'${ALPHA_FLAG_RE} "\\$@"`,
+    ),
+  );
 
   const nativeConnPosix = renderPosixShim(
     "anywhere-cli",
@@ -66,7 +83,7 @@ test("renderPosixShim and renderWindowsShim safely quote paths with spaces and c
   );
   assert.match(nativeWin, new RegExp(WIN_SHIM_MARKER));
   assert.doesNotMatch(nativeWin, /ELECTRON_RUN_AS_NODE/);
-  assert.match(nativeWin, /orches-win32-x64\.exe" %\*/);
+  assert.match(nativeWin, new RegExp(`orches-win32-x64\\.exe"${ALPHA_FLAG_RE} %\\*`));
 });
 
 test("Desktop CLI installer upgrades legacy Electron orches shim to native Go binary and invokes it for skills", async (t) => {
@@ -84,6 +101,9 @@ test("Desktop CLI installer upgrades legacy Electron orches shim to native Go bi
 if [ -n "\${ELECTRON_RUN_AS_NODE:-}" ]; then
   echo "ELECTRON_RUN_AS_NODE leaked" >&2
   exit 9
+fi
+if [ "\${1:-}" = "--alpha" ]; then
+  shift
 fi
 if [ "\${1:-}" = "--version" ]; then
   echo "3.0.0-native-test"
@@ -126,7 +146,9 @@ echo '{"ok":true,"data":{"entries":[{"id":"agents","label":"Shared Agents","dir"
   const upgraded = await installDesktopCli(nativeOpts);
   assert.equal(upgraded.ok, true);
   assert.equal(upgraded.status.upToDate, true);
-  const out = execFileSync(path.join(binDir, "orches"), ["--version"], { encoding: "utf8" }).trim();
+  const out = execFileSync(path.join(binDir, DEFAULT_CHANNEL_PROFILE.cliCommandNames.orches), ["--version"], {
+    encoding: "utf8",
+  }).trim();
   assert.equal(out, "3.0.0-native-test");
 
   // 4. Skill install runs through the native binary without leaking ELECTRON_RUN_AS_NODE
@@ -175,11 +197,17 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
   assert.equal(installed.status.upToDate, true);
   assert.equal(installed.status.commands.orches.managed, true);
   assert.equal(installed.status.commands.anywhereCli.managed, true);
-  assert.equal(existsSync(legacyShimPath), false, "legacy managed aa-connector shim must be cleaned up on install");
+  assert.equal(
+    existsSync(legacyShimPath),
+    DEFAULT_DESKTOP_CHANNEL === "alpha",
+    DEFAULT_DESKTOP_CHANNEL === "alpha"
+      ? "alpha install must never touch release legacy aa-connector shim"
+      : "legacy managed aa-connector shim must be cleaned up on release install",
+  );
 
   if (process.platform !== "win32") {
-    const orchesPath = path.join(binDir, "orches");
-    const cliPath = path.join(binDir, "anywhere-cli");
+    const orchesPath = path.join(binDir, DEFAULT_CHANNEL_PROFILE.cliCommandNames.orches);
+    const cliPath = path.join(binDir, DEFAULT_CHANNEL_PROFILE.cliCommandNames.connector);
     assert.equal(statSync(orchesPath).mode & 0o111, 0o111, "shim must be executable");
 
     // Actually execute the installed shims end-to-end!
@@ -192,7 +220,7 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
     const zshrc = path.join(tmpRoot, ".zshrc");
     assert.equal(existsSync(zshrc), true);
     const zshrc1 = readFileSync(zshrc, "utf8");
-    assert.match(zshrc1, /Agents Anywhere CLI/);
+    assert.ok(zshrc1.includes(DEFAULT_CHANNEL_PROFILE.cliPathMarker));
     const reinstall = await installDesktopCli(opts);
     assert.equal(reinstall.ok, true);
     assert.equal(readFileSync(zshrc, "utf8"), zshrc1, "reinstall must not duplicate PATH block");

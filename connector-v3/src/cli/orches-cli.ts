@@ -22,6 +22,7 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from "../common/caller.js";
+import { getChannelProfile, resolveChannel, type AppChannel } from "../common/channel.js";
 import { resolveAliasedIdempotencyKey } from "../common/idempotency-cache.js";
 import { resolveDataDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
@@ -31,7 +32,8 @@ import {
   inspectOrchesStatus,
   listFreshCachedSessions,
   lookupCachedDeviceName,
-  lookupCachedSession,
+  lookupCachedSessionOnDevice,
+  lookupCachedSessionsById,
   lookupLastSession,
   lookupSessionByHandle,
   lookupSessionByListIndex,
@@ -92,11 +94,12 @@ export interface OrchesCliIo {
 
 class OrchesUsageError extends Error {
   readonly exitCode = EXIT_USAGE;
-  readonly code = "invalid_usage";
+  readonly code: string;
   readonly hint?: string;
-  constructor(message: string, hint?: string) {
+  constructor(message: string, hint?: string, code = "invalid_usage") {
     super(message);
     this.name = "OrchesUsageError";
+    this.code = code;
     if (hint) this.hint = hint;
   }
 }
@@ -169,6 +172,7 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const BOOLEAN_FLAGS = new Set([
+  "alpha",
   "json",
   "raw",
   "local",
@@ -283,7 +287,9 @@ function formatSessionTarget(
   style: FormatStyle,
 ): string {
   const shortSid = shortSessionId(target.sessionId);
-  const idPart = target.handle ? `${paint.cyan(target.handle, style)} · ${shortSid}` : paint.cyan(shortSid, style);
+  const idPart = target.handle
+    ? `${paint.cyan(target.handle, style)} · ${shortSid}`
+    : paint.cyan(target.sessionId, style);
   const devLabel = target.deviceName || (target.deviceId ? shortId(target.deviceId) : "local");
   const title = target.title?.trim() ?? "";
   if (title && title !== target.sessionId && title !== shortSid) {
@@ -395,19 +401,22 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 // ── Help texts ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-function mainHelpText(): string {
+function mainHelpText(channel?: AppChannel): string {
+  const profile = getChannelProfile(channel);
+  const [orchesCmd, cliCmd] = profile.cliCommandNames;
   return [
-    `orches v${CONNECTOR_VERSION} — Agents Anywhere Orchestration CLI (thin MCP proxy)`,
+    `${orchesCmd} v${CONNECTOR_VERSION} — ${profile.cliManagedMarker} Orchestration CLI (thin MCP proxy)`,
     "",
-    "Usage: orches [global flags] <command> [args...]",
-    "Alias: anywhere-cli orches [args...]",
+    `Usage: ${orchesCmd} [global flags] <command> [args...]`,
+    `Alias: ${cliCmd} orches [args...]`,
     "",
     "Global flags:",
     "  -j, --json               Machine-readable JSON output ({ ok, mode, tool, data })",
     "  -r, --raw                Raw text / stdout output without table formatting",
     "  --cloud                  Force Cloud /mcp (cross-device; requires full login)",
     "  --local                  Force Local Connector MCP (this machine only)",
-    "  --data-dir <dir>         Override Connector data directory (~/.agents-anywhere/connector-v3)",
+    `  --data-dir <dir>         Override Connector data directory (~/${profile.dotDirName}/connector-v3)`,
+    "  --alpha                  Use the isolated Alpha channel (~/.agents-anywhere-alpha/connector-v3)",
     "  --scopes <s1,s2,...>     Override Cloud MCP scopes",
     "  --endpoint <url>         Direct MCP endpoint override (pair with --token)",
     "  -v, --version            Print version",
@@ -445,7 +454,8 @@ function mainHelpText(): string {
   ].join("\n");
 }
 
-function commandHelpText(command: string): string | null {
+function commandHelpText(command: string, channel?: AppChannel): string | null {
+  const profile = getChannelProfile(channel);
   switch (command) {
     case "sessions":
       return [
@@ -546,9 +556,9 @@ function commandHelpText(command: string): string | null {
       ].join("\n");
     case "use":
       return [
-        "Usage: orches use [<device_name_or_id> | --clear]",
+        `Usage: ${profile.cliCommandNames[0]} use [<device_name_or_id> | --clear]`,
         "",
-        "Show, set, or clear the default device saved in ~/.agents-anywhere/connector-v3/orches-config.json.",
+        `Show, set, or clear the default device saved in ~/${profile.dotDirName}/connector-v3/orches-config.json.`,
         "",
       ].join("\n");
     default:
@@ -623,13 +633,15 @@ function ambiguousSessionError(ref: string, matches: readonly CachedSessionRef[]
   const lines = matches.slice(0, 8).map((m) => {
     const h = m.handle ? `[${m.handle}] ` : "";
     const title = m.title || "(untitled)";
-    const dev = m.device_name || shortId(m.device_id);
-    return `  ${h}"${title.length > 50 ? `${title.slice(0, 49)}…` : title}" (${shortSessionId(m.session_id)}) on ${dev}`;
+    const dev = formatDeviceLabel(m.device_id, m.device_name);
+    const displaySid = m.handle ? shortSessionId(m.session_id) : m.session_id;
+    return `  ${h}"${title.length > 50 ? `${title.slice(0, 49)}…` : title}" (${displaySid}) on ${dev}`;
   });
-  const verb = isWrite ? "is ambiguous for a write operation and matches" : "matches";
+  const verb = isWrite ? "is ambiguous for a write operation and matches" : "is ambiguous and matches";
   return new OrchesUsageError(
     `Session "${ref}" ${verb} ${matches.length} sessions:\n${lines.join("\n")}`,
-    "Specify an exact short handle (e.g. s1), a longer ID prefix, or pass -d <device>.",
+    "Specify an exact short handle (e.g. s1), pass -d <device>, or use a more specific ID prefix.",
+    "ambiguous_session",
   );
 }
 
@@ -908,10 +920,20 @@ class SmartResolver {
       return this.#toResolved(hit, "list_index");
     }
 
-    // 4. Exact cached session ID (zero-RPC fast path)
-    const exactCached = lookupCachedSession(this.#dataDir, ref);
-    if (exactCached && (!explicitDevId || exactCached.device_id === explicitDevId)) {
-      return this.#toResolved(exactCached, "exact_id");
+    // 4. Exact cached session ID (zero-RPC fast path when unambiguous)
+    let singleCachedExact: CachedSessionRef | null = null;
+    if (explicitDevId) {
+      const exactCached = lookupCachedSessionOnDevice(this.#dataDir, explicitDevId, ref);
+      if (exactCached) return this.#toResolved(exactCached, "exact_id");
+    } else {
+      const exactMatches = lookupCachedSessionsById(this.#dataDir, ref);
+      if (exactMatches.length > 1) {
+        throw ambiguousSessionError(ref, exactMatches, isWrite);
+      }
+      if (exactMatches.length === 1) {
+        if (!isWrite) return this.#toResolved(exactMatches[0]!, "exact_id");
+        singleCachedExact = exactMatches[0]!;
+      }
     }
 
     // 5. Cached prefix / title check for reads (writes verify live for zero ambiguity)
@@ -937,17 +959,23 @@ class SmartResolver {
     }
 
     try {
+      const scopeLive = (refs: CachedSessionRef[]) =>
+        explicitDevId ? refs.filter((s) => s.device_id === explicitDevId) : refs;
       const live = await this.#fetchLiveSessions(explicitDevId);
-      let { matches, kind } = matchSessionsByPrefixOrTitle(ref, live.refs);
+      let { matches, kind } = matchSessionsByPrefixOrTitle(ref, scopeLive(live.refs));
       if (matches.length === 0 && live.hasMore) {
         const queried = await this.#fetchLiveSessions(explicitDevId, ref);
-        ({ matches, kind } = matchSessionsByPrefixOrTitle(ref, queried.refs));
+        ({ matches, kind } = matchSessionsByPrefixOrTitle(ref, scopeLive(queried.refs)));
       }
       if (matches.length === 1) return this.#toResolved(matches[0]!, kind);
       if (matches.length > 1) throw ambiguousSessionError(ref, matches, isWrite);
     } catch (err) {
       if (err instanceof OrchesUsageError) throw err;
       // If list_sessions failed transiently, fall through for literal IDs.
+    }
+
+    if (singleCachedExact) {
+      return this.#toResolved(singleCachedExact, "exact_id");
     }
 
     // 7. Literal session ID passthrough (explicit device + single token, or composite `<agent>:<id>`)
@@ -1126,6 +1154,10 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
   const isJson = parsed.booleans.has("json");
   const isRaw = parsed.booleans.has("raw");
+  const channel = resolveChannel({
+    ...(parsed.booleans.has("alpha") ? { alpha: true } : {}),
+    env,
+  });
 
   if (parsed.booleans.has("version")) {
     if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { version: CONNECTOR_VERSION } })}\n`);
@@ -1135,13 +1167,13 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
   const [command, ...rest] = parsed.positionals;
   if (!command || (parsed.booleans.has("help") && !command)) {
-    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: mainHelpText() } })}\n`);
-    else stdout.write(mainHelpText());
+    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: mainHelpText(channel) } })}\n`);
+    else stdout.write(mainHelpText(channel));
     return EXIT_OK;
   }
 
   if (parsed.booleans.has("help")) {
-    const help = commandHelpText(command) ?? mainHelpText();
+    const help = commandHelpText(command, channel) ?? mainHelpText(channel);
     if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: help } })}\n`);
     else stdout.write(help);
     return EXIT_OK;
@@ -1157,7 +1189,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
     );
   }
 
-  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env);
+  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env, { channel });
   const preference: OrchesTransportPreference | undefined = parsed.booleans.has("local")
     ? "local"
     : parsed.booleans.has("cloud")
@@ -1231,6 +1263,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
         }
         clearOrchesMcpCache(dataDir);
         const loginArgv: string[] = [];
+        if (parsed.booleans.has("alpha")) loginArgv.push("--alpha");
         if (lastVal(parsed, "data-dir")) loginArgv.push("--data-dir", lastVal(parsed, "data-dir")!);
         if (isJson) loginArgv.push("--json");
         if (parsed.booleans.has("non-interactive")) loginArgv.push("--non-interactive");
@@ -1259,6 +1292,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           throw new OrchesClientError("not_supported", "Connector logout delegate is not wired");
         }
         const logoutArgv: string[] = [];
+        if (parsed.booleans.has("alpha")) logoutArgv.push("--alpha");
         if (lastVal(parsed, "data-dir")) logoutArgv.push("--data-dir", lastVal(parsed, "data-dir")!);
         if (isJson) logoutArgv.push("--json");
         if (parsed.booleans.has("non-interactive")) logoutArgv.push("--non-interactive");
@@ -1624,17 +1658,8 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (!agentArg) {
             throw new OrchesUsageError("sessions create requires [device] <agent>");
           }
-          const idemKey = resolveIdempotencyKeyFlags(parsed, "req_");
-          const deviceId = await resolver.resolveDevice(deviceArg);
-
-          let prompt = lastVal(parsed, "prompt");
-          const promptFile = lastVal(parsed, "prompt-file");
-          if (promptFile) {
-            prompt = stripTrailingNewlines(readFileSync(promptFile, "utf8"));
-          } else if (prompt === "-" || parsed.booleans.has("stdin")) {
-            prompt = stripTrailingNewlines(await readAllStdin(stdin));
-          }
-
+          // Validate all CLI flags before resolving devices or dispatching side-effecting RPCs.
+          const waitTimeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
           const selections: Record<string, unknown> = {};
           const model = lastVal(parsed, "model");
           if (model !== undefined) selections.model = model;
@@ -1644,6 +1669,17 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             const eq = kv.indexOf("=");
             if (eq <= 0) throw new OrchesUsageError(`Invalid --selection "${kv}" (expected key=value)`);
             selections[kv.slice(0, eq)] = kv.slice(eq + 1);
+          }
+
+          const idemKey = resolveIdempotencyKeyFlags(parsed, "req_");
+          const deviceId = await resolver.resolveDevice(deviceArg);
+
+          let prompt = lastVal(parsed, "prompt");
+          const promptFile = lastVal(parsed, "prompt-file");
+          if (promptFile) {
+            prompt = stripTrailingNewlines(readFileSync(promptFile, "utf8"));
+          } else if (prompt === "-" || parsed.booleans.has("stdin")) {
+            prompt = stripTrailingNewlines(await readAllStdin(stdin));
           }
 
           const args: Record<string, unknown> = {
@@ -1679,10 +1715,10 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             ...(lastVal(parsed, "title") ? { title: lastVal(parsed, "title") } : {}),
             agent: agentArg,
           });
-          const cmdRef = target.handle || shortSessionId(createdSessionId);
+          const cmdRef = target.handle || createdSessionId;
 
           if (parsed.booleans.has("wait") && prompt !== undefined && createdSessionId) {
-            const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+            const timeoutSec = waitTimeoutSec;
             if (!isJson) {
               const verb = deduplicated ? "Reused existing" : "Created";
               stdout.write(
@@ -1750,6 +1786,9 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (delivery !== undefined && !["auto", "steer", "queue"].includes(delivery)) {
             throw new OrchesUsageError(`Invalid --delivery "${delivery}" (expected auto|steer|queue)`);
           }
+          // Validate all numeric CLI flags before resolving targets or dispatching send_message.
+          const waitTimeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+          let afterTurnSeq = parseIntFlag(lastVal(parsed, "after-turn"), "--after-turn", 0, 1_000_000);
           const clientMsgId = resolveIdempotencyKeyFlags(parsed, "msg_");
 
           const sendPos = rest.slice(1);
@@ -1840,7 +1879,6 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           let target = await resolver.resolveSessionTarget(devArg, sessionRef, undefined, true);
 
           // When --wait is enabled, capture current turn seq before sending so wait_session waits for the NEW turn.
-          let afterTurnSeq = parseIntFlag(lastVal(parsed, "after-turn"), "--after-turn", 0, 1_000_000);
           if (parsed.booleans.has("wait") && afterTurnSeq === undefined) {
             try {
               const before = await client.callTool("read_session", {
@@ -1868,7 +1906,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
               ...(delivery ? { delivery } : {}),
             });
           } catch (err) {
-            const retryRef = target.handle || shortSessionId(target.sessionId);
+            const retryRef = target.handle || target.sessionId;
             throw withRetryKeyHint(
               err,
               "client-msg-id",
@@ -1887,10 +1925,10 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (!sentObj.client_msg_id && sent.data && typeof sent.data === "object" && !Array.isArray(sent.data)) {
             (sent.data as Record<string, unknown>).client_msg_id = returnedKey;
           }
-          const cmdRef = target.handle || shortSessionId(target.sessionId);
+          const cmdRef = target.handle || target.sessionId;
 
           if (parsed.booleans.has("wait")) {
-            const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+            const timeoutSec = waitTimeoutSec;
             if (!isJson) {
               stdout.write(
                 deduplicated
@@ -2008,7 +2046,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             ...(lastVal(parsed, "reason") !== undefined ? { reason: lastVal(parsed, "reason") } : {}),
           });
           target = enrichAndRecord(res.data, target);
-          const cmdRef = target.handle || shortSessionId(target.sessionId);
+          const cmdRef = target.handle || target.sessionId;
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
           else {
             stdout.write(

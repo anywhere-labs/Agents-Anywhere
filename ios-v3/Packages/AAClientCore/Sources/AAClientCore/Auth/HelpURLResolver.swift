@@ -4,8 +4,14 @@
 import Foundation
 
 public enum HelpURLResolver {
-    public static let defaultCloudWebOrigin = "https://v3.agents-anywhere.com"
-    public static let defaultCloudHelpURL = URL(string: "https://v3.agents-anywhere.com/help")!
+    public static var defaultCloudWebOrigin: String {
+        AppChannelConfig.current.defaultCloudWebOrigin
+    }
+
+    public static var defaultCloudHelpURL: URL {
+        URL(string: "\(defaultCloudWebOrigin)/help")
+            ?? URL(string: "https://v3.agents-anywhere.com/help")!
+    }
 
     /// Resolves the Web origin/base URL (scheme + host + optional port + optional reverse-proxy subpath,
     /// without trailing slash or `/api/control`).
@@ -13,10 +19,11 @@ public enum HelpURLResolver {
     /// Priority:
     /// 1. Explicit `webOrigin` (when provided by server config or QR payload for split-origin deployments).
     /// 2. Derived from `serverURL` after stripping query/fragment, trailing slashes, and trailing `/api/control`.
-    /// 3. Official cloud origin (`https://v3.agents-anywhere.com`).
+    /// 3. Channel cloud origin (`AppChannelConfig.current.defaultCloudWebOrigin`).
     public static func resolveWebBaseURL(
         webOrigin: String? = nil,
-        serverURL: String? = nil
+        serverURL: String? = nil,
+        defaultCloudOrigin: String = HelpURLResolver.defaultCloudWebOrigin
     ) -> URL {
         if let explicit = normalizeBaseURL(webOrigin, stripControlSuffix: true) {
             return explicit
@@ -24,7 +31,10 @@ public enum HelpURLResolver {
         if let derived = normalizeBaseURL(serverURL, stripControlSuffix: true) {
             return derived
         }
-        return URL(string: defaultCloudWebOrigin)!
+        if let fallback = normalizeBaseURL(defaultCloudOrigin, stripControlSuffix: true) {
+            return fallback
+        }
+        return URL(string: AppChannelConfig.defaultCloudOrigin)!
     }
 
     /// Resolves a Help Center URL (default `/help`), preserving any reverse-proxy subpath
@@ -32,11 +42,17 @@ public enum HelpURLResolver {
     public static func resolveHelpURL(
         webOrigin: String? = nil,
         serverURL: String? = nil,
-        path: String = "/help"
+        path: String = "/help",
+        defaultCloudOrigin: String = HelpURLResolver.defaultCloudWebOrigin
     ) -> URL {
-        let base = resolveWebBaseURL(webOrigin: webOrigin, serverURL: serverURL)
+        let base = resolveWebBaseURL(
+            webOrigin: webOrigin,
+            serverURL: serverURL,
+            defaultCloudOrigin: defaultCloudOrigin
+        )
+        let fallbackHelpURL = URL(string: "\(defaultCloudOrigin)/help") ?? defaultCloudHelpURL
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            return defaultCloudHelpURL
+            return fallbackHelpURL
         }
         components.query = nil
         components.fragment = nil
@@ -52,7 +68,7 @@ public enum HelpURLResolver {
         }
 
         components.path = basePath + normalizedSubpath
-        return components.url ?? defaultCloudHelpURL
+        return components.url ?? fallbackHelpURL
     }
 
     private static func normalizeBaseURL(_ raw: String?, stripControlSuffix: Bool) -> URL? {

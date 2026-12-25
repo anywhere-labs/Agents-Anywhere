@@ -150,8 +150,10 @@ public struct AAPSessionsClient: Sendable {
         return res.session
     }
 
+    /// Creates a new session. Callers MUST generate `clientRequestID` (and `initialClientMsgID` when
+    /// sending initial parts) BEFORE entering any retry closure so retries deduplicate cleanly.
     public func create(
-        clientRequestID: String = UUID().uuidString,
+        clientRequestID: String,
         agent: String? = nil,
         cwd: String? = nil,
         title: String? = nil,
@@ -173,7 +175,9 @@ public struct AAPSessionsClient: Sendable {
             let initial_send: InitialSend?
         }
         let initialSend = initialSendParts.map {
-            InitialSend(client_msg_id: initialClientMsgID ?? UUID().uuidString, parts: $0)
+            // Derive a deterministic fallback from `clientRequestID` rather than minting a new UUID
+            // inside `create` so retries never bypass Connector deduplication.
+            InitialSend(client_msg_id: initialClientMsgID ?? "\(clientRequestID):init", parts: $0)
         }
         return try await rpc.unary(
             AAPServiceName.sessions,
@@ -303,10 +307,12 @@ public struct AAPSessionsClient: Sendable {
         )
     }
 
+    /// Sends a user message. Callers MUST generate `clientMsgID` BEFORE entering any retry closure
+    /// so retries reuse the exact same `client_msg_id` for Connector deduplication.
     public func send(
         sessionID: String,
         slotID: String? = nil,
-        clientMsgID: String = UUID().uuidString,
+        clientMsgID: String,
         parts: [AAPContentPart],
         command: AAPCommandInvocation? = nil,
         delivery: String = "auto",
@@ -372,7 +378,7 @@ public struct AAPSessionsClient: Sendable {
             "interrupt",
             Request(session_id: sessionID, slot_id: slotID),
             as: Response.self,
-            options: CallOptions(idempotent: true).merged(with: options)
+            options: options
         )
     }
 

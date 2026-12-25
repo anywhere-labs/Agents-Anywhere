@@ -30,6 +30,7 @@ import {
   sessionNavLink,
 } from "../src/cli/orches-format.js";
 import { ORCHES_SKILL_TARGETS } from "../src/cli/orches-skill.js";
+import { DEFAULT_APP_CHANNEL, getChannelProfile } from "../src/common/channel.js";
 import { inheritedEnv } from "../src/common/child-env.js";
 import {
   DeviceGate,
@@ -39,6 +40,9 @@ import {
 } from "../src/security/device-gate.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { StateDb } from "../src/storage/state-db.js";
+
+const DEFAULT_CHANNEL_PROFILE = getChannelProfile(DEFAULT_APP_CHANNEL);
+const [DEFAULT_ORCHES_CMD, DEFAULT_CONNECTOR_CMD] = DEFAULT_CHANNEL_PROFILE.cliCommandNames;
 
 function makeTempDir(t: test.TestContext, prefix: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -85,9 +89,13 @@ test("orches-installer installs, updates, uninstalls POSIX shims, syncs skills, 
   assert.equal(installed.status.cli_up_to_date, true);
   assert.equal(installed.status.needs_shell_restart, true);
   assert.equal(installed.updated_shell_profile, path.join(homeDir, ".zshrc"));
-  assert.ok(readFileSync(path.join(binDir, "orches"), "utf8").includes("Managed by Agents Anywhere Desktop"));
-  assert.ok(readFileSync(path.join(binDir, "orches"), "utf8").includes(orchesBin));
-  assert.ok(readFileSync(path.join(binDir, "anywhere-cli"), "utf8").includes("ELECTRON_RUN_AS_NODE=1"));
+  assert.ok(
+    readFileSync(path.join(binDir, DEFAULT_ORCHES_CMD), "utf8").includes(
+      `Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker} Desktop`,
+    ),
+  );
+  assert.ok(readFileSync(path.join(binDir, DEFAULT_ORCHES_CMD), "utf8").includes(orchesBin));
+  assert.ok(readFileSync(path.join(binDir, DEFAULT_CONNECTOR_CMD), "utf8").includes("ELECTRON_RUN_AS_NODE=1"));
 
   const skillRes = await installOrchesSkillsOnHost(opts);
   assert.equal(skillRes.ok, true);
@@ -98,13 +106,13 @@ test("orches-installer installs, updates, uninstalls POSIX shims, syncs skills, 
   const uninstalled = await uninstallOrchesCli(opts);
   assert.equal(uninstalled.ok, true);
   assert.equal(uninstalled.status.cli_installed, false);
-  assert.equal(existsSync(path.join(binDir, "orches")), false);
-  assert.equal(existsSync(path.join(binDir, "anywhere-cli")), false);
+  assert.equal(existsSync(path.join(binDir, DEFAULT_ORCHES_CMD)), false);
+  assert.equal(existsSync(path.join(binDir, DEFAULT_CONNECTOR_CMD)), false);
 
   // External binary already on PATH is detected as ready and never overwritten.
   const extBinDir = path.join(root, "ext-bin");
   mkdirSync(extBinDir, { recursive: true });
-  const extOrches = path.join(extBinDir, "orches");
+  const extOrches = path.join(extBinDir, DEFAULT_ORCHES_CMD);
   writeFileSync(extOrches, "#!/bin/sh\necho external\n", "utf8");
   chmodSync(extOrches, 0o755);
 
@@ -199,7 +207,7 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   assert.equal(cliRes.ok, true);
   assert.equal(cliRes.status.cli_installed, true);
   assert.equal(cliRes.status.cli_managed, true);
-  assert.ok(!readFileSync(path.join(binDir, "orches"), "utf8").includes("ELECTRON_RUN_AS_NODE"));
+  assert.ok(!readFileSync(path.join(binDir, DEFAULT_ORCHES_CMD), "utf8").includes("ELECTRON_RUN_AS_NODE"));
 
   const skillRes = await call<{ targets?: string[] }, OrchesSkillInstallResponse>("install_orches_skills", {});
   assert.equal(skillRes.ok, true);
@@ -282,11 +290,11 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   assert.equal(installRes.updated_shell_profile, zshrcPath);
   const afterZshrc = readFileSync(zshrcPath, "utf8");
   assert.ok(afterZshrc.startsWith(largePrefix), "Original >64 KiB .zshrc content must be preserved byte-for-byte");
-  assert.ok(afterZshrc.includes("# >>> Agents Anywhere CLI >>>"));
+  assert.ok(afterZshrc.includes(`# >>> ${DEFAULT_CHANNEL_PROFILE.cliPathMarker} >>>`));
   assert.ok(afterZshrc.includes('export PATH="$HOME/.local/bin:$PATH"'));
 
   // 2. P1-3: Non-executable managed shim reports up_to_date=false and reinstall restores +x.
-  chmodSync(path.join(binDir, "orches"), 0o644);
+  chmodSync(path.join(binDir, DEFAULT_ORCHES_CMD), 0o644);
   const nonExecStatus = await getOrchesSetupStatus({
     execPath: process.execPath,
     cliEntry,
@@ -315,9 +323,9 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   // 3. P1-3 + P2-3: User script mentioning marker in a comment, symlink, or non-executable file are NEVER treated as managed/installed.
   const customDir = path.join(root, "custom-bin");
   mkdirSync(customDir, { recursive: true });
-  const userScript = "#!/usr/bin/env bash\n# Note: inspired by # Managed by Agents Anywhere\necho custom\n";
+  const userScript = `#!/usr/bin/env bash\n# Note: inspired by # Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}\necho custom\n`;
   assert.equal(isManagedOrchesShim(userScript, "darwin"), false);
-  writeFileSync(path.join(customDir, "orches"), userScript, { encoding: "utf8", mode: 0o644 });
+  writeFileSync(path.join(customDir, DEFAULT_ORCHES_CMD), userScript, { encoding: "utf8", mode: 0o644 });
 
   const conflictStatus = await getOrchesSetupStatus({
     execPath: process.execPath,
@@ -354,14 +362,14 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
     binDirOverride: customDir,
   });
   assert.equal(conflictUninstall.ok, true);
-  assert.equal(readFileSync(path.join(customDir, "orches"), "utf8"), userScript, "User script must not be deleted");
+  assert.equal(readFileSync(path.join(customDir, DEFAULT_ORCHES_CMD), "utf8"), userScript, "User script must not be deleted");
 
   // Symlink at target shim path is refused and never overwritten or unlinked.
   const symDir = path.join(root, "sym-bin");
   const symTarget = path.join(root, "innocent.txt");
   mkdirSync(symDir, { recursive: true });
   writeFileSync(symTarget, "do-not-touch", "utf8");
-  symlinkSync(symTarget, path.join(symDir, "orches"));
+  symlinkSync(symTarget, path.join(symDir, DEFAULT_ORCHES_CMD));
   const symInstall = await installOrchesCli({
     execPath: process.execPath,
     cliEntry,
@@ -553,7 +561,7 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   // R2 P2-1: Executable external `orches` located inside `binDir` (already in PATH) is treated as ready and preserved.
   const brewBinDir = path.join(root, "brew-bin");
   mkdirSync(brewBinDir, { recursive: true });
-  const brewOrches = path.join(brewBinDir, "orches");
+  const brewOrches = path.join(brewBinDir, DEFAULT_ORCHES_CMD);
   writeFileSync(brewOrches, "#!/bin/sh\necho homebrew-orches\n", "utf8");
   chmodSync(brewOrches, 0o755);
   const brewHome = path.join(root, "brew-home");
@@ -593,13 +601,13 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   };
   const partialInstall = await installOrchesCli(partialOpts);
   assert.equal(partialInstall.ok, true);
-  rmSync(path.join(partialBinDir, "anywhere-cli"));
+  rmSync(path.join(partialBinDir, DEFAULT_CONNECTOR_CMD));
   const partialStatus = await getOrchesSetupStatus(partialOpts);
   assert.equal(partialStatus.cli_installed, false);
   assert.equal(partialStatus.cli_managed, true, "Partial managed install must still expose cli_managed=true for uninstall");
   if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
-    const unreadableShim = path.join(partialBinDir, "anywhere-cli");
-    writeFileSync(unreadableShim, "#!/bin/sh\n# Managed by Agents Anywhere\n", "utf8");
+    const unreadableShim = path.join(partialBinDir, DEFAULT_CONNECTOR_CMD);
+    writeFileSync(unreadableShim, `#!/bin/sh\n# Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}\n`, "utf8");
     chmodSync(unreadableShim, 0o000);
     t.after(() => {
       try {

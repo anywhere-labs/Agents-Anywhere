@@ -20,7 +20,6 @@ import {
 } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
-import { SideQuestionError, type SideQuestionLaunch } from "../src/runtime/agents/side-question.js";
 import type { SubscriptionUsage } from "../src/runtime/agents/subscription-usage.js";
 import { AgentsService } from "../src/services/agents-service.js";
 import { CacheDb } from "../src/storage/cache-db.js";
@@ -89,13 +88,14 @@ class AgentStore {
   failStart = false;
   /** `session/new` answers "authentication required" (JSON-RPC -32000) until someone signs in. */
   authRequired = false;
+  /** Fail `session/new` with a transient error when set. */
+  failCreate: string | null = null;
+  /** Fail `session/prompt` with a transient error when set. */
+  failPrompt: string | null = null;
   /** Widen the window in which the hub has an enabled agent that is not running yet. */
   startDelayMs = 0;
   supportsDelete = true;
   supportsClose = true;
-  /** A `mode` config option with these values (none by default). */
-  modes: string[] | null = null;
-  mode = "";
   nextId = 1;
   constructor(
     readonly version: 1 | 2,
@@ -147,19 +147,7 @@ class MockAcpAgent {
   }
 
   private configOptions() {
-    const modes = this.store.modes
-      ? [
-          {
-            id: "mode",
-            name: "Mode",
-            category: "mode",
-            currentValue: this.store.mode,
-            options: this.store.modes.map((value) => ({ value, name: value })),
-          },
-        ]
-      : [];
     return [
-      ...modes,
       {
         id: "model",
         name: "Model",
@@ -250,6 +238,7 @@ class MockAcpAgent {
       }
       case "session/new": {
         if (store.authRequired) throw new JsonRpcRemoteError({ code: -32000, message: "Authentication required" });
+        if (store.failCreate) throw new JsonRpcRemoteError({ code: -32001, message: store.failCreate });
         const id = `${store.prefix}_new_${store.nextId++}`;
         store.sessions.set(id, { id, cwd: String(params.cwd), title: "New session" });
         return { sessionId: id, configOptions: this.configOptions() };
@@ -262,10 +251,6 @@ class MockAcpAgent {
         return { configOptions: this.configOptions() };
       }
       case "session/set_config_option": {
-        if (params.configId === "mode") {
-          store.mode = String(params.value);
-          return { configOptions: this.configOptions() };
-        }
         store.config = { ...store.config, [String(params.configId)]: String(params.value) };
         return { configOptions: this.configOptions() };
       }
@@ -286,6 +271,7 @@ class MockAcpAgent {
         return { sessionId: id, configOptions: this.configOptions() };
       }
       case "session/prompt": {
+        if (store.failPrompt) throw new JsonRpcRemoteError({ code: -32001, message: store.failPrompt });
         const sid = String(params.sessionId);
         const text = (params.prompt as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
         if (store.version === 2) {
@@ -301,10 +287,6 @@ class MockAcpAgent {
         await this.runTurn(sid, text);
         return { stopReason: "end_turn" };
       }
-      case "test/session/btw":
-        return { sessionId: params.sessionId, answer: `SIDE:${String(params.question)}` };
-      case "absent/session/btw":
-        throw new JsonRpcRemoteError({ code: -32601, message: "Method not found" });
       default:
         return {};
     }
@@ -380,7 +362,6 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
     return {
       handler: adapter,
       protocolVersion: adapter.negotiatedProtocolVersion,
-      extRequest: (method, params, signal) => adapterConn.request(method, params, signal),
       close: async () => {
         mock.closed = true;
         await adapter.close();
@@ -769,11 +750,11 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   assert.equal(forked.session.forked_from?.session_id, sessionId);
   assert.equal(h.stateDb.getSessionMeta(forked.session.id)!.forked_from, sessionId);
 
-  // selections persist the device's "last config" and the caps cache; inspect_context uses both
+  // selections persist the device's "last config" (user preference), while agent_caps never caches selections
   await aap.setSelections(sessionId, { model: "m1" });
   assert.deepEqual(h.stateDb.getLastSessionConfig("claude"), { model: "m1" });
   const caps = h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude");
-  assert.ok(caps && caps.data.selections.some((s) => s.id === "model"));
+  assert.deepEqual(caps?.data.selections ?? [], []);
   const ctxInfo = await aap.inspectContext({ agent: "claude", cwd: "/work/alpha" });
   assert.equal(ctxInfo.agent.id, "claude");
   assert.equal(ctxInfo.selections.find((s) => s.id === "model")?.value, "m1");
@@ -2062,24 +2043,25 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
   const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
 
-  // 1. Deletable ACP agent: cold inspectContext probes once, deletes probe, caches in agent_caps,
-  //    and after idle sleep + wake seeds initialCatalog so inspectContext makes ZERO session/new calls.
+  // 1. Deletable ACP agent: cold inspectContext probes once and deletes probe without caching selections in agent_caps.
+  //    After idle sleep + wake, the adapter owns its own catalog probing instead of receiving Connector-cached selections.
   await hub.enableAgent("claude");
   const coldDel = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
   assert.equal(coldDel.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.claude![0]!.callsOf("session/new").length, 1);
   assert.equal(h.instances.claude![0]!.callsOf("session/delete").length, 1);
   assert.equal(deletable.sessions.size, 0);
-  assert.ok(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections.length);
+  assert.deepEqual(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections ?? [], []);
 
-  // Trigger idle sleep then wake on inspectContext -> new process starts seeded from agent_caps with 0 probes!
+  // Trigger idle sleep then wake on inspectContext -> fresh adapter recomputes live without Connector seeding initialCatalog.
   h.stateDb.updateSettings({ idleSleepSeconds: 60 });
   h.clock.now += 120_000;
   assert.equal(hub.idleTick(), true);
   const warmAfterWake = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
   assert.equal(warmAfterWake.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.claude!.length, 2);
-  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 0);
+  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 1);
+  assert.equal(h.instances.claude![1]!.callsOf("session/delete").length, 1);
 
   // 2. Non-deletable ACP agent: cold inspectContext keeps a hidden promotable draft; createSession adopts it!
   await hub.enableAgent("codex");
@@ -2093,7 +2075,9 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(promoted.session.id, "codex:opencode_new_1");
   assert.equal(promoted.session.selections.find((s) => s.id === "model")?.value, "m2");
 
-  // 3. Passive learning from hydrating an existing session populates agent_caps without any session/new probe
+  // 3. Hydrating an existing session must NOT pollute new-session defaults (AAP #27):
+  //    the first inspectContext probes once (keeping a promotable draft) instead of reusing historical session values,
+  //    and createSession adopts that draft without opening a second session.
   h.stores.passive = passive;
   h.stateDb.upsertCustomAgent({
     agentId: "passive",
@@ -2110,10 +2094,13 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const snap = await aap.getSnapshot({ session_id: "passive:cur_hist_1" });
   assert.equal(snap.session.selections.find((s) => s.id === "model")?.value, "m1");
-  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length, 1);
+  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const afterPassive = await aap.inspectContext({ agent: "passive", cwd: "/work/cur" });
   assert.equal(afterPassive.selections.find((s) => s.id === "model")?.value, "m1");
-  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 0);
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 1);
+  const adoptedPassive = await aap.createSession({ agent: "passive", cwd: "/work/cur" });
+  assert.equal(adoptedPassive.session.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 1);
 });
 
 test("S3a: locked_by_other_writer read-only session never pollutes cached agent session_capabilities or commands", async (t) => {
@@ -2185,7 +2172,7 @@ test("S3a: locked_by_other_writer read-only session never pollutes cached agent 
   assert.equal(cached.session_capabilities?.send?.available, true);
   assert.equal(cached.session_capabilities?.send?.reason, undefined);
   assert.equal(cached.commands.find((c) => c.id === "compact")?.disabled, undefined);
-  assert.equal(cached.selections.find((s) => s.id === "model")?.options?.length, 2);
+  assert.deepEqual(cached.selections, []);
 });
 
 test("S3a: createSession places new conversation first in both recent and manual modes and persists post-initial_send updated_at", async (t) => {
@@ -2475,236 +2462,105 @@ test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI an
   );
 });
 
-test("aa.v3.Agents/side_question: runs the agent's own program on the session's cwd and native id, never touching the session", { timeout: 60_000 }, async (t) => {
-  enableStrictMode(t);
+test("createSessionWithDedup reuses already-created session when initial_send fails and caller retries with same client_request_id (P2-1)", async (t) => {
   const h = makeHarness(t);
-  const callerRef = { current: DESKTOP as CallerIdentity };
-  const launches: Array<{ launch: SideQuestionLaunch; question: string; timeoutMs: number }> = [];
-  let next: (() => Promise<{ answer: string | null }>) | null = null;
-  const svc = new AgentsService({
-    hub: h.hub,
-    stateDb: h.stateDb,
-    cacheDb: h.cacheDb,
-    catalog: AGENT_CATALOG,
-    ccSwitch: h.ccSwitch,
-    resolveCaller: () => callerRef.current,
-    platform: "macos",
-    now: () => h.clock.now,
-    sideQuestionTimeoutMs: 5_000,
-    sideQuestionRunner: async (launch, question, { timeoutMs }) => {
-      launches.push({ launch, question, timeoutMs });
-      return next ? next() : { answer: "PINEAPPLE-42" };
-    },
-  });
-  assert.equal(contractWarnings(AgentsService).length, 0);
-  assert.ok(renderContract([svc]).includes('"side_question"'));
-  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
-  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
-
-  // capability: the catalog's Claude Code and Codex take side questions; agents with no way at all, or not installed, do not
-  const listed = await unary<{ agents: Array<{ agent_id: string; side_question: boolean }> }>(clientMesh, "list");
-  assert.equal(listed.agents.find((a) => a.agent_id === "claude")!.side_question, true);
-  assert.equal(listed.agents.find((a) => a.agent_id === "codex")!.side_question, true);
-  assert.equal(listed.agents.find((a) => a.agent_id === "amp")!.side_question, false);
-
+  await h.hub.start();
   await h.hub.enableAgent("claude");
-  await h.hub.enableAgent("codex");
-  await h.hub.refreshSessions({ force: true });
-  const promptsBefore = h.instances.claude!.flatMap((m) => m.callsOf("session/prompt")).length;
 
-  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", {
-    session_id: "claude:hist_1",
-    question: "  what was the code word?  ",
-  });
-  assert.deepEqual(res, { session_id: "claude:hist_1", answer: "PINEAPPLE-42" });
-  const first = launches.at(-1)!;
-  assert.equal(first.question, "what was the code word?");
-  assert.equal(first.timeoutMs, 5_000);
-  assert.equal(first.launch.kind, "claude-code");
-  assert.equal(first.launch.program, "/usr/local/bin/claude", "the program the adapter runs, not npx");
-  assert.equal(first.launch.cwd, "/work/alpha");
-  assert.equal(first.launch.nativeSessionId, "hist_1");
-  assert.equal(first.launch.model, undefined);
-  assert.equal(first.launch.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude", "the agent's launch env");
-  assert.equal(h.instances.claude!.flatMap((m) => m.callsOf("session/prompt")).length, promptsBefore, "nothing sent to the agent process");
+  const initialCount = h.stores.claude!.sessions.size;
 
-  // the session's model goes along, the agent's default does not
-  h.stateDb.updateSessionMeta("claude:hist_1", { selections: { model: "opus" } });
-  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" });
-  assert.equal(launches.at(-1)!.launch.model, "opus");
-  h.stateDb.updateSessionMeta("claude:hist_1", { selections: { model: "default" } });
-  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" });
-  assert.equal(launches.at(-1)!.launch.model, undefined);
-
-  // Codex: its own program, its thread id; the fork keeps the thread's model, so the session's is not passed on
-  h.stateDb.updateSessionMeta("codex:ext:42", { selections: { model: "gpt-5.5" } });
-  await unary(clientMesh, "side_question", { session_id: "codex:ext:42", question: "q" });
-  const codex = launches.at(-1)!.launch;
-  assert.equal(codex.kind, "codex");
-  assert.equal(codex.nativeSessionId, "ext:42");
-  assert.equal(codex.model, undefined);
-
-  // nothing to say is not an error
-  next = async () => ({ answer: null });
-  assert.equal((await unary<{ answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" })).answer, null);
-
-  // refusals say why, before anything runs
-  const launchesBefore = launches.length;
-  await expectCode(unary(clientMesh, "side_question", { session_id: "amp:anything", question: "q" }), "failed_precondition", "side_question_unsupported");
-  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:missing", question: "q" }), "not_found", "session_not_found");
-  await expectCode(unary(clientMesh, "side_question", { session_id: "nobody:x", question: "q" }), "not_found");
-  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "   " }), "invalid_argument", "question_empty");
-  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "" }), "invalid_argument");
-  assert.equal(launches.length, launchesBefore);
-
-  // the runner's failures map to codes callers can act on
-  for (const [reason, code] of [
-    ["timeout", "deadline_exceeded"],
-    ["exited", "unavailable"],
-    ["spawn_failed", "unavailable"],
-    ["agent_error", "internal"],
-  ] as const) {
-    next = async () => {
-      throw new SideQuestionError(reason, `failed: ${reason}`);
-    };
-    await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), code, `side_question_${reason}`);
-  }
-  next = null;
-
-  // a disabled agent's sessions are gone
-  await h.hub.disableAgent("claude");
-  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "not_found", "session_not_found");
-
-  // MCP and the control plane never reach it
-  for (const who of [MCP, CONTROL_PLANE]) {
-    callerRef.current = who;
-    await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "permission_denied", "mcp_forbidden");
-  }
-});
-
-test("aa.v3.Agents/side_question (aap-fork): asks a hidden fork made by the adapter, which nobody sees and which is deleted", { timeout: 60_000 }, async (t) => {
-  enableStrictMode(t);
-  const h = makeHarness(t);
-  const store = h.stores.claude!;
-  store.modes = ["bypassPermissions", "default", "plan"];
-  store.mode = "bypassPermissions";
-  const callerRef = { current: DESKTOP as CallerIdentity };
-  const catalog = AGENT_CATALOG.map((a) => (a.id === "claude" ? { ...a, sideQuestion: "aap-fork" as const } : a));
-  const svc = new AgentsService({
-    hub: h.hub,
-    stateDb: h.stateDb,
-    cacheDb: h.cacheDb,
-    catalog,
-    ccSwitch: h.ccSwitch,
-    resolveCaller: () => callerRef.current,
-    platform: "macos",
-    now: () => h.clock.now,
-    sideQuestionTimeoutMs: 2_000,
-    sideQuestionRunner: async () => {
-      throw new Error("the agent's own program must not run for aap-fork");
-    },
-  });
-  const aap = withCaller(h.hub, callerRef);
-  const [aaAgents, aaSessions] = createAapMeshServices(aap);
-  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
-  await h.hub.enableAgent("claude");
-  await h.hub.refreshSessions({ force: true });
-  const listed = await unary<{ agents: Array<{ agent_id: string; side_question: boolean }> }>(clientMesh, "list");
-  assert.equal(listed.agents.find((a) => a.agent_id === "claude")!.side_question, true);
-
-  const seen: string[] = [];
-  const watchAbort = new AbortController();
-  t.after(() => watchAbort.abort());
-  void (async () => {
-    for await (const e of aap.watchSessions({}, { signal: watchAbort.signal })) {
-      if (e.type === "sessions_snapshot") seen.push(...e.sessions.map((s) => s.id));
-      else if (e.type === "session_upsert") seen.push(e.session.id);
-    }
-  })();
-
-  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", {
-    session_id: "claude:hist_1",
-    question: "what was the code word?",
-  });
-  assert.deepEqual(res, { session_id: "claude:hist_1", answer: AGENT_REPLY });
-  const mock = h.instances.claude!.at(-1)!;
-  assert.deepEqual(mock.callsOf("session/fork").map((p) => p.sessionId), ["hist_1"]);
-  const prompts = mock.callsOf("session/prompt");
-  assert.deepEqual(prompts.map((p) => p.sessionId), ["hist_1_fork"], "only the fork is asked");
-  const promptText = (prompts[0]!.prompt as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
-  assert.match(promptText, /\[Side question\][\s\S]*do not modify anything[\s\S]*what was the code word\?/);
-  assert.ok(
-    mock.callsOf("session/set_config_option").some((p) => p.sessionId === "hist_1_fork" && p.configId === "mode" && p.value === "plan"),
-    "the fork is put in its most restrictive mode",
+  // 1. Creation succeeds (creates S1) while initial_send fails transiently.
+  h.stores.claude!.failPrompt = "transient prompt error";
+  await assert.rejects(
+    () =>
+      h.hub.createSessionWithDedup(
+        {
+          agent: "claude",
+          cwd: "/work/alpha",
+          client_request_id: "req_partial_1",
+          initial_send: {
+            client_msg_id: "msg_partial_1",
+            parts: [{ type: "text", text: "first turn hello" }],
+          },
+        },
+        {},
+      ),
+    /transient prompt error/i,
   );
-  assert.deepEqual(mock.callsOf("session/delete").map((p) => p.sessionId), ["hist_1_fork"]);
-  assert.equal(store.sessions.has("hist_1_fork"), false, "deleted from the agent");
-  assert.equal(h.stateDb.getSessionMeta("claude:hist_1_fork"), null);
-  await h.hub.refreshSessions({ force: true });
-  await sleep(50);
-  assert.ok(!seen.some((id) => id.includes("_fork")), `the fork was never listed: ${seen.join(", ")}`);
 
-  // approvals are turned down, never given
-  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "NEEDS_PERMISSION check it" });
-  assert.deepEqual(h.instances.claude!.at(-1)!.permissionOutcome, { outcome: { outcome: "selected", optionId: "deny" } });
-  assert.equal(store.sessions.has("hist_1_fork"), false);
+  // Exactly 1 new session was created; failure was NOT cached as a full success.
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+  const mock = h.instances.claude![0]!;
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 1);
 
-  // an agent with no mode that asks first is refused, before anything is asked
-  store.modes = ["auto", "bypassPermissions"];
-  store.mode = "auto";
-  const promptsBefore = mock.callsOf("session/prompt").length;
-  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "failed_precondition", "side_question_unsafe");
-  assert.equal(mock.callsOf("session/prompt").length, promptsBefore);
-  assert.equal(store.sessions.has("hist_1_fork"), false, "the fork is deleted all the same");
-  store.modes = null;
-
-  // an answer that does not come in time: the fork's turn is interrupted and the fork deleted all the same
-  mock.holdTurns();
-  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "deadline_exceeded", "side_question_timeout");
-  await waitFor(() => !store.sessions.has("hist_1_fork"), "fork deleted after a timeout");
-  mock.release();
-
-  watchAbort.abort();
-});
-
-test("aa.v3.Agents/side_question (ACP method): the agent's own side question, else a hidden fork on an agent without it", { timeout: 60_000 }, async (t) => {
-  enableStrictMode(t);
-  const h = makeHarness(t);
-  const callerRef = { current: DESKTOP as CallerIdentity };
-  let method = "test/session/btw";
-  const catalog = AGENT_CATALOG.map((a) => (a.id === "claude" ? { ...a, sideQuestion: { acpMethod: "PLACEHOLDER" } } : a));
-  const claudeEntry = catalog.find((a) => a.id === "claude")!;
-  Object.defineProperty(claudeEntry, "sideQuestion", { get: () => ({ acpMethod: method }) });
-  const svc = new AgentsService({
-    hub: h.hub,
-    stateDb: h.stateDb,
-    cacheDb: h.cacheDb,
-    catalog,
-    ccSwitch: h.ccSwitch,
-    resolveCaller: () => callerRef.current,
-    platform: "macos",
-    now: () => h.clock.now,
-    sideQuestionTimeoutMs: 5_000,
-    sideQuestionRunner: async () => {
-      throw new Error("the agent's own program must not run");
+  // 2. Prompt delivery recovers; retry with the exact same client_request_id & client_msg_id.
+  h.stores.claude!.failPrompt = null;
+  const recovered = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_partial_1",
+      initial_send: {
+        client_msg_id: "msg_partial_1",
+        parts: [{ type: "text", text: "first turn hello" }],
+      },
     },
-  });
-  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
-  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
-  await h.hub.enableAgent("claude");
-  await h.hub.refreshSessions({ force: true });
+    {},
+  );
 
-  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "why?" });
-  assert.deepEqual(res, { session_id: "claude:hist_1", answer: "SIDE:why?" });
-  const mock = h.instances.claude!.at(-1)!;
-  assert.deepEqual(mock.callsOf("test/session/btw"), [{ sessionId: "hist_1", question: "why?" }], "the agent's own session id");
-  assert.equal(mock.callsOf("session/prompt").length, 0, "nothing sent to the session");
-  assert.equal(mock.callsOf("session/fork").length, 0);
+  // Still ONLY 1 session created (no duplicate S2!), and initial message delivered cleanly to S1.
+  assert.equal(recovered.deduplicated, false);
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 2);
+  assert.ok(recovered.response.send_result);
+  const createdNativeId = recovered.response.session.native_session_id;
+  assert.equal(mock.callsOf("session/prompt")[1]?.sessionId, createdNativeId);
 
-  // an agent too old to have the method: a hidden fork answers, and is deleted
-  method = "absent/session/btw";
-  const fallback = await unary<{ answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "why?" });
-  assert.equal(fallback.answer, AGENT_REPLY);
-  assert.deepEqual(mock.callsOf("session/prompt").map((p) => p.sessionId), ["hist_1_fork"]);
-  assert.equal(h.stores.claude!.sessions.has("hist_1_fork"), false);
+  // 3. A subsequent retry with the same client_request_id returns cached full success without re-creating or re-sending.
+  const deduped = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_partial_1",
+      initial_send: {
+        client_msg_id: "msg_partial_1",
+        parts: [{ type: "text", text: "first turn hello" }],
+      },
+    },
+    {},
+  );
+  assert.equal(deduped.deduplicated, true);
+  assert.equal(deduped.response.session.id, recovered.response.session.id);
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 2);
+
+  // 4. If session creation itself fails before any session exists, retrying with the same client_request_id creates cleanly.
+  h.stores.claude!.failCreate = "transient create failure";
+  await assert.rejects(
+    () =>
+      h.hub.createSessionWithDedup(
+        {
+          agent: "claude",
+          cwd: "/work/alpha",
+          client_request_id: "req_create_fail_1",
+        },
+        {},
+      ),
+    /transient create failure/i,
+  );
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+
+  h.stores.claude!.failCreate = null;
+  const createdAfterFail = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_create_fail_1",
+    },
+    {},
+  );
+  assert.equal(createdAfterFail.deduplicated, false);
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 2);
 });

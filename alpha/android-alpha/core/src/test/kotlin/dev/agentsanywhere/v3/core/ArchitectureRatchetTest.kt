@@ -1,0 +1,91 @@
+package dev.agentsanywhere.v3.core
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+/**
+ * Automated monolith-prevention ratchet for Android (`:app`, `:core`, `:ui-kit`).
+ *
+ * - No NEW Kotlin source file under `src/main` may exceed [NEW_FILE_MAX_LINES] (1,000 lines).
+ * - Pre-existing legacy files > 1,000 lines are frozen at their current ceilings below and
+ *   must only ratchet downward as responsibilities (starting with `AppState.kt` →
+ *   Auth / Topology / Connection / Projection) are extracted into focused modules.
+ * - Explicitly asserts a non-empty scan set (no vacuous guard tests).
+ */
+class ArchitectureRatchetTest {
+    companion object {
+        private const val NEW_FILE_MAX_LINES = 1000
+
+        private val LEGACY_CEILINGS: Map<String, Int> = mapOf(
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 7480,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt" to 2320,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt" to 2280,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt" to 2120,
+            "ui-kit/src/main/java/dev/anywherelabs/uikit/ModalSheet.kt" to 1690,
+            "app/src/main/java/dev/agentsanywhere/v3/bridge/NativeWebViewBridge.kt" to 1670,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/AddLanDeviceSheet.kt" to 1670,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/NewSessionScreen.kt" to 1600,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/Composer.kt" to 1570,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/ComposerSheets.kt" to 1550,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/ConversationScreen.kt" to 1480,
+            "ui-kit/src/main/java/dev/anywherelabs/uikit/BackdropPyramid.kt" to 1480,
+            "ui-kit/src/main/java/dev/anywherelabs/uikit/Glass.kt" to 1430,
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/DeviceTunnelPool.kt" to 1400,
+            "app/src/main/java/dev/agentsanywhere/v3/ui/MentionPicker.kt" to 1140,
+            "ui-kit/src/main/java/dev/anywherelabs/uikit/LiquidGlassShader.kt" to 1110,
+            "ui-kit/src/main/java/dev/anywherelabs/uikit/AdaptiveSplitShell.kt" to 1080,
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/composer/ComposerMentions.kt" to 1070,
+            "app/src/main/java/dev/agentsanywhere/v3/design/AAIcons.kt" to 1040,
+        )
+    }
+
+    private fun resolveAndroidRoot(): File {
+        var dir: File? = File(System.getProperty("user.dir")).canonicalFile
+        repeat(4) {
+            val current = dir
+            if (current != null && File(current, "settings.gradle.kts").isFile && File(current, "core").isDirectory) {
+                return current
+            }
+            dir = current?.parentFile
+        }
+        error("Could not locate Android project root from user.dir=${System.getProperty("user.dir")}")
+    }
+
+    @Test
+    fun noNewMegaFilesAndLegacyCeilingsHold() {
+        val androidRoot = resolveAndroidRoot()
+        val sourceRoots = listOf("app/src/main", "core/src/main", "ui-kit/src/main")
+            .map { File(androidRoot, it) }
+            .filter { it.isDirectory }
+        assertTrue(sourceRoots.size == 3, "Expected app, core, and ui-kit src/main directories under $androidRoot")
+
+        val ktFiles = sourceRoots.flatMap { root ->
+            root.walkTopDown()
+                .filter { file ->
+                    file.isFile &&
+                        file.extension == "kt" &&
+                        !file.invariantSeparatorsPath.contains("/generated/")
+                }
+                .toList()
+        }
+        // Hard wall: never allow a vacuous file-scanning guard.
+        assertTrue(ktFiles.size > 50, "Expected > 50 Kotlin source files, found ${ktFiles.size}")
+
+        val violations = mutableListOf<String>()
+        for (file in ktFiles.sortedBy { it.invariantSeparatorsPath }) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val lineCount = file.useLines { it.count() }
+            val ceiling = LEGACY_CEILINGS[rel] ?: NEW_FILE_MAX_LINES
+            if (lineCount > ceiling) {
+                violations += "$rel: $lineCount lines exceeds ratchet ceiling of $ceiling " +
+                    "(extract a focused sibling/core module instead of inflating this file)"
+            }
+        }
+
+        assertTrue(
+            violations.isEmpty(),
+            "Android monolith ratchet violated:\n${violations.joinToString("\n")}",
+        )
+    }
+}

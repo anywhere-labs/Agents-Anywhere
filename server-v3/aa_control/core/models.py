@@ -2,11 +2,20 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from aa_control.core.auth import AccessLevel
 from aa_control.core.config import AuthMode
 from aa_control.core.entitlements import EntitlementValue
+from aa_control.core.telemetry import (
+    ANON_ID_PATTERN,
+    MAX_COUNT_PER_EVENT,
+    MAX_DIMS_PER_EVENT,
+    MAX_EVENTS_PER_BATCH,
+    TELEMETRY_CONTRACT_VERSION,
+    TelemetryChannel,
+    TelemetryPlatform,
+)
 
 DeviceMode = Literal["normal", "encrypted"]
 DeviceOwnership = Literal["owned", "shared"]
@@ -20,7 +29,15 @@ AndroidPushRoute = Literal["jpush", "disabled"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
-PushEventType = Literal["approval", "activity", "error", "progress", "interrupted"]
+PushEventType = Literal[
+    "started",
+    "progress",
+    "approval",
+    "question",
+    "activity",
+    "error",
+    "interrupted",
+]
 McpScope = Literal["devices:read", "sessions:read", "sessions:write", "approvals:answer"]
 PreviewVisibility = Literal["private", "public"]
 SasPairingStatus = Literal[
@@ -377,24 +394,40 @@ class PushNotificationRequest(BaseModel):
 
     device_id: str = Field(min_length=1, max_length=128)
     event_type: PushEventType
-    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, min_length=1, max_length=256)
     agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    session_title: str | None = Field(default=None, max_length=160)
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
     actor_role: Literal["owner", "collaborator"] | None = None
     todo_done: int | None = Field(default=None, ge=0, le=1000)
     todo_total: int | None = Field(default=None, ge=0, le=1000)
     detail: str | None = Field(default=None, max_length=160)
+    event_id: str | None = Field(default=None, max_length=128)
+    interaction_id: str | None = Field(default=None, max_length=128)
+    interaction_role: str | None = Field(default=None, max_length=64)
+    blocking: bool | None = None
 
 
 class PushPreferencesResponse(BaseModel):
     notify_shared_activity: bool = False
+    notify_on_approval: bool = True
+    notify_on_question: bool = True
+    notify_on_complete: bool = True
+    notify_on_error: bool = True
+    notify_sound: bool = True
 
 
 class PutPushPreferencesRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    notify_shared_activity: bool = False
+    notify_shared_activity: bool | None = None
+    notify_on_approval: bool | None = None
+    notify_on_question: bool | None = None
+    notify_on_complete: bool | None = None
+    notify_on_error: bool | None = None
+    notify_sound: bool | None = None
 
 
 class PushNotificationAck(BaseModel):
@@ -443,6 +476,7 @@ class PutWebPushSubscriptionRequest(BaseModel):
 class PutWebPushSubscriptionResponse(BaseModel):
     ok: Literal[True] = True
     client_id: str
+    subscription_version: str | None = None
 
 
 class DeleteWebPushSubscriptionResponse(BaseModel):
@@ -450,13 +484,23 @@ class DeleteWebPushSubscriptionResponse(BaseModel):
     removed: bool
 
 
+LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+
+
 class PutMobilePushTokenRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     client_id: str = Field(min_length=1, max_length=128)
     platform: MobilePushPlatform
     push_token: str = Field(min_length=1, max_length=512)
     label: str | None = Field(default=None, max_length=128)
+    notifications_enabled: bool | None = None
+    notify_on_approval: bool | None = None
+    notify_on_question: bool | None = None
+    notify_on_complete: bool | None = None
+    notify_on_error: bool | None = None
+    notify_sound: bool | None = None
+    apns_environment: LiveActivityApnsEnvironment | None = None
 
 
 class PutMobilePushTokenResponse(BaseModel):
@@ -470,11 +514,28 @@ class DeleteMobilePushTokenResponse(BaseModel):
     removed: bool
 
 
-LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+class LiveActivityTrackedSessionModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=256)
+    device_name: str = Field(default="", max_length=128)
+    device_color: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=160)
+    detail: str | None = Field(default=None, max_length=160)
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    phase: str = Field(default="running", max_length=32)
+    todo_done: int = Field(default=0, ge=0, le=10000)
+    todo_total: int = Field(default=0, ge=0, le=10000)
+    started_at_epoch: float = 0.0
+    updated_at_epoch: float = 0.0
+    encrypted: bool = False
+    last_opened_at_epoch: float | None = None
 
 
 class PutLiveActivityTokenRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     client_id: str = Field(min_length=1, max_length=128)
     activity_id: str = Field(min_length=1, max_length=128)
@@ -494,9 +555,34 @@ class PutLiveActivityTokenRequest(BaseModel):
     expand_on_progress: bool = False
     expand_on_alerts: bool = False
     expand_on_approval: bool | None = None
+    expand_on_question: bool | None = None
     expand_on_complete: bool | None = None
     expand_on_error: bool | None = None
     alert_sound_enabled: bool = True
+    question_sound_enabled: bool = False
+    notifications_enabled: bool | None = None
+    pinned_device_id: str | None = Field(default=None, max_length=128)
+    pinned_session_id: str | None = Field(default=None, max_length=256)
+    sessions: list[LiveActivityTrackedSessionModel] | None = Field(default=None, max_length=12)
+    total_active_count: int | None = Field(default=None, ge=0, le=1000)
+
+
+class PutLiveActivityStartTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    push_to_start_token: str = Field(min_length=1, max_length=512)
+    apns_environment: LiveActivityApnsEnvironment = "production"
+    enabled: bool = True
+    expand_on_progress: bool = False
+    expand_on_alerts: bool = False
+    expand_on_approval: bool | None = None
+    expand_on_question: bool | None = None
+    expand_on_complete: bool | None = None
+    expand_on_error: bool | None = None
+    alert_sound_enabled: bool = True
+    question_sound_enabled: bool = False
+    notifications_enabled: bool | None = None
 
 
 class PutLiveActivityTokenResponse(BaseModel):
@@ -515,6 +601,7 @@ class PushConfigResponse(BaseModel):
     web_push_enabled: bool
     vapid_public_key: str | None = None
     apns_live_activity_enabled: bool = False
+    apns_live_activity_push_to_start_enabled: bool = False
 
 
 class EmptyRequest(BaseModel):
@@ -563,6 +650,7 @@ class OidcPublicConfig(BaseModel):
 
 class AuthConfigResponse(BaseModel):
     auth_mode: AuthMode = "local"
+    channel: Literal["release", "alpha"] = "release"
     needs_bootstrap: bool
     registration_open: bool
     oauth_enabled: bool
@@ -604,7 +692,10 @@ class RefreshRequest(BaseModel):
 
 
 class LogoutRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     refresh_token: str = Field(min_length=16)
+    all_sessions: bool = False
 
 
 class DeviceAuthStartRequest(BaseModel):
@@ -1237,8 +1328,14 @@ class AssistantConversationDetail(AssistantConversationMeta):
     ciphertext: str | None = None
 
 
+class AssistantConversationTombstone(BaseModel):
+    id: str
+    deleted_at: int
+
+
 class ListAssistantConversationsResponse(BaseModel):
     conversations: list[AssistantConversationMeta]
+    tombstones: list[AssistantConversationTombstone] = Field(default_factory=list)
     max_conversations: int
     max_conversation_bytes: int
 
@@ -1440,6 +1537,37 @@ class AssistantTokensBalanceView(BaseModel):
 class DeleteAssistantTokensResponse(BaseModel):
     connected: bool
     removed: bool
+
+
+class StartAssistantTokensDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tokens_url: str | None = Field(default=None, max_length=256)
+
+
+class AssistantTokensDeviceStartView(BaseModel):
+    tokens_url: str
+    client_id: str
+    device_code: str
+    user_code: str
+    verification_uri: str
+    verification_uri_complete: str
+    expires_in: int
+    interval: int
+
+
+class PollAssistantTokensDeviceRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    tokens_url: str = Field(min_length=1, max_length=256)
+    device_code: str = Field(min_length=8, max_length=512)
+    interval: int | None = Field(default=None, ge=1, le=120)
+
+
+class AssistantTokensDevicePollView(BaseModel):
+    status: Literal["pending", "approved", "denied", "expired"]
+    interval: int | None = None
+    tokens: AssistantTokensView | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1852,5 +1980,113 @@ class RevokeShareResponse(BaseModel):
     ok: bool = True
     revoked_tunnels: int = 0
     device_notified: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Product Improvement Program (anonymous telemetry & diagnostics) models
+# ---------------------------------------------------------------------------
+
+
+class TelemetryEventItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(min_length=1, max_length=64)
+    count: int = Field(default=1, ge=1, le=MAX_COUNT_PER_EVENT)
+    dims: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("dims")
+    @classmethod
+    def _cap_dims(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(v) > MAX_DIMS_PER_EVENT:
+            raise ValueError(f"dims may contain at most {MAX_DIMS_PER_EVENT} keys")
+        return v
+
+
+class TelemetryBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    schema_version: int = Field(default=TELEMETRY_CONTRACT_VERSION, ge=1, le=10)
+    anon_id: str = Field(pattern=ANON_ID_PATTERN)
+    channel: TelemetryChannel
+    platform: TelemetryPlatform
+    app_version: str = Field(default="unknown", max_length=128)
+    os_version: str | None = Field(default="unknown", max_length=128)
+    webview_major: int | None = None
+    form_factor: str | None = Field(default="unknown", max_length=32)
+    events: list[TelemetryEventItem] = Field(default_factory=list, max_length=MAX_EVENTS_PER_BATCH)
+
+
+class TelemetryBatchResponse(BaseModel):
+    ok: bool = True
+    accepted: int = 0
+    dropped: int = 0
+    bucket_date: str
+
+
+class AdminTelemetryDimensionItem(BaseModel):
+    platform: str | None = None
+    key: str
+    events: int = 0
+    devices: int = 0
+
+
+class AdminTelemetryAgentUsageItem(BaseModel):
+    agent_id: str
+    sessions: int = 0
+    turns: int = 0
+    devices: int = 0
+
+
+class AdminTelemetryConnectionItem(BaseModel):
+    connection: str
+    ok_count: int = 0
+    error_count: int = 0
+    latency_buckets: dict[str, int] = Field(default_factory=dict)
+    devices: int = 0
+
+
+class AdminTelemetryLifecycleItem(BaseModel):
+    agent_id: str
+    op: str
+    ok_count: int = 0
+    error_count: int = 0
+    top_errors: list[AdminKeyCountItem] = Field(default_factory=list)
+
+
+class AdminTelemetryErrorItem(BaseModel):
+    module: str
+    error_code: str
+    events: int = 0
+    devices: int = 0
+
+
+class AdminTelemetryDailyPoint(BaseModel):
+    date: str
+    events: int = 0
+    active_devices: int = 0
+    sessions: int = 0
+    turns: int = 0
+
+
+class AdminTelemetryInsightsResponse(BaseModel):
+    from_date: str
+    to_date: str
+    days: int
+    channel: TelemetryChannel | None = None
+    total_events: int = 0
+    active_anon_devices: int = 0
+    by_channel: list[AdminKeyCountItem] = Field(default_factory=list)
+    app_versions: list[AdminTelemetryDimensionItem] = Field(default_factory=list)
+    os_versions: list[AdminTelemetryDimensionItem] = Field(default_factory=list)
+    android_webviews: list[AdminTelemetryDimensionItem] = Field(default_factory=list)
+    form_factors: list[AdminTelemetryDimensionItem] = Field(default_factory=list)
+    agents_installed: list[AdminTelemetryDimensionItem] = Field(default_factory=list)
+    agents_active: list[AdminTelemetryAgentUsageItem] = Field(default_factory=list)
+    features: list[AdminTelemetryDimensionItem] = Field(default_factory=list)
+    connections: list[AdminTelemetryConnectionItem] = Field(default_factory=list)
+    agent_lifecycle: list[AdminTelemetryLifecycleItem] = Field(default_factory=list)
+    client_errors: list[AdminTelemetryErrorItem] = Field(default_factory=list)
+    daily_series: list[AdminTelemetryDailyPoint] = Field(default_factory=list)
+    server_time: str
 
 

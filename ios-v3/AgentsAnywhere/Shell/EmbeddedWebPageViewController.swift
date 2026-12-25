@@ -346,6 +346,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
             self?.updateDeviceTerminalExtraKeys()
         }
+        terminalBridge.onTerminalAttached = { [weak self] in
+            self?.model.recordTelemetryFeature(.terminal)
+        }
         bindBridge()
         observeAppModelDevices()
 
@@ -1477,7 +1480,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             guard let self, let conv = self.conversationModel else { return }
             Task {
                 if let forked = await conv.forkSession() {
-                    self.model.prependSession(forked, deviceID: deviceID)
+                    self.model.prependSession(forked, deviceID: deviceID, forkedFromSessionID: sessionID)
                     self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
                     self.configure(for: self.model.destination)
                 }
@@ -1519,12 +1522,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 device: device,
                 conversation: self.conversationModel,
                 summary: summary,
-                enabled: self.model.liveActivitiesEnabled
+                enabled: self.model.liveActivitiesEnabled,
+                isLanDirect: self.model.isLanDirectOrLanOnly(deviceID)
             )
             let nowPinned = self.model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
             if !nowPinned
                 || self.conversationModel?.isStreaming == true
                 || self.conversationModel?.isWaitingInteraction == true
+                || summary?.hasPendingNonBlockingQuestion == true
             {
                 self.model.syncLiveActivity()
             }
@@ -1623,6 +1628,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentExportContextSheet(deviceID: String, sessionID: String) {
+        model.recordTelemetryFeature(.exportContext)
         editorController.finishEditing()
         let sheet = ExportContextSheet(
             deviceID: deviceID,
@@ -1761,6 +1767,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentPanelSheet(_ request: PanelSheetRequest) {
+        model.recordTelemetryPanelTab(request.initialTab)
         // Create the auxiliary panel WebView on demand and tear it down immediately on dismiss so we never
         // keep a second 3-process WebKit stack (WebContent + GPU + Networking, ~92 MiB) burning RAM/wakeups
         // in the background while the user is only chatting.
@@ -2240,6 +2247,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         webHost.onProcessTerminated = { [weak self] in
+            self?.model.recordTelemetryClientError(module: .webview, errorCode: "webview_crash")
             self?.conversationModel?.replaySnapshotToWebView()
         }
 
@@ -2341,7 +2349,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 ))
             }
 
-        case .navOpenPreview(let urlString), .navOpenLink(let urlString):
+        case .navOpenPreview(let urlString):
+            model.recordTelemetryFeature(.portPreview)
+            overlays.presentSafari(urlString: urlString)
+
+        case .navOpenLink(let urlString):
             overlays.presentSafari(urlString: urlString)
 
         case .navOpenDrive(let refOrPath):
@@ -2373,6 +2385,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             if let dev = model.devices.first(where: { $0.id == deviceID }) {
                 model.pairingDeviceTarget = dev
             }
+
+        case .navExportContext(let deviceID, let sessionID):
+            guard case .conversation(let activeDeviceID, let activeSessionID) = model.destination,
+                  activeDeviceID == deviceID,
+                  activeSessionID == sessionID,
+                  presentedViewController == nil
+            else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            presentExportContextSheet(deviceID: deviceID, sessionID: sessionID)
 
         case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
