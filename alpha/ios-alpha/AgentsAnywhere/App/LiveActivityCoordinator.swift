@@ -50,7 +50,7 @@ final class LiveActivityCoordinator {
     }
 
     @ObservationIgnored private let auth: AuthSession
-    @ObservationIgnored private let coordinatorScope: Scope
+    @ObservationIgnored private let coordinatorScope: Scope?
     @ObservationIgnored private let pushToStart: LiveActivityPushToStartCoordinator
     @ObservationIgnored private let eventDedup: SharedNotificationEventDedup
     @ObservationIgnored private var activeActivityID: String?
@@ -111,11 +111,11 @@ final class LiveActivityCoordinator {
 
     init(
         auth: AuthSession,
-        appScope: Scope = Scope.root("live-activity-root"),
+        appScope: Scope,
         eventDedup: SharedNotificationEventDedup = SharedNotificationEventDedup()
     ) {
         self.auth = auth
-        self.coordinatorScope = (try? appScope.fork("live-activity")) ?? Scope.root("live-activity")
+        self.coordinatorScope = try? appScope.fork("live-activity")
         self.eventDedup = eventDedup
         self.pushToStart = LiveActivityPushToStartCoordinator(
             registrar: AuthSessionLiveActivityPushToStartRegistrar(auth: auth)
@@ -126,7 +126,7 @@ final class LiveActivityCoordinator {
     }
 
     deinit {
-        coordinatorScope.disposeAsync()
+        coordinatorScope?.disposeAsync()
     }
 
     func syncPushToStartRegistration(
@@ -308,6 +308,7 @@ final class LiveActivityCoordinator {
             || pendingThrottledUpdateSlot.isActive
         guard needsRegistrationFlush, backgroundFlushTaskID == .invalid else { return }
 
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         backgroundFlushTaskID = UIApplication.shared.beginBackgroundTask(withName: "AgentsAnywhereLiveActivityFlush") { [weak self] in
             Task { @MainActor [weak self] in
                 self?.endBackgroundFlushAssertion()
@@ -1233,6 +1234,7 @@ final class LiveActivityCoordinator {
     /// so we automatically adopt them, attach `pushTokenUpdates` / `activityStateUpdates`, prevent duplicate
     /// local `Activity.request` starts, and enforce single-Activity invariants.
     private func observeSystemActivityUpdates() {
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         activityUpdatesSlot.replace(under: coordinatorScope, name: "activity-updates") { @MainActor [weak self] slotScope in
             for await activity in Activity<SessionActivityAttributes>.activityUpdates {
                 if Task.isCancelled || slotScope.isDisposed { break }
@@ -1255,6 +1257,7 @@ final class LiveActivityCoordinator {
     /// Observes iOS 17.2+ ActivityKit `pushToStartTokenUpdates` so `server-v3` can remotely launch
     /// Dynamic Island Live Activities when a task starts on another device.
     private func observePushToStartTokens() {
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         pushToStartTokenSlot.replace(under: coordinatorScope, name: "push-to-start-tokens") { @MainActor [weak self] slotScope in
             for await tokenData in Activity<SessionActivityAttributes>.pushToStartTokenUpdates {
                 if Task.isCancelled || slotScope.isDisposed { break }
@@ -1486,7 +1489,7 @@ final class LiveActivityCoordinator {
     }
 
     private func drainLifecycleTransitions() {
-        guard !transitionSlot.isActive else { return }
+        guard !transitionSlot.isActive, let coordinatorScope, !coordinatorScope.isDisposed else { return }
         transitionSlot.replace(under: coordinatorScope, name: "lifecycle-transitions") { @MainActor [weak self] slotScope in
             defer {
                 self?.transitionSlot.finish(slotScope)
@@ -1582,6 +1585,7 @@ final class LiveActivityCoordinator {
         activeContext = context
         activeState = state
 
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         let now = Date()
         let elapsed = now.timeIntervalSince(lastUpdateSentAt)
         let needsImmediate = immediate || alert != nil || elapsed >= 1.5
@@ -1601,6 +1605,7 @@ final class LiveActivityCoordinator {
                 }
                 try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
                 guard !Task.isCancelled, !slotScope.isDisposed, let self,
+                      let liveScope = self.coordinatorScope, !liveScope.isDisposed,
                       self.activeActivityID == activityID,
                       self.isSystemActivityActive(id: activityID),
                       let latestContext = self.activeContext,
@@ -1608,9 +1613,9 @@ final class LiveActivityCoordinator {
                 else { return }
                 self.pendingThrottledUpdateSlot.finish(slotScope)
                 self.lastUpdateSentAt = Date()
-                _ = try? self.coordinatorScope.launch { @MainActor [weak self] in
+                _ = try? liveScope.launch { @MainActor [weak self] in
                     await Self.updateActivity(id: activityID, state: latestState, staleDate: Date().addingTimeInterval(3600), alert: nil)
-                    guard let self, !self.coordinatorScope.isDisposed else { return }
+                    guard let self, let currentScope = self.coordinatorScope, !currentScope.isDisposed else { return }
                     self.syncServerTokenMetadataIfNeeded(activityID: activityID, context: latestContext, state: latestState)
                     self.releaseBackgroundFlushIfIdle()
                 }
@@ -1634,6 +1639,7 @@ final class LiveActivityCoordinator {
         retainedEndedSessionKey = trackedKey
 
         let dismissalDate = Date().addingTimeInterval(LiveActivityPrivacy.postCompletionRetentionSeconds)
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         deferredEndActivityID = activityID
         deferredEndSlot.replace(under: coordinatorScope, name: "deferred-end:\(activityID)") { @MainActor [weak self] slotScope in
             let bgID = UIApplication.shared.beginBackgroundTask(withName: "AgentsAnywhereLiveActivityFinish")
@@ -1771,6 +1777,7 @@ final class LiveActivityCoordinator {
     }
 
     private func observePushTokens(activityID: String) {
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         activeTokenSlot.replace(under: coordinatorScope, name: "push-tokens:\(activityID)") { @MainActor [weak self] slotScope in
             await Self.streamPushTokens(activityID: activityID) { [weak self] hex in
                 guard !Task.isCancelled, !slotScope.isDisposed else { return }
@@ -1780,6 +1787,7 @@ final class LiveActivityCoordinator {
     }
 
     private func observeActivityState(activityID: String) {
+        guard let coordinatorScope, !coordinatorScope.isDisposed else { return }
         activeStateSlot.replace(under: coordinatorScope, name: "activity-state:\(activityID)") { @MainActor [weak self] slotScope in
             await Self.streamActivityStates(activityID: activityID) { [weak self] activityState in
                 guard !Task.isCancelled, !slotScope.isDisposed else { return }

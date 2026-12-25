@@ -636,16 +636,16 @@ public class AccountSessionService(
      * Synchronously disposes the previous `accountScope` (cascading cancellation to all child
      * `deviceScope`s and subscribers), updates [status] consistently with [label], forks a fresh
      * `account:$label` child scope under [appScope], notifies all [onAccountScopeChanged] observers,
-     * and returns the new [Scope].
+     * and returns the new [Scope] (or `null` if [appScope] is already disposed — never minting an
+     * orphan root scope).
      */
-    public fun rotateAccountScope(label: String): Scope {
+    public fun rotateAccountScope(label: String): Scope? {
         val decision = synchronized(lock) { stateMachine.rotateScope(label) }
         _state.value = decision.snapshot
         val next = accountScopeSlot.replaceScope(
             parent = appScope,
             name = "account:$label",
-            fallbackToRoot = true,
-        ) ?: Scope.root("account:$label")
+        )
         notifyAccountScopeObservers(
             AccountScopeTransition(
                 snapshot = decision.snapshot,

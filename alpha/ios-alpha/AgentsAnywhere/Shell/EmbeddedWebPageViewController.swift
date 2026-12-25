@@ -19,6 +19,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var pendingDriveUploadFolder: String = "/"
     let model: AppModel
     let webHost: NativeWebViewHost
+    private let conversationWindowID: String
     var onMenuTapped: (() -> Void)?
 
     private var webView: WKWebView?
@@ -29,7 +30,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var isChromeModalOpen = false
     private var lastSyncedSafeTop: Int = -1
     private let bridgeScopeSlot = ScopedTaskSlot()
-    private var bridgeDispatcher: BridgeTransportDispatcher!
+    private var bridgeDispatcher: BridgeTransportDispatcher?
     private let terminalBridge = TerminalStreamBridge()
     private var deviceExtraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var deviceCtrlLatched = false
@@ -288,9 +289,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var didPresentDebugPanel = false
     #endif
 
-    init(model: AppModel, webHost: NativeWebViewHost) {
+    init(
+        model: AppModel,
+        webHost: NativeWebViewHost,
+        conversationWindowID: String = ConversationSyncService.defaultWindowID
+    ) {
         self.model = model
         self.webHost = webHost
+        self.conversationWindowID = conversationWindowID
         super.init(nibName: nil, bundle: nil)
         rebindBridgeScope(under: model.accountScope)
         model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
@@ -309,11 +315,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func rebindBridgeScope(under accountScope: Scope) {
-        let nextScope = bridgeScopeSlot.replaceScope(
+        guard let nextScope = bridgeScopeSlot.replaceScope(
             under: accountScope,
-            name: "bridge-main",
-            fallbackToRoot: true
-        ) ?? Scope.root("bridge-main")
+            name: "bridge-main"
+        ) else {
+            bridgeDispatcher = nil
+            terminalBridge.rebind(bridgeScope: nil)
+            return
+        }
         terminalBridge.rebind(bridgeScope: nextScope)
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
@@ -704,7 +713,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.dynamicActions = []
             self.isChromeModalOpen = false
             self.webHost.resetHorizontalGestureLock()
-            self.bridgeDispatcher.resetRouteScope()
+            self.bridgeDispatcher?.resetRouteScope()
         }
 
         switch destination {
@@ -881,7 +890,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         teardownConversationChrome()
         conversationPresentation.showsModelSheet = false
 
-        let conv = ConversationModel(deviceID: deviceID, sessionID: sessionID, appModel: model, webHost: webHost)
+        let conv = ConversationModel(
+            deviceID: deviceID,
+            sessionID: sessionID,
+            appModel: model,
+            webHost: webHost,
+            windowID: conversationWindowID
+        )
         conv.onSessionTitleChanged = { [weak self] _ in
             self?.updateNavigationBar()
         }
@@ -2318,7 +2333,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func handleWebMessage(_ message: WebToNativeMessage) {
-        if bridgeDispatcher.handle(message) {
+        if bridgeDispatcher?.handle(message) == true {
             return
         }
         switch message {

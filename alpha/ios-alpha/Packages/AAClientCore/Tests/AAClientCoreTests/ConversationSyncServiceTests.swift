@@ -198,7 +198,7 @@ struct ConversationSyncServiceTests {
             accountSession: accountSession,
             clock: fakeClock
         )
-        let accountScope = accountSession.rotateAccountScope("cloud:user-1")
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:user-1"))
 
         let handle = try #require(conversationSync.openConversation(deviceID: "dev-1", sessionID: "s-1"))
         let clearFired = ConvCounter()
@@ -237,6 +237,135 @@ struct ConversationSyncServiceTests {
         #expect(accountScope.abortListenerCountForTest == 0)
 
         await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
+
+    @Test("4. multi-window concurrency isolates switches, protects ifMatching close, and cascades all windows on account rotation")
+    func multiWindowIsolationIfMatchingAndAccountCascade() async throws {
+        let appScope = Scope.root("app")
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: fakeClock
+        )
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let accountSession = try AccountSessionService.fromScope(appScope, identity: identity, fallbackStore: memSecrets)
+        let conversationSync = ConversationSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            clock: fakeClock
+        )
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:user-1"))
+
+        let primaryA = try #require(conversationSync.openConversation(deviceID: "dev-1", sessionID: "s-A", windowID: "primary"))
+        let secondaryB = try #require(conversationSync.openConversation(deviceID: "dev-2", sessionID: "s-B", windowID: "window-2"))
+        let sheetC = try #require(conversationSync.openConversation(deviceID: "dev-3", sessionID: "s-C", windowID: "sheet:sub"))
+        #expect(conversationSync.activeWindowIDs == Set(["primary", "window-2", "sheet:sub"]))
+        #expect(conversationSync.activeConversationCount == 3)
+
+        let primaryACancelled = ConvTestSignal()
+        let secondaryBCancelled = ConvTestSignal()
+        let sheetCCancelled = ConvTestSignal()
+        primaryA.watchSlot.replace(under: primaryA.scope, name: "watch") { scope in
+            do { try await fakeClock.sleep(ms: 60_000, scope: scope) } catch { primaryACancelled.signal() }
+        }
+        secondaryB.watchSlot.replace(under: secondaryB.scope, name: "watch") { scope in
+            do { try await fakeClock.sleep(ms: 60_000, scope: scope) } catch { secondaryBCancelled.signal() }
+        }
+        sheetC.watchSlot.replace(under: sheetC.scope, name: "watch") { scope in
+            do { try await fakeClock.sleep(ms: 60_000, scope: scope) } catch { sheetCCancelled.signal() }
+        }
+        await awaitConvCondition { fakeClock.pendingSleepCount == 3 }
+
+        // Switching primary A -> A2 disposes ONLY primaryA; window-2 & sheet:sub remain live untouched.
+        let primaryA2 = try #require(conversationSync.openConversation(deviceID: "dev-1", sessionID: "s-A2", windowID: "primary"))
+        await primaryACancelled.wait()
+        await awaitConvCondition { fakeClock.pendingSleepCount == 2 }
+        #expect(primaryA.scope.isDisposed)
+        #expect(primaryA2.isLive)
+        #expect(secondaryB.isLive)
+        #expect(sheetC.isLive)
+
+        // Stale closeConversation(ifMatching: primaryA) MUST NOT close primaryA2!
+        conversationSync.closeConversation(windowID: "primary", ifMatching: primaryA)
+        #expect(conversationSync.conversation(windowID: "primary") === primaryA2)
+        #expect(primaryA2.isLive)
+
+        // Independent phase state per window.
+        #expect(primaryA2.beginManualReconnect(hasExistingSnapshot: true) == .reconnecting)
+        #expect(secondaryB.currentPhase == .live)
+
+        // Rotating accountScope cascades teardown across ALL open windows with zero abort leaks.
+        accountSession.rotateAccountScope("cloud:user-2")
+        await secondaryBCancelled.wait()
+        await sheetCCancelled.wait()
+        await awaitConvCondition { fakeClock.pendingSleepCount == 0 }
+        #expect(primaryA2.scope.isDisposed)
+        #expect(secondaryB.scope.isDisposed)
+        #expect(sheetC.scope.isDisposed)
+        #expect(conversationSync.activeConversationCount == 0)
+        #expect(primaryA2.scope.abortListenerCountForTest == 0)
+        #expect(secondaryB.scope.abortListenerCountForTest == 0)
+        #expect(sheetC.scope.abortListenerCountForTest == 0)
+        #expect(accountScope.abortListenerCountForTest == 0)
+
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
+
+    @Test("5. disposed parent refuses openConversation with zero orphans and late handle callbacks are deterministic no-ops")
+    func disposedParentRefusesOpenAndLateCallbacksNoop() async throws {
+        let appScope = Scope.root("app")
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: fakeClock
+        )
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let accountSession = try AccountSessionService.fromScope(appScope, identity: identity, fallbackStore: memSecrets)
+        let conversationSync = ConversationSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            clock: fakeClock
+        )
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:user-1"))
+
+        let handle = try #require(conversationSync.openConversation(deviceID: "dev-1", sessionID: "s-1"))
+        handle.beginManualReconnect(hasExistingSnapshot: true)
+        handle.handleStreamOpened(hasExistingSnapshot: true)
+
+        // Dispose accountScope directly -> handle is disposed; late callbacks MUST be strict no-ops.
+        await accountScope.dispose()
+        #expect(handle.scope.isDisposed)
+        #expect(!handle.isLive)
+        #expect(handle.currentPhase == .live)
+        #expect(!handle.awaitingFreshSnapshot)
+        #expect(!handle.handleSnapshotReceived(loadState: "ready"))
+        #expect(!handle.handleLoadStateEvent("ready"))
+        #expect(handle.beginManualReconnect(hasExistingSnapshot: true) == .live)
+        #expect(handle.handleTransportDropped(deviceOnline: true) == .live)
+        let lateClearFired = ConvCounter()
+        #expect(handle.scheduleSyncClear(delayMs: 50) { lateClearFired.increment() } == nil)
+        #expect(fakeClock.pendingSleepCount == 0)
+        fakeClock.advanceBy(200)
+        await Task.yield()
+        #expect(lateClearFired.value == 0)
+
+        // Opening a conversation while accountScope is disposed MUST return nil (never mint Scope.root!).
+        #expect(conversationSync.openConversation(deviceID: "dev-1", sessionID: "s-orphan") == nil)
+        #expect(conversationSync.activeConversationCount == 0)
+
+        // Disposing appScope also refuses openConversation cleanly.
+        await appScope.dispose()
+        #expect(conversationSync.openConversation(deviceID: "dev-1", sessionID: "s-orphan-2") == nil)
         #expect(appScope.abortListenerCountForTest == 0)
     }
 }

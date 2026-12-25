@@ -291,7 +291,7 @@ class WorkspaceSyncServiceTest {
             WatchFakeRpc { flow { throw UnavailableException("drop") } }
         }
         val workspaceSync = WorkspaceSyncService(appScope, accountSession, deviceTopology, fakeClock)
-        val accountScope = accountSession.rotateAccountScope("cloud:user-1")
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:user-1"))
         deviceTopology.setCloudDevices(
             listOf(
                 CloudDeviceInput("dev-1", online = true),

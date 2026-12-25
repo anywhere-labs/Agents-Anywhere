@@ -10,11 +10,13 @@ import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
 import dev.agentsanywhere.v3.core.scope.Scope
-import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.scope.ScopedTaskSlot
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.sync.ActiveConversationHandle
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
-import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
+import dev.agentsanywhere.v3.core.sync.ConversationSyncService
+import dev.agentsanywhere.v3.core.sync.WatchRetryPolicy
 import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.MeshCallException
 import io.github.t4wefan.meshcall.UnauthenticatedException
@@ -22,8 +24,6 @@ import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -31,33 +31,33 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlin.random.Random
 
 /**
- * Owns the active conversation `conversationScope` (child of `accountScope`), AAP `watchSession`
- * streaming + exponential retry backoff, 3-stage sync capsule state machine (`8c18f8eca`),
- * checklist todo slot subscription, and tool interaction context lookup.
+ * Production Android shell bridge for the active conversation UI, delegating lifecycle scope
+ * ownership, 3-stage sync state machine (`ConversationSyncStateMachine`), `ClockService`-driven
+ * watch retry backoff & settle timers, and Todo slot streaming directly to Layer 4
+ * [ConversationSyncService] / [ActiveConversationHandle].
  *
- * Switching, closing, or signing out atomically disposes the active [conversationScope],
- * cancelling watch streams, todo streams, settle timers, and in-flight selection updates in a single
- * deterministic step — eliminating manual generation-counter patches against cross-session leaks.
+ * Supports multi-window / auxiliary controllers via [windowId] (defaults to
+ * [ConversationSyncService.DEFAULT_WINDOW_ID]) so independent windows never cancel each other,
+ * while switching conversations in the same window or rotating/disposing `accountScope` atomically
+ * tears down watch streams, todo streams, settle timers, and in-flight selection updates.
  */
 internal class ConversationRuntimeController(
     private val host: ConversationRuntimeHost,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val jitterMs: () -> Long = { Random.nextLong(0L, 350L) },
-    private val syncSettleDelayMs: Long = SYNC_SETTLE_CLEAR_DELAY_MS,
+    private val syncSettleDelayMs: Long = ConversationSyncService.DEFAULT_SYNC_CLEAR_DELAY_MS,
+    private val windowId: String = ConversationSyncService.DEFAULT_WINDOW_ID,
 ) {
-    private val syncStateMachine = ConversationSyncStateMachine()
+    private val debugSyncPreviewSlot = ScopedTaskSlot()
+    private var activeTodoSlotId: String? = null
+    private var watchedConversationKey: String? = null
 
     @Volatile
-    var conversationScope: Scope? = null
-        private set
+    private var currentWatchScope: Scope? = null
 
-    private var syncClearJob: Job? = null
-    private var todoWatchJob: Job? = null
-    private var activeTodoSlotId: String? = null
-    private var debugSyncPreviewJob: Job? = null
-
-    private var watchedConversationKey: String? = null
+    val conversationScope: Scope?
+        get() = activeHandle()?.scope
 
     @Volatile
     var isConversationStreamLive: Boolean = false
@@ -74,6 +74,30 @@ internal class ConversationRuntimeController(
     private var lastSnapshotReceivedAtMs: Long? = null
     private var lastForegroundResumeAtMs: Long? = null
     private var selectionUpdateSeq: Long = 0L
+
+    private fun activeHandle(): ActiveConversationHandle? =
+        host.conversationSyncService.conversation(windowId)
+
+    private fun ensureConversationHandle(deviceId: String, sessionId: String): ActiveConversationHandle? {
+        val parentAccount = host.accountScope()
+        if (parentAccount.isDisposed) {
+            host.conversationSyncService.closeConversation(windowId)
+            return null
+        }
+        val existing = activeHandle()
+        if (existing != null &&
+            existing.deviceId == deviceId &&
+            existing.sessionId == sessionId &&
+            existing.scope.parent === parentAccount
+        ) {
+            return existing
+        }
+        return host.conversationSyncService.openConversation(
+            deviceId = deviceId,
+            sessionId = sessionId,
+            windowId = windowId,
+        )
+    }
 
     fun currentConversationScope(): Scope? = conversationScope
 
@@ -94,13 +118,8 @@ internal class ConversationRuntimeController(
     }
 
     fun stopWatch(clearState: Boolean) {
-        syncClearJob?.cancel()
-        syncClearJob = null
-        todoWatchJob?.cancel()
-        todoWatchJob = null
-        val previous = conversationScope
-        conversationScope = null
-        previous?.disposeAsync()
+        currentWatchScope = null
+        host.conversationSyncService.closeConversation(windowId)
         isConversationStreamLive = false
         isConversationWatchRunning = false
         isConversationInRetryBackoff = false
@@ -114,9 +133,7 @@ internal class ConversationRuntimeController(
     }
 
     fun clearActiveConversation() {
-        syncClearJob?.cancel()
-        syncClearJob = null
-        syncStateMachine.resetToLive()
+        activeHandle()?.resetToLive()
         host.activeSession = null
         host.activeLoadState = null
         host.activeInteractions = emptyList()
@@ -137,9 +154,7 @@ internal class ConversationRuntimeController(
     fun onDeviceWentOffline(deviceId: String) {
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
         if (conv.deviceId != deviceId) return
-        syncClearJob?.cancel()
-        syncClearJob = null
-        syncStateMachine.resetToLive()
+        activeHandle()?.resetToLive()
         host.activeConversationSyncPhase = ConversationSyncPhase.Live
         host.activeConversationStale = true
     }
@@ -151,13 +166,11 @@ internal class ConversationRuntimeController(
         if (host.activeSnapshotRaw == null) return
         if (!host.isDeviceOnlineOrUnknown(conv.deviceId)) return
         if (!isConversationStreamLive || awayDurationMs >= FOREGROUND_RESYNC_THRESHOLD_MS) {
-            syncClearJob?.cancel()
-            syncClearJob = null
-            syncStateMachine.beginForegroundResume(
+            val handle = ensureConversationHandle(conv.deviceId, conv.sessionId) ?: return
+            host.activeConversationSyncPhase = handle.beginForegroundResume(
                 hasExistingSnapshot = true,
                 streamAlive = isConversationStreamLive,
             )
-            host.activeConversationSyncPhase = syncStateMachine.phase
         }
     }
 
@@ -174,26 +187,22 @@ internal class ConversationRuntimeController(
             lastSnapshotReceivedAtMs!! >= lastForegroundResumeAtMs!!
 
         if (deviceTunnelPruned) {
-            syncClearJob?.cancel()
-            syncClearJob = null
-            syncStateMachine.beginForegroundResume(
+            val handle = ensureConversationHandle(deviceId, sessionId) ?: return
+            host.activeConversationSyncPhase = handle.beginForegroundResume(
                 hasExistingSnapshot = host.activeSnapshotRaw != null,
                 streamAlive = false,
             )
-            host.activeConversationSyncPhase = syncStateMachine.phase
             startWatch(deviceId, sessionId, resetState = false)
         } else if (
             !isConversationStreamLive ||
             (host.activeSnapshotRaw != null && awayDurationMs >= FOREGROUND_RESYNC_THRESHOLD_MS && !syncedSinceResume)
         ) {
             if (host.activeSnapshotRaw != null) {
-                syncClearJob?.cancel()
-                syncClearJob = null
-                syncStateMachine.beginForegroundResume(
+                val handle = ensureConversationHandle(deviceId, sessionId) ?: return
+                host.activeConversationSyncPhase = handle.beginForegroundResume(
                     hasExistingSnapshot = true,
                     streamAlive = isConversationStreamLive,
                 )
-                host.activeConversationSyncPhase = syncStateMachine.phase
             }
             startWatch(deviceId, sessionId, resetState = false)
         }
@@ -206,10 +215,10 @@ internal class ConversationRuntimeController(
     fun reconnectActiveConversation(force: Boolean = true) {
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
         if (force) {
-            syncClearJob?.cancel()
-            syncClearJob = null
-            syncStateMachine.beginManualReconnect(hasExistingSnapshot = host.activeSnapshotRaw != null)
-            host.activeConversationSyncPhase = syncStateMachine.phase
+            val handle = ensureConversationHandle(conv.deviceId, conv.sessionId) ?: return
+            host.activeConversationSyncPhase = handle.beginManualReconnect(
+                hasExistingSnapshot = host.activeSnapshotRaw != null,
+            )
             startWatch(conv.deviceId, conv.sessionId, resetState = false)
         } else if (!isConversationWatchRunning || isConversationInRetryBackoff || host.activeConversationStale) {
             startWatch(conv.deviceId, conv.sessionId, resetState = false)
@@ -217,14 +226,6 @@ internal class ConversationRuntimeController(
     }
 
     fun startWatch(deviceId: String, sessionId: String, resetState: Boolean) {
-        syncClearJob?.cancel()
-        syncClearJob = null
-        todoWatchJob?.cancel()
-        todoWatchJob = null
-        val previous = conversationScope
-        conversationScope = null
-        previous?.disposeAsync()
-
         val preservedTodoSlotId = if (resetState) null else activeTodoSlotId
         watchedConversationKey = "$deviceId:$sessionId"
         if (resetState) {
@@ -236,22 +237,44 @@ internal class ConversationRuntimeController(
         isConversationStreamLive = false
         isConversationInRetryBackoff = false
 
-        val parentAccount = host.accountScope()
-        if (parentAccount.isDisposed) {
+        val handle = if (resetState) {
+            host.conversationSyncService.openConversation(
+                deviceId = deviceId,
+                sessionId = sessionId,
+                windowId = windowId,
+            )
+        } else {
+            ensureConversationHandle(deviceId, sessionId)
+        }
+        if (handle == null) {
+            currentWatchScope = null
             isConversationWatchRunning = false
             return
         }
-        val convScope = try {
-            parentAccount.fork("conversation:$deviceId:$sessionId")
-        } catch (_: ScopeDisposedException) {
-            isConversationWatchRunning = false
-            return
-        }
-        conversationScope = convScope
-        isConversationWatchRunning = true
 
-        convScope.launch {
-            runWatchLoop(convScope, deviceId, sessionId)
+        handle.syncClearSlot.clear()
+        val launched = handle.watchSlot.replace(
+            parent = handle.scope,
+            name = "watch",
+        ) { watchScope ->
+            runWatchLoop(handle, watchScope, deviceId, sessionId)
+        }
+        if (launched == null) {
+            currentWatchScope = null
+            isConversationWatchRunning = false
+            return
+        }
+        if (handle.watchSlot.currentScope === launched) {
+            currentWatchScope = launched
+            isConversationWatchRunning = true
+        }
+        launched.onAbort {
+            if (currentWatchScope === launched) {
+                currentWatchScope = null
+                isConversationStreamLive = false
+                isConversationWatchRunning = false
+                isConversationInRetryBackoff = false
+            }
         }
 
         if (preservedTodoSlotId != null) {
@@ -259,16 +282,21 @@ internal class ConversationRuntimeController(
         }
     }
 
-    private suspend fun runWatchLoop(convScope: Scope, deviceId: String, sessionId: String) {
+    private suspend fun runWatchLoop(
+        handle: ActiveConversationHandle,
+        watchScope: Scope,
+        deviceId: String,
+        sessionId: String,
+    ) {
+        currentWatchScope = watchScope
+        isConversationWatchRunning = true
         try {
             if (host.isDeviceKnownOffline(deviceId)) {
-                if (convScope.isDisposed) return
+                if (watchScope.isDisposed || !handle.isLive) return
                 if (!host.activeConversationStale) host.activeConversationStale = true
-                syncClearJob?.cancel()
-                syncClearJob = null
-                syncStateMachine.resetToLive()
-                if (host.activeConversationSyncPhase != ConversationSyncPhase.Live) {
-                    host.activeConversationSyncPhase = ConversationSyncPhase.Live
+                val phase = handle.resetToLive()
+                if (host.activeConversationSyncPhase != phase) {
+                    host.activeConversationSyncPhase = phase
                 }
                 if (host.activeSession == null) {
                     host.activeLoadState = AapLoadState(
@@ -279,29 +307,31 @@ internal class ConversationRuntimeController(
                 return
             }
 
-            var backoffMs = 1_000L
+            val backoff = handle.makeWatchBackoff(
+                policy = WatchRetryPolicy.Default,
+                jitterProvider = { jitterMs() },
+            )
             var consecutiveFailures = 0
 
-            while (convScope.coroutineScope.isActive && !convScope.isDisposed) {
+            while (watchScope.coroutineScope.isActive && !watchScope.isDisposed && handle.isLive) {
                 var openedTunnelId: String? = null
                 try {
                     val (tunnelId, flow) = host.openSessionWatchStream(deviceId, sessionId)
                     openedTunnelId = tunnelId
-                    if (convScope.isDisposed) break
+                    if (watchScope.isDisposed || !handle.isLive) break
+                    backoff.markStreamStarted()
                     isConversationStreamLive = true
                     if (host.activeConversationErrorBanner != null) host.activeConversationErrorBanner = null
                     // Transition Reconnecting -> Syncing(true) (or enter Syncing(false) on warm resync)
                     // and keep the capsule visible until the fresh snapshot actually arrives & settles.
-                    syncClearJob?.cancel()
-                    syncClearJob = null
-                    syncStateMachine.handleStreamOpened(hasExistingSnapshot = host.activeSnapshotRaw != null)
-                    if (host.activeConversationSyncPhase != syncStateMachine.phase) {
-                        host.activeConversationSyncPhase = syncStateMachine.phase
+                    val openedPhase = handle.handleStreamOpened(hasExistingSnapshot = host.activeSnapshotRaw != null)
+                    if (host.activeConversationSyncPhase != openedPhase) {
+                        host.activeConversationSyncPhase = openedPhase
                     }
 
                     flow.collect { env ->
-                        if (convScope.isDisposed) return@collect
-                        backoffMs = 1_000L
+                        if (watchScope.isDisposed || !handle.isLive) return@collect
+                        backoff.reset()
                         consecutiveFailures = 0
                         if (host.activeConversationStale) host.activeConversationStale = false
 
@@ -337,16 +367,16 @@ internal class ConversationRuntimeController(
                                 val indexed = withContext(defaultDispatcher) {
                                     InteractionToolContext.indexToolItems(rawSnapshot)
                                 }
-                                if (!convScope.isDisposed) {
+                                if (!watchScope.isDisposed && handle.isLive) {
                                     host.activeToolItems = indexed
                                 }
                             }
-                            if (convScope.isDisposed) return@collect
+                            if (watchScope.isDisposed || !handle.isLive) return@collect
                             val loadState = env.snapshotMetadata?.load?.state ?: env.load?.state
-                            if (syncStateMachine.handleSnapshotReceived(loadState = loadState)) {
-                                scheduleSyncPhaseClear(convScope)
-                            } else if (host.activeConversationSyncPhase != syncStateMachine.phase) {
-                                host.activeConversationSyncPhase = syncStateMachine.phase
+                            if (handle.handleSnapshotReceived(loadState = loadState)) {
+                                scheduleSyncPhaseClear(handle)
+                            } else if (host.activeConversationSyncPhase != handle.currentPhase) {
+                                host.activeConversationSyncPhase = handle.currentPhase
                             }
                         } else {
                             env.slotSummary?.let { updated ->
@@ -372,8 +402,8 @@ internal class ConversationRuntimeController(
                             }
                             host.sendToMainWeb(NativeToWebMessage.AapEvent(deviceId, sessionId, env.raw))
                             env.load?.let { load ->
-                                if (syncStateMachine.handleLoadStateEvent(load.state)) {
-                                    scheduleSyncPhaseClear(convScope)
+                                if (handle.handleLoadStateEvent(load.state)) {
+                                    scheduleSyncPhaseClear(handle)
                                 }
                             }
                         }
@@ -386,23 +416,17 @@ internal class ConversationRuntimeController(
                             host.syncLiveUpdateFromActive(deviceId, sessionId)
                         }
                     }
-                    if (convScope.isDisposed) break
+                    if (watchScope.isDisposed || !handle.isLive) break
                     isConversationStreamLive = false
                     // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
-                    syncClearJob?.cancel()
-                    syncClearJob = null
-                    syncStateMachine.handleTransportDropped(deviceOnline = true)
-                    host.activeConversationSyncPhase = syncStateMachine.phase
+                    host.activeConversationSyncPhase = handle.handleTransportDropped(deviceOnline = true)
                     host.invalidateTunnel(deviceId, openedTunnelId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: PairingException) {
-                    if (convScope.isDisposed) break
+                    if (watchScope.isDisposed || !handle.isLive) break
                     isConversationStreamLive = false
-                    syncClearJob?.cancel()
-                    syncClearJob = null
-                    syncStateMachine.resetToLive()
-                    host.activeConversationSyncPhase = ConversationSyncPhase.Live
+                    host.activeConversationSyncPhase = handle.resetToLive()
                     when (err.code) {
                         PairingErrorCode.E2E_NOT_PAIRED -> {
                             host.sasPairingSheet = SasPairingUiState.Ready(deviceId, host.resolveDeviceName(deviceId))
@@ -419,26 +443,24 @@ internal class ConversationRuntimeController(
                     }
                     return
                 } catch (err: Throwable) {
-                    if (convScope.isDisposed) break
+                    if (watchScope.isDisposed || !handle.isLive) break
                     isConversationStreamLive = false
                     consecutiveFailures += 1
                     if (isRetryableTransportError(err)) {
                         openedTunnelId?.let { host.invalidateTunnel(deviceId, it) }
-                        if (convScope.isDisposed) break
+                        if (watchScope.isDisposed || !handle.isLive) break
                     }
                     val deviceOnline = host.isDeviceOnlineOrUnknown(deviceId)
-                    syncClearJob?.cancel()
-                    syncClearJob = null
-                    syncStateMachine.handleTransportDropped(deviceOnline = deviceOnline)
+                    val droppedPhase = handle.handleTransportDropped(deviceOnline = deviceOnline)
                     if (host.activeSnapshotRaw != null) {
                         if (host.activeConversationStale != !deviceOnline) host.activeConversationStale = !deviceOnline
-                        if (host.activeConversationSyncPhase != syncStateMachine.phase) {
-                            host.activeConversationSyncPhase = syncStateMachine.phase
+                        if (host.activeConversationSyncPhase != droppedPhase) {
+                            host.activeConversationSyncPhase = droppedPhase
                         }
                         if (host.activeConversationErrorBanner != null) host.activeConversationErrorBanner = null
                     } else {
-                        if (host.activeConversationSyncPhase != syncStateMachine.phase) {
-                            host.activeConversationSyncPhase = syncStateMachine.phase
+                        if (host.activeConversationSyncPhase != droppedPhase) {
+                            host.activeConversationSyncPhase = droppedPhase
                         }
                         if (!deviceOnline || consecutiveFailures >= 2) {
                             host.activeConversationErrorBanner = err.message ?: "连接对话失败"
@@ -456,16 +478,17 @@ internal class ConversationRuntimeController(
                     }
                 }
 
-                if (convScope.isDisposed) break
+                if (watchScope.isDisposed || !handle.isLive) break
                 isConversationInRetryBackoff = true
-                delay(backoffMs + jitterMs())
-                if (!convScope.isDisposed) {
+                handle.clock.sleep(backoff.nextDelayMs(), scope = watchScope)
+                if (!watchScope.isDisposed && handle.isLive) {
                     isConversationInRetryBackoff = false
                 }
-                backoffMs = (backoffMs * 2L).coerceAtMost(15_000L)
             }
         } finally {
-            if (conversationScope === convScope) {
+            handle.watchSlot.finish(watchScope)
+            if (currentWatchScope === watchScope) {
+                currentWatchScope = null
                 isConversationStreamLive = false
                 isConversationWatchRunning = false
                 isConversationInRetryBackoff = false
@@ -477,57 +500,50 @@ internal class ConversationRuntimeController(
      * Waits briefly (~50ms) after sync settles so WebView finishes painting the freshly dispatched
      * `aap.snapshot` right as the syncing pill lifts away (mirrors iOS `scheduleSyncPhaseClear`).
      */
-    private fun scheduleSyncPhaseClear(convScope: Scope) {
-        syncClearJob?.cancel()
-        if (convScope.isDisposed) return
-        syncClearJob = try {
-            convScope.launch {
-                delay(syncSettleDelayMs)
-                if (convScope.isDisposed) return@launch
-                if (syncStateMachine.phase == ConversationSyncPhase.Live &&
-                    host.activeConversationSyncPhase != ConversationSyncPhase.Live
-                ) {
-                    host.activeConversationSyncPhase = ConversationSyncPhase.Live
-                }
-                syncClearJob = null
+    private fun scheduleSyncPhaseClear(handle: ActiveConversationHandle) {
+        handle.scheduleSyncClear(delayMs = syncSettleDelayMs) {
+            if (activeHandle() === handle &&
+                handle.isLive &&
+                handle.currentPhase == ConversationSyncPhase.Live &&
+                host.activeConversationSyncPhase != ConversationSyncPhase.Live
+            ) {
+                host.activeConversationSyncPhase = ConversationSyncPhase.Live
             }
-        } catch (_: ScopeDisposedException) {
-            null
         }
     }
 
     /** Debug-only helper mirroring iOS `AA_DEBUG_PREVIEW_SYNC_PHASE` (`reconnecting | syncing_reconnect | syncing_refresh | cycle`). */
     fun applyDebugSyncPhasePreview(mode: String?) {
-        debugSyncPreviewJob?.cancel()
-        debugSyncPreviewJob = null
+        debugSyncPreviewSlot.clear()
         if (!host.isDebugBuild || mode.isNullOrBlank()) {
             host.debugSyncPhaseOverride = null
             return
         }
         val appScope = host.appScope()
         if (appScope.isDisposed) return
-        debugSyncPreviewJob = appScope.launch {
+        val clock = host.conversationSyncService.clock
+        debugSyncPreviewSlot.replace(parent = appScope, name = "debug-sync-preview") { previewScope ->
             when (mode) {
                 "reconnecting" -> {
-                    delay(600L)
+                    clock.sleep(600L, scope = previewScope)
                     host.debugSyncPhaseOverride = ConversationSyncPhase.Reconnecting
                 }
                 "syncing_reconnect" -> {
-                    delay(600L)
+                    clock.sleep(600L, scope = previewScope)
                     host.debugSyncPhaseOverride = ConversationSyncPhase.Syncing(afterReconnect = true)
                 }
                 "syncing_refresh" -> {
-                    delay(600L)
+                    clock.sleep(600L, scope = previewScope)
                     host.debugSyncPhaseOverride = ConversationSyncPhase.Syncing(afterReconnect = false)
                 }
                 "cycle" -> {
-                    delay(800L)
+                    clock.sleep(800L, scope = previewScope)
                     host.debugSyncPhaseOverride = ConversationSyncPhase.Reconnecting
-                    delay(1_600L)
+                    clock.sleep(1_600L, scope = previewScope)
                     host.debugSyncPhaseOverride = ConversationSyncPhase.Syncing(afterReconnect = true)
-                    delay(1_600L)
+                    clock.sleep(1_600L, scope = previewScope)
                     host.debugSyncPhaseOverride = ConversationSyncPhase.Live
-                    delay(200L)
+                    clock.sleep(200L, scope = previewScope)
                     host.debugSyncPhaseOverride = null
                 }
                 else -> host.debugSyncPhaseOverride = null
@@ -538,48 +554,48 @@ internal class ConversationRuntimeController(
     fun startWatchingTodoSlot(slotId: String) {
         if (host.debugDemoActive) return
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
-        todoWatchJob?.cancel()
-        todoWatchJob = null
         activeTodoSlotId = slotId
 
-        // Strictly bind todo slot streaming to a live conversationScope (never fall back to accountScope,
-        // so switching or exiting a conversation can never leak a slot stream until sign-out).
-        val targetScope = conversationScope?.takeIf { it.isLive }
-        if (targetScope == null) {
+        // Strictly bind todo slot streaming to a live ActiveConversationHandle (never fall back to
+        // accountScope or Scope.root, so switching/exiting or disposed parent can never leak a slot).
+        val handle = activeHandle()
+        if (handle == null || !handle.isLive) {
             host.activeTodoLoading = false
             host.activeTodoError = null
             return
         }
         host.activeTodoLoading = true
         host.activeTodoError = null
-        todoWatchJob = try {
-            targetScope.launch {
-                try {
-                    val flow = host.openSlotWatchStream(conv.deviceId, conv.sessionId, slotId)
-                    flow.collect { raw ->
-                        if (targetScope.isDisposed) return@collect
-                        host.activeTodoLoading = false
-                        host.activeTodoError = null
-                        AapChecklistLogic.parseEntries(raw)?.let { host.activeTodoEntries = it }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (err: Throwable) {
-                    if (targetScope.isDisposed) return@launch
+        val launched = handle.todoWatchSlot.replace(
+            parent = handle.scope,
+            name = "todo-watch:$slotId",
+        ) { todoScope ->
+            try {
+                val flow = host.openSlotWatchStream(conv.deviceId, conv.sessionId, slotId)
+                flow.collect { raw ->
+                    if (todoScope.isDisposed || !handle.isLive) return@collect
                     host.activeTodoLoading = false
-                    host.activeTodoError = err.message ?: "无法加载待办事项"
+                    host.activeTodoError = null
+                    AapChecklistLogic.parseEntries(raw)?.let { host.activeTodoEntries = it }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (todoScope.isDisposed || !handle.isLive) return@replace
+                host.activeTodoLoading = false
+                host.activeTodoError = err.message ?: "无法加载待办事项"
+            } finally {
+                handle.todoWatchSlot.finish(todoScope)
             }
-        } catch (_: ScopeDisposedException) {
+        }
+        if (launched == null) {
             host.activeTodoLoading = false
-            null
         }
     }
 
     fun stopWatchingTodoSlot() {
         activeTodoSlotId = null
-        todoWatchJob?.cancel()
-        todoWatchJob = null
+        activeHandle()?.todoWatchSlot?.clear()
     }
 
     fun toolContextFor(interaction: AapInteraction): InteractionToolContext {
@@ -595,6 +611,5 @@ internal class ConversationRuntimeController(
 
     companion object {
         private const val FOREGROUND_RESYNC_THRESHOLD_MS = 5_000L
-        private const val SYNC_SETTLE_CLEAR_DELAY_MS = 50L
     }
 }

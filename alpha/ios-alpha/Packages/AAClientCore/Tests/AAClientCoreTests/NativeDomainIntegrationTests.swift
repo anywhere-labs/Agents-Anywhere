@@ -838,7 +838,7 @@ struct NativeDomainIntegrationTests {
             observed.append(transition.accountScope?.name ?? "nil")
         }
 
-        let lanScope = accountSession.rotateAccountScope("lan")
+        let lanScope = try #require(accountSession.rotateAccountScope("lan"))
         #expect(lanScope.name == "account:lan")
         #expect(accountSession.currentAccountScope === lanScope)
         #expect(accountSession.accountEpoch == 1)
@@ -854,7 +854,7 @@ struct NativeDomainIntegrationTests {
         #expect(lanHostScope.isLive && lanPeerScope.isLive)
 
         // Synchronous rotation from LAN workbench to cloud immediately disposes LAN deviceScopes.
-        let cloudScope = accountSession.rotateAccountScope("cloud:user-1")
+        let cloudScope = try #require(accountSession.rotateAccountScope("cloud:user-1"))
         #expect(cloudScope.name == "account:cloud:user-1")
         #expect(lanScope.isDisposed)
         #expect(lanHostScope.isDisposed)
@@ -863,7 +863,7 @@ struct NativeDomainIntegrationTests {
         #expect(accountSession.accountEpoch == 2)
 
         // Synchronous rotation to signed_out clears accountScopeKey and status.
-        let signedOutScope = accountSession.rotateAccountScope("signed_out")
+        let signedOutScope = try #require(accountSession.rotateAccountScope("signed_out"))
         #expect(signedOutScope.name == "account:signed_out")
         #expect(cloudScope.isDisposed)
         #expect(accountSession.accountScopeKey == nil)
@@ -970,7 +970,7 @@ struct NativeDomainIntegrationTests {
             deviceTrust: deviceTrust
         )
 
-        let accountScope = accountSession.rotateAccountScope("cloud:u-1")
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:u-1"))
         let bridgeScope = try accountScope.fork("bridge-main")
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: bridgeScope,
@@ -1040,7 +1040,7 @@ struct NativeDomainIntegrationTests {
         #expect((mounted.workspaceSync as? WorkspaceSyncService) === workspaceSync)
         #expect((mounted.conversationSync as? ConversationSyncService) === conversationSync)
 
-        let accountScope = accountSession.rotateAccountScope("cloud:u-6")
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:u-6"))
         deviceTopology.setCloudDevices([CloudDeviceInput(deviceID: "dev-1", online: true)])
         let (deviceScope, slots) = try #require(workspaceSync.ensureDeviceSlots(for: "dev-1"))
         let conversation = try #require(conversationSync.openConversation(deviceID: "dev-1", sessionID: "sess-1"))

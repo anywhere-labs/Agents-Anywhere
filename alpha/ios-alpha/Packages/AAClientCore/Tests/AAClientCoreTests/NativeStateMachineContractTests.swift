@@ -277,4 +277,109 @@ struct NativeStateMachineContractTests {
             #expect(decision.isolatedSidebar == (expect["isolated_sidebar"] as? Bool), "\(label) isolated_sidebar")
         }
     }
+
+    @Test("conversation_session_scope golden vectors match ConversationSyncService 1:1")
+    func conversationSessionScopeVectors() async throws {
+        let root = try Self.loadContractRoot()
+        let scenarios = try #require(root["conversation_session_scope"] as? [[String: Any]])
+        #expect(scenarios.count >= 3)
+
+        func phaseWire(_ phase: ConversationSyncPhase) -> String {
+            switch phase {
+            case .live: return "live"
+            case .reconnecting: return "reconnecting"
+            case .syncing: return "syncing"
+            }
+        }
+
+        for scenario in scenarios {
+            let name = try #require(scenario["name"] as? String)
+            let steps = try #require(scenario["steps"] as? [[String: Any]])
+            #expect(!steps.isEmpty, "Scenario \(name) must have steps")
+
+            let appScope = Scope.root("contract-app-\(name)")
+            let clock = FakeClockService()
+            try mountPeripheralServices(appScope, http: MockHttpService(), secretStore: InMemorySecretStoreService(), clock: clock)
+            let memSecrets = MemorySecretStore()
+            let accountSession = try AccountSessionService.fromScope(
+                appScope,
+                identity: ClientIdentityStore(store: memSecrets),
+                fallbackStore: memSecrets
+            )
+            let svc = ConversationSyncService(appScope: appScope, accountSession: accountSession, clock: clock)
+            var refs: [String: ActiveConversationHandle?] = [:]
+
+            for (index, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                let expect = try #require(step["expect"] as? [String: Any])
+                let label = "conversation_session_scope[\(name)]#\(index)(\(event))"
+
+                switch event {
+                case "account_rotate":
+                    _ = accountSession.rotateAccountScope(try #require(step["label"] as? String))
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "dispose_account_scope":
+                    accountSession.currentAccountScope?.disposeAsync()
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "dispose_app_scope":
+                    appScope.disposeAsync()
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "open_conversation":
+                    let windowID = try #require(step["window_id"] as? String)
+                    let handle = svc.openConversation(
+                        deviceID: try #require(step["device_id"] as? String),
+                        sessionID: try #require(step["session_id"] as? String),
+                        windowID: windowID
+                    )
+                    if let ref = step["ref"] as? String {
+                        refs[ref] = handle
+                    }
+                    #expect((handle != nil) == (expect["opened"] as? Bool), "\(label) opened")
+                    #expect(phaseWire(handle?.currentPhase ?? .live) == (expect["phase"] as? String), "\(label) phase")
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "begin_manual_reconnect":
+                    let windowID = try #require(step["window_id"] as? String)
+                    let phase = svc.conversation(windowID: windowID)?
+                        .beginManualReconnect(hasExistingSnapshot: try #require(step["has_existing_snapshot"] as? Bool))
+                        ?? .live
+                    #expect(phaseWire(phase) == (expect["phase"] as? String), "\(label) phase")
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "stale_handle_snapshot":
+                    let ref = try #require(step["ref"] as? String)
+                    let handle = try #require(refs[ref] ?? nil, "\(label) missing ref \(ref)")
+                    let loadState = step["load_state"] as? String
+                    let settled = handle.handleSnapshotReceived(loadState: loadState)
+                    let scheduled = handle.scheduleSyncClear {} != nil
+                    let checkWin = try #require(step["check_window_id"] as? String)
+                    #expect(handle.isLive == (expect["handle_live"] as? Bool), "\(label) handle_live")
+                    #expect(settled == (expect["settled"] as? Bool), "\(label) settled")
+                    #expect(scheduled == (expect["scheduled_clear"] as? Bool), "\(label) scheduled_clear")
+                    #expect(phaseWire(svc.conversation(windowID: checkWin)?.currentPhase ?? .live) == (expect["window_phase"] as? String), "\(label) window_phase")
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "close_conversation":
+                    let windowID = try #require(step["window_id"] as? String)
+                    let matchingRef = step["if_matching_ref"] as? String
+                    let matchingHandle = matchingRef.flatMap { refs[$0] ?? nil }
+                    svc.closeConversation(windowID: windowID, ifMatching: matchingHandle)
+                    #expect(svc.activeConversationCount == (expect["active_count"] as? NSNumber)?.intValue, "\(label) active_count")
+                    #expect(svc.activeWindowIDs.sorted() == (expect["live_windows"] as? [String]), "\(label) live_windows")
+                case "check_handle":
+                    let ref = try #require(step["ref"] as? String)
+                    let handle = try #require(refs[ref] ?? nil, "\(label) missing ref \(ref)")
+                    #expect(handle.isLive == (expect["handle_live"] as? Bool), "\(label) handle_live")
+                    #expect(phaseWire(handle.currentPhase) == (expect["phase"] as? String), "\(label) phase")
+                default:
+                    Issue.record("Unknown conversation_session_scope event: \(event)")
+                    return
+                }
+            }
+            await appScope.dispose()
+        }
+    }
 }

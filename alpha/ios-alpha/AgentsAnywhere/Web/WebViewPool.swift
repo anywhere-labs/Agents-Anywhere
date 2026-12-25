@@ -1581,7 +1581,7 @@ final class PrewarmedSettingsWebHost {
     @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
     @ObservationIgnored private weak var parkingContainer: UIView?
     @ObservationIgnored private let settingsBridgeSlot = ScopedTaskSlot()
-    @ObservationIgnored private var bridgeDispatcher: BridgeTransportDispatcher!
+    @ObservationIgnored private var bridgeDispatcher: BridgeTransportDispatcher?
     @ObservationIgnored private var lastRoute: BridgeRoute?
     @ObservationIgnored private var onDismissSheet: (() -> Void)?
     @ObservationIgnored private var onNavigateTab: ((_ tab: String, _ path: String?, _ slotID: String?) -> Void)?
@@ -1610,11 +1610,13 @@ final class PrewarmedSettingsWebHost {
     }
 
     private func rebindBridgeScope(under accountScope: Scope) {
-        let nextScope = settingsBridgeSlot.replaceScope(
+        guard let nextScope = settingsBridgeSlot.replaceScope(
             under: accountScope,
-            name: "bridge-settings",
-            fallbackToRoot: true
-        ) ?? Scope.root("bridge-settings")
+            name: "bridge-settings"
+        ) else {
+            bridgeDispatcher = nil
+            return
+        }
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
             tunnels: model.tunnels,
@@ -1699,7 +1701,7 @@ final class PrewarmedSettingsWebHost {
 
         let routeChanged = (lastRoute != route)
         if let prev = lastRoute, Self.routeScopeIdentity(for: prev) != Self.routeScopeIdentity(for: route) {
-            bridgeDispatcher.resetRouteScope()
+            bridgeDispatcher?.resetRouteScope()
         }
         presenterVC = vc
         overlays = NativeOverlayCoordinator(presenter: vc, model: model)
@@ -1786,7 +1788,7 @@ final class PrewarmedSettingsWebHost {
         let previousRoute = lastRoute
         lastRoute = route
         if let previousRoute, Self.routeScopeIdentity(for: previousRoute) != Self.routeScopeIdentity(for: route) {
-            bridgeDispatcher.resetRouteScope()
+            bridgeDispatcher?.resetRouteScope()
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1802,6 +1804,7 @@ final class PrewarmedSettingsWebHost {
     func teardown() {
         model.removeAccountScopeObserver(owner: self)
         settingsBridgeSlot.clear()
+        bridgeDispatcher = nil
         onMountCallbacks.removeAll()
         presenterVC = nil
         overlays = nil
@@ -1883,7 +1886,7 @@ final class PrewarmedSettingsWebHost {
 
         auxHost.onMessage = { [weak self] msg in
             guard let self else { return }
-            if self.bridgeDispatcher.handle(msg) {
+            if self.bridgeDispatcher?.handle(msg) == true {
                 return
             }
             switch msg {

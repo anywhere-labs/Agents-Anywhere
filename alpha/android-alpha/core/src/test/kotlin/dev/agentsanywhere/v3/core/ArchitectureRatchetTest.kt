@@ -88,4 +88,51 @@ class ArchitectureRatchetTest {
             "Android monolith ratchet violated:\n${violations.joinToString("\n")}",
         )
     }
+
+    @Test
+    fun productionScopeRootFallbackAndConversationStateMachineBoundariesHold() {
+        val androidRoot = resolveAndroidRoot()
+        val sourceRoots = listOf("app/src/main", "core/src/main", "ui-kit/src/main")
+            .map { File(androidRoot, it) }
+            .filter { it.isDirectory }
+        val ktFiles = sourceRoots.flatMap { root ->
+            root.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+                .toList()
+        }
+        assertTrue(ktFiles.size > 50, "Expected > 50 Kotlin source files, found ${ktFiles.size}")
+
+        val allowedScopeRootFiles = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt",
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/ScopedRegistry.kt",
+        )
+        val allowedSyncStateMachineOwners = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/ConversationSyncService.kt",
+        )
+        val fallbackTrueRegex = Regex("""fallbackToRoot\s*=\s*true""")
+
+        val violations = mutableListOf<String>()
+        var observedProcessRoot = false
+        for (file in ktFiles.sortedBy { it.invariantSeparatorsPath }) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val content = file.readText()
+            if (content.contains("Scope.root(")) {
+                if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt") observedProcessRoot = true
+                if (rel !in allowedScopeRootFiles) {
+                    violations += "$rel: forbidden production Scope.root(...) — fork under a parent Scope instead"
+                }
+            }
+            if (fallbackTrueRegex.containsMatchIn(content)) {
+                violations += "$rel: forbidden production fallbackToRoot = true — handle disposed parent explicitly"
+            }
+            if (content.contains("ConversationSyncStateMachine()") && rel !in allowedSyncStateMachineOwners) {
+                violations += "$rel: forbidden direct ConversationSyncStateMachine() — delegate to ConversationSyncService"
+            }
+        }
+        assertTrue(observedProcessRoot, "Guard must observe process root Scope.root in AppState.kt (non-vacuous check)")
+        assertTrue(
+            violations.isEmpty(),
+            "Android Scope/SSOT boundary guard violated:\n${violations.joinToString("\n")}",
+        )
+    }
 }

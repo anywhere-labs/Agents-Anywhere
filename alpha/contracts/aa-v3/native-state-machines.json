@@ -1350,5 +1350,274 @@
         "isolated_sidebar": false
       }
     }
+  ],
+  "conversation_session_scope": [
+    {
+      "name": "single_window_switch_isolates_late_callbacks",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "h1",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-1",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "window_id": "primary",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "h2",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-2",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "window_id": "primary",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "stale_handle_snapshot",
+          "ref": "h1",
+          "load_state": "ready",
+          "check_window_id": "primary",
+          "expect": {
+            "handle_live": false,
+            "settled": false,
+            "scheduled_clear": false,
+            "window_phase": "reconnecting",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "close_conversation",
+          "window_id": "primary",
+          "if_matching_ref": "h1",
+          "expect": {
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "close_conversation",
+          "window_id": "primary",
+          "if_matching_ref": "h2",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "multi_window_isolation_and_account_cascade",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "p1",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-1",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "w2",
+          "window_id": "window-2",
+          "device_id": "dev-2",
+          "session_id": "s-2",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 2,
+            "live_windows": ["primary", "window-2"]
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "window_id": "window-2",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "active_count": 2,
+            "live_windows": ["primary", "window-2"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "p2",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-3",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 2,
+            "live_windows": ["primary", "window-2"]
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "p1",
+          "expect": {
+            "handle_live": false,
+            "phase": "live"
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "w2",
+          "expect": {
+            "handle_live": true,
+            "phase": "reconnecting"
+          }
+        },
+        {
+          "event": "close_conversation",
+          "window_id": "window-2",
+          "expect": {
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "sheet1",
+          "window_id": "sheet:subagent",
+          "device_id": "dev-2",
+          "session_id": "s-4",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 2,
+            "live_windows": ["primary", "sheet:subagent"]
+          }
+        },
+        {
+          "event": "account_rotate",
+          "label": "cloud:u2",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "p2",
+          "expect": {
+            "handle_live": false,
+            "phase": "live"
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "sheet1",
+          "expect": {
+            "handle_live": false,
+            "phase": "live"
+          }
+        }
+      ]
+    },
+    {
+      "name": "disposed_parent_refuses_orphan_scope",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "dispose_account_scope",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "orphan1",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-1",
+          "expect": {
+            "opened": false,
+            "phase": "live",
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "dispose_app_scope",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "orphan2",
+          "window_id": "window-2",
+          "device_id": "dev-1",
+          "session_id": "s-2",
+          "expect": {
+            "opened": false,
+            "phase": "live",
+            "active_count": 0,
+            "live_windows": []
+          }
+        }
+      ]
+    }
   ]
 }

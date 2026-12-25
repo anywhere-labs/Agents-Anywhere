@@ -1,11 +1,19 @@
 package dev.agentsanywhere.v3.core
 
+import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AccountSessionStateMachine
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.security.DeviceTrustEvaluator
 import dev.agentsanywhere.v3.core.security.DeviceTrustInput
 import dev.agentsanywhere.v3.core.security.PinnedTrustSnapshot
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
+import dev.agentsanywhere.v3.core.services.MockHttpService
+import dev.agentsanywhere.v3.core.services.mountPeripheralServices
+import dev.agentsanywhere.v3.core.sync.ActiveConversationHandle
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
+import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
 import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyStateMachine
@@ -308,6 +316,150 @@ class NativeStateMachineContractTest {
             assertEquals(expect.getValue("accessible").jsonPrimitive.boolean, decision.accessible, "$label accessible")
             assertEquals(expect.getValue("needs_pairing").jsonPrimitive.boolean, decision.needsPairing, "$label needs_pairing")
             assertEquals(expect.getValue("isolated_sidebar").jsonPrimitive.boolean, decision.isolatedSidebar, "$label isolated_sidebar")
+        }
+    }
+
+    @Test
+    fun `conversation_session_scope golden vectors match ConversationSyncService 1 to 1`() {
+        val root = loadContractRoot()
+        val scenarios = root.getValue("conversation_session_scope").jsonArray
+        assertTrue(scenarios.size >= 3, "Expected >= 3 conversation_session_scope scenarios, got ${scenarios.size}")
+
+        fun phaseWire(phase: ConversationSyncPhase): String = when (phase) {
+            ConversationSyncPhase.Live -> "live"
+            ConversationSyncPhase.Reconnecting -> "reconnecting"
+            is ConversationSyncPhase.Syncing -> "syncing"
+        }
+
+        for (scenarioEl in scenarios) {
+            val scenario = scenarioEl.jsonObject
+            val name = scenario.getValue("name").jsonPrimitive.content
+            val steps = scenario.getValue("steps").jsonArray
+            assertTrue(steps.isNotEmpty(), "Scenario $name must have steps")
+
+            val appScope = Scope.root("contract-app-$name")
+            val clock = FakeClockService()
+            mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), clock)
+            val accountSession = AccountSessionService.fromScope(appScope)
+            val svc = ConversationSyncService(appScope, accountSession, clock)
+            val refs = HashMap<String, ActiveConversationHandle?>()
+
+            try {
+                for ((index, stepEl) in steps.withIndex()) {
+                    val step = stepEl.jsonObject
+                    val event = step.getValue("event").jsonPrimitive.content
+                    val expect = step.getValue("expect").jsonObject
+                    val label = "conversation_session_scope[$name]#$index($event)"
+
+                    when (event) {
+                        "account_rotate" -> {
+                            accountSession.rotateAccountScope(step.getValue("label").jsonPrimitive.content)
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "dispose_account_scope" -> {
+                            accountSession.currentAccountScope?.disposeAsync()
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "dispose_app_scope" -> {
+                            appScope.disposeAsync()
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "open_conversation" -> {
+                            val windowId = step.getValue("window_id").jsonPrimitive.content
+                            val handle = svc.openConversation(
+                                deviceId = step.getValue("device_id").jsonPrimitive.content,
+                                sessionId = step.getValue("session_id").jsonPrimitive.content,
+                                windowId = windowId,
+                            )
+                            step["ref"]?.jsonPrimitive?.content?.let { refs[it] = handle }
+                            assertEquals(expect.getValue("opened").jsonPrimitive.boolean, handle != null, "$label opened")
+                            assertEquals(
+                                expect.getValue("phase").jsonPrimitive.content,
+                                phaseWire(handle?.currentPhase ?: ConversationSyncPhase.Live),
+                                "$label phase",
+                            )
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "begin_manual_reconnect" -> {
+                            val windowId = step.getValue("window_id").jsonPrimitive.content
+                            val phase = svc.conversation(windowId)
+                                ?.beginManualReconnect(step.getValue("has_existing_snapshot").jsonPrimitive.boolean)
+                                ?: ConversationSyncPhase.Live
+                            assertEquals(expect.getValue("phase").jsonPrimitive.content, phaseWire(phase), "$label phase")
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "stale_handle_snapshot" -> {
+                            val ref = step.getValue("ref").jsonPrimitive.content
+                            val handle = requireNotNull(refs[ref]) { "$label missing ref $ref" }
+                            val lsEl = step["load_state"]
+                            val loadState = if (lsEl == null || lsEl is JsonNull) null else lsEl.jsonPrimitive.content
+                            val settled = handle.handleSnapshotReceived(loadState)
+                            val scheduled = handle.scheduleSyncClear {} != null
+                            val checkWin = step.getValue("check_window_id").jsonPrimitive.content
+                            assertEquals(expect.getValue("handle_live").jsonPrimitive.boolean, handle.isLive, "$label handle_live")
+                            assertEquals(expect.getValue("settled").jsonPrimitive.boolean, settled, "$label settled")
+                            assertEquals(expect.getValue("scheduled_clear").jsonPrimitive.boolean, scheduled, "$label scheduled_clear")
+                            assertEquals(
+                                expect.getValue("window_phase").jsonPrimitive.content,
+                                phaseWire(svc.conversation(checkWin)?.currentPhase ?: ConversationSyncPhase.Live),
+                                "$label window_phase",
+                            )
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "close_conversation" -> {
+                            val windowId = step.getValue("window_id").jsonPrimitive.content
+                            val matchingRef = step["if_matching_ref"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+                            val matchingHandle = matchingRef?.let { refs[it] }
+                            svc.closeConversation(windowId = windowId, ifMatching = matchingHandle)
+                            assertEquals(expect.getValue("active_count").jsonPrimitive.int, svc.activeConversationCount, "$label active_count")
+                            assertEquals(
+                                expect.getValue("live_windows").jsonArray.map { it.jsonPrimitive.content },
+                                svc.activeWindowIds.sorted(),
+                                "$label live_windows",
+                            )
+                        }
+                        "check_handle" -> {
+                            val ref = step.getValue("ref").jsonPrimitive.content
+                            val handle = requireNotNull(refs[ref]) { "$label missing ref $ref" }
+                            assertEquals(expect.getValue("handle_live").jsonPrimitive.boolean, handle.isLive, "$label handle_live")
+                            assertEquals(expect.getValue("phase").jsonPrimitive.content, phaseWire(handle.currentPhase), "$label phase")
+                        }
+                        else -> error("Unknown conversation_session_scope event: $event")
+                    }
+                }
+            } finally {
+                appScope.disposeAsync()
+            }
         }
     }
 }
