@@ -12,6 +12,7 @@ import { useSyncExternalStore } from "react"
 import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon, WaypointsIcon, WifiIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
 import type { DeviceMergeState } from "@/lib/mesh/session-merge"
@@ -429,6 +430,31 @@ export function DeviceProblemIcon({
         {label}
       </TooltipContent>
     </Tooltip>
+  )
+}
+
+/**
+ * "This device" tag after a device's name, shown only for the machine whose Connector this Desktop app runs.
+ * Browsers and the mobile embed never have a local Connector, so it never renders there.
+ */
+export function LocalDeviceBadge({
+  device,
+  className,
+}: {
+  device: Pick<DeviceRecord, "id" | "is_local">
+  className?: string
+}) {
+  const { t } = useI18n()
+  const { isLocalDevice } = useWorkbench()
+  if (!device.is_local && !isLocalDevice(device.id)) return null
+  return (
+    <Badge
+      variant="outline"
+      data-local-device-badge=""
+      className={cn("h-5 shrink-0 px-1.5 font-normal text-muted-foreground", className)}
+    >
+      {t("devices.localBadge")}
+    </Badge>
   )
 }
 

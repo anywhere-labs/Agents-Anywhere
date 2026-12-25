@@ -357,7 +357,6 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "previews.openViaFrp": "打开预览链接",
   "previews.creatingFrp": "正在创建预览链接…",
   "previews.selectDevice": "选择设备",
-  "previews.localDeviceBadge": "本机",
   "previews.needsCloudForFrp": "登录并开启远程访问后，即可将这些本机端口生成私密或公开的 HTTPS 预览链接。",
   "previews.openInBrowserFailed": "获取私密预览授权失败：{error}",
 
@@ -1430,6 +1429,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
 
   // Device Sharing
   "devices.sharedBy": "由 {owner} 共享",
+  "devices.localBadge": "本机",
   "devices.sharedBadge": "共享设备",
   "devices.sharedOnline": "由 {owner} 共享 · 在线",
   "devices.sharedOffline": "由 {owner} 共享 · 离线",

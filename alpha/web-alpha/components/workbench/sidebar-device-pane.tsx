@@ -40,7 +40,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
+import { DeviceProblemIcon, DeviceStatusIcon, LocalDeviceBadge } from "@/components/workbench/device-status"
 import { useSidebarContext } from "@/components/workbench/sidebar-context"
 import {
   PROJECT_PREVIEW,
@@ -208,6 +208,7 @@ export function SidebarDeviceDrillPane({
                       {dev.name || t("desktop.thisComputer")}
                     </span>
                     <DeviceProblemIcon device={dev} />
+                    <LocalDeviceBadge device={dev} />
                   </span>
                   <span className="truncate text-xs font-normal text-muted-foreground">{subtitle}</span>
                 </span>

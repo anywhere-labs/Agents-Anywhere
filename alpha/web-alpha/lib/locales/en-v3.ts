@@ -355,7 +355,6 @@ export const enV3 = {
   "previews.openViaFrp": "Open preview link",
   "previews.creatingFrp": "Creating preview link…",
   "previews.selectDevice": "Select device",
-  "previews.localDeviceBadge": "This device",
   "previews.needsCloudForFrp": "Sign in and turn on remote access to share these local ports as private or public HTTPS links.",
   "previews.openInBrowserFailed": "Could not authorize private preview: {error}",
 
@@ -1428,6 +1427,7 @@ export const enV3 = {
 
   // Device Sharing
   "devices.sharedBy": "Shared by {owner}",
+  "devices.localBadge": "This device",
   "devices.sharedBadge": "Shared",
   "devices.sharedOnline": "Shared by {owner} · Online",
   "devices.sharedOffline": "Shared by {owner} · Offline",
