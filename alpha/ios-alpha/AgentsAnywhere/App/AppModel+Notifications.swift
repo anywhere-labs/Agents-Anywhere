@@ -153,7 +153,9 @@ extension AppModel {
     /// Silently preserves local preferences when talking to older servers (404/405) or offline.
     func hydratePushPreferences() async {
         guard isSignedIn else { return }
+        let boundAccount = accountScope
         if let remote = try? await auth.fetchPushPreferences() {
+            guard !boundAccount.isDisposed, isSignedIn else { return }
             isHydratingPushPreferences = true
             if notifySharedActivity != remote.notifySharedActivity {
                 notifySharedActivity = remote.notifySharedActivity
@@ -175,6 +177,7 @@ extension AppModel {
             }
             isHydratingPushPreferences = false
             await syncPushRegistration()
+            guard !boundAccount.isDisposed else { return }
             syncLiveActivity()
         }
     }
@@ -187,20 +190,28 @@ extension AppModel {
         notifySharedActivity = enabled
         isHydratingPushPreferences = false
         guard isSignedIn else { return }
+        let boundAccount = accountScope
         isSavingNotifySharedActivity = true
-        defer { isSavingNotifySharedActivity = false }
+        defer {
+            if !boundAccount.isDisposed {
+                isSavingNotifySharedActivity = false
+            }
+        }
         do {
             if let remote = try await auth.updatePushPreferences(
                 PutPushPreferencesRequest(notifySharedActivity: enabled)
             ) {
+                guard !boundAccount.isDisposed else { return }
                 isHydratingPushPreferences = true
                 if notifySharedActivity != remote.notifySharedActivity {
                     notifySharedActivity = remote.notifySharedActivity
                 }
                 isHydratingPushPreferences = false
             }
+            guard !boundAccount.isDisposed else { return }
             await syncPushToStartRegistration()
         } catch {
+            guard !boundAccount.isDisposed else { return }
             isHydratingPushPreferences = true
             notifySharedActivity = previous
             isHydratingPushPreferences = false
@@ -216,13 +227,14 @@ extension AppModel {
         guard !isHydratingPushPreferences else { return }
         syncLiveActivity()
         guard isSignedIn else { return }
+        let boundAccount = accountScope
         let capturedAuthEpoch = authSessionEpoch
-        Task { [weak self] in
-            guard let self else { return }
+        _ = try? boundAccount.launch { @MainActor [weak self] in
+            guard let self, !boundAccount.isDisposed else { return }
             if let accountPatch {
                 _ = try? await self.auth.updatePushPreferences(accountPatch)
             }
-            guard self.authSessionEpoch == capturedAuthEpoch, self.isSignedIn else { return }
+            guard !boundAccount.isDisposed, self.authSessionEpoch == capturedAuthEpoch, self.isSignedIn else { return }
             if self.pushEnabledByUser {
                 await self.syncPushRegistration()
             } else {

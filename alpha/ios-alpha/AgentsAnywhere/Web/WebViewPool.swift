@@ -1580,24 +1580,8 @@ final class PrewarmedSettingsWebHost {
     @ObservationIgnored private var overlays: NativeOverlayCoordinator?
     @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
     @ObservationIgnored private weak var parkingContainer: UIView?
-    @ObservationIgnored private let settingsBridgeScope = Scope.root("bridge-settings")
-    @ObservationIgnored private lazy var bridgeDispatcher: BridgeTransportDispatcher = BridgeTransportDispatcher(
-        bridgeScope: settingsBridgeScope,
-        tunnels: model.tunnels,
-        auth: model.auth,
-        sendToWeb: { [weak auxHost] msg in
-            auxHost?.enqueueTransportMessage(msg)
-        },
-        registerHTTPBlob: { data, mimeType in
-            NativeBlobStore.shared.store(data: data, mimeType: mimeType)
-        },
-        onUnarySuccess: { [weak self] deviceID, service, method, _, _ in
-            guard service == "aa.v3.Device", method == "lan_set_peer_relay" else { return }
-            Task { @MainActor [weak self] in
-                await self?.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
-            }
-        }
-    )
+    @ObservationIgnored private let settingsBridgeSlot = ScopedTaskSlot()
+    @ObservationIgnored private var bridgeDispatcher: BridgeTransportDispatcher!
     @ObservationIgnored private var lastRoute: BridgeRoute?
     @ObservationIgnored private var onDismissSheet: (() -> Void)?
     @ObservationIgnored private var onNavigateTab: ((_ tab: String, _ path: String?, _ slotID: String?) -> Void)?
@@ -1614,11 +1598,40 @@ final class PrewarmedSettingsWebHost {
 
     init(model: AppModel) {
         self.model = model
+        rebindBridgeScope(under: model.accountScope)
+        model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
+            self?.rebindBridgeScope(under: nextAccount)
+        }
         bindBridge()
     }
 
     deinit {
-        settingsBridgeScope.disposeAsync()
+        settingsBridgeSlot.clear()
+    }
+
+    private func rebindBridgeScope(under accountScope: Scope) {
+        let nextScope = settingsBridgeSlot.replaceScope(
+            under: accountScope,
+            name: "bridge-settings",
+            fallbackToRoot: true
+        ) ?? Scope.root("bridge-settings")
+        bridgeDispatcher = BridgeTransportDispatcher(
+            bridgeScope: nextScope,
+            tunnels: model.tunnels,
+            auth: model.auth,
+            sendToWeb: { [weak auxHost] msg in
+                auxHost?.enqueueTransportMessage(msg)
+            },
+            registerHTTPBlob: { data, mimeType in
+                NativeBlobStore.shared.store(data: data, mimeType: mimeType)
+            },
+            onUnarySuccess: { [weak self] deviceID, service, method, _, _ in
+                guard service == "aa.v3.Device", method == "lan_set_peer_relay" else { return }
+                Task { @MainActor [weak self] in
+                    await self?.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                }
+            }
+        )
     }
 
     var webView: WKWebView? { auxHost.webView }
@@ -1785,7 +1798,8 @@ final class PrewarmedSettingsWebHost {
     }
 
     func teardown() {
-        settingsBridgeScope.disposeAsync()
+        model.removeAccountScopeObserver(owner: self)
+        settingsBridgeSlot.clear()
         onMountCallbacks.removeAll()
         presenterVC = nil
         overlays = nil

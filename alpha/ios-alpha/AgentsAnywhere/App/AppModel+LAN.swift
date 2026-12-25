@@ -99,17 +99,16 @@ extension AppModel {
     /// Enters the local/LAN workbench without requiring cloud sign-in.
     func enterLanWorkbench() async {
         guard !isSignedIn else { return }
+        let boundAccount = resetAccountScope("lan")
         isLanWorkbenchActive = true
-        await startLanOnlySession()
+        await startLanOnlySession(boundAccount: boundAccount)
     }
 
     /// Disconnects the current primary LAN host, clears local LAN connection state & tunnels,
     /// and immediately returns to the sign-in welcome screen.
     func disconnectLanPrimaryHost() async {
-        for task in lanProbeTasks.values { task.cancel() }
-        lanProbeTasks.removeAll()
+        resetAccountScope("signed_out")
         for dev in devices {
-            stopDeviceSessionWatcher(deviceID: dev.id)
             clearCachedDeviceState(deviceID: dev.id)
             await cache?.deleteSessionSlice(deviceID: dev.id)
         }
@@ -150,15 +149,20 @@ extension AppModel {
         liveActivity.endAll()
     }
 
-    func startLanOnlySession() async {
+    func startLanOnlySession(boundAccount: Scope? = nil) async {
+        let activeAccount = boundAccount ?? resetAccountScope("lan")
+        guard !activeAccount.isDisposed else { return }
         await hydratePersistedLanDevices()
+        guard !activeAccount.isDisposed else { return }
         let localCache = LocalCache.forAccount("lan-local")
         self.cache = localCache
         let cacheDirectory = await localCache.directory
+        guard !activeAccount.isDisposed else { return }
         self.subscriptionUsageStore.attachPersistence(
             FileSubscriptionUsagePersistence(directory: cacheDirectory)
         )
         let slices = await localCache.allSessionSlices(deviceIDs: devices.map(\.id))
+        guard !activeAccount.isDisposed else { return }
         self.projectsStore.resetAll()
         self.deviceProjects = [:]
         self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
@@ -408,7 +412,7 @@ extension AppModel {
         // Single-primary-host enforcement: replace any previously paired direct LAN host cleanly.
         let previousHosts = lanDirectDevices.filter { $0.deviceID != record.deviceID }
         for old in previousHosts {
-            lanProbeTasks.removeValue(forKey: old.deviceID)?.cancel()
+            lanPeerScopes.dispose(for: old.deviceID)
             stopDeviceSessionWatcher(deviceID: old.deviceID)
             for peer in lanRelayedPeersByHost.removeValue(forKey: old.deviceID) ?? [] {
                 stopDeviceSessionWatcher(deviceID: peer.peerDeviceID)
@@ -470,21 +474,34 @@ extension AppModel {
     func probeAndRefreshAllLanDirectDevices() async {
         let targets = lanDirectDevices.map(\.deviceID)
         guard !targets.isEmpty else { return }
-        let tasks = targets.map { deviceID in
-            Task { @MainActor [weak self] in
-                await self?.refreshLanDirectDevice(deviceID: deviceID)
+        let boundAccount = accountScope
+        var launched: [Task<Void, Never>] = []
+        for deviceID in targets {
+            guard let peerScope = lanPeerScopes.replace(
+                for: deviceID,
+                under: boundAccount,
+                name: "lan-peer:\(deviceID)"
+            ) else { continue }
+            if let task = try? peerScope.launch({ @MainActor [weak self] in
+                await self?.refreshLanDirectDevice(deviceID: deviceID, boundScope: peerScope)
+            }) {
+                launched.append(task)
             }
         }
-        for task in tasks {
+        for task in launched {
             await task.value
         }
     }
 
-    func refreshLanDirectDevice(deviceID: String) async {
+    func refreshLanDirectDevice(deviceID: String, boundScope: Scope? = nil) async {
+        let activeScope = boundScope ?? accountScope
+        guard !activeScope.isDisposed else { return }
         guard let record = lanDirectDevices.first(where: { $0.deviceID == deviceID }) else { return }
         await tunnels.registerLanDirectDevice(record)
+        guard !activeScope.isDisposed else { return }
         do {
             _ = try await tunnels.tunnel(for: deviceID)
+            guard !activeScope.isDisposed else { return }
             lanDirectPresence[deviceID] = "online"
             if var status = lanDirectStatus[deviceID] {
                 status.lastError = nil
@@ -493,10 +510,14 @@ extension AppModel {
             lanRevision &+= 1
             rebuildUnifiedDevicesList()
             await refreshDeviceMetadata(deviceID: deviceID)
+            guard !activeScope.isDisposed else { return }
             await refreshEncryptedDeviceSessions(deviceID: deviceID)
+            guard !activeScope.isDisposed else { return }
             await refreshLanJumpPeers(hostDeviceID: deviceID)
+            guard !activeScope.isDisposed else { return }
             syncDeviceSessionWatchers()
         } catch {
+            guard !activeScope.isDisposed else { return }
             lanDirectPresence[deviceID] = "offline"
             var status = lanDirectStatus[deviceID] ?? LanDirectConnectionStatus()
             status.lastError = error.localizedDescription
@@ -508,6 +529,7 @@ extension AppModel {
                     await tunnels.invalidate(deviceID: peer.peerDeviceID)
                 }
             }
+            guard !activeScope.isDisposed else { return }
             lanRevision &+= 1
             rebuildUnifiedDevicesList()
         }
@@ -517,12 +539,15 @@ extension AppModel {
     func refreshLanJumpPeers(hostDeviceID: String) async {
         // Hard 1-hop invariant: never query `lan_list_peers` on a relayed device.
         guard isLanDirectDevice(hostDeviceID), !isLanRelayedDevice(hostDeviceID) else { return }
+        let boundAccount = accountScope
         let hostName = lanDirectDevices.first(where: { $0.deviceID == hostDeviceID })?.name ?? resolveDeviceDisplayName(deviceID: hostDeviceID)
         do {
             let result = try await tunnels.listDeviceLanPeers(hostDeviceID: hostDeviceID, includeDisabled: false)
+            guard !boundAccount.isDisposed else { return }
             if !result.supported {
                 if lanRelayedPeersByHost.removeValue(forKey: hostDeviceID) != nil {
                     await reconcileRelayedPeersAndSyncTunnels()
+                    guard !boundAccount.isDisposed else { return }
                     rebuildUnifiedDevicesList()
                 }
                 return
@@ -532,14 +557,17 @@ extension AppModel {
                 .map { LanRelayedDeviceMeta(peer: $0, hostDeviceIDOverride: hostDeviceID, hostNameOverride: hostName, viaCloud: false) }
             lanRelayedPeersByHost[hostDeviceID] = metas
             await reconcileRelayedPeersAndSyncTunnels()
+            guard !boundAccount.isDisposed else { return }
             rebuildUnifiedDevicesList()
             syncDeviceSessionWatchers()
 
             // Eagerly hydrate projects and sessions for online relayed peers.
             for peer in lanRelayedPeers.values where peer.relayHostDeviceID == hostDeviceID && !peer.viaCloud && peer.status == "online" {
                 let peerID = peer.peerDeviceID
-                Task {
+                _ = try? boundAccount.launch { @MainActor [weak self] in
+                    guard let self, !boundAccount.isDisposed else { return }
                     await self.refreshDeviceMetadata(deviceID: peerID)
+                    guard !boundAccount.isDisposed else { return }
                     await self.refreshEncryptedDeviceSessions(deviceID: peerID)
                 }
             }
@@ -553,6 +581,7 @@ extension AppModel {
     /// to empty when talking to older `<= 3.0.0-beta.8` Connectors.
     func refreshCloudRelayedPeers(hostDeviceID: String? = nil) async {
         guard isSignedIn else { return }
+        let boundAccount = accountScope
         let eligibleHosts = cloudDevices.filter { dev in
             if let hostDeviceID, dev.id != hostDeviceID { return false }
             guard !dev.isShared, !isLanDevice(dev.id) else { return false }
@@ -560,9 +589,10 @@ extension AppModel {
         }
         guard !eligibleHosts.isEmpty else { return }
 
-        let tasks = eligibleHosts.map { host in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        var tasks: [Task<Void, Never>] = []
+        for host in eligibleHosts {
+            guard let task = try? boundAccount.launch({ @MainActor [weak self] in
+                guard let self, !boundAccount.isDisposed else { return }
                 let hostName = self.resolveDeviceDisplayName(deviceID: host.id)
                 let prevOnlineIDs = Set(
                     self.lanRelayedPeers.values
@@ -574,9 +604,11 @@ extension AppModel {
                         hostDeviceID: host.id,
                         includeDisabled: false
                     )
+                    guard !boundAccount.isDisposed else { return }
                     if !result.supported {
                         if self.cloudRelayedPeersByHost.removeValue(forKey: host.id) != nil {
                             await self.reconcileRelayedPeersAndSyncTunnels()
+                            guard !boundAccount.isDisposed else { return }
                             self.rebuildUnifiedDevicesList()
                             self.syncDeviceSessionWatchers()
                         }
@@ -602,6 +634,7 @@ extension AppModel {
                         self.cloudRelayedPeersByHost[host.id] = nextList
                     }
                     await self.reconcileRelayedPeersAndSyncTunnels()
+                    guard !boundAccount.isDisposed else { return }
                     self.rebuildUnifiedDevicesList()
                     self.syncDeviceSessionWatchers()
 
@@ -609,8 +642,10 @@ extension AppModel {
                     where peer.viaCloud && peer.relayHostDeviceID == host.id && peer.status == "online" {
                         let peerID = peer.peerDeviceID
                         if !prevOnlineIDs.contains(peerID) || self.deviceProjects[peerID] == nil {
-                            Task {
+                            _ = try? boundAccount.launch { @MainActor [weak self] in
+                                guard let self, !boundAccount.isDisposed else { return }
                                 await self.refreshDeviceMetadata(deviceID: peerID)
+                                guard !boundAccount.isDisposed else { return }
                                 await self.refreshEncryptedDeviceSessions(deviceID: peerID)
                             }
                         }
@@ -618,7 +653,8 @@ extension AppModel {
                 } catch {
                     // Keep last-known cloud-relayed peers on transient errors.
                 }
-            }
+            }) else { continue }
+            tasks.append(task)
         }
         for task in tasks {
             await task.value

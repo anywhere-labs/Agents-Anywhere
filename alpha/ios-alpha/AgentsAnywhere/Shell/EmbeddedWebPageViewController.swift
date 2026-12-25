@@ -28,44 +28,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var dynamicActions: [NativeBarAction] = []
     private var isChromeModalOpen = false
     private var lastSyncedSafeTop: Int = -1
-    private let bridgeMainScope = Scope.root("bridge-main")
-    private lazy var bridgeDispatcher: BridgeTransportDispatcher = BridgeTransportDispatcher(
-        bridgeScope: bridgeMainScope,
-        tunnels: model.tunnels,
-        auth: model.auth,
-        sendToWeb: { [weak webHost] msg in
-            webHost?.enqueueTransportMessage(msg)
-        },
-        registerHTTPBlob: { data, mimeType in
-            NativeBlobStore.shared.store(data: data, mimeType: mimeType)
-        },
-        onUnarySuccess: { [weak self] deviceID, service, method, payload, result in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.syncSubscriptionUsageStoreFromBridgeRPC(
-                    deviceID: deviceID,
-                    service: service,
-                    method: method,
-                    payload: payload,
-                    result: result
-                )
-                if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
-                    await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
-                }
-            }
-        },
-        onDisposeTerminals: { [weak self] in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self?.terminalBridge.detachAll()
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.terminalBridge.detachAll()
-                }
-            }
-        }
-    )
+    private let bridgeScopeSlot = ScopedTaskSlot()
+    private var bridgeDispatcher: BridgeTransportDispatcher!
     private let terminalBridge = TerminalStreamBridge()
     private var deviceExtraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var deviceCtrlLatched = false
@@ -328,16 +292,65 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         self.model = model
         self.webHost = webHost
         super.init(nibName: nil, bundle: nil)
+        rebindBridgeScope(under: model.accountScope)
+        model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
+            self?.rebindBridgeScope(under: nextAccount)
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        bridgeMainScope.disposeAsync()
+        bridgeScopeSlot.clear()
         for observer in lifecycleObservers {
             NotificationCenter.default.removeObserver(observer)
         }
+    }
+
+    private func rebindBridgeScope(under accountScope: Scope) {
+        let nextScope = bridgeScopeSlot.replaceScope(
+            under: accountScope,
+            name: "bridge-main",
+            fallbackToRoot: true
+        ) ?? Scope.root("bridge-main")
+        bridgeDispatcher = BridgeTransportDispatcher(
+            bridgeScope: nextScope,
+            tunnels: model.tunnels,
+            auth: model.auth,
+            sendToWeb: { [weak webHost] msg in
+                webHost?.enqueueTransportMessage(msg)
+            },
+            registerHTTPBlob: { data, mimeType in
+                NativeBlobStore.shared.store(data: data, mimeType: mimeType)
+            },
+            onUnarySuccess: { [weak self] deviceID, service, method, payload, result in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.syncSubscriptionUsageStoreFromBridgeRPC(
+                        deviceID: deviceID,
+                        service: service,
+                        method: method,
+                        payload: payload,
+                        result: result
+                    )
+                    if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
+                        await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                    }
+                }
+            },
+            onDisposeTerminals: { [weak self] in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.terminalBridge.detachAll()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.terminalBridge.detachAll()
+                    }
+                }
+            }
+        )
     }
 
     override func viewDidLoad() {
