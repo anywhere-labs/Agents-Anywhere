@@ -27,9 +27,11 @@ import { HtmlLang, setLocale, useI18n } from "@/components/i18n-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
 import {
+  normalizeWorkspaceProjectPatch,
   useKernelPlugin,
   useWebKernel,
   WebKernelProvider,
+  type HostWorkspaceService,
   type WebKernelPlugin,
 } from "@/lib/kernel"
 import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
@@ -223,29 +225,58 @@ function unsupportedMobileAction(name: string): Promise<never> {
  */
 function MobileBridgeHostPluginMount({
   bridge,
+  tunnelManager,
   theme,
   route,
   activeUserId,
   devices,
+  deviceProjectsMap,
   deviceTrusts,
+  workspace,
 }: {
   bridge: MobileBridge
+  tunnelManager: import("@/lib/mesh/device-tunnel").DeviceTunnelManager
   theme: BridgeTheme
   route: BridgeRoute | null
   activeUserId: string
   devices: readonly DeviceRecord[]
+  deviceProjectsMap: Record<string, ProjectRecordView[]>
   deviceTrusts: Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>
+  workspace: HostWorkspaceService
 }) {
   const kernel = useWebKernel()
   const { locale } = useI18n()
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
+
   const [handle] = useState(() =>
     createMobileBridgeHostServices({
       bridge,
+      tunnelManager,
+      workspace: {
+        refreshDeviceProjects: (deviceId) => workspaceRef.current.refreshDeviceProjects(deviceId),
+        ensureDeviceProject: (deviceId, cwd, name) =>
+          workspaceRef.current.ensureDeviceProject(deviceId, cwd, name),
+        updateDeviceProject: (deviceId, projectId, patch) =>
+          workspaceRef.current.updateDeviceProject(deviceId, projectId, patch),
+        reorderDeviceProject: (deviceId, projectId, prevId, nextId) =>
+          workspaceRef.current.reorderDeviceProject(deviceId, projectId, prevId, nextId),
+        deleteDeviceProject: (deviceId, projectId) =>
+          workspaceRef.current.deleteDeviceProject(deviceId, projectId),
+        reorderDeviceSession: (deviceId, sessionId, prevId, nextId) =>
+          workspaceRef.current.reorderDeviceSession(deviceId, sessionId, prevId, nextId),
+        setDeviceSessionHidden: (deviceId, sessionId, hidden, opts) =>
+          workspaceRef.current.setDeviceSessionHidden(deviceId, sessionId, hidden, opts),
+        updateDeviceAppearance: (deviceId, patch) =>
+          workspaceRef.current.updateDeviceAppearance(deviceId, patch),
+      },
       initialMirror: {
         hostMode: "mobile-embed",
         accountId: SYNTHETIC_MOBILE_ACCOUNT.accountId,
         userId: activeUserId,
+        localDeviceId: null,
         devices,
+        deviceProjectsMap,
         pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
         theme,
         locale,
@@ -277,12 +308,14 @@ function MobileBridgeHostPluginMount({
       hostMode: "mobile-embed",
       accountId: SYNTHETIC_MOBILE_ACCOUNT.accountId,
       userId: activeUserId,
+      localDeviceId: null,
       devices,
+      deviceProjectsMap,
       pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
       locale,
       route,
     })
-  }, [activeUserId, deviceTrusts, devices, handle, locale, route])
+  }, [activeUserId, deviceProjectsMap, deviceTrusts, devices, handle, locale, route])
 
   return null
 }
@@ -671,6 +704,76 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     [activeUserId]
   )
 
+  const mobileWorkspace = useMemo<HostWorkspaceService>(
+    () => ({
+      refreshDeviceProjects,
+      ensureDeviceProject: async (deviceId, cwd, name) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        const created = await tunnelManager.ensureProject(dev, cwd, name)
+        await refreshDeviceProjects(deviceId)
+        return created
+      },
+      updateDeviceProject: async (deviceId, projectId, patch) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        const updated = await tunnelManager.updateProject(
+          dev,
+          projectId,
+          normalizeWorkspaceProjectPatch(patch),
+        )
+        await refreshDeviceProjects(deviceId)
+        return updated
+      },
+      reorderDeviceProject: async (deviceId, projectId, prevId, nextId) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        const updated = await tunnelManager.reorderProject(dev, projectId, prevId, nextId)
+        await refreshDeviceProjects(deviceId)
+        return updated
+      },
+      deleteDeviceProject: async (deviceId, projectId) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        await tunnelManager.deleteProject(dev, projectId)
+        await refreshDeviceProjects(deviceId)
+      },
+      reorderDeviceSession: async (deviceId, sessionId, prevId, nextId) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        await tunnelManager.reorderSession(dev, sessionId, prevId, nextId)
+      },
+      setDeviceSessionHidden: async (deviceId, sessionId, hidden, opts) => {
+        const dev = deviceMap[deviceId] ?? {
+          id: deviceId,
+          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
+          presence: "online" as const,
+        }
+        await tunnelManager.setSessionHidden(dev, sessionId, hidden, {
+          unpin: hidden && opts?.unpin,
+        })
+        return {}
+      },
+      updateDeviceAppearance,
+    }),
+    [deviceMap, refreshDeviceProjects, route?.encrypted, tunnelManager, updateDeviceAppearance],
+  )
+
   const workbenchValue = useMemo<WorkbenchContextValue>(
     () => ({
       ready: true,
@@ -714,63 +817,13 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       refreshSessions: async () => undefined,
       prependLocalSession: () => undefined,
       patchLocalSessionMeta: () => undefined,
-      refreshDeviceProjects,
-      ensureDeviceProject: async (deviceId, cwd, name) => {
-        const dev = deviceMap[deviceId] ?? {
-          id: deviceId,
-          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
-          presence: "online" as const,
-        }
-        const created = await tunnelManager.ensureProject(dev, cwd, name)
-        await refreshDeviceProjects(deviceId)
-        return created
-      },
-      updateDeviceProject: async (deviceId, projectId, patch) => {
-        const dev = deviceMap[deviceId] ?? {
-          id: deviceId,
-          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
-          presence: "online" as const,
-        }
-        const updated = await tunnelManager.updateProject(dev, projectId, patch)
-        await refreshDeviceProjects(deviceId)
-        return updated
-      },
-      reorderDeviceProject: async (deviceId, projectId, prevId, nextId) => {
-        const dev = deviceMap[deviceId] ?? {
-          id: deviceId,
-          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
-          presence: "online" as const,
-        }
-        const updated = await tunnelManager.reorderProject(dev, projectId, prevId, nextId)
-        await refreshDeviceProjects(deviceId)
-        return updated
-      },
-      deleteDeviceProject: async (deviceId, projectId) => {
-        const dev = deviceMap[deviceId] ?? {
-          id: deviceId,
-          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
-          presence: "online" as const,
-        }
-        await tunnelManager.deleteProject(dev, projectId)
-        await refreshDeviceProjects(deviceId)
-      },
-      reorderDeviceSession: async (deviceId, sessionId, prevId, nextId) => {
-        const dev = deviceMap[deviceId] ?? {
-          id: deviceId,
-          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
-          presence: "online" as const,
-        }
-        await tunnelManager.reorderSession(dev, sessionId, prevId, nextId)
-      },
-      setDeviceSessionHidden: async (deviceId, sessionId, hidden, opts) => {
-        const dev = deviceMap[deviceId] ?? {
-          id: deviceId,
-          mode_hint: route?.encrypted ? ("encrypted" as const) : ("normal" as const),
-          presence: "online" as const,
-        }
-        await tunnelManager.setSessionHidden(dev, sessionId, hidden, { unpin: hidden && opts?.unpin })
-        return {}
-      },
+      refreshDeviceProjects: mobileWorkspace.refreshDeviceProjects,
+      ensureDeviceProject: mobileWorkspace.ensureDeviceProject,
+      updateDeviceProject: mobileWorkspace.updateDeviceProject,
+      reorderDeviceProject: mobileWorkspace.reorderDeviceProject,
+      deleteDeviceProject: mobileWorkspace.deleteDeviceProject,
+      reorderDeviceSession: mobileWorkspace.reorderDeviceSession,
+      setDeviceSessionHidden: mobileWorkspace.setDeviceSessionHidden,
       startSasPairing: () => unsupportedMobileAction("startSasPairing"),
       pollSasPairingStatus: () => unsupportedMobileAction("pollSasPairingStatus"),
       completeSasPairing: () => unsupportedMobileAction("completeSasPairing"),
@@ -791,21 +844,18 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         })
         return next
       },
-      updateDeviceAppearance,
+      updateDeviceAppearance: mobileWorkspace.updateDeviceAppearance,
       resetBrowserVault: async () => undefined,
     }),
     [
-      deviceMap,
       deviceProjectsMap,
       deviceTrusts,
       devices,
       mergeState,
       mobileAccount,
+      mobileWorkspace,
       preferences,
-      refreshDeviceProjects,
-      route?.encrypted,
       tunnelManager,
-      updateDeviceAppearance,
     ]
   )
 
@@ -830,11 +880,14 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     >
       <MobileBridgeHostPluginMount
         bridge={bridge}
+        tunnelManager={tunnelManager}
         theme={theme}
         route={route}
         activeUserId={activeUserId}
         devices={devices}
+        deviceProjectsMap={deviceProjectsMap}
         deviceTrusts={deviceTrusts}
+        workspace={mobileWorkspace}
       />
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>

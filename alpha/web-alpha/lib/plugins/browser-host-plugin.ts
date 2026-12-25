@@ -1,13 +1,11 @@
 "use client"
 
 /**
- * `BrowserHostPlugin`: implements the 5 uniform Host Capability Services (`ctx.hostHttp`,
- * `ctx.hostRpc`, `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`) for Browser and
- * Electron Desktop hosts.
+ * `BrowserHostPlugin`: implements the 6 uniform Host Capability Services (`ctx.hostHttp`,
+ * `ctx.hostRpc`, `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`, `ctx.hostWorkspace`)
+ * for Browser and Electron Desktop hosts.
  *
  * Mounted ONLY at the Web/Desktop provider root (`components/web-providers.tsx`) or in tests.
- * Encapsulates `serverUrl`, Bearer token injection, `DeviceTunnelManager`, `sonner` toasts,
- * clipboard, external links, and router navigation so business components never touch them.
  */
 
 import type { Context } from "cordis"
@@ -29,6 +27,7 @@ import {
 import {
   createDefaultHostMirrorSnapshot,
   createDeferredRpcDuplex,
+  createUnsupportedHostWorkspace,
   mountHostCapabilities,
   ObservableStore,
   parseControlJsonResponse,
@@ -43,6 +42,7 @@ import {
   type HostUiService,
   type HostUiToastOptions,
   type HostUiToastTone,
+  type HostWorkspaceService,
   type WebHostMode,
 } from "@/lib/kernel"
 import { createTunnelDeviceRpc } from "@/lib/kernel/services/device-rpc-bridge"
@@ -57,6 +57,7 @@ import type {
 
 export const DEFAULT_BROWSER_CAPABILITIES: readonly string[] = [
   "http.cancel",
+  "http.sse",
   "rpc.unary.cancel",
   "clipboard",
   "external_links",
@@ -75,6 +76,7 @@ export interface BrowserHostServicesConfig {
   readonly getFreshAccessToken: () => Promise<string>
   readonly getTunnelManager?: () => DeviceTunnelManager | null
   readonly getDeviceTarget?: (deviceId: string) => TunnelDeviceTarget | null
+  readonly workspace?: Partial<HostWorkspaceService>
   readonly navigate?: (target: HostNavigationTarget) => void
   readonly fetchImpl?: typeof fetch
   readonly clipboardWrite?: (text: string) => Promise<void>
@@ -90,8 +92,10 @@ export interface BrowserHostServicesHandle {
   readonly bundle: HostCapabilitiesBundle
   readonly mirrorStore: ObservableStore<HostMirrorSnapshot>
   readonly capabilitiesStore: ObservableStore<ReadonlySet<string>>
+  readonly tunnelManagerStore: ObservableStore<DeviceTunnelManager | null>
   patchMirror(patch: Partial<HostMirrorSnapshot>): void
   setCapabilities(next: Iterable<string>): void
+  setTunnelManager(next: DeviceTunnelManager | null): void
 }
 
 function validateRelativeControlPath(path: string): string {
@@ -121,7 +125,13 @@ function defaultSonnerToast(
   tone: HostUiToastTone = "info",
   options?: HostUiToastOptions,
 ): void {
-  const opts = options?.description ? { description: options.description } : undefined
+  const opts =
+    options?.description || options?.action
+      ? {
+          ...(options.description ? { description: options.description } : {}),
+          ...(options.action ? { action: options.action } : {}),
+        }
+      : undefined
   switch (tone) {
     case "success":
       toast.success(message, opts)
@@ -176,6 +186,12 @@ export function createBrowserHostServices(
     ? new Set(config.capabilities)
     : new Set(mode === "desktop" ? DEFAULT_DESKTOP_CAPABILITIES : DEFAULT_BROWSER_CAPABILITIES)
   const capabilitiesStore = new ObservableStore<ReadonlySet<string>>(initialCaps)
+  const tunnelManagerStore = new ObservableStore<DeviceTunnelManager | null>(
+    config.getTunnelManager?.() ?? null,
+  )
+
+  const resolveTunnelManager = (): DeviceTunnelManager | null =>
+    tunnelManagerStore.getSnapshot() ?? config.getTunnelManager?.() ?? null
 
   const resolveTarget = (deviceId: string): TunnelDeviceTarget => {
     const explicit = config.getDeviceTarget?.(deviceId)
@@ -191,44 +207,53 @@ export function createBrowserHostServices(
     return { id: deviceId, mode_hint: "normal", presence: "online" }
   }
 
+  const dispatchFetch = async (
+    relativePath: string,
+    init: HostHttpRequestInit = {},
+    defaultAccept = "application/json",
+  ): Promise<Response> => {
+    const safePath = validateRelativeControlPath(relativePath)
+    if (init.signal?.aborted) {
+      throw new CallCancelledError("HTTP request aborted before dispatch")
+    }
+    const serverUrl = config.getServerUrl()
+    if (!serverUrl) {
+      throw new ControlApiError(401, "no_account", "No active account configured")
+    }
+    const token = await config.getFreshAccessToken()
+    if (init.signal?.aborted) {
+      throw new CallCancelledError("HTTP request aborted while refreshing token")
+    }
+    const headers = new Headers(init.headers)
+    if (!headers.has("Accept")) headers.set("Accept", defaultAccept)
+    if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json")
+    }
+    if (token && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${token}`)
+    }
+    const rawTarget = `${normalizeServerUrl(serverUrl)}${safePath}`
+    await ensureDesktopAllowedOrigin(rawTarget)
+    const fetchFn = config.fetchImpl ?? globalThis.fetch
+    return fetchFn(controlFetchUrl(rawTarget), {
+      method: init.method ?? "GET",
+      headers,
+      body: init.body,
+      ...(init.cache ? { cache: init.cache } : {}),
+      signal: init.signal,
+    })
+  }
+
   const http: HostHttpService = {
-    async request(
-      relativePath: string,
-      init: HostHttpRequestInit = {},
-    ): Promise<ControlHttpResponse> {
-      const safePath = validateRelativeControlPath(relativePath)
-      if (init.signal?.aborted) {
-        throw new CallCancelledError("HTTP request aborted before dispatch")
-      }
-      const serverUrl = config.getServerUrl()
-      if (!serverUrl) {
-        throw new ControlApiError(401, "no_account", "No active account configured")
-      }
-      const token = await config.getFreshAccessToken()
-      if (init.signal?.aborted) {
-        throw new CallCancelledError("HTTP request aborted while refreshing token")
-      }
-      const headers = new Headers(init.headers)
-      if (!headers.has("Accept")) headers.set("Accept", "application/json")
-      if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
-        headers.set("Content-Type", "application/json")
-      }
-      if (token && !headers.has("Authorization")) {
-        headers.set("Authorization", `Bearer ${token}`)
-      }
-      const rawTarget = `${normalizeServerUrl(serverUrl)}${safePath}`
-      await ensureDesktopAllowedOrigin(rawTarget)
-      const fetchFn = config.fetchImpl ?? globalThis.fetch
-      return fetchFn(controlFetchUrl(rawTarget), {
-        method: init.method ?? "GET",
-        headers,
-        body: init.body,
-        signal: init.signal,
-      })
+    request(relativePath: string, init?: HostHttpRequestInit): Promise<ControlHttpResponse> {
+      return dispatchFetch(relativePath, init, "application/json")
     },
     async requestJson<T>(relativePath: string, init?: HostHttpRequestInit): Promise<T> {
       const res = await http.request(relativePath, init)
       return parseControlJsonResponse<T>(res)
+    },
+    openEventStream(relativePath: string, init?: HostHttpRequestInit): Promise<Response> {
+      return dispatchFetch(relativePath, init, "text/event-stream")
     },
     async resolveBinaryUrl(relativePath: string): Promise<string> {
       const safePath = validateRelativeControlPath(relativePath)
@@ -243,10 +268,12 @@ export function createBrowserHostServices(
   }
 
   const rpc: HostRpcService = {
+    tunnelManagerStore,
+    getTunnelManager: resolveTunnelManager,
     getDeviceRpc(deviceId: string): MeshCallRpc {
       const build = (baseOptions?: CallOptions): MeshCallRpc => {
         const inner = (): MeshCallRpc => {
-          const tm = config.getTunnelManager?.() ?? null
+          const tm = resolveTunnelManager()
           if (!tm) return createUnavailableRpc(deviceId)
           return createTunnelDeviceRpc(tm.getRpcHost(), resolveTarget(deviceId), baseOptions)
         }
@@ -275,7 +302,7 @@ export function createBrowserHostServices(
       req: TerminalAttachRequest,
       signal?: AbortSignal,
     ): RpcDuplex<TerminalInputFrame, TerminalOutputFrame> {
-      const tm = config.getTunnelManager?.() ?? null
+      const tm = resolveTunnelManager()
       if (!tm) {
         return createDeferredRpcDuplex(
           Promise.reject(
@@ -330,6 +357,11 @@ export function createBrowserHostServices(
     },
   }
 
+  const workspace: HostWorkspaceService = {
+    ...createUnsupportedHostWorkspace("BrowserHost"),
+    ...config.workspace,
+  }
+
   const bundle: HostCapabilitiesBundle = {
     http,
     rpc,
@@ -339,17 +371,22 @@ export function createBrowserHostServices(
       store: capabilitiesStore,
       has: (cap: string) => capabilitiesStore.getSnapshot().has(cap),
     },
+    workspace,
   }
 
   return {
     bundle,
     mirrorStore,
     capabilitiesStore,
+    tunnelManagerStore,
     patchMirror(patch: Partial<HostMirrorSnapshot>) {
       mirrorStore.patch(patch)
     },
     setCapabilities(next: Iterable<string>) {
       capabilitiesStore.setState(new Set(next))
+    },
+    setTunnelManager(next: DeviceTunnelManager | null) {
+      tunnelManagerStore.setState(next)
     },
   }
 }

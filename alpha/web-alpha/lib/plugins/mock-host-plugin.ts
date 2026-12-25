@@ -1,5 +1,5 @@
 /**
- * `MockHostPlugin`: pure in-memory implementation of the 5 Host Capability Services for unit
+ * `MockHostPlugin`: pure in-memory implementation of the 6 Host Capability Services for unit
  * tests, dual-host verification suites, and Storybook previews.
  *
  * Touches zero browser globals (`window`, `fetch`, `navigator`, `sonner`).
@@ -32,9 +32,12 @@ import {
   type HostUiService,
   type HostUiToastOptions,
   type HostUiToastTone,
+  type HostWorkspaceService,
   type WebHostMode,
 } from "@/lib/kernel"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type {
+  ProjectRecordView,
   TerminalAttachRequest,
   TerminalInputFrame,
   TerminalOutputFrame,
@@ -42,6 +45,7 @@ import type {
 
 export interface MockHostRecordedCalls {
   readonly http: Array<{ readonly relativePath: string; readonly init?: HostHttpRequestInit }>
+  readonly eventStreams: Array<{ readonly relativePath: string; readonly init?: HostHttpRequestInit }>
   readonly toasts: Array<{
     readonly message: string
     readonly tone?: HostUiToastTone
@@ -58,12 +62,15 @@ export interface MockHostRecordedCalls {
     readonly filename?: string
   }>
   readonly navigations: HostNavigationTarget[]
+  readonly workspace: Array<{ readonly method: keyof HostWorkspaceService; readonly args: readonly unknown[] }>
 }
 
 export interface MockHostServicesOptions {
   readonly mode?: WebHostMode
   readonly initialMirror?: Partial<HostMirrorSnapshot>
   readonly initialCapabilities?: Iterable<string>
+  readonly tunnelManager?: DeviceTunnelManager | null
+  readonly workspace?: Partial<HostWorkspaceService>
   readonly onHttpRequest?: (
     relativePath: string,
     init?: HostHttpRequestInit,
@@ -72,6 +79,10 @@ export interface MockHostServicesOptions {
     relativePath: string,
     init?: HostHttpRequestInit,
   ) => Promise<unknown> | unknown
+  readonly onOpenEventStream?: (
+    relativePath: string,
+    init?: HostHttpRequestInit,
+  ) => Promise<Response> | Response
   readonly onResolveBinaryUrl?: (relativePath: string) => Promise<string> | string
   readonly onRpcUnary?: (
     deviceId: string,
@@ -105,9 +116,11 @@ export interface MockHostServicesHandle {
   readonly bundle: HostCapabilitiesBundle
   readonly mirrorStore: ObservableStore<HostMirrorSnapshot>
   readonly capabilitiesStore: ObservableStore<ReadonlySet<string>>
+  readonly tunnelManagerStore: ObservableStore<DeviceTunnelManager | null>
   readonly calls: MockHostRecordedCalls
   patchMirror(patch: Partial<HostMirrorSnapshot>): void
   setCapabilities(next: Iterable<string>): void
+  setTunnelManager(next: DeviceTunnelManager | null): void
 }
 
 export function createJsonHttpResponse(
@@ -125,6 +138,20 @@ export function createJsonHttpResponse(
   }
 }
 
+function makeStubProject(id: string, cwd: string, name?: string): ProjectRecordView {
+  const now = "2026-12-25T10:00:00Z"
+  return {
+    id,
+    cwd,
+    name: name ?? (cwd.split("/").filter(Boolean).pop() || "Project"),
+    pinned: false,
+    sort_key: "a0",
+    archived: false,
+    created_at: now,
+    updated_at: now,
+  }
+}
+
 export function createMockHostServices(
   options: MockHostServicesOptions = {},
 ): MockHostServicesHandle {
@@ -135,12 +162,19 @@ export function createMockHostServices(
     userId: "mock::user",
     ...options.initialMirror,
   })
+  const defaultCaps = options.onOpenEventStream
+    ? ["http.cancel", "http.sse", "rpc.unary.cancel", "clipboard"]
+    : ["http.cancel", "rpc.unary.cancel", "clipboard"]
   const capabilitiesStore = new ObservableStore<ReadonlySet<string>>(
-    new Set(options.initialCapabilities ?? ["http.cancel", "rpc.unary.cancel", "clipboard"]),
+    new Set(options.initialCapabilities ?? defaultCaps),
+  )
+  const tunnelManagerStore = new ObservableStore<DeviceTunnelManager | null>(
+    options.tunnelManager ?? null,
   )
 
   const calls: MockHostRecordedCalls = {
     http: [],
+    eventStreams: [],
     toasts: [],
     confirms: [],
     prompts: [],
@@ -149,6 +183,7 @@ export function createMockHostServices(
     openedDeviceFiles: [],
     downloadedDeviceFiles: [],
     navigations: [],
+    workspace: [],
   }
 
   const http: HostHttpService = {
@@ -157,9 +192,7 @@ export function createMockHostServices(
       if (init?.signal?.aborted) {
         throw new CallCancelledError("Mock HTTP request aborted")
       }
-      if (options.onHttpRequest) {
-        return options.onHttpRequest(relativePath, init)
-      }
+      if (options.onHttpRequest) return options.onHttpRequest(relativePath, init)
       if (options.onHttpJson) {
         const value = await options.onHttpJson(relativePath, init)
         return createJsonHttpResponse(value)
@@ -170,15 +203,24 @@ export function createMockHostServices(
       const res = await http.request(relativePath, init)
       return parseControlJsonResponse<T>(res)
     },
+    ...(options.onOpenEventStream
+      ? {
+          openEventStream: async (relativePath: string, init?: HostHttpRequestInit) => {
+            calls.eventStreams.push({ relativePath, init })
+            if (init?.signal?.aborted) throw new CallCancelledError("Mock SSE aborted")
+            return options.onOpenEventStream!(relativePath, init)
+          },
+        }
+      : {}),
     async resolveBinaryUrl(relativePath: string): Promise<string> {
-      if (options.onResolveBinaryUrl) {
-        return options.onResolveBinaryUrl(relativePath)
-      }
+      if (options.onResolveBinaryUrl) return options.onResolveBinaryUrl(relativePath)
       return `mock://control${relativePath}`
     },
   }
 
   const rpc: HostRpcService = {
+    tunnelManagerStore,
+    getTunnelManager: () => tunnelManagerStore.getSnapshot(),
     getDeviceRpc(deviceId: string): MeshCallRpc {
       const build = (baseOptions: CallOptions = {}): MeshCallRpc => {
         const client: MeshCallRpc = {
@@ -240,9 +282,7 @@ export function createMockHostServices(
       req: TerminalAttachRequest,
       signal?: AbortSignal,
     ): RpcDuplex<TerminalInputFrame, TerminalOutputFrame> {
-      if (options.onAttachTerminal) {
-        return options.onAttachTerminal(deviceId, req, signal)
-      }
+      if (options.onAttachTerminal) return options.onAttachTerminal(deviceId, req, signal)
       const empty: RpcDuplex<TerminalInputFrame, TerminalOutputFrame> = {
         get trailers() {
           return {}
@@ -291,6 +331,34 @@ export function createMockHostServices(
     },
   }
 
+  const recordWs = <K extends keyof HostWorkspaceService>(
+    method: K,
+    fallback: HostWorkspaceService[K],
+  ): HostWorkspaceService[K] => {
+    const fn = options.workspace?.[method] ?? fallback
+    return ((...args: unknown[]) => {
+      calls.workspace.push({ method, args })
+      return (fn as (...a: unknown[]) => unknown)(...args)
+    }) as HostWorkspaceService[K]
+  }
+
+  const workspace: HostWorkspaceService = {
+    refreshDeviceProjects: recordWs("refreshDeviceProjects", async () => undefined),
+    ensureDeviceProject: recordWs("ensureDeviceProject", async (_dev, cwd, name) =>
+      makeStubProject(`proj_${calls.workspace.length}`, cwd, name),
+    ),
+    updateDeviceProject: recordWs("updateDeviceProject", async (_dev, id, patch) =>
+      makeStubProject(id, "/mock", patch.name),
+    ),
+    reorderDeviceProject: recordWs("reorderDeviceProject", async (_dev, id) =>
+      makeStubProject(id, "/mock"),
+    ),
+    deleteDeviceProject: recordWs("deleteDeviceProject", async () => undefined),
+    reorderDeviceSession: recordWs("reorderDeviceSession", async () => undefined),
+    setDeviceSessionHidden: recordWs("setDeviceSessionHidden", async () => ({})),
+    updateDeviceAppearance: recordWs("updateDeviceAppearance", async () => undefined),
+  }
+
   const bundle: HostCapabilitiesBundle = {
     http,
     rpc,
@@ -300,18 +368,23 @@ export function createMockHostServices(
       store: capabilitiesStore,
       has: (cap: string) => capabilitiesStore.getSnapshot().has(cap),
     },
+    workspace,
   }
 
   return {
     bundle,
     mirrorStore,
     capabilitiesStore,
+    tunnelManagerStore,
     calls,
     patchMirror(patch: Partial<HostMirrorSnapshot>) {
       mirrorStore.patch(patch)
     },
     setCapabilities(next: Iterable<string>) {
       capabilitiesStore.setState(new Set(next))
+    },
+    setTunnelManager(next: DeviceTunnelManager | null) {
+      tunnelManagerStore.setState(next)
     },
   }
 }

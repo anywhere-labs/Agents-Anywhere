@@ -1,6 +1,6 @@
 /**
- * Cordis v4 `Service` wrappers for the 5 Host Capability Services (`ctx.hostHttp`, `ctx.hostRpc`,
- * `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`) and `ctx.hostRegistry`.
+ * Cordis v4 `Service` wrappers for the 6 Host Capability Services (`ctx.hostHttp`, `ctx.hostRpc`,
+ * `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`, `ctx.hostWorkspace`) and `ctx.hostRegistry`.
  *
  * Strictly avoids ES `#private` fields inside `Service` subclasses (Cordis Proxy safety).
  */
@@ -8,6 +8,7 @@
 import { Context, Service } from "cordis"
 import { MeshCallError } from "meshcall/web"
 
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { TerminalAttachRequest } from "@/lib/types/v3"
 import type { ReadonlyObservableStore } from "../store"
 import type { HostRegistry } from "./registry"
@@ -26,6 +27,7 @@ import type {
   HostUiToastOptions,
   HostUiToastTone,
 } from "./types"
+import type { HostWorkspaceProjectPatch, HostWorkspaceService } from "./workspace"
 
 export class HostRegistryService extends Service {
   static override readonly name = "hostRegistry"
@@ -58,6 +60,13 @@ export class HostHttpCordisService extends Service implements HostHttpService {
     return this._impl.requestJson<T>(relativePath, init)
   }
 
+  openEventStream(relativePath: string, init?: HostHttpRequestInit) {
+    if (!this._impl.openEventStream) {
+      return Promise.reject(new MeshCallError("unimplemented", "openEventStream not supported"))
+    }
+    return this._impl.openEventStream(relativePath, init)
+  }
+
   resolveBinaryUrl(relativePath: string) {
     if (!this._impl.resolveBinaryUrl) {
       return Promise.reject(new MeshCallError("unimplemented", "resolveBinaryUrl not supported"))
@@ -68,11 +77,17 @@ export class HostHttpCordisService extends Service implements HostHttpService {
 
 export class HostRpcCordisService extends Service implements HostRpcService {
   static override readonly name = "hostRpc"
+  readonly tunnelManagerStore: ReadonlyObservableStore<DeviceTunnelManager | null>
   private readonly _impl: HostRpcService
 
   constructor(ctx: Context, impl: HostRpcService) {
     super(ctx, "hostRpc")
     this._impl = impl
+    this.tunnelManagerStore = impl.tunnelManagerStore
+  }
+
+  getTunnelManager() {
+    return this._impl.getTunnelManager()
   }
 
   getDeviceRpc(deviceId: string) {
@@ -152,10 +167,67 @@ export class HostCapabilitiesCordisService extends Service implements HostCapabi
   }
 }
 
+export class HostWorkspaceCordisService extends Service implements HostWorkspaceService {
+  static override readonly name = "hostWorkspace"
+  private readonly _impl: HostWorkspaceService
+
+  constructor(ctx: Context, impl: HostWorkspaceService) {
+    super(ctx, "hostWorkspace")
+    this._impl = impl
+  }
+
+  refreshDeviceProjects(deviceId?: string) {
+    return this._impl.refreshDeviceProjects(deviceId)
+  }
+
+  ensureDeviceProject(deviceId: string, cwd: string, name?: string) {
+    return this._impl.ensureDeviceProject(deviceId, cwd, name)
+  }
+
+  updateDeviceProject(deviceId: string, projectId: string, patch: HostWorkspaceProjectPatch) {
+    return this._impl.updateDeviceProject(deviceId, projectId, patch)
+  }
+
+  reorderDeviceProject(
+    deviceId: string,
+    projectId: string,
+    prevId?: string | null,
+    nextId?: string | null,
+  ) {
+    return this._impl.reorderDeviceProject(deviceId, projectId, prevId, nextId)
+  }
+
+  deleteDeviceProject(deviceId: string, projectId: string) {
+    return this._impl.deleteDeviceProject(deviceId, projectId)
+  }
+
+  reorderDeviceSession(
+    deviceId: string,
+    sessionId: string,
+    prevId?: string | null,
+    nextId?: string | null,
+  ) {
+    return this._impl.reorderDeviceSession(deviceId, sessionId, prevId, nextId)
+  }
+
+  setDeviceSessionHidden(
+    deviceId: string,
+    sessionId: string,
+    hidden: boolean,
+    opts?: { unpin?: boolean },
+  ) {
+    return this._impl.setDeviceSessionHidden(deviceId, sessionId, hidden, opts)
+  }
+
+  updateDeviceAppearance(deviceId: string, patch: { name?: string; color?: string | null }) {
+    return this._impl.updateDeviceAppearance(deviceId, patch)
+  }
+}
+
 /**
- * Registers all 5 Host Capability Services onto Cordis `ctx` (`ctx.hostHttp`, `ctx.hostRpc`,
- * `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`) and binds them into `ctx.hostRegistry`
- * for the lifetime of the calling plugin Fiber.
+ * Registers all 6 Host Capability Services onto Cordis `ctx` (`ctx.hostHttp`, `ctx.hostRpc`,
+ * `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`, `ctx.hostWorkspace`) and binds them
+ * into `ctx.hostRegistry` for the lifetime of the calling plugin Fiber.
  */
 export function mountHostCapabilities(ctx: Context, bundle: HostCapabilitiesBundle): void {
   ctx.use(HostHttpCordisService, bundle.http)
@@ -163,6 +235,7 @@ export function mountHostCapabilities(ctx: Context, bundle: HostCapabilitiesBund
   ctx.use(HostUiCordisService, bundle.ui)
   ctx.use(HostMirrorCordisService, bundle.mirror)
   ctx.use(HostCapabilitiesCordisService, bundle.capabilities)
+  ctx.use(HostWorkspaceCordisService, bundle.workspace)
   ctx.effect(() => ctx.hostRegistry.bind(bundle))
 }
 
@@ -174,5 +247,6 @@ declare module "cordis" {
     hostUi: HostUiCordisService
     hostMirror: HostMirrorCordisService
     hostCapabilities: HostCapabilitiesCordisService
+    hostWorkspace: HostWorkspaceCordisService
   }
 }

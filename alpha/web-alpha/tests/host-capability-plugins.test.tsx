@@ -26,27 +26,51 @@ import {
   useAccountProviders,
 } from "@/components/mobile-embed/account-providers-context-stub"
 import { MobileEmbedProviders } from "@/components/mobile-embed/mobile-embed-providers"
+import { ControlApiError } from "@/lib/api/control-http"
+import {
+  createHostDeviceSharesClient,
+  createHostDriveTransfersClient,
+} from "@/lib/api/host-http-client"
+import { DriveTransfersProvider, useDriveTransfers } from "@/lib/drive/transfers-context"
 import {
   createDeferredRpcDuplex,
   createWebKernel,
   useHostCapability,
   useHostMirror,
+  useHostWorkspace,
   WebKernelInstanceProvider,
+  type HostNavigationTarget,
   type WebKernel,
 } from "@/lib/kernel"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { MobileBridge, setMobileBridgeForTests } from "@/lib/mobile-embed/bridge"
 import { base64ToUtf8, utf8ToBase64 } from "@/lib/mobile-embed/http-adapter"
 import type { WebToNativeMessage } from "@/lib/mobile-embed/protocol"
-import { BrowserHostPlugin } from "@/lib/plugins/browser-host-plugin"
-import { MobileBridgeHostPlugin } from "@/lib/plugins/mobile-bridge-host-plugin"
+import { BrowserHostPlugin, createBrowserHostServices } from "@/lib/plugins/browser-host-plugin"
+import {
+  createMobileBridgeHostServices,
+  MobileBridgeHostPlugin,
+} from "@/lib/plugins/mobile-bridge-host-plugin"
 import { createMockHostServices, MockHostPlugin } from "@/lib/plugins/mock-host-plugin"
 import type {
+  DeviceRecord,
+  DeviceSettings,
+  DeviceStatus,
   DriveEntriesResponse,
   DriveFileView,
   DriveFolderView,
   DriveQuotaView,
+  DriveTransferTaskView,
+  ProjectRecordView,
   UserProviderRecordView,
 } from "@/lib/types/v3"
+import {
+  deviceInfoCache,
+  invalidateDriveQuota,
+  useDevice,
+  useDriveQuota,
+} from "@/lib/workbench/device-info"
+import { resolvePreviewOpenUrl } from "@/lib/workbench/preview-auth"
 
 afterEach(() => {
   cleanup()
@@ -866,10 +890,15 @@ describe("HostMirror selector isolation, reactive capability updates, and MockHo
       // Exercise both Cordis v4 DI (`ctx.inject([...])`) and direct `kernel.host` facade
       let injectedServicesReady = false
       const diFiber = kernel.ctx.inject(
-        ["hostHttp", "hostRpc", "hostUi", "hostMirror", "hostCapabilities"],
+        ["hostHttp", "hostRpc", "hostUi", "hostMirror", "hostCapabilities", "hostWorkspace"],
         (c) => {
           injectedServicesReady = Boolean(
-            c.hostHttp && c.hostRpc && c.hostUi && c.hostMirror && c.hostCapabilities,
+            c.hostHttp &&
+              c.hostRpc &&
+              c.hostUi &&
+              c.hostMirror &&
+              c.hostCapabilities &&
+              c.hostWorkspace,
           )
         },
       )
@@ -886,6 +915,13 @@ describe("HostMirror selector isolation, reactive capability updates, and MockHo
         .unary("aa.v3.Device", "get_info", {})
       expect(rpcRes).toEqual({ service: "aa.v3.Device", method: "get_info" })
 
+      await kernel.host.workspace.ensureDeviceProject("dev-mock", "/work/demo", "Demo")
+      await kernel.host.workspace.updateDeviceAppearance("dev-mock", {
+        name: "Studio Mac",
+        color: "#3b82f6",
+      })
+      await kernel.host.workspace.refreshDeviceProjects("dev-mock")
+
       kernel.host.ui.toast("Saved", "success")
       await kernel.host.ui.copyText("hello")
       kernel.host.ui.navigate({ kind: "orches" })
@@ -893,6 +929,11 @@ describe("HostMirror selector isolation, reactive capability updates, and MockHo
       expect(mock.calls.toasts).toEqual([{ message: "Saved", tone: "success", options: undefined }])
       expect(mock.calls.copiedTexts).toEqual(["hello"])
       expect(mock.calls.navigations).toEqual([{ kind: "orches" }])
+      expect(mock.calls.workspace.map((c) => c.method)).toEqual([
+        "ensureDeviceProject",
+        "updateDeviceAppearance",
+        "refreshDeviceProjects",
+      ])
       await diFiber.dispose()
     } finally {
       await mounted.dispose()
@@ -956,6 +997,862 @@ describe("HostMirror selector isolation, reactive capability updates, and MockHo
     } finally {
       cleanup()
       setMobileBridgeForTests(null)
+    }
+  })
+})
+
+// ── Suite 4: Dual-host parity for `useDevice`, `useDriveQuota`, `useHostWorkspace`, & `DriveTransfersProvider`
+
+interface ExtendedDualHostHarness {
+  readonly kind: "browser" | "mobile-bridge"
+  readonly kernel: WebKernel
+  readonly requests: Array<{ method: string; path: string }>
+  readonly sseStreamsOpened: number
+  readonly pushSseEvent: (event: string, data: unknown) => void
+  readonly navigations: HostNavigationTarget[]
+  readonly toasts: Array<{ message: string; tone?: string }>
+  dispose(): Promise<void>
+}
+
+function createFakeXmlHttpRequest() {
+  const OriginalXHR = globalThis.XMLHttpRequest
+  class FakeXHR {
+    status = 200
+    upload: { onprogress: ((ev: { loaded: number }) => void) | null } = { onprogress: null }
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    onabort: (() => void) | null = null
+    private aborted = false
+
+    open() {}
+    setRequestHeader() {}
+    getAllResponseHeaders() {
+      return "etag: \"etag-uploaded\"\r\n"
+    }
+    getResponseHeader(name: string) {
+      return name.toLowerCase() === "etag" ? "\"etag-uploaded\"" : null
+    }
+    abort() {
+      this.aborted = true
+      this.onabort?.()
+    }
+    send(body?: unknown) {
+      const size =
+        body instanceof Blob
+          ? body.size
+          : body instanceof Uint8Array
+            ? body.byteLength
+            : 12
+      queueMicrotask(() => {
+        if (this.aborted) return
+        this.upload.onprogress?.({ loaded: size })
+        this.onload?.()
+      })
+    }
+  }
+  globalThis.XMLHttpRequest = FakeXHR as unknown as typeof XMLHttpRequest
+  return () => {
+    globalThis.XMLHttpRequest = OriginalXHR
+  }
+}
+
+async function createExtendedDualHostHarness(
+  kind: "browser" | "mobile-bridge",
+): Promise<ExtendedDualHostHarness> {
+  const nowIso = "2026-12-25T10:00:00Z"
+  const expiresIso = "2027-01-25T10:00:00Z"
+  const requests: Array<{ method: string; path: string }> = []
+  const navigations: HostNavigationTarget[] = []
+  const toasts: Array<{ message: string; tone?: string }> = []
+  let sseStreamsOpened = 0
+  let sseController: ReadableStreamDefaultController<Uint8Array> | null = null
+  const encoder = new TextEncoder()
+
+  const deviceRecord: DeviceRecord = {
+    id: "dev_1",
+    name: "Alpha Studio",
+    color: "#3b82f6",
+    mode_hint: "encrypted",
+    presence: "online",
+    platform: "macos",
+    connector_version: "3.9.0",
+    last_seen_at: nowIso,
+    created_at: nowIso,
+  }
+  let deviceName = "Alpha Studio"
+  let deviceColor: string | null = "#3b82f6"
+  const projects: ProjectRecordView[] = [
+    {
+      id: "proj_initial",
+      name: "Initial Repo",
+      cwd: "/work/initial",
+      pinned: false,
+      sort_key: "a0",
+      archived: false,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ]
+
+  const quota: DriveQuotaView = {
+    enabled: true,
+    used_bytes: 1024,
+    quota_bytes: 50 * 1024 * 1024,
+    max_file_bytes: 20 * 1024 * 1024,
+    rpc_direct_max_bytes: 1024 * 1024,
+    reserved_bytes: 0,
+    remaining_bytes: 50 * 1024 * 1024 - 1024,
+    file_count: 1,
+    policy_source: "default",
+    default_ttl_seconds: 86400 * 30,
+    max_ttl_seconds: 86400 * 90,
+  }
+
+  const transfers = new Map<string, DriveTransferTaskView>([
+    [
+      "fil_existing_done",
+      {
+        id: "tx_existing_done",
+        file_id: "fil_existing_done",
+        name: "existing.txt",
+        encrypted: false,
+        folder: "/",
+        drive_path: "/existing.txt",
+        size_bytes: 42,
+        transferred_bytes: 42,
+        bytes_per_second: null,
+        status: "done",
+        source_kind: "mcp",
+        source_device_id: "dev_1",
+        source_device_name: "Alpha Studio",
+        source_path: "/tmp/existing.txt",
+        error: null,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_005_000,
+        completed_at_ms: 1_700_000_005_000,
+      },
+    ],
+  ])
+  let uploadSeq = 0
+
+  const handleHttp = (method: string, relativePath: string, bodyText?: string) => {
+    requests.push({ method, path: relativePath })
+    const url = new URL(`https://control.local${relativePath}`)
+    const pathname = url.pathname
+
+    if (method === "GET" && pathname === "/drive/quota") {
+      return { status: 200, json: quota }
+    }
+    if (method === "GET" && pathname === "/drive/transfers") {
+      return { status: 200, json: { transfers: [...transfers.values()] } }
+    }
+    if (method === "POST" && pathname === "/drive/uploads") {
+      const body = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {}
+      const id = `fil_up_${++uploadSeq}`
+      const name = typeof body.filename === "string" ? body.filename : "upload.txt"
+      const folder = typeof body.folder === "string" ? body.folder : "/"
+      const sizeBytes = typeof body.size_bytes === "number" ? body.size_bytes : 0
+      const file: DriveFileView = {
+        id,
+        purpose: "transfer",
+        path: folder === "/" ? `/${name}` : `${folder}/${name}`,
+        name,
+        parent_path: folder,
+        ref: `drive:/${name}`,
+        filename: name,
+        mime_type: typeof body.mime_type === "string" ? body.mime_type : "text/plain",
+        vfs_path: null,
+        etag: null,
+        managed: false,
+        size_bytes: sizeBytes,
+        sha256: typeof body.sha256 === "string" ? body.sha256 : "0".repeat(64),
+        encryption_mode: "none",
+        encryption_nonce: null,
+        encryption_key_version: null,
+        encrypted_meta: null,
+        source_device_id: null,
+        ttl_seconds: 86400 * 30,
+        status: "pending",
+        created_at: nowIso,
+        completed_at: null,
+        expires_at: expiresIso,
+      }
+      return {
+        status: 200,
+        json: {
+          file,
+          upload: { method: "PUT", url: `https://storage.local/${id}`, headers: {} },
+        },
+      }
+    }
+    if (method === "POST" && /^\/drive\/uploads\/[^/]+\/progress$/.test(pathname)) {
+      const fileId = decodeURIComponent(pathname.split("/")[3]!)
+      return {
+        status: 200,
+        json: {
+          file_id: fileId,
+          name: "upload.txt",
+          encrypted: false,
+          folder: "/",
+          drive_path: "/upload.txt",
+          size_bytes: 12,
+          transferred_bytes: 12,
+          bytes_per_second: 100,
+          status: "uploading",
+          source_kind: "browser",
+          source_device_id: null,
+          source_device_name: null,
+          source_path: null,
+          error: null,
+          created_at_ms: Date.now(),
+          completed_at_ms: null,
+        },
+      }
+    }
+    if (method === "POST" && /^\/drive\/files\/[^/]+\/complete$/.test(pathname)) {
+      const fileId = decodeURIComponent(pathname.split("/")[3]!)
+      const doneFile: DriveFileView = {
+        id: fileId,
+        purpose: "transfer",
+        path: "/hello.txt",
+        name: "hello.txt",
+        parent_path: "/",
+        ref: "drive:/hello.txt",
+        filename: "hello.txt",
+        mime_type: "text/plain",
+        vfs_path: null,
+        etag: "etag-uploaded",
+        managed: false,
+        size_bytes: 11,
+        sha256: "a".repeat(64),
+        encryption_mode: "none",
+        encryption_nonce: null,
+        encryption_key_version: null,
+        encrypted_meta: null,
+        source_device_id: null,
+        ttl_seconds: 86400 * 30,
+        status: "ready",
+        created_at: nowIso,
+        completed_at: nowIso,
+        expires_at: expiresIso,
+      }
+      transfers.set(fileId, {
+        id: `tx_${fileId}`,
+        file_id: fileId,
+        name: doneFile.name,
+        encrypted: false,
+        folder: "/",
+        drive_path: doneFile.path,
+        size_bytes: doneFile.size_bytes,
+        transferred_bytes: doneFile.size_bytes,
+        bytes_per_second: null,
+        status: "done",
+        source_kind: "browser",
+        source_device_id: null,
+        source_device_name: null,
+        source_path: null,
+        error: null,
+        created_at_ms: Date.now(),
+        updated_at_ms: Date.now(),
+        completed_at_ms: Date.now(),
+      })
+      return { status: 200, json: doneFile }
+    }
+    if (method === "DELETE" && pathname.startsWith("/drive/transfers/")) {
+      const fileId = decodeURIComponent(pathname.slice("/drive/transfers/".length))
+      transfers.delete(fileId)
+      return { status: 200, json: { ok: true } }
+    }
+    if (method === "DELETE" && pathname === "/drive/transfers") {
+      for (const [fid, item] of transfers) {
+        if (item.status === "done" || item.status === "failed" || item.status === "cancelled") {
+          transfers.delete(fid)
+        }
+      }
+      return { status: 200, json: { ok: true } }
+    }
+    if (method === "DELETE" && pathname.startsWith("/drive/files/")) {
+      return { status: 200, json: { ok: true } }
+    }
+    return { status: 404, json: { code: "not_found", detail: `${method} ${relativePath}` } }
+  }
+
+  const pushSseEvent = (event: string, data: unknown) => {
+    if (!sseController) return
+    sseController.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+  }
+
+  if (kind === "browser") {
+    const kernel = createWebKernel({ mode: "web" })
+    const fakeStatus: DeviceStatus = {
+      device_id: "dev_1",
+      device_name: deviceName,
+      platform: "macos",
+      hostname: "alpha.local",
+      cwd: "/work",
+      arch: "arm64",
+      node_version: "22.14.0",
+      connector_version: "3.9.0",
+      uptime_seconds: 120,
+      mode: "encrypted",
+      allow_mcp: true,
+      allow_local_mcp: true,
+      allow_cloud_mcp: false,
+      runtimes: [{ id: "codex", name: "Codex" }],
+    }
+    const buildSettings = (): DeviceSettings => ({
+      mode: "encrypted",
+      allow_mcp: true,
+      allow_local_mcp: true,
+      allow_cloud_mcp: false,
+      require_pairing_confirm: true,
+      max_rpc_file_bytes: 10 * 1024 * 1024,
+      device_name: deviceName,
+      device_color: deviceColor,
+      idle_sleep_seconds: null,
+      sort_mode: "recent",
+      default_cwd: "/work",
+      terminal_proxy: { mode: "system", url: null, no_proxy: null },
+    })
+    const fakeTunnel = {
+      getDeviceStatus: async () => ({ ...fakeStatus, device_name: deviceName }),
+      getDeviceSettings: async () => buildSettings(),
+      listProjects: async () => ({ projects: [...projects] }),
+      ensureProject: async (_dev: unknown, cwd: string, name?: string) => {
+        const created: ProjectRecordView = {
+          id: `proj_${projects.length + 1}`,
+          name: name ?? cwd.split("/").pop() ?? "Project",
+          cwd,
+          pinned: false,
+          sort_key: `a${projects.length}`,
+          archived: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }
+        projects.push(created)
+        return created
+      },
+      updateDeviceSettings: async (_dev: unknown, patch: Partial<DeviceSettings>) => {
+        if (patch.device_name) deviceName = patch.device_name
+        if (patch.device_color !== undefined) deviceColor = patch.device_color
+        return buildSettings()
+      },
+    } as unknown as DeviceTunnelManager
+
+    const handle = createBrowserHostServices({
+      mode: "web",
+      getServerUrl: () => "https://control.test",
+      getFreshAccessToken: async () => "browser-token",
+      getTunnelManager: () => fakeTunnel,
+      initialMirror: {
+        accountId: "acct_browser_ext",
+        userId: "usr_ext",
+        devices: [deviceRecord],
+        deviceProjectsMap: { dev_1: [...projects] },
+        pairedDeviceIds: new Set(["dev_1"]),
+      },
+      navigate: (target) => navigations.push(target),
+      toastImpl: (message, tone) => toasts.push({ message, tone }),
+      workspace: {
+        async refreshDeviceProjects(deviceId = "dev_1") {
+          handle.patchMirror({
+            deviceProjectsMap: {
+              ...handle.mirrorStore.getSnapshot().deviceProjectsMap,
+              [deviceId]: [...projects],
+            },
+          })
+        },
+        async ensureDeviceProject(deviceId, cwd, name) {
+          const created = await fakeTunnel.ensureProject(deviceRecord, cwd, name)
+          handle.patchMirror({
+            deviceProjectsMap: {
+              ...handle.mirrorStore.getSnapshot().deviceProjectsMap,
+              [deviceId]: [...projects],
+            },
+          })
+          return created
+        },
+        async updateDeviceAppearance(deviceId, patch) {
+          const updated = await fakeTunnel.updateDeviceSettings(deviceRecord, {
+            ...(patch.name !== undefined ? { device_name: patch.name } : {}),
+            ...(patch.color !== undefined ? { device_color: patch.color } : {}),
+          })
+          deviceInfoCache.patchSettings(fakeTunnel, deviceId, updated)
+          deviceInfoCache.patchAppearance(fakeTunnel, deviceId, patch)
+          handle.patchMirror({
+            devices: handle.mirrorStore.getSnapshot().devices.map((d) =>
+              d.id === deviceId
+                ? {
+                    ...d,
+                    ...(patch.name ? { name: patch.name } : {}),
+                    ...(patch.color !== undefined ? { color: patch.color } : {}),
+                  }
+                : d,
+            ),
+          })
+        },
+      },
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+        const parsed = new URL(rawUrl)
+        if (parsed.pathname === "/drive/transfers/events") {
+          sseStreamsOpened += 1
+          requests.push({ method: "GET", path: parsed.pathname })
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              sseController = controller
+            },
+            cancel() {
+              sseController = null
+            },
+          })
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              try {
+                sseController?.close()
+              } catch {
+                // already closed
+              }
+              sseController = null
+            },
+            { once: true },
+          )
+          return new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          })
+        }
+        const bodyText = typeof init?.body === "string" ? init.body : undefined
+        const result = handleHttp(init?.method ?? "GET", `${parsed.pathname}${parsed.search}`, bodyText)
+        return new Response(JSON.stringify(result.json), {
+          status: result.status,
+          headers: { "content-type": "application/json" },
+        })
+      }) as typeof fetch,
+    })
+
+    const mounted = await kernel.usePlugin(BrowserHostPlugin, { handle })
+    return {
+      kind,
+      kernel,
+      requests,
+      get sseStreamsOpened() {
+        return sseStreamsOpened
+      },
+      pushSseEvent,
+      navigations,
+      toasts,
+      async dispose() {
+        await mounted.dispose()
+        await kernel.dispose()
+      },
+    }
+  }
+
+  // Mobile Bridge harness: full `createMobileBridgeHostServices` over fake `aa.native/3` RPC + HTTP
+  const kernel = createWebKernel({ mode: "mobile-embed" })
+  const bridge = new MobileBridge({
+    window: null,
+    transport: "android-webmsg",
+    send: (msg: WebToNativeMessage) => {
+      if (msg.type === "ui.toast") {
+        toasts.push({ message: msg.message, tone: msg.tone })
+        return
+      }
+      if (msg.type === "nav.open_drive") {
+        navigations.push({ kind: "drive", path: msg.path })
+        return
+      }
+      if (msg.type === "http.request") {
+        const bodyText = msg.body_base64 ? base64ToUtf8(msg.body_base64) : undefined
+        const result = handleHttp(msg.method, msg.path, bodyText)
+        queueMicrotask(() => {
+          bridge.receive({
+            v: 3,
+            type: "http.response",
+            req_id: msg.req_id,
+            status: result.status,
+            headers: { "content-type": "application/json" },
+            body_base64: utf8ToBase64(JSON.stringify(result.json)),
+          })
+        })
+        return
+      }
+      if (msg.type === "rpc.unary") {
+        let data: Record<string, unknown> = {}
+        if (msg.service === "aa.v3.Device" && msg.method === "info") {
+          data = {
+            device_id: "dev_1",
+            device_name: deviceName,
+            device_color: deviceColor,
+            platform: "macos",
+            hostname: "alpha.local",
+            arch: "arm64",
+            os_release: "24.0.0",
+            node_version: "22.14.0",
+            connector_version: "3.9.0",
+            uptime_seconds: 120,
+            mode: "encrypted",
+            allow_mcp: true,
+            allow_local_mcp: true,
+            allow_cloud_mcp: false,
+            max_rpc_file_bytes: 10 * 1024 * 1024,
+            settings: {
+              device_color: deviceColor,
+              idle_sleep_seconds: null,
+              sort_mode: "recent",
+              default_cwd: "/work",
+              terminal_proxy: { mode: "system", url: null, no_proxy: null },
+            },
+          }
+        } else if (msg.service === "aa.v3.Agents" && msg.method === "list") {
+          data = {
+            agents: [{ agent_id: "codex", name: "Codex", installed: true, enabled: true }],
+          }
+        } else if (msg.service === "aa.v3.Device" && msg.method === "list_projects") {
+          data = { projects: [...projects] }
+        } else if (msg.service === "aa.v3.Device" && msg.method === "ensure_project") {
+          const req = msg.payload ?? {}
+          const cwd = typeof req.cwd === "string" ? req.cwd : "/work/new"
+          const created: ProjectRecordView = {
+            id: `proj_${projects.length + 1}`,
+            name: typeof req.name === "string" ? req.name : "New",
+            cwd,
+            pinned: false,
+            sort_key: `a${projects.length}`,
+            archived: false,
+            created_at: nowIso,
+            updated_at: nowIso,
+          }
+          projects.push(created)
+          data = created as unknown as Record<string, unknown>
+        } else if (msg.service === "aa.v3.Device" && msg.method === "update_settings") {
+          const req = msg.payload ?? {}
+          if (typeof req.device_name === "string") deviceName = req.device_name
+          if (req.device_color !== undefined) {
+            deviceColor = typeof req.device_color === "string" ? req.device_color : null
+          }
+          data = { ok: true }
+        }
+        queueMicrotask(() => {
+          bridge.receive({
+            v: 3,
+            type: "rpc.unary.result",
+            req_id: msg.req_id,
+            ok: true,
+            data,
+          })
+        })
+      }
+    },
+  })
+
+  const handle = createMobileBridgeHostServices({
+    bridge,
+    initialMirror: {
+      accountId: "acct_mobile_ext",
+      userId: "usr_ext",
+      devices: [deviceRecord],
+      deviceProjectsMap: { dev_1: [...projects] },
+      pairedDeviceIds: new Set(["dev_1"]),
+    },
+  })
+  const mounted = await kernel.usePlugin(MobileBridgeHostPlugin, { handle })
+  return {
+    kind,
+    kernel,
+    requests,
+    get sseStreamsOpened() {
+      return sseStreamsOpened
+    },
+    pushSseEvent,
+    navigations,
+    toasts,
+    async dispose() {
+      await mounted.dispose()
+      await kernel.dispose()
+    },
+  }
+}
+
+function DeviceAndWorkspaceProbe() {
+  const { device, trust, encrypted, info } = useDevice("dev_1")
+  const quota = useDriveQuota()
+  const workspace = useHostWorkspace()
+  const projects = useHostMirror((s) => s.deviceProjectsMap["dev_1"] ?? [])
+
+  return (
+    <div>
+      <span data-testid="device-name">{device?.name ?? "none"}</span>
+      <span data-testid="device-trust-tier">{trust?.trust_tier ?? "unpaired"}</span>
+      <span data-testid="device-encrypted">{String(encrypted)}</span>
+      <span data-testid="device-status-runtime">{info.status?.runtimes[0]?.id ?? "loading"}</span>
+      <span data-testid="drive-quota-enabled">{String(Boolean(quota?.enabled))}</span>
+      <span data-testid="project-count">{projects.length}</span>
+      <button
+        type="button"
+        onClick={() => void workspace.ensureDeviceProject("dev_1", "/work/apps", "Apps")}
+      >
+        Ensure Project
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void workspace.updateDeviceAppearance("dev_1", { name: "Renamed Studio", color: "#10b981" })
+        }
+      >
+        Rename Device
+      </button>
+    </div>
+  )
+}
+
+function TransfersProbe() {
+  const {
+    tasks,
+    driveEnabled,
+    completedRevision,
+    enqueueBrowserFiles,
+    dismiss,
+    dismissFinished,
+  } = useDriveTransfers()
+
+  return (
+    <div>
+      <span data-testid="tx-drive-enabled">{String(driveEnabled)}</span>
+      <span data-testid="tx-completed-rev">{completedRevision}</span>
+      <ul>
+        {tasks.map((task) => (
+          <li key={task.id} data-testid={`tx-${task.name}`}>
+            <span>{`${task.name}:${task.status}`}</span>
+            <button type="button" onClick={() => dismiss(task.id)}>
+              Dismiss {task.name}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        onClick={() => {
+          const file = new File(["hello world"], "hello.txt", { type: "text/plain" })
+          enqueueBrowserFiles([file], "/", { notify: true })
+        }}
+      >
+        Upload Browser File
+      </button>
+      <button type="button" onClick={() => dismissFinished()}>
+        Clear Finished
+      </button>
+    </div>
+  )
+}
+
+describe.each(["browser", "mobile-bridge"] as const)(
+  "PR A dual-host parity (useDevice / useDriveQuota / useHostWorkspace / DriveTransfersProvider) [%s]",
+  (hostKind) => {
+    it("runs useDevice, useDriveQuota, and useHostWorkspace with ZERO WorkbenchProvider", async () => {
+      invalidateDriveQuota({ clear: true })
+      const harness = await createExtendedDualHostHarness(hostKind)
+      try {
+        render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <DeviceAndWorkspaceProbe />
+          </WebKernelInstanceProvider>,
+        )
+
+        expect(screen.getByTestId("device-name").textContent).toBe("Alpha Studio")
+        expect(screen.getByTestId("device-trust-tier").textContent).toBe("verified_app")
+        expect(screen.getByTestId("device-encrypted").textContent).toBe("true")
+
+        await waitFor(() => {
+          expect(screen.getByTestId("device-status-runtime").textContent).toBe("codex")
+          expect(screen.getByTestId("drive-quota-enabled").textContent).toBe("true")
+        })
+        expect(screen.getByTestId("project-count").textContent).toBe("1")
+
+        // Workspace project creation updates HostMirror.deviceProjectsMap identically
+        fireEvent.click(screen.getByRole("button", { name: "Ensure Project" }))
+        await waitFor(() => {
+          expect(screen.getByTestId("project-count").textContent).toBe("2")
+        })
+
+        // Workspace appearance update updates HostMirror.devices identically
+        fireEvent.click(screen.getByRole("button", { name: "Rename Device" }))
+        await waitFor(() => {
+          expect(screen.getByTestId("device-name").textContent).toBe("Renamed Studio")
+        })
+      } finally {
+        cleanup()
+        invalidateDriveQuota({ clear: true })
+        await harness.dispose()
+      }
+    })
+
+    it("runs DriveTransfersProvider with ZERO WorkbenchProvider and capability-gated SSE", async () => {
+      invalidateDriveQuota({ clear: true })
+      const restoreXhr = createFakeXmlHttpRequest()
+      const harness = await createExtendedDualHostHarness(hostKind)
+      try {
+        render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <DriveTransfersProvider>
+              <TransfersProbe />
+            </DriveTransfersProvider>
+          </WebKernelInstanceProvider>,
+        )
+
+        // Hydrates GET /drive/transfers + GET /drive/quota identically
+        expect(await screen.findByText("existing.txt:done")).toBeTruthy()
+        await waitFor(() => {
+          expect(screen.getByTestId("tx-drive-enabled").textContent).toBe("true")
+        })
+
+        if (hostKind === "browser") {
+          expect(harness.kernel.host.capabilities.has("http.sse")).toBe(true)
+          await waitFor(() => {
+            expect(harness.sseStreamsOpened).toBe(1)
+          })
+          // Live SSE upsert adds remote task without polling
+          act(() => {
+            harness.pushSseEvent("upsert", {
+              file_id: "fil_sse_1",
+              name: "streamed.bin",
+              encrypted: false,
+              folder: "/",
+              drive_path: "/streamed.bin",
+              size_bytes: 512,
+              transferred_bytes: 512,
+              bytes_per_second: null,
+              status: "done",
+              source_kind: "device",
+              source_device_id: "dev_1",
+              source_device_name: "Alpha Studio",
+              source_path: "/tmp/streamed.bin",
+              error: null,
+              created_at_ms: Date.now(),
+              completed_at_ms: Date.now(),
+            })
+          })
+          expect(await screen.findByText("streamed.bin:done")).toBeTruthy()
+        } else {
+          expect(harness.kernel.host.capabilities.has("http.sse")).toBe(false)
+          expect(harness.sseStreamsOpened).toBe(0)
+          expect(harness.requests.some((r) => r.path === "/drive/transfers/events")).toBe(false)
+        }
+
+        // Browser file upload routes POST /drive/uploads + PUT + /complete via HostHttpService
+        const revBefore = Number(screen.getByTestId("tx-completed-rev").textContent)
+        fireEvent.click(screen.getByRole("button", { name: "Upload Browser File" }))
+        expect(await screen.findByText("hello.txt:done")).toBeTruthy()
+        await waitFor(() => {
+          expect(Number(screen.getByTestId("tx-completed-rev").textContent)).toBeGreaterThan(revBefore)
+        })
+        expect(harness.toasts.length).toBeGreaterThanOrEqual(1)
+
+        // Dismiss a single finished transfer hits DELETE /drive/transfers/:id
+        fireEvent.click(screen.getByRole("button", { name: "Dismiss existing.txt" }))
+        await waitFor(() => {
+          expect(screen.queryByText("existing.txt:done")).toBeNull()
+        })
+        expect(
+          harness.requests.some(
+            (r) => r.method === "DELETE" && r.path === "/drive/transfers/fil_existing_done",
+          ),
+        ).toBe(true)
+
+        // Clear all finished transfers hits DELETE /drive/transfers
+        fireEvent.click(screen.getByRole("button", { name: "Clear Finished" }))
+        await waitFor(() => {
+          expect(screen.queryByText("hello.txt:done")).toBeNull()
+        })
+        expect(
+          harness.requests.some((r) => r.method === "DELETE" && r.path === "/drive/transfers"),
+        ).toBe(true)
+      } finally {
+        cleanup()
+        restoreXhr()
+        invalidateDriveQuota({ clear: true })
+        await harness.dispose()
+      }
+    })
+  },
+)
+
+describe("Host HTTP typed helpers (resolvePreviewOpenUrl & createHostDeviceSharesClient)", () => {
+  it("resolves private preview URL via HostHttpService without serverUrl or Bearer token", async () => {
+    const mock = createMockHostServices({
+      onHttpJson: (path, init) => {
+        expect(path).toBe("/previews/prv_42/auth-code")
+        expect(init?.method).toBe("POST")
+        expect(JSON.parse(String(init?.body))).toEqual({ next_path: "/dashboard" })
+        return {
+          code: "one-time",
+          redirect_url: "https://prv.example.com/__aa/auth?code=one-time&next=%2Fdashboard",
+          expires_in: 60,
+        }
+      },
+    })
+
+    const resolved = await resolvePreviewOpenUrl({
+      preview: {
+        preview_id: "prv_42",
+        url: "https://prv.example.com",
+        visibility: "private",
+      },
+      hostHttp: mock.bundle.http,
+      nextPath: "/dashboard",
+    })
+    expect(resolved).toBe("https://prv.example.com/__aa/auth?code=one-time&next=%2Fdashboard")
+  })
+
+  it("routes Device Shares & Leave endpoints cleanly via HostHttpService", async () => {
+    const seen: Array<{ method: string; path: string }> = []
+    const mock = createMockHostServices({
+      onHttpJson: (path, init) => {
+        const method = init?.method ?? "GET"
+        seen.push({ method, path })
+        if (method === "GET" && path === "/devices/dev_9/shares") {
+          return {
+            device_id: "dev_9",
+            shares: [{ share_id: "shr_1" }],
+            invites: [{ invite_id: "inv_1" }],
+          }
+        }
+        return { ok: true }
+      },
+    })
+
+    const client = createHostDeviceSharesClient(mock.bundle.http)
+    const revoked = await client.revokeAllDeviceShares("dev_9")
+    expect(revoked).toEqual({ revokedShares: 1, revokedInvites: 1 })
+    await client.leaveSharedDevice("dev_9")
+
+    expect(seen).toEqual([
+      { method: "GET", path: "/devices/dev_9/shares" },
+      { method: "DELETE", path: "/devices/dev_9/shares/shr_1" },
+      { method: "DELETE", path: "/devices/dev_9/shares/invites/inv_1" },
+      { method: "DELETE", path: "/devices/dev_9/shares/me" },
+    ])
+  })
+
+  it("rejects streamDriveTransferEvents with ControlApiError(405, sse_unsupported) when active host lacks openEventStream", async () => {
+    const bridge = new MobileBridge({ window: null, transport: "ios", send: () => undefined })
+    const kernel = createWebKernel({ mode: "mobile-embed" })
+    const mounted = await kernel.usePlugin(MobileBridgeHostPlugin, { bridge })
+    try {
+      const client = createHostDriveTransfersClient(kernel.host.http)
+      const abort = new AbortController()
+      await expect(
+        client.streamDriveTransferEvents(() => undefined, abort.signal),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ControlApiError && err.status === 405 && err.code === "sse_unsupported",
+      )
+    } finally {
+      await mounted.dispose()
+      await kernel.dispose()
     }
   })
 })

@@ -356,19 +356,24 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(mobileKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe(defaultToolbarId)
 
     // 3. Host Capability Plugins mount & clean teardown (MockHostPlugin + MobileBridgeHostPlugin)
-    let injectedAllFive = false
+    let injectedAllSix = false
     const consumerFiber = mobileKernel.ctx.inject(
-      ["hostHttp", "hostRpc", "hostUi", "hostMirror", "hostCapabilities"],
+      ["hostHttp", "hostRpc", "hostUi", "hostMirror", "hostCapabilities", "hostWorkspace"],
       (c) => {
-        injectedAllFive = Boolean(
-          c.hostHttp && c.hostRpc && c.hostUi && c.hostMirror && c.hostCapabilities,
+        injectedAllSix = Boolean(
+          c.hostHttp &&
+            c.hostRpc &&
+            c.hostUi &&
+            c.hostMirror &&
+            c.hostCapabilities &&
+            c.hostWorkspace,
         )
       },
     )
     const mockHostHandle = await mobileKernel.usePlugin(MockHostPlugin, { mode: "web" })
     await Promise.resolve()
     expect(mobileKernel.host.currentBundle).not.toBeNull()
-    expect(injectedAllFive).toBe(true)
+    expect(injectedAllSix).toBe(true)
     await mockHostHandle.dispose()
     expect(mobileKernel.host.currentBundle).toBeNull()
     await consumerFiber.dispose()
@@ -519,7 +524,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(offenders).toEqual([])
   })
 
-  it("Guard 8: Migrated Host Capability pilot modules (Cloud Drive & Mobile Providers) have zero useWorkbench() coupling", () => {
+  it("Guard 8: Migrated Host Capability modules (Cloud Drive, Mobile Providers, Device Info & Drive Transfers) have zero hard useWorkbench() coupling", () => {
     const driveFiles = walk(path.join(root, "components/drive"), [".ts", ".tsx"])
     expect(driveFiles.length).toBeGreaterThanOrEqual(8)
 
@@ -529,24 +534,33 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       path.join(root, "components/mobile-embed/embed-drive-view.tsx"),
       path.join(root, "components/mobile-embed/embed-providers-view.tsx"),
       path.join(root, "components/mobile-embed/account-providers-context-stub.ts"),
+      path.join(root, "lib/workbench/device-info.ts"),
+      path.join(root, "lib/drive/transfers-context.tsx"),
     ]
-    expect(pilotFiles.length).toBeGreaterThanOrEqual(12)
+    expect(pilotFiles.length).toBeGreaterThanOrEqual(14)
 
     const migratedDriveBridgeFree = new Set([
       "components/drive/drive-browser.tsx",
       "components/drive/drive-move-dialog.tsx",
       "components/drive/drive-preview.tsx",
       "components/drive/drive-share-link-dialog.tsx",
+      "lib/drive/transfers-context.tsx",
     ])
     const offenders: string[] = []
     for (const file of pilotFiles) {
       const rel = path.relative(root, file).replace(/\\/g, "/")
       const src = stripComments(readFileSync(file, "utf8"))
       if (/\buseWorkbench\b/.test(src)) {
-        offenders.push(`${rel}: migrated pilot module must use Host Capability hooks (useHostHttp/useHostUi/useHostMirror), never useWorkbench()`)
+        offenders.push(`${rel}: migrated module must use Host Capability hooks (useHostHttp/useHostRpc/useHostUi/useHostMirror/useHostWorkspace), never hard useWorkbench()`)
       }
       if (migratedDriveBridgeFree.has(rel) && /\bisNativeMobileBridgeActive\b/.test(src)) {
-        offenders.push(`${rel}: migrated Drive module must not branch on isNativeMobileBridgeActive(); use useHostUi()`)
+        offenders.push(`${rel}: migrated Drive module must not branch on isNativeMobileBridgeActive(); use useHostUi() / useHostCapability()`)
+      }
+      if (
+        rel === "lib/drive/transfers-context.tsx" &&
+        (/\bNEXT_PUBLIC_AA_MOBILE_EMBED\b/.test(src) || /\buseRouter\b/.test(src))
+      ) {
+        offenders.push(`${rel}: must use useHostCapability("http.sse") & useHostUi().navigate, never NEXT_PUBLIC_AA_MOBILE_EMBED or useRouter()`)
       }
     }
     expect(offenders).toEqual([])
