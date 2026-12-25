@@ -1,12 +1,9 @@
 package dev.agentsanywhere.v3
 
 import android.app.Application
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -14,10 +11,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.agentsanywhere.v3.bridge.AppBridgeCoordinator
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.bridge.WebViewPool
-import dev.agentsanywhere.v3.core.AAJson
-import dev.agentsanywhere.v3.core.AAJsonExplicitNulls
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapChecklistEntry
@@ -30,7 +26,6 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSlotSummary
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
-import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.generated.FsListResponse
 import dev.agentsanywhere.v3.core.generated.FsMkdirResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
@@ -43,28 +38,19 @@ import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
 import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
-import dev.agentsanywhere.v3.core.auth.UserView
 import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
-import dev.agentsanywhere.v3.core.bridge.BridgeTransportDispatcher
-import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
-import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
-import dev.agentsanywhere.v3.core.bool
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.ExportContextFilters
 import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.anywherelabs.uikit.MenuRequest
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
-import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
 import dev.agentsanywhere.v3.core.merge.HiddenDeviceItems
-import dev.agentsanywhere.v3.core.merge.MergeDeviceError
-import dev.agentsanywhere.v3.core.merge.MergeDeviceResult
-import dev.agentsanywhere.v3.core.merge.MergeEventSource
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.merge.SessionSortMode
@@ -78,7 +64,6 @@ import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.lan.LanEndpointProber
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanHttpClient
-import dev.agentsanywhere.v3.core.lan.LanOpenedTunnel
 import dev.agentsanywhere.v3.core.lan.LanPairingCoordinator
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
@@ -88,8 +73,6 @@ import dev.agentsanywhere.v3.core.lan.LanRelayedPeerEntry
 import dev.agentsanywhere.v3.core.mesh.AttachmentTransferService
 import dev.agentsanywhere.v3.core.mesh.ControlPlaneClient
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
-import dev.agentsanywhere.v3.core.mesh.LanDeviceRoute
-import dev.agentsanywhere.v3.core.mesh.LanDeviceRouteResolver
 import dev.agentsanywhere.v3.core.push.AuthSessionPushRegistrar
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
 import dev.agentsanywhere.v3.core.push.LiveUpdatePlanner
@@ -105,12 +88,9 @@ import dev.agentsanywhere.v3.core.push.PushCoordinator
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.PushSyncState
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
-import dev.agentsanywhere.v3.core.scope.Disposable
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
-import dev.agentsanywhere.v3.core.security.PairingErrorCode
-import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
@@ -122,13 +102,9 @@ import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
 import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
-import dev.agentsanywhere.v3.core.sync.ProjectMutationResult
-import dev.agentsanywhere.v3.core.sync.SessionMetaField
 import dev.agentsanywhere.v3.core.sync.SessionMetaMutationCoordinator
-import dev.agentsanywhere.v3.core.sync.SessionMetaMutationResult
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
-import dev.agentsanywhere.v3.core.sync.UsageFreshness
 import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateController
@@ -144,16 +120,19 @@ import dev.agentsanywhere.v3.platform.AndroidTelemetryHost
 import dev.agentsanywhere.v3.platform.ApkVerificationResult
 import dev.agentsanywhere.v3.platform.AppUpdateManager
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
-import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import dev.agentsanywhere.v3.security.AppStateDeviceTrustHost
 import dev.agentsanywhere.v3.security.DeviceTrustAndShareController
 import dev.agentsanywhere.v3.session.AppStateConversationActionHost
 import dev.agentsanywhere.v3.session.AppStateConversationRuntimeHost
 import dev.agentsanywhere.v3.session.ConversationActionExecutor
 import dev.agentsanywhere.v3.session.ConversationRuntimeController
+import dev.agentsanywhere.v3.sync.AppStateWorkspaceSyncHost
+import dev.agentsanywhere.v3.sync.SidebarProjectionController
+import dev.agentsanywhere.v3.sync.WorkspaceSyncController
 import dev.agentsanywhere.v3.topology.AppStateLanTopologyHost
 import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.agentsanywhere.v3.topology.LanTopologyController
+import dev.agentsanywhere.v3.topology.ScopedLanDeviceRouteResolver
 import java.io.File
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
@@ -162,12 +141,6 @@ import dev.agentsanywhere.v3.push.NotificationPrefsStore
 import dev.agentsanywhere.v3.push.PushRuntimeBridge
 import dev.agentsanywhere.v3.push.PushRuntimeSnapshot
 import io.github.t4wefan.meshcall.CallOptions
-import io.github.t4wefan.meshcall.DeadlineExceededException
-import io.github.t4wefan.meshcall.MeshCallException
-import io.github.t4wefan.meshcall.MethodNotFoundException
-import io.github.t4wefan.meshcall.PermissionDeniedException
-import io.github.t4wefan.meshcall.UnauthenticatedException
-import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -180,12 +153,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -213,7 +180,7 @@ class AppState(
     private val ioScope: CoroutineScope
         get() = ioScopeContainer.coroutineScope
     private val bridgeScopeContainer: Scope = appScope.fork("bridge", dispatcher = defaultDispatcher)
-    private val bridgeScope: CoroutineScope
+    internal val bridgeScope: CoroutineScope
         get() = bridgeScopeContainer.coroutineScope
 
     /** Active workspace/account lifecycle scope; atomically disposed on sign-out, account switch, or LAN mode exit. */
@@ -225,7 +192,6 @@ class AppState(
     val conversationScope: Scope?
         get() = conversationRuntime.conversationScope
 
-    private var devicesPersistJob: Job? = null
     private var cacheHydrationJob: Job? = null
 
     val secureStore = KeystoreSecureStore(app)
@@ -244,6 +210,7 @@ class AppState(
     private var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
     var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
         internal set
+    @Volatile
     var cache: LocalCache = LocalCache(accountCacheStore)
         private set
     private val detachedUsageScopeContainer: Scope = appScope.fork("usage", dispatcher = ioDispatcher)
@@ -266,52 +233,47 @@ class AppState(
         host = AppStateDeviceTrustHost(this),
         ioDispatcher = ioDispatcher,
     )
-
-    private val lanRouteResolver = object : LanDeviceRouteResolver {
-        override fun resolve(deviceId: String): LanDeviceRoute? = lanTopology.resolveRoute(deviceId)
-
-        override fun onDirectLanConnected(
-            peerDeviceId: String,
-            winningEndpoint: LanEndpoint,
-            latencyMs: Long,
-            hello: LanHelloPayload,
-            opened: LanOpenedTunnel,
-        ) {
-            val targetScope = lanTopology.currentPeerScope(peerDeviceId)?.takeIf { it.isLive } ?: accountScope
-            launchInAccountScope(targetScope) {
-                lanTopology.handleDirectLanConnected(
-                    peerDeviceId = peerDeviceId,
-                    winningEndpoint = winningEndpoint,
-                    latencyMs = latencyMs,
-                    hello = hello,
-                    opened = opened,
-                    expectedScope = targetScope,
-                )
-            }
-        }
-
-        override fun onDirectLanFailed(peerDeviceId: String, err: Throwable, revoked: Boolean) {
-            val targetScope = lanTopology.currentPeerScope(peerDeviceId)?.takeIf { it.isLive } ?: accountScope
-            launchInAccountScope(targetScope) {
-                lanTopology.handleDirectLanFailed(
-                    peerDeviceId = peerDeviceId,
-                    err = err,
-                    revoked = revoked,
-                    expectedScope = targetScope,
-                )
-            }
-        }
-    }
+    private val workspaceSync: WorkspaceSyncController = WorkspaceSyncController(
+        host = AppStateWorkspaceSyncHost(this, ioDispatcher),
+        ioDispatcher = ioDispatcher,
+    )
+    private val sidebarProjection: SidebarProjectionController = SidebarProjectionController(this)
+    private val bridgeCoordinator: AppBridgeCoordinator = AppBridgeCoordinator(this, ioDispatcher)
 
     private fun currentUserDisplayName(): String? =
         auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: auth.currentUser?.label
 
-    private fun createDeviceTunnelPool(targetTrustStore: TrustStore): DeviceTunnelPool = DeviceTunnelPool(
+    private fun createDeviceTunnelPool(
+        targetTrustStore: TrustStore,
+        boundAccountScope: Scope,
+    ): DeviceTunnelPool = DeviceTunnelPool(
         issuer = control,
         trustStore = targetTrustStore,
         identityStore = identityStore,
         userDisplayNameProvider = ::currentUserDisplayName,
-        lanRouteResolver = lanRouteResolver,
+        lanRouteResolver = ScopedLanDeviceRouteResolver(
+            boundAccountScope = boundAccountScope,
+            resolveRoute = lanTopology::resolveRoute,
+            currentPeerScope = lanTopology::currentPeerScope,
+            onConnected = { peerId, endpoint, latencyMs, hello, opened, expectedScope ->
+                lanTopology.handleDirectLanConnected(
+                    peerDeviceId = peerId,
+                    winningEndpoint = endpoint,
+                    latencyMs = latencyMs,
+                    hello = hello,
+                    opened = opened,
+                    expectedScope = expectedScope,
+                )
+            },
+            onFailed = { peerId, err, revoked, expectedScope ->
+                lanTopology.handleDirectLanFailed(
+                    peerDeviceId = peerId,
+                    err = err,
+                    revoked = revoked,
+                    expectedScope = expectedScope,
+                )
+            },
+        ),
         lanHttpClient = lanHttpClient,
         lanProber = lanProber,
         lanMeshHttpClient = lanMeshHttpClient,
@@ -322,7 +284,8 @@ class AppState(
         },
     )
 
-    var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore)
+    @Volatile
+    var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore, accountScope)
         private set
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         private set
@@ -352,7 +315,7 @@ class AppState(
     var lanRelayedPeers by mutableStateOf<List<LanRelayedPeerEntry>>(emptyList()); internal set
     var devices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); internal set
     var devicesLoaded by mutableStateOf(false); internal set
-    var devicesError by mutableStateOf<String?>(null); private set
+    var devicesError by mutableStateOf<String?>(null); internal set
     var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); internal set
     var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); internal set
     var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); internal set
@@ -367,7 +330,7 @@ class AppState(
     var unpairingDevice by mutableStateOf(false); internal set
     var mergeState by mutableStateOf(SessionMerge.createState()); internal set
     internal val projectsStore = DeviceProjectsStore(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
-    private val projectMutations = DeviceProjectMutationCoordinator(
+    internal val projectMutations = DeviceProjectMutationCoordinator(
         store = projectsStore,
         currentAccountScope = { currentProjectAccountScope() },
         isDevicePresent = { devId -> devices.any { it.id == devId } },
@@ -396,8 +359,8 @@ class AppState(
     var subagentDetail by mutableStateOf(prefs.getString("subagent_detail", "verbose") ?: "verbose")
     var composerPlacement by mutableStateOf(prefs.getString("composer_placement", "auto") ?: "auto")
     var sendWhileRunning by mutableStateOf(prefs.getString("send_while_running", "queue") ?: "queue")
-    var mainHasActiveTerminals by mutableStateOf(false); private set
-    var sheetHasActiveTerminals by mutableStateOf(false); private set
+    var mainHasActiveTerminals by mutableStateOf(false); internal set
+    var sheetHasActiveTerminals by mutableStateOf(false); internal set
     private val initialNotifPrefs: NotificationPreferences = NotificationPrefsStore.load(prefs)
     var backgroundKeepAliveEnabled by mutableStateOf(prefs.getBoolean("background_keep_alive", true)); private set
     var keepAliveServiceActive by mutableStateOf(LiveKeepAliveService.isRunning); private set
@@ -567,17 +530,8 @@ class AppState(
     private var pendingOidcServerUrl: String? = null
     private var pendingOidcState: String? = null
 
-    private var controlWatchJob: Job? = null
     private var backgroundIdleCloseJob: Job? = null
     private var keepAliveGraceStopJob: Job? = null
-    private var mainBridgeDispatcher: BridgeTransportDispatcher? = null
-    private var sheetDispatcher: BridgeTransportDispatcher? = null
-    private var mainBridgeEffectDispose: Disposable? = null
-    private var sheetBridgeEffectDispose: Disposable? = null
-    internal val deviceSessionWatchers = ConcurrentHashMap<String, Job>()
-    internal val deviceWatchers = ConcurrentHashMap<String, Job>()
-    internal val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
-    internal val slicePersistJobs = ConcurrentHashMap<String, Job>()
     internal val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
     internal val manualInterrupts = ManualInterruptTracker()
     internal val watchNotificationTracker = SessionWatchNotificationTracker()
@@ -590,7 +544,7 @@ class AppState(
     private var lastProfileSyncAtMs: Long = 0L
     private var probedWebOriginServerUrl: String? = null
     var serverWebOrigin by mutableStateOf<String?>(null); private set
-    @Volatile private var isAppForegrounded = true
+    @Volatile internal var isAppForegrounded = true
     @Volatile private var hasEnteredBackground = false
 
     private val conversationRuntime: ConversationRuntimeController = ConversationRuntimeController(
@@ -628,19 +582,14 @@ class AppState(
         conversationRuntime.stopWatch(clearState = true)
         lanTopology.disposeAllPeerScopes()
         deviceTrust.onAccountScopeReset()
+        workspaceSync.onAccountScopeReset()
+        bridgeCoordinator.onAccountScopeReset()
         val previous = accountScope
         previous.disposeAsync()
-        controlWatchJob = null
         cacheHydrationJob = null
-        devicesPersistJob = null
         backgroundIdleCloseJob = null
         keepAliveGraceStopJob = null
         subscriptionUsageObserverJob = null
-        mainBridgeEffectDispose = null
-        sheetBridgeEffectDispose = null
-        deviceSessionWatchers.clear()
-        deviceWatchers.clear()
-        slicePersistJobs.clear()
         isSendingMessage = false
         isUploadingAttachment = false
         isContinuingWithProvider = false
@@ -786,37 +735,7 @@ class AppState(
         }
     }
 
-    private fun activeSessionCwdFor(deviceId: String): String? {
-        val conv = destination as? PrimaryDestination.Conversation
-        if (conv?.deviceId == deviceId) {
-            activeSession?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-            mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == conv.sessionId }
-                ?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        }
-        return null
-    }
-
-    private fun resolveActiveSessionFilePath(deviceId: String, rawPath: String): String {
-        val resolved = dev.agentsanywhere.v3.core.sync.DevicePathResolver.resolveDevicePath(
-            rawPath = rawPath,
-            cwd = activeSessionCwdFor(deviceId),
-        )
-        return resolved.ifBlank { rawPath }
-    }
-
-    private fun wireDeviceFileReader() {
-        webPool.setDeviceFileReader { deviceId, path ->
-            runCatching {
-                val resolvedPath = resolveActiveSessionFilePath(deviceId, path)
-                val res = tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
-                if (res.encoding == "base64") {
-                    Base64.decode(res.content, Base64.DEFAULT)
-                } else {
-                    res.content.toByteArray(Charsets.UTF_8)
-                }
-            }.getOrNull()
-        }
-    }
+    private fun wireDeviceFileReader() = bridgeCoordinator.wireDeviceFileReader()
 
     private fun onAuthStateChanged(next: AuthState) {
         when (next) {
@@ -828,11 +747,10 @@ class AppState(
                 mainHasActiveTerminals = false
                 sheetHasActiveTerminals = false
                 LiveKeepAliveService.stop(app)
-                // Single-stroke teardown: cancels conversationScope, watchers, SAS polls, timers,
+                // Single-stroke teardown: cancels conversationScope, per-device scopes, SAS polls, timers,
                 // bridge streams, revocation listener, and closes prior tunnelPool.
                 resetAccountScope("signed_out")
-                mainBridgeDispatcher?.cancelAllStreams()
-                sheetDispatcher?.cancelAllStreams()
+                bridgeCoordinator.cancelAllActiveStreams()
                 cloudDevices = emptyList()
                 lanDirectPeers = lanPeerStore.all()
                 lanRelayedByHost = emptyMap()
@@ -859,7 +777,6 @@ class AppState(
                 pushPrefSyncedScopeKey = null
                 notifySharedActivity = false
                 notificationPrefsSaving = false
-                deviceWatchUnsupported.clear()
                 lanTopology.clearCloudLanListUnsupported()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
@@ -880,7 +797,7 @@ class AppState(
             is AuthState.SignedIn -> {
                 val accountKey = auth.accountScopeKey()
                 // Token refreshes & profile updates re-emit `AuthState.SignedIn` for the SAME account:
-                // NEVER tear down active `accountScope` / `controlWatchJob` / `tunnelPool` / watchers mid-flight!
+                // NEVER tear down active `accountScope` / control watch / `tunnelPool` / watchers mid-flight!
                 if (activeAccountScopeKey == accountKey) {
                     return
                 }
@@ -890,12 +807,11 @@ class AppState(
                 }
                 activeAccountScopeKey = accountKey
                 val nextAccountScope = resetAccountScope(accountKey)
-                mainBridgeDispatcher?.cancelAllStreams()
-                sheetDispatcher?.cancelAllStreams()
+                bridgeCoordinator.cancelAllActiveStreams()
                 accountCacheStore = FileCacheStore(app, accountKey)
                 trustStore = TrustStore(secureStore, accountKey)
                 cache = LocalCache(accountCacheStore)
-                val newTunnelPool = createDeviceTunnelPool(trustStore)
+                val newTunnelPool = createDeviceTunnelPool(trustStore, nextAccountScope)
                 tunnelPool = newTunnelPool
                 nextAccountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
                 wireTunnelPoolRevocation()
@@ -926,7 +842,6 @@ class AppState(
                 pushPrefSyncedScopeKey = null
                 applyLocalNotificationPreferences(NotificationPrefsStore.load(prefs, accountKey))
                 notificationPrefsSaving = false
-                deviceWatchUnsupported.clear()
                 lanTopology.clearCloudLanListUnsupported()
                 trustStoreRevision += 1
                 wireMainBridge()
@@ -985,7 +900,7 @@ class AppState(
         accountCacheStore = FileCacheStore(app, LAN_ONLY_CACHE_SCOPE)
         trustStore = TrustStore(secureStore, LAN_ONLY_CACHE_SCOPE)
         cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
-        val newTunnelPool = createDeviceTunnelPool(trustStore)
+        val newTunnelPool = createDeviceTunnelPool(trustStore, nextAccountScope)
         tunnelPool = newTunnelPool
         nextAccountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
         wireTunnelPoolRevocation()
@@ -1012,120 +927,17 @@ class AppState(
         flushPendingPushDestinations()
     }
 
-    private fun wireMainBridge() {
-        mainBridgeEffectDispose?.invoke()
-        mainBridgeDispatcher?.cancelAllStreams()
-        val dispatcher = BridgeTransportDispatcher(
-            scope = bridgeScope,
-            sendToWeb = { webPool.main.send(it) },
-            tunnelPool = tunnelPool,
-            authSession = auth,
-            registerHttpBlob = { bytes, mime -> webPool.sharedBlobStore.register(bytes, mime) },
-            defaultDeviceId = {
-                when (val d = destination) {
-                    is PrimaryDestination.Conversation -> d.deviceId
-                    is PrimaryDestination.Device -> d.deviceId
-                    else -> null
-                }
-            },
-            onActiveTerminalsChanged = { active ->
-                scope.launch {
-                    mainHasActiveTerminals = active
-                    evaluateBackgroundKeepAlive()
-                }
-            },
-        )
-        mainHasActiveTerminals = false
-        mainBridgeDispatcher = dispatcher
-        mainBridgeEffectDispose = accountScope.effect { dispatcher.cancelAllStreams() }
-        webPool.main.onMessage = { msg -> handleBridgeMessage(webPool.main, dispatcher, msg) }
-        webPool.main.onReady = { replayCurrentRouteToMain() }
-    }
+    private fun wireMainBridge() = bridgeCoordinator.wireMainBridge()
 
-    fun acquireSheetBridge(): NativeWebViewBridge {
-        val bridge = webPool.acquireSheet()
-        sheetBridgeEffectDispose?.invoke()
-        sheetDispatcher?.cancelAllStreams()
-        sheetHasActiveTerminals = false
-        val dispatcher = BridgeTransportDispatcher(
-            scope = bridgeScope,
-            sendToWeb = { bridge.send(it) },
-            tunnelPool = tunnelPool,
-            authSession = auth,
-            registerHttpBlob = { bytes, mime -> webPool.sharedBlobStore.register(bytes, mime) },
-            defaultDeviceId = {
-                panelSheet?.deviceId
-                    ?: deviceSettingsRequest?.deviceId
-                    ?: (destination as? PrimaryDestination.Conversation)?.deviceId
-                    ?: (destination as? PrimaryDestination.Device)?.deviceId
-            },
-            onActiveTerminalsChanged = { active ->
-                scope.launch {
-                    sheetHasActiveTerminals = active
-                    evaluateBackgroundKeepAlive()
-                }
-            },
-        )
-        sheetDispatcher = dispatcher
-        sheetBridgeEffectDispose = accountScope.effect { dispatcher.cancelAllStreams() }
-        bridge.onMessage = { msg -> handleBridgeMessage(bridge, dispatcher, msg) }
-        return bridge
-    }
+    fun acquireSheetBridge(): NativeWebViewBridge = bridgeCoordinator.acquireSheetBridge()
 
-    fun closePanelSheet() {
-        panelSheet = null
-        if (complexWebSheet == null && deviceSettingsRequest == null && !settingsOpen) {
-            sheetBridgeEffectDispose?.invoke()
-            sheetBridgeEffectDispose = null
-            sheetDispatcher?.cancelAllStreams()
-            sheetDispatcher = null
-            sheetHasActiveTerminals = false
-            webPool.releaseSheet(hasActiveTerminal = false)
-            evaluateBackgroundKeepAlive()
-        }
-    }
+    fun closePanelSheet() = bridgeCoordinator.closePanelSheet()
 
-    fun closeComplexWebSheet() {
-        complexWebSheet = null
-        if (panelSheet == null && deviceSettingsRequest == null && !settingsOpen) {
-            sheetBridgeEffectDispose?.invoke()
-            sheetBridgeEffectDispose = null
-            sheetDispatcher?.cancelAllStreams()
-            sheetDispatcher = null
-            sheetHasActiveTerminals = false
-            webPool.releaseSheet(hasActiveTerminal = false)
-            evaluateBackgroundKeepAlive()
-        }
-    }
+    fun closeComplexWebSheet() = bridgeCoordinator.closeComplexWebSheet()
 
-    fun closeDeviceSettingsSheet() {
-        val targetDeviceId = deviceSettingsRequest?.deviceId
-        deviceSettingsRequest = null
-        if (panelSheet == null && complexWebSheet == null && !settingsOpen) {
-            sheetBridgeEffectDispose?.invoke()
-            sheetBridgeEffectDispose = null
-            sheetDispatcher?.cancelAllStreams()
-            sheetDispatcher = null
-            sheetHasActiveTerminals = false
-            webPool.releaseSheet(hasActiveTerminal = false)
-            evaluateBackgroundKeepAlive()
-        }
-        if (targetDeviceId != null && devices.any { it.id == targetDeviceId }) {
-            launchInAccountScope { refreshDeviceProjects(targetDeviceId) }
-        }
-    }
+    fun closeDeviceSettingsSheet() = bridgeCoordinator.closeDeviceSettingsSheet()
 
-    fun releaseSettingsSheetBridgeIfIdle() {
-        if (panelSheet == null && complexWebSheet == null && deviceSettingsRequest == null && !settingsOpen) {
-            sheetBridgeEffectDispose?.invoke()
-            sheetBridgeEffectDispose = null
-            sheetDispatcher?.cancelAllStreams()
-            sheetDispatcher = null
-            sheetHasActiveTerminals = false
-            webPool.releaseSheet(hasActiveTerminal = false)
-            evaluateBackgroundKeepAlive()
-        }
-    }
+    fun releaseSettingsSheetBridgeIfIdle() = bridgeCoordinator.releaseSettingsSheetBridgeIfIdle()
 
     // ── Play-Safe On-Demand Foreground Service Keep-Alive (`dataSync` + `onTimeout`) ──
 
@@ -1180,7 +992,7 @@ class AppState(
         evaluateBackgroundKeepAlive()
     }
 
-    private fun evaluateBackgroundKeepAlive() {
+    internal fun evaluateBackgroundKeepAlive() {
         val snapshot = currentKeepAliveSnapshot()
         when (BackgroundKeepAlivePolicy.evaluate(snapshot)) {
             KeepAliveDecision.START_OR_KEEP_FOREGROUND -> {
@@ -1253,12 +1065,13 @@ class AppState(
     private suspend fun closeBackgroundSocketsNow() {
         cancelAllDeviceWatchers()
         conversationRuntime.stopWatch(clearState = false)
-        controlWatchJob?.cancel()
-        controlWatchJob = null
-        mainBridgeDispatcher?.cancelAllStreams()
-        sheetDispatcher?.cancelAllStreams()
-        control.close()
-        tunnelPool.closeAll()
+        workspaceSync.stopControlPlaneWatch()
+        bridgeCoordinator.cancelAllActiveStreams()
+        val targetPool = tunnelPool
+        withContext(ioDispatcher) {
+            control.close()
+            targetPool.closeAll()
+        }
     }
 
     // ── Lifecycle (`8c18f8eca` + `e868433ff` + `a46cf8752`: seamless foreground resume & on-demand FGS keep-alive) ──
@@ -1316,7 +1129,7 @@ class AppState(
             val tunnelsTask = async { tunnelPool.checkAllConnections(4_000L) }
             controlTask.await() to tunnelsTask.await()
         }
-        if (isSignedInCloud && (!alive || controlWatchJob?.isActive != true || devicesError != null)) {
+        if (isSignedInCloud && (!alive || !workspaceSync.isControlWatchActive || devicesError != null)) {
             startControlPlaneSync()
         } else {
             if (isSignedInCloud && pruned.isNotEmpty()) {
@@ -1355,9 +1168,7 @@ class AppState(
         if (debugDemoActive) return
         telemetry.onBackground()
         // Always stop low-priority device settings/projects watchers in background.
-        val devJobs = deviceWatchers.values.toList()
-        deviceWatchers.clear()
-        devJobs.forEach { it.cancel() }
+        workspaceSync.stopDeviceSettingsWatchersOnly()
 
         // If on-demand Foreground Service is active (running Agent, pending approval, or open remote terminal),
         // keep active conversation watch, terminal duplex stream, and session status streams alive so the
@@ -1370,9 +1181,7 @@ class AppState(
 
         // Otherwise stop sidebar session watchers immediately and release idle sockets after the 30s grace window
         // (keeps brief photo-picker / Custom Tabs / notification shade hops instantaneous).
-        val sessionJobs = deviceSessionWatchers.values.toList()
-        deviceSessionWatchers.clear()
-        sessionJobs.forEach { it.cancel() }
+        workspaceSync.stopAllWatchLoopsForBackground()
         scheduleBackgroundIdleClose()
     }
 
@@ -1664,36 +1473,11 @@ class AppState(
         }
     }
 
-    private fun startControlPlaneSync() {
-        controlWatchJob?.cancel()
-        controlWatchJob = launchInAccountScope {
-            var attempt = 0
-            while (isActive && auth.isSignedIn) {
-                try {
-                    control.watchDevices().collect { ev ->
-                        attempt = 0
-                        lastError = null
-                        devicesError = null
-                        devicesLoaded = true
-                        applyDeviceEvent(ev)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (err: Throwable) {
-                    val msg = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "无法连接到服务器")
-                    lastError = msg
-                    devicesError = msg
-                    delay((1_500L shl attempt.coerceAtMost(4)).coerceAtMost(20_000L))
-                    attempt += 1
-                }
-            }
-        }
-        launchInAccountScope { refreshAllSessions() }
-    }
+    private fun startControlPlaneSync() = workspaceSync.startControlPlaneSync()
 
-    private fun applyDeviceEvent(ev: WatchDevicesEvent) = deviceTopology.applyDeviceEvent(ev)
+    internal fun applyDeviceEvent(ev: WatchDevicesEvent) = deviceTopology.applyDeviceEvent(ev)
 
-    private fun applyDevicesSnapshot(nextList: List<ListDevicesResponseDeviceRecord>) =
+    internal fun applyDevicesSnapshot(nextList: List<ListDevicesResponseDeviceRecord>) =
         deviceTopology.applyDevicesSnapshot(nextList)
 
     internal fun applyDeviceUpsert(nextDev: ListDevicesResponseDeviceRecord) =
@@ -1703,303 +1487,17 @@ class AppState(
 
     internal fun cleanupRemovedDevice(deviceId: String) = deviceTopology.cleanupRemovedDevice(deviceId)
 
-    internal fun cancelAllDeviceWatchers() {
-        val sessionJobs = deviceSessionWatchers.values.toList()
-        deviceSessionWatchers.clear()
-        sessionJobs.forEach { it.cancel() }
+    internal fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) =
+        workspaceSync.disposeDeviceScope(deviceId, clearUnsupported = clearUnsupported)
 
-        val devJobs = deviceWatchers.values.toList()
-        deviceWatchers.clear()
-        devJobs.forEach { it.cancel() }
-    }
+    internal fun clearDeviceWatchUnsupported(deviceId: String? = null) =
+        workspaceSync.clearDeviceWatchUnsupported(deviceId)
 
-    internal fun restartWatchersForDevice(deviceId: String) {
-        if (debugDemoActive || !shouldKeepSessionWatchersAlive) return
-        val dev = devices.firstOrNull { it.id == deviceId } ?: return
-        if (!isDeviceAccessible(dev)) return
-        deviceSessionWatchers.remove(deviceId)?.cancel()
-        launchInAccountScope { runDeviceSessionsWatchLoop(deviceId) }?.let {
-            deviceSessionWatchers[deviceId] = it
-        }
-        if (isAppForegrounded) {
-            deviceWatchers.remove(deviceId)?.cancel()
-            if (deviceId !in deviceWatchUnsupported) {
-                launchInAccountScope { runDeviceWatchLoop(deviceId) }?.let {
-                    deviceWatchers[deviceId] = it
-                }
-            }
-        }
-    }
+    internal fun cancelAllDeviceWatchers() = workspaceSync.disposeAllDeviceScopes()
 
-    internal fun syncDeviceWatchers(forceRebuild: Boolean) {
-        if (debugDemoActive || !shouldKeepSessionWatchersAlive) return
-        val desired = devices.filter(::isDeviceAccessible).map { it.id }.toSet()
-        for (existingId in deviceSessionWatchers.keys.toList()) {
-            if (forceRebuild || existingId !in desired) {
-                deviceSessionWatchers.remove(existingId)?.cancel()
-            }
-        }
-        for (existingId in deviceWatchers.keys.toList()) {
-            if (!isAppForegrounded || forceRebuild || existingId !in desired) {
-                deviceWatchers.remove(existingId)?.cancel()
-            }
-        }
-        for (deviceId in desired) {
-            if (deviceSessionWatchers[deviceId]?.isActive != true) {
-                launchInAccountScope { runDeviceSessionsWatchLoop(deviceId) }?.let {
-                    deviceSessionWatchers[deviceId] = it
-                }
-            }
-            if (isAppForegrounded && deviceId !in deviceWatchUnsupported && deviceWatchers[deviceId]?.isActive != true) {
-                launchInAccountScope { runDeviceWatchLoop(deviceId) }?.let {
-                    deviceWatchers[deviceId] = it
-                }
-            }
-        }
-    }
+    internal fun restartWatchersForDevice(deviceId: String) = workspaceSync.restartWatchersForDevice(deviceId)
 
-    private val shouldKeepSessionWatchersAlive: Boolean
-        get() = isAppForegrounded || LiveKeepAliveService.isActive
-
-    private suspend fun runDeviceSessionsWatchLoop(deviceId: String) {
-        var attempt = 0
-        while (scope.isActive && canEnterWorkspace && shouldKeepSessionWatchersAlive) {
-            val dev = devices.firstOrNull { it.id == deviceId }
-            if (dev == null || !isDeviceAccessible(dev)) return
-            val streamStartedAt = System.currentTimeMillis()
-            var tunnelId: String? = null
-            try {
-                val (openedTunnelId, flow) = tunnelPool.openAapSessionsWatchStream(deviceId, summaryOnly = true)
-                tunnelId = openedTunnelId
-                if (dev.modeHint == "encrypted") {
-                    activatedEncryptedDevices.add(deviceId)
-                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
-                }
-                flow.collect { ev ->
-                    if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                        attempt = 0
-                    }
-                    observeWatchSessionNotification(deviceId, ev)
-                    val res = sessionMetaMutations.applySessionsWatchEvent(deviceId, ev)
-                    if (res.changed) {
-                        scheduleSlicePersist(deviceId)
-                        syncLiveUpdateFromMerged()
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                if (DeviceSync.isMethodNotFoundError(err)) {
-                    // Older Connector doesn't support watch_sessions; stop reconnecting cleanly.
-                    return
-                }
-                if (err is PairingException) {
-                    if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
-                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
-                    }
-                    return
-                }
-                if (err is PermissionDeniedException) {
-                    return
-                }
-                Log.w(TAG, "watch_sessions($deviceId) dropped: ${err.message}")
-                tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
-            }
-            if (!scope.isActive || !canEnterWorkspace || !shouldKeepSessionWatchersAlive) return
-            if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                attempt = 0
-            }
-            delay((2_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
-            attempt += 1
-        }
-    }
-
-    /**
-     * Live `aa.v3.Device/watch` stream per accessible online device (PR #1046):
-     * - `snapshot` / `projects_updated`: immediately refreshes persistent projects (create/rename/pin/hide/restore/reorder/delete).
-     * - `snapshot` / `settings_updated`: patches `deviceInfoById` (preserving `runtimes` & `agentScratchDirs`),
-     *   updates `sortModeByDevice`, authoritative device name/color (including `null` clear), `trustStore` name hint,
-     *   open Device WebViews, and Live Updates.
-     * - `paired_clients_updated`: bumps `pairedClientsRevision` so open Remote & Encryption settings refresh live.
-     * - Legacy Connector `method_not_found`: exits gracefully without busy-looping.
-     */
-    private suspend fun runDeviceWatchLoop(deviceId: String) {
-        var attempt = 0
-        while (scope.isActive && canEnterWorkspace && isAppForegrounded) {
-            val dev = devices.firstOrNull { it.id == deviceId }
-            if (dev == null || !isDeviceAccessible(dev)) return
-            val streamStartedAt = System.currentTimeMillis()
-            var tunnelId: String? = null
-            val watchToken = projectsStore.beginWatchStream(currentProjectAccountScope(), deviceId)
-            try {
-                val (openedTunnelId, flow) = tunnelPool.openDeviceWatchStream(deviceId)
-                tunnelId = openedTunnelId
-                if (dev.modeHint == "encrypted") {
-                    activatedEncryptedDevices.add(deviceId)
-                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
-                }
-                flow.collect { ev ->
-                    if (!projectsStore.isCurrentDeviceLifecycle(watchToken)) return@collect
-                    if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                        attempt = 0
-                    }
-                    when (ev.type) {
-                        "snapshot", "projects_updated" -> {
-                            ev.projects?.let { list ->
-                                val mapped = list.map(SidebarProjectInput::fromRecord)
-                                val applied = if (ev.type == "snapshot") {
-                                    projectsStore.applyWatchSnapshot(watchToken, mapped)
-                                } else {
-                                    projectsStore.applyWatchProjectsUpdated(watchToken, mapped)
-                                }
-                                if (applied) {
-                                    projectsByDevice = projectsStore.snapshotMap()
-                                }
-                            }
-                            if (ev.type == "snapshot") {
-                                ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
-                                if (isSignedInCloud && !isLanDevice(deviceId) && !isSharedDevice(deviceId)) {
-                                    scope.launch { refreshCloudRelayedPeers(deviceId) }
-                                }
-                            }
-                        }
-                        "settings_updated" -> {
-                            ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
-                            if (isLanDirectDevice(deviceId)) {
-                                scope.launch { refreshLanJumpPeers(deviceId) }
-                            } else if (isSignedInCloud && !isLanDevice(deviceId) && !isSharedDevice(deviceId)) {
-                                scope.launch { refreshCloudRelayedPeers(deviceId) }
-                            }
-                        }
-                        "paired_clients_updated" -> {
-                            val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
-                            deviceInfoById = deviceInfoById + (deviceId to current.bumpPairedClients())
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                if (DeviceSync.isMethodNotFoundError(err)) {
-                    deviceWatchUnsupported.add(deviceId)
-                    Log.i(TAG, "Device/watch($deviceId) not supported by older Connector; using fallback polling")
-                    return
-                }
-                if (err is PairingException) {
-                    if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
-                        val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
-                        deviceInfoById = deviceInfoById + (deviceId to current.withError(err.code.wire, err.message))
-                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
-                    }
-                    return
-                }
-                if (err is PermissionDeniedException) {
-                    return
-                }
-                Log.w(TAG, "Device/watch($deviceId) dropped: ${err.message}")
-                tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
-            }
-            if (!scope.isActive || !canEnterWorkspace || !isAppForegrounded) return
-            if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                attempt = 0
-            }
-            delay((1_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
-            attempt += 1
-        }
-    }
-
-    private fun applyLiveDeviceInfo(deviceId: String, info: DeviceWatchEventDeviceInfo) {
-        val currentDev = devices.firstOrNull { it.id == deviceId }
-        val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
-        val patchedInfo = prevInfo.patchFromDeviceInfo(info, fallbackMode = currentDev?.modeHint)
-        if (patchedInfo !== prevInfo) {
-            deviceInfoById = deviceInfoById + (deviceId to patchedInfo)
-        }
-        sortModeByDevice = sortModeByDevice + (deviceId to SessionSortMode.fromWire(info.settings.sortMode))
-
-        val nextName = info.settings.deviceName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: info.deviceName.trim().takeIf { it.isNotEmpty() }
-        val nextColor = DeviceSync.normalizeDeviceColor(info.deviceColor ?: info.settings.deviceColor)
-
-        if (isLanDirectDevice(deviceId)) {
-            val remoteEndpoints = info.lanEndpoints?.map(LanEndpoint::fromGenerated)
-            val prevRecord = lanDirectPeers.firstOrNull { it.peerDeviceId == deviceId }
-            val updated = lanPeerStore.updateAppearance(
-                peerDeviceId = deviceId,
-                name = nextName,
-                hasColorPatch = true,
-                color = nextColor,
-                endpoints = remoteEndpoints,
-            )
-            if (updated != null && updated != prevRecord) {
-                lanDirectPeers = lanPeerStore.all()
-            }
-            val prevRuntime = lanRuntimeById[deviceId]
-            val relayFlag = info.lanRelayEnabled
-            if (relayFlag != null && prevRuntime != null && prevRuntime.relayEnabled != relayFlag) {
-                lanRuntimeById = lanRuntimeById + (deviceId to prevRuntime.copy(relayEnabled = relayFlag))
-                scope.launch { refreshLanJumpPeers(deviceId) }
-            }
-            recomputeUnifiedDevices(notifyWebViews = true)
-            return
-        }
-
-        if (isLanRelayedDevice(deviceId)) {
-            val patchedLanMap = lanRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(
-                        name = nextName ?: item.name,
-                        deviceColor = nextColor,
-                    )
-                }
-            }
-            val patchedCloudMap = cloudRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(
-                        name = nextName ?: item.name,
-                        deviceColor = nextColor,
-                    )
-                }
-            }
-            if (patchedLanMap != lanRelayedByHost || patchedCloudMap != cloudRelayedByHost) {
-                lanRelayedByHost = patchedLanMap
-                cloudRelayedByHost = patchedCloudMap
-                recomputeUnifiedDevices(notifyWebViews = true)
-            }
-            return
-        }
-
-        var appearanceChanged = false
-        if (currentDev != null) {
-            val resolvedName = nextName ?: currentDev.name
-            val colorChanged = DeviceSync.normalizeDeviceColor(currentDev.color) != nextColor
-            val nameChanged = currentDev.name != resolvedName
-            if (nameChanged || colorChanged) {
-                appearanceChanged = true
-                cloudDevices = cloudDevices.map { d ->
-                    if (d.id == deviceId) d.copy(name = resolvedName, color = nextColor) else d
-                }
-                recomputeUnifiedDevices(notifyWebViews = false)
-                scheduleDevicesPersist(cloudDevices)
-            }
-        }
-        if (nextName != null) {
-            updateTrustNameHintAsync(deviceId, nextName)
-        }
-        if (appearanceChanged) {
-            pushDevicesToActiveWebViews()
-            refreshLiveUpdatesForDeviceChange()
-        }
-        // If `Device/watch` reports a protection mode flip before `Control/watch_devices` upsert arrives,
-        // apply the exact same lifecycle transition immediately so E2EE downgrade/upgrade never lags.
-        val reportedMode = info.mode?.trim()?.takeIf { it == "normal" || it == "encrypted" }
-        val latestDev = cloudDevices.firstOrNull { it.id == deviceId }
-        if (reportedMode != null && latestDev != null && latestDev.modeHint != reportedMode) {
-            applyDeviceUpsert(latestDev.copy(modeHint = reportedMode))
-        }
-    }
+    internal fun syncDeviceWatchers(forceRebuild: Boolean) = workspaceSync.syncDeviceWatchers(forceRebuild)
 
     /**
      * Subscribes to `aa.v3.Agents/watch` for [deviceId] (used by `NewSessionScreen` for live available agents).
@@ -2008,50 +1506,7 @@ class AppState(
     suspend fun watchAgentsForDevice(
         deviceId: String,
         onAgentsUpdated: (List<AgentsListResponseAgentInfo>) -> Unit,
-    ) {
-        var attempt = 0
-        val byId = LinkedHashMap<String, AgentsListResponseAgentInfo>()
-        while (scope.isActive && canEnterWorkspace && isAppForegrounded) {
-            val dev = devices.firstOrNull { it.id == deviceId }
-            if (dev == null || !isDeviceAccessible(dev)) return
-            val streamStartedAt = System.currentTimeMillis()
-            var tunnelId: String? = null
-            try {
-                val (openedTunnelId, flow) = tunnelPool.openAgentsWatchStream(deviceId)
-                tunnelId = openedTunnelId
-                flow.collect { ev ->
-                    if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                        attempt = 0
-                    }
-                    val updated = DeviceSync.applyAgentsWatchEvent(byId, ev)
-                    byId.clear()
-                    byId.putAll(updated)
-                    val list = byId.values.toList()
-                    updateAgentUsageCapabilities(deviceId, list)
-                    deviceInfoById[deviceId]?.let { existing ->
-                        val synced = existing.syncAgentInfos(list)
-                        if (synced !== existing) {
-                            deviceInfoById = deviceInfoById + (deviceId to synced)
-                        }
-                    }
-                    onAgentsUpdated(list)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                if (DeviceSync.isMethodNotFoundError(err) || err is PairingException || err is PermissionDeniedException) {
-                    return
-                }
-                tunnelId?.let { tunnelPool.invalidate(deviceId, ifMatching = it) }
-            }
-            if (!scope.isActive || !canEnterWorkspace || !isAppForegrounded) return
-            if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                attempt = 0
-            }
-            delay((2_000L shl attempt.coerceAtMost(3)).coerceAtMost(15_000L))
-            attempt += 1
-        }
-    }
+    ) = workspaceSync.watchAgentsForDevice(deviceId, onAgentsUpdated)
 
     /** Updates device name and/or color (passing `hasColor = true, color = null` clears color) with optimistic sync. */
     suspend fun updateDeviceAppearance(
@@ -2059,122 +1514,16 @@ class AppState(
         name: String? = null,
         hasColor: Boolean = false,
         color: String? = null,
-    ) {
-        val trimmedName = name?.trim()?.takeIf { it.isNotEmpty() }
-        val normalizedColor = if (hasColor) DeviceSync.normalizeDeviceColor(color) else null
-        val dev = devices.firstOrNull { it.id == deviceId }
-        val isLan = isLanDevice(deviceId)
-        if (dev != null && isDeviceAccessible(dev)) {
-            val payload = buildJsonObject {
-                if (trimmedName != null) put("device_name", trimmedName)
-                if (hasColor) {
-                    if (normalizedColor != null) put("device_color", normalizedColor)
-                    else put("device_color", JsonNull)
-                }
-            }
-            if (payload.isNotEmpty()) {
-                tunnelPool.invokeWhitelistedUnary(deviceId, "aa.v3.Device", "update_settings", payload)
-            }
-        } else if (!isLan) {
-            if (trimmedName != null) control.renameDevice(deviceId, trimmedName)
-            if (hasColor) control.setDeviceColor(deviceId, normalizedColor)
-        } else {
-            throw IllegalStateException("设备当前离线，连接后再修改外观设置。")
-        }
-        if (isLanDirectDevice(deviceId)) {
-            lanPeerStore.updateAppearance(
-                peerDeviceId = deviceId,
-                name = trimmedName,
-                hasColorPatch = hasColor,
-                color = normalizedColor,
-            )
-            lanDirectPeers = lanPeerStore.all()
-            recomputeUnifiedDevices(notifyWebViews = false)
-        } else if (isLanRelayedDevice(deviceId)) {
-            lanRelayedByHost = lanRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(
-                        name = trimmedName ?: item.name,
-                        deviceColor = if (hasColor) normalizedColor else item.deviceColor,
-                    )
-                }
-            }
-            cloudRelayedByHost = cloudRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(
-                        name = trimmedName ?: item.name,
-                        deviceColor = if (hasColor) normalizedColor else item.deviceColor,
-                    )
-                }
-            }
-            recomputeUnifiedDevices(notifyWebViews = false)
-        } else {
-            cloudDevices = cloudDevices.map { d ->
-                if (d.id != deviceId) d
-                else d.copy(
-                    name = trimmedName ?: d.name,
-                    color = if (hasColor) normalizedColor else d.color,
-                )
-            }
-            recomputeUnifiedDevices(notifyWebViews = false)
-            scheduleDevicesPersist(cloudDevices)
-        }
-        deviceInfoById[deviceId]?.let { existing ->
-            deviceInfoById = deviceInfoById + (
-                deviceId to existing.patchAppearance(
-                    name = trimmedName,
-                    hasColorPatch = hasColor,
-                    color = normalizedColor,
-                )
-            )
-        }
-        if (trimmedName != null) {
-            updateTrustNameHintAsync(deviceId, trimmedName)
-        }
-        pushDevicesToActiveWebViews()
-        refreshLiveUpdatesForDeviceChange()
-    }
+    ) = workspaceSync.updateDeviceAppearance(deviceId, name, hasColor, color)
 
-    suspend fun refreshDeviceTelemetryInfo(deviceId: String) {
-        if (debugDemoActive) return
-        val info = tunnelPool.withDeviceClient(deviceId) { it.info() }
-        val dev = devices.firstOrNull { it.id == deviceId }
-        val prev = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
-        deviceInfoById = deviceInfoById + (deviceId to prev.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
-    }
+    suspend fun refreshDeviceTelemetryInfo(deviceId: String) =
+        workspaceSync.refreshDeviceTelemetryInfo(deviceId)
 
-    suspend fun updateDeviceTelemetry(deviceId: String, enabled: Boolean) {
-        val prev = deviceInfoById[deviceId]
-        val optimistic = (prev ?: CachedDeviceInfoState()).patchTelemetry(telemetryEnabled = enabled)
-        deviceInfoById = deviceInfoById + (deviceId to optimistic)
-        if (debugDemoActive) return
-        try {
-            val updated = tunnelPool.withDeviceClient(deviceId) {
-                it.updateSettings(telemetryEnabled = enabled)
-            }
-            val current = deviceInfoById[deviceId] ?: optimistic
-            deviceInfoById = deviceInfoById + (
-                deviceId to current.patchTelemetry(
-                    telemetryEnabled = updated.telemetryEnabled ?: enabled,
-                    telemetryEnvDisabled = updated.telemetryEnvDisabled,
-                )
-            )
-        } catch (err: Throwable) {
-            deviceInfoById = if (prev != null) deviceInfoById + (deviceId to prev) else deviceInfoById - deviceId
-            throw err
-        }
-    }
+    suspend fun updateDeviceTelemetry(deviceId: String, enabled: Boolean) =
+        workspaceSync.updateDeviceTelemetry(deviceId, enabled)
 
-    internal fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
-        val targetCache = cache
-        devicesPersistJob?.cancel()
-        devicesPersistJob = launchInAccountScope {
-            delay(250L)
-            withContext(ioDispatcher) { targetCache.saveDevices(snapshot) }
-        }
-    }
+    internal fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) =
+        workspaceSync.scheduleDevicesPersist(snapshot)
 
     internal fun removeSessionSliceAsync(deviceId: String) {
         val targetCache = cache
@@ -2187,716 +1536,76 @@ class AppState(
         val existing = targetTrust.record(deviceId) ?: return
         if (existing.deviceNameHint == trimmed) return
         scope.launch {
-            val updated = withContext(Dispatchers.IO) { targetTrust.updateNameHint(deviceId, trimmed) }
+            val updated = withContext(ioDispatcher) { targetTrust.updateNameHint(deviceId, trimmed) }
             if (updated && trustStore === targetTrust) {
                 trustStoreRevision += 1
             }
         }
     }
 
-    internal fun scheduleSlicePersist(deviceId: String) {
-        slicePersistJobs.remove(deviceId)?.cancel()
-        val targetCache = cache
-        launchInAccountScope {
-            delay(SLICE_PERSIST_DEBOUNCE_MS)
-            val slice = mergeState.byDevice[deviceId] ?: return@launchInAccountScope
-            withContext(ioDispatcher) {
-                targetCache.saveSessionSlice(
-                    deviceId,
-                    DeviceSessionSlicePayload(projects = slice.projects, sessions = slice.sessions),
-                )
-            }
-        }?.let { slicePersistJobs[deviceId] = it }
-    }
+    internal fun scheduleSlicePersist(deviceId: String) = workspaceSync.scheduleSlicePersist(deviceId)
 
-    fun refreshNow() {
-        if (debugDemoActive) return
-        scope.launch {
-            if (isSignedInCloud) {
-                lanTopology.clearCloudLanListUnsupported()
-                runCatching {
-                    val list = control.listDevices()
-                    devicesLoaded = true
-                    devicesError = null
-                    applyDevicesSnapshot(list)
-                    refreshAllSessions()
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    devicesError = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "刷新设备失败")
-                }
-            } else {
-                devicesLoaded = true
-                devicesError = null
-                recomputeUnifiedDevices(notifyWebViews = true)
-            }
-            connectAllLanDirectPeers(forceRefresh = true)
-        }
-    }
+    fun refreshNow() = workspaceSync.refreshNow()
 
-    suspend fun refreshAllSessions() {
-        if (isSignedInCloud) {
-            val localE2ee = trustStore.localE2eeDeviceIds()
-            try {
-                val results = control.listSessionsOnce()
-                for (r in results) {
-                    // Never overwrite a device already fed by a live direct `watch_sessions` stream (`e868433ff`),
-                    // EXCEPT when a locally pinned E2EE device reports plaintext `ok` (Rule 4 anti-downgrade).
-                    if (mergeState.hasLiveTunnelSlice(r.deviceId) && !(r.deviceId in localE2ee && r.status == "ok")) continue
-                    val payload = r.value?.let { v ->
-                        DeviceSessionSlicePayload(
-                            projects = v.projects.orEmpty(),
-                            sessions = v.sessions.orEmpty().map { s ->
-                                MergedSessionSummary(
-                                    id = s.id,
-                                    title = s.title,
-                                    agent = s.agent,
-                                    deviceId = s.deviceId,
-                                    cwd = s.cwd,
-                                    state = s.state,
-                                    unread = s.unread == true,
-                                    pinned = s.pinned == true,
-                                    updatedAt = s.updatedAt,
-                                )
-                            },
-                        )
-                    }
-                    val merged = MergeDeviceResult(
-                        deviceId = r.deviceId,
-                        status = r.status,
-                        value = payload,
-                        error = r.error?.let { MergeDeviceError(it.code, it.message) },
-                    )
-                    mergeState = SessionMerge.applyEvent(mergeState, MergeEventSource.CONTROL_PLANE, merged, localE2ee)
-                    if (r.status == "ok" && payload != null && r.deviceId !in localE2ee) {
-                        scheduleSlicePersist(r.deviceId)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                Log.w(TAG, "Control plane listSessionsOnce failed: ${err.message}")
-            }
-        }
+    suspend fun refreshAllSessions() = workspaceSync.refreshAllSessions()
 
-        syncDeviceWatchers(forceRebuild = false)
-        refreshAllDeviceProjects()
-        syncLiveUpdateFromMerged()
-    }
-
-    internal fun refreshAllDeviceProjects() {
-        for (dev in devices) {
-            if (isDeviceAccessible(dev)) {
-                scope.launch { refreshDeviceProjects(dev.id) }
-            }
-        }
-    }
+    internal fun refreshAllDeviceProjects() = workspaceSync.refreshAllDeviceProjects()
 
     internal fun currentProjectAccountScope(): String =
         activeAccountScopeKey
             ?: if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE else DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
 
-    suspend fun refreshDeviceProjects(deviceId: String) {
-        if (debugDemoActive) return
-        val refreshToken = projectsStore.beginRefresh(currentProjectAccountScope(), deviceId)
-        runCatching {
-            val resp = tunnelPool.withDeviceClient(deviceId) { it.listProjects(includeArchived = true) }
-            if (projectsStore.commitRefresh(refreshToken, resp.projects.map(SidebarProjectInput::fromRecord))) {
-                projectsByDevice = projectsStore.snapshotMap()
-            }
-            val info = runCatching { tunnelPool.withDeviceClient(deviceId) { it.info() } }.getOrNull()
-            if (info != null && projectsStore.isCurrentDeviceLifecycle(refreshToken)) {
-                val dev = devices.firstOrNull { it.id == deviceId }
-                val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
-                deviceInfoById = deviceInfoById + (deviceId to prevInfo.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
-                sortModeByDevice = sortModeByDevice + (deviceId to SessionSortMode.fromWire(info.settings.sortMode))
-            }
-        }
-    }
+    suspend fun refreshDeviceProjects(deviceId: String) = workspaceSync.refreshDeviceProjects(deviceId)
 
-    // ── SidebarTree Helpers & Unified Hide / Recovery (`5f44a9843`) ──
+    // ── SidebarTree Helpers & Unified Hide / Recovery (delegates to `SidebarProjectionController`) ──
 
     fun sidebarSections(
         deviceIds: List<String>,
         filterDeviceId: String = "all",
         filterAgentId: String = "all",
-    ): SidebarSections = SidebarTree.buildProjects(
-        deviceIds = deviceIds,
-        sessions = mergedSessions,
-        projectsByDevice = projectsByDevice,
-        sortModeByDevice = sortModeByDevice,
-        globalSortOverride = SessionSortMode.fromWire(sortMode),
-        filterDeviceId = filterDeviceId,
-        filterAgentId = filterAgentId,
-    )
+    ): SidebarSections = sidebarProjection.sidebarSections(deviceIds, filterDeviceId, filterAgentId)
 
     fun hiddenItemsForDevice(deviceId: String): HiddenDeviceItems =
-        SidebarTree.collectHiddenItemsForDevice(
-            deviceId = deviceId,
-            sessions = mergedSessions,
-            records = projectsByDevice[deviceId].orEmpty(),
-        )
+        sidebarProjection.hiddenItemsForDevice(deviceId)
 
-    fun hideProject(deviceId: String, projectId: String?, cwd: String, name: String) {
-        val lifecycle = projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
-        val prevRec = projectsByDevice[deviceId].orEmpty().firstOrNull {
-            (projectId != null && it.id == projectId) || SidebarTree.projectCwdOf(it.cwd) == SidebarTree.projectCwdOf(cwd)
-        }
-        val wasPinned = prevRec?.pinned == true
-        scope.launch {
-            when (
-                val outcome = projectMutations.ensureAndUpdateProject(
-                    deviceId = deviceId,
-                    projectId = projectId,
-                    cwd = cwd,
-                    fallbackName = name,
-                    pinned = false,
-                    archived = true,
-                    lifecycle = lifecycle,
-                    performEnsure = {
-                        if (debugDemoActive) {
-                            "demo-proj-${cwd.hashCode()}"
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
-                        }
-                    },
-                    performUpdate = { resolvedId ->
-                        if (debugDemoActive) {
-                            null
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) {
-                                it.updateProject(id = resolvedId, pinned = false, archived = true)
-                            }.let(SidebarProjectInput::fromProjectRecord)
-                        }
-                    },
-                    fallbackCommitted = { resolvedId ->
-                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
-                    },
-                )
-            ) {
-                is ProjectMutationResult.Committed -> {
-                    val resolvedId = outcome.value?.id ?: projectId ?: return@launch
-                    showToast(
-                        message = "已隐藏项目「$name」",
-                        actionLabel = "撤销",
-                        onAction = {
-                            if (projectMutations.isLifecycleCurrent(lifecycle)) {
-                                restoreProject(deviceId, resolvedId, restorePinned = wasPinned, lifecycle = lifecycle)
-                            }
-                        },
-                    )
-                }
-                is ProjectMutationResult.AbortedStale -> Unit
-                is ProjectMutationResult.Failed -> {
-                    if (outcome.isCurrentLifecycle) {
-                        showToast(outcome.error.message ?: "隐藏项目失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    fun hideProject(deviceId: String, projectId: String?, cwd: String, name: String) =
+        sidebarProjection.hideProject(deviceId, projectId, cwd, name)
 
     fun restoreProject(
         deviceId: String,
         projectId: String,
         restorePinned: Boolean = false,
         lifecycle: ProjectDeviceLifecycleToken? = null,
-    ) {
-        val frozen = lifecycle ?: projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(frozen)) return
-        val existing = projectsByDevice[deviceId].orEmpty().firstOrNull { it.id == projectId }
-        scope.launch {
-            when (
-                val outcome = projectMutations.ensureAndUpdateProject(
-                    deviceId = deviceId,
-                    projectId = projectId,
-                    cwd = existing?.cwd,
-                    fallbackName = existing?.name,
-                    pinned = if (restorePinned) true else null,
-                    archived = false,
-                    lifecycle = frozen,
-                    performUpdate = { resolvedId ->
-                        if (debugDemoActive) {
-                            null
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) {
-                                it.updateProject(
-                                    id = resolvedId,
-                                    pinned = if (restorePinned) true else null,
-                                    archived = false,
-                                )
-                            }.let(SidebarProjectInput::fromProjectRecord)
-                        }
-                    },
-                    fallbackCommitted = {
-                        val fallbackNow = java.time.Instant.now().toString()
-                        existing?.copy(
-                            archived = false,
-                            pinned = if (restorePinned) true else existing.pinned,
-                            updatedAt = fallbackNow,
-                        )
-                    },
-                )
-            ) {
-                is ProjectMutationResult.Committed -> showToast("已恢复项目显示", "success")
-                is ProjectMutationResult.AbortedStale -> Unit
-                is ProjectMutationResult.Failed -> {
-                    if (outcome.isCurrentLifecycle) {
-                        showToast(outcome.error.message ?: "恢复项目失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    ) = sidebarProjection.restoreProject(deviceId, projectId, restorePinned, lifecycle)
 
-    fun hideSession(deviceId: String, sessionId: String) {
-        val lifecycle = projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
-        val current = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId } ?: return
-        val wasPinned = current.pinned
-        scope.launch {
-            try {
-                if (!debugDemoActive) {
-                    if (wasPinned) {
-                        tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, false) }
-                        if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
-                    }
-                    tunnelPool.withDeviceClient(deviceId) { it.setSessionArchived(sessionId, archived = true) }
-                }
-                if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
-                mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = false, archived = true)
-                sessionMetaMutations.recordAuthoritativeFieldChange(deviceId, sessionId, SessionMetaField.PINNED)
-                scheduleSlicePersist(deviceId)
-                if (destination == PrimaryDestination.Conversation(deviceId, sessionId)) {
-                    destination = PrimaryDestination.NewSession()
-                    stopConversationWatch(clearState = true)
-                }
-                showToast(
-                    message = "已隐藏对话「${current.title.ifBlank { "未命名对话" }}」",
-                    actionLabel = "撤销",
-                    onAction = {
-                        if (projectMutations.isLifecycleCurrent(lifecycle)) {
-                            restoreSession(deviceId, sessionId, restorePinned = wasPinned)
-                        }
-                    },
-                )
-            } catch (err: Throwable) {
-                if (projectMutations.isLifecycleCurrent(lifecycle)) {
-                    showToast(err.message ?: "隐藏对话失败", "danger")
-                }
-            }
-        }
-    }
+    fun hideSession(deviceId: String, sessionId: String) =
+        sidebarProjection.hideSession(deviceId, sessionId)
 
-    fun restoreSession(deviceId: String, sessionId: String, restorePinned: Boolean = false) {
-        val lifecycle = projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
-        val session = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
-        val hiddenParent = session?.let {
-            SidebarTree.findHiddenParentProject(it, projectsByDevice[deviceId].orEmpty())
-        }
-        scope.launch {
-            try {
-                if (hiddenParent != null) {
-                    when (
-                        val parentOutcome = projectMutations.ensureAndUpdateProject(
-                            deviceId = deviceId,
-                            projectId = hiddenParent.id,
-                            cwd = hiddenParent.cwd,
-                            fallbackName = hiddenParent.name,
-                            archived = false,
-                            lifecycle = lifecycle,
-                            performUpdate = { resolvedId ->
-                                if (debugDemoActive) {
-                                    null
-                                } else {
-                                    tunnelPool.withDeviceClient(deviceId) {
-                                        it.updateProject(id = resolvedId, archived = false)
-                                    }.let(SidebarProjectInput::fromProjectRecord)
-                                }
-                            },
-                            fallbackCommitted = {
-                                hiddenParent.copy(archived = false, updatedAt = java.time.Instant.now().toString())
-                            },
-                        )
-                    ) {
-                        is ProjectMutationResult.Committed -> Unit
-                        is ProjectMutationResult.AbortedStale -> return@launch
-                        is ProjectMutationResult.Failed -> throw parentOutcome.error
-                    }
-                    if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
-                }
-                val restoredMeta = if (!debugDemoActive) {
-                    val unarchived = tunnelPool.withDeviceClient(deviceId) {
-                        it.setSessionArchived(sessionId, archived = false)
-                    }
-                    if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
-                    if (restorePinned) {
-                        tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, true) }
-                    } else {
-                        unarchived
-                    }
-                } else {
-                    null
-                }
-                if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
-                mergeState = SessionMerge.patchSessionMeta(
-                    mergeState,
-                    deviceId,
-                    sessionId,
-                    pinned = restoredMeta?.pinned ?: if (restorePinned) true else null,
-                    archived = false,
-                    sortKey = restoredMeta?.sortKey?.takeIf { it.isNotBlank() },
-                    updatedAt = restoredMeta?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
-                )
-                if (restoredMeta != null || restorePinned) {
-                    sessionMetaMutations.recordAuthoritativeFieldChange(deviceId, sessionId, SessionMetaField.PINNED)
-                }
-                scheduleSlicePersist(deviceId)
-                val msg = if (hiddenParent != null) {
-                    "已恢复对话，并同时恢复所属项目「${hiddenParent.name}」"
-                } else {
-                    "已恢复对话显示"
-                }
-                showToast(msg, "success")
-            } catch (err: Throwable) {
-                if (projectMutations.isLifecycleCurrent(lifecycle)) {
-                    showToast(err.message ?: "恢复对话失败", "danger")
-                }
-            }
-        }
-    }
+    fun restoreSession(deviceId: String, sessionId: String, restorePinned: Boolean = false) =
+        sidebarProjection.restoreSession(deviceId, sessionId, restorePinned)
 
-    fun togglePinSession(deviceId: String, sessionId: String, pinned: Boolean) {
-        val token = sessionMetaMutations.beginMutation(deviceId, sessionId, SessionMetaField.PINNED) ?: return
-        scope.launch {
-            when (
-                val outcome = sessionMetaMutations.completePinMutation(
-                    token = token,
-                    requestedPinned = pinned,
-                    performRpc = {
-                        if (debugDemoActive) {
-                            pinned
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, pinned) }.pinned
-                        }
-                    },
-                )
-            ) {
-                is SessionMetaMutationResult.Committed, is SessionMetaMutationResult.IgnoredStale -> Unit
-                is SessionMetaMutationResult.Failed -> {
-                    if (outcome.isCurrent) {
-                        showToast(outcome.error.message ?: "更新置顶状态失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    fun togglePinSession(deviceId: String, sessionId: String, pinned: Boolean) =
+        sidebarProjection.togglePinSession(deviceId, sessionId, pinned)
 
-    fun renameSession(deviceId: String, sessionId: String, newTitle: String) {
-        val trimmed = newTitle.trim()
-        if (trimmed.isEmpty()) return
-        val token = sessionMetaMutations.beginMutation(deviceId, sessionId, SessionMetaField.TITLE) ?: return
-        scope.launch {
-            when (
-                val outcome = sessionMetaMutations.completeRenameMutation(
-                    token = token,
-                    requestedTitle = trimmed,
-                    performRpc = {
-                        if (debugDemoActive) {
-                            trimmed
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) { it.renameSession(sessionId, trimmed) }.title
-                        }
-                    },
-                )
-            ) {
-                is SessionMetaMutationResult.Committed, is SessionMetaMutationResult.IgnoredStale -> Unit
-                is SessionMetaMutationResult.Failed -> {
-                    if (outcome.isCurrent) {
-                        showToast(outcome.error.message ?: "重命名失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    fun renameSession(deviceId: String, sessionId: String, newTitle: String) =
+        sidebarProjection.renameSession(deviceId, sessionId, newTitle)
 
-    fun togglePinProject(deviceId: String, projectId: String?, cwd: String, name: String, pinned: Boolean) {
-        val lifecycle = projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
-        scope.launch {
-            when (
-                val outcome = projectMutations.ensureAndUpdateProject(
-                    deviceId = deviceId,
-                    projectId = projectId,
-                    cwd = cwd,
-                    fallbackName = name,
-                    pinned = pinned,
-                    lifecycle = lifecycle,
-                    performEnsure = {
-                        if (debugDemoActive) {
-                            "demo-proj-${cwd.hashCode()}"
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
-                        }
-                    },
-                    performUpdate = { resolvedId ->
-                        if (debugDemoActive) {
-                            null
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) {
-                                it.updateProject(id = resolvedId, pinned = pinned)
-                            }.let(SidebarProjectInput::fromProjectRecord)
-                        }
-                    },
-                    fallbackCommitted = { resolvedId ->
-                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
-                    },
-                )
-            ) {
-                is ProjectMutationResult.Committed, is ProjectMutationResult.AbortedStale -> Unit
-                is ProjectMutationResult.Failed -> {
-                    if (outcome.isCurrentLifecycle) {
-                        showToast(outcome.error.message ?: "更新项目置顶失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    fun togglePinProject(deviceId: String, projectId: String?, cwd: String, name: String, pinned: Boolean) =
+        sidebarProjection.togglePinProject(deviceId, projectId, cwd, name, pinned)
 
-    fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty() || trimmed == currentName) return
-        val lifecycle = projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
-        scope.launch {
-            when (
-                val outcome = projectMutations.ensureAndUpdateProject(
-                    deviceId = deviceId,
-                    projectId = projectId,
-                    cwd = cwd,
-                    fallbackName = currentName,
-                    name = trimmed,
-                    manual = true,
-                    lifecycle = lifecycle,
-                    performEnsure = {
-                        if (debugDemoActive) {
-                            "demo-proj-${cwd.hashCode()}"
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
-                        }
-                    },
-                    performUpdate = { resolvedId ->
-                        if (debugDemoActive) {
-                            null
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) {
-                                it.updateProject(id = resolvedId, name = trimmed)
-                            }.let(SidebarProjectInput::fromProjectRecord)
-                        }
-                    },
-                    fallbackCommitted = { resolvedId ->
-                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
-                    },
-                )
-            ) {
-                is ProjectMutationResult.Committed -> showToast("已重命名项目", "success")
-                is ProjectMutationResult.AbortedStale -> Unit
-                is ProjectMutationResult.Failed -> {
-                    if (outcome.isCurrentLifecycle) {
-                        showToast(outcome.error.message ?: "重命名项目失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) =
+        sidebarProjection.renameProject(deviceId, projectId, cwd, currentName, newName)
 
-    fun createProject(deviceId: String, cwd: String, name: String? = null) {
-        val trimmedCwd = cwd.trim()
-        if (trimmedCwd.isEmpty()) return
-        val lifecycle = projectMutations.captureLifecycle(deviceId)
-        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
-        val optimisticName = name?.trim()?.ifEmpty { null }
-            ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
-        scope.launch {
-            when (
-                val outcome = projectMutations.createProject(
-                    deviceId = deviceId,
-                    cwd = trimmedCwd,
-                    optimisticName = optimisticName,
-                    updatedAt = java.time.Instant.now().toString(),
-                    lifecycle = lifecycle,
-                    performEnsure = {
-                        val record = if (debugDemoActive) {
-                            null
-                        } else {
-                            tunnelPool.withDeviceClient(deviceId) {
-                                it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null })
-                            }
-                        }
-                        val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
-                        val resolvedName = record?.name ?: optimisticName
-                        SidebarProjectInput(
-                            id = resolvedId,
-                            cwd = record?.cwd ?: trimmedCwd,
-                            name = resolvedName,
-                            pinned = record?.pinned ?: false,
-                            sortKey = record?.sortKey ?: "",
-                            archived = false,
-                            manual = true,
-                            updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
-                        )
-                    },
-                )
-            ) {
-                is ProjectMutationResult.Committed -> showToast("已添加项目「${outcome.value.name}」", "success")
-                is ProjectMutationResult.AbortedStale -> Unit
-                is ProjectMutationResult.Failed -> {
-                    if (outcome.isCurrentLifecycle) {
-                        showToast(outcome.error.message ?: "添加项目失败", "danger")
-                    }
-                }
-            }
-        }
-    }
+    fun createProject(deviceId: String, cwd: String, name: String? = null) =
+        sidebarProjection.createProject(deviceId, cwd, name)
 
-    fun markAllSessionsRead() {
-        val unreadList = visibleMergedSessions.filter { isSessionUnreadVisible(it) }
-        if (unreadList.isEmpty()) return
-        var nextMerge = mergeState
-        val touchedDevices = LinkedHashSet<String>()
-        for (s in unreadList) {
-            nextMerge = SessionMerge.patchSessionMeta(nextMerge, s.deviceId, s.id, unread = false)
-            touchedDevices += s.deviceId
-        }
-        mergeState = nextMerge
-        for (devId in touchedDevices) scheduleSlicePersist(devId)
-        if (debugDemoActive) return
-        scope.launch {
-            for (s in unreadList) {
-                runCatching {
-                    tunnelPool.withDeviceClient(s.deviceId) { it.markSessionRead(s.id, unread = false) }
-                }
-            }
-        }
-    }
+    fun markAllSessionsRead() = sidebarProjection.markAllSessionsRead()
 
-    // ── Navigation ──
+    // ── Navigation & WebView Bridge Projection (delegates to `AppBridgeCoordinator`) ──
 
-    /**
-     * Serializes devices with explicit `"color": null` so WebView `MobileEmbedProviders` clears stale cached colors,
-     * plus optional `is_lan` / `lan_*` fields so embedded `web-v3` Device pages hide `Previews` and show jump-host info.
-     */
-    fun devicesJsonForBridge(): JsonElement {
-        val elements = devices.map { rawDev ->
-            val dev = if (DeviceSync.isSharedDevice(rawDev)) {
-                rawDev.copy(color = resolveDeviceColor(rawDev.id))
-            } else {
-                rawDev
-            }
-            val baseObj = AAJsonExplicitNulls.encodeToJsonElement(
-                ListDevicesResponseDeviceRecord.serializer(),
-                dev,
-            ) as? JsonObject
-            val meta = lanDeviceMeta(dev.id)
-            if (baseObj == null || meta == null) {
-                baseObj ?: JsonNull
-            } else {
-                buildJsonObject {
-                    for ((k, v) in baseObj) put(k, v)
-                    put("is_lan", true)
-                    when (meta) {
-                        is LanDeviceMeta.Direct -> {
-                            val activeEp = meta.runtime.activeEndpoint
-                            val epKey = activeEp?.key ?: meta.record.pinnedEndpoint ?: meta.record.lastGoodEndpoint
-                            if (epKey != null) put("lan_endpoint", epKey)
-                            activeEp?.kind?.let { put("lan_endpoint_kind", it) }
-                            meta.record.pinnedEndpoint?.let { put("lan_pinned_endpoint", it) }
-                            meta.record.cloudDeviceId?.let { put("lan_cloud_device_id", it) }
-                        }
-                        is LanDeviceMeta.Relayed -> {
-                            meta.entry.activeEndpoint?.let { put("lan_endpoint", it) }
-                            meta.entry.activeEndpointKind?.let { put("lan_endpoint_kind", it) }
-                            put("lan_relay_host_id", meta.entry.relayHostDeviceId)
-                            put("lan_relay_host_name", meta.entry.relayHostName)
-                            put("lan_via_cloud", meta.entry.viaCloud)
-                            meta.entry.cloudDeviceId?.let { put("lan_cloud_device_id", it) }
-                        }
-                    }
-                }
-            }
-        }
-        return kotlinx.serialization.json.JsonArray(elements)
-    }
+    fun devicesJsonForBridge(): JsonElement = bridgeCoordinator.devicesJsonForBridge()
 
-    private fun pairedDeviceIdsForBridge(): List<String> =
-        devices.filter { isDevicePaired(it.id) }.map { it.id }
-
-    internal fun pushDevicesToActiveWebViews() {
-        val dest = destination
-        if (!webPool.main.isReady) return
-        when (dest) {
-            is PrimaryDestination.Device -> {
-                val isEnc = tunnelPool.requiresE2ee(dest.deviceId)
-                webPool.main.send(
-                    NativeToWebMessage.ChromeRoute(
-                        BridgeRoute(
-                            kind = "device",
-                            deviceId = dest.deviceId,
-                            tab = dest.initialTab,
-                            encrypted = isEnc,
-                            paired = if (isEnc) isDevicePaired(dest.deviceId) else null,
-                            me = auth.currentUser?.label,
-                            userId = auth.currentUser?.id,
-                            devices = devicesJsonForBridge(),
-                        ),
-                    ),
-                )
-            }
-            is PrimaryDestination.Orches -> {
-                webPool.main.send(
-                    NativeToWebMessage.ChromeRoute(
-                        BridgeRoute(
-                            kind = "orches",
-                            me = auth.currentUser?.label,
-                            userId = auth.currentUser?.id,
-                            devices = devicesJsonForBridge(),
-                            pairedDeviceIds = pairedDeviceIdsForBridge(),
-                        ),
-                    ),
-                )
-            }
-            is PrimaryDestination.Conversation -> {
-                val dev = devices.firstOrNull { it.id == dest.deviceId } ?: return
-                val shared = DeviceSync.isSharedDevice(dev)
-                val ownerName = if (shared) dev.ownerDisplayName else null
-                val current = webPool.main.activeRoute
-                if (
-                    current != null &&
-                    current.kind == "chat" &&
-                    current.deviceId == dest.deviceId &&
-                    current.sessionId == dest.sessionId &&
-                    (current.isShared != shared || current.sharedOwnerName != ownerName)
-                ) {
-                    val isEnc = tunnelPool.requiresE2ee(dest.deviceId)
-                    webPool.main.syncRouteMetadata(
-                        BridgeRoute(
-                            kind = "chat",
-                            deviceId = dest.deviceId,
-                            sessionId = dest.sessionId,
-                            encrypted = isEnc,
-                            paired = if (isEnc) isDevicePaired(dest.deviceId) else null,
-                            me = auth.currentUser?.label,
-                            userId = auth.currentUser?.id,
-                            isShared = shared,
-                            sharedOwnerName = ownerName,
-                        ),
-                    )
-                }
-            }
-            else -> Unit
-        }
-    }
+    internal fun pushDevicesToActiveWebViews() = bridgeCoordinator.pushDevicesToActiveWebViews()
 
     internal fun refreshLiveUpdatesForDeviceChange() {
         val activeConv = destination as? PrimaryDestination.Conversation
@@ -2913,7 +1622,8 @@ class AppState(
         liveUpdates.cancelSessionEvent(deviceId, sessionId)
         sessionLastOpenedAtByKey["$deviceId:$sessionId"] = System.currentTimeMillis() / 1000.0
         activateEncryptedDevice(deviceId)
-        destination = PrimaryDestination.Conversation(deviceId, sessionId)
+        val dest = PrimaryDestination.Conversation(deviceId, sessionId)
+        destination = dest
         publishPushRuntimeSnapshot()
         syncLiveUpdateFromMerged()
         val wasUnread = mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == sessionId }?.unread == true
@@ -2928,22 +1638,7 @@ class AppState(
                 }
             }
         }
-        val isEncrypted = tunnelPool.requiresE2ee(deviceId)
-        val dev = devices.firstOrNull { it.id == deviceId }
-        val shared: Boolean? = dev?.let(DeviceSync::isSharedDevice)
-        webPool.main.navigate(
-            BridgeRoute(
-                kind = "chat",
-                deviceId = deviceId,
-                sessionId = sessionId,
-                encrypted = isEncrypted,
-                paired = if (isEncrypted) isDevicePaired(deviceId) else null,
-                me = auth.currentUser?.label,
-                userId = auth.currentUser?.id,
-                isShared = shared,
-                sharedOwnerName = if (shared == true) dev.ownerDisplayName else null,
-            ),
-        )
+        bridgeCoordinator.navigateMainForDestination(dest)
         if (!debugDemoActive) {
             conversationRuntime.openOrReconnect(deviceId, sessionId)
         }
@@ -2959,7 +1654,8 @@ class AppState(
         if (paired != false) {
             activateEncryptedDevice(deviceId)
         }
-        destination = PrimaryDestination.Device(deviceId, tab)
+        val dest = PrimaryDestination.Device(deviceId, tab)
+        destination = dest
         if (!debugDemoActive) {
             when (tab?.trim()?.lowercase()) {
                 "terminals" -> telemetry.recordFeatureUsed("terminal")
@@ -2968,18 +1664,7 @@ class AppState(
             }
         }
         publishPushRuntimeSnapshot()
-        webPool.main.navigate(
-            BridgeRoute(
-                kind = "device",
-                deviceId = deviceId,
-                tab = tab,
-                encrypted = isEncrypted,
-                paired = paired,
-                me = auth.currentUser?.label,
-                userId = auth.currentUser?.id,
-                devices = devicesJsonForBridge(),
-            ),
-        )
+        bridgeCoordinator.navigateMainForDestination(dest, overrideEncrypted = isEncrypted, overridePaired = paired)
     }
 
     fun openDrive(path: String = "/") {
@@ -2987,15 +1672,9 @@ class AppState(
         activeMenu = null
         drawerOpen = false
         stopConversationWatch(clearState = true)
-        destination = PrimaryDestination.Drive(path)
-        webPool.main.navigate(
-            BridgeRoute(
-                kind = "drive",
-                path = path,
-                me = auth.currentUser?.label,
-                userId = auth.currentUser?.id,
-            ),
-        )
+        val dest = PrimaryDestination.Drive(path)
+        destination = dest
+        bridgeCoordinator.navigateMainForDestination(dest)
     }
 
     fun openOrches() {
@@ -3004,15 +1683,7 @@ class AppState(
         stopConversationWatch(clearState = true)
         destination = PrimaryDestination.Orches
         if (!debugDemoActive) telemetry.recordFeatureUsed("orches_cloud")
-        webPool.main.navigate(
-            BridgeRoute(
-                kind = "orches",
-                me = auth.currentUser?.label,
-                userId = auth.currentUser?.id,
-                devices = devicesJsonForBridge(),
-                pairedDeviceIds = pairedDeviceIdsForBridge(),
-            ),
-        )
+        bridgeCoordinator.navigateMainForDestination(PrimaryDestination.Orches)
     }
 
     fun openNewConversation(deviceId: String? = null, agentId: String? = null, cwd: String? = null) {
@@ -3048,76 +1719,10 @@ class AppState(
         )
     }
 
-    fun panelBridgeRoute(panel: PanelSheetState): BridgeRoute {
-        val encrypted = tunnelPool.requiresE2ee(panel.deviceId)
-        return BridgeRoute(
-            kind = "panel",
-            deviceId = panel.deviceId,
-            sessionId = panel.sessionId,
-            tab = panel.tab,
-            path = panel.path,
-            slotId = panel.slotId,
-            terminalId = panel.terminalId,
-            encrypted = encrypted,
-            paired = if (encrypted) isDevicePaired(panel.deviceId) else null,
-            userId = auth.currentUser?.id,
-        )
-    }
+    fun panelBridgeRoute(panel: PanelSheetState): BridgeRoute =
+        bridgeCoordinator.panelBridgeRoute(panel)
 
-    internal fun replayCurrentRouteToMain() {
-        when (val d = destination) {
-            is PrimaryDestination.NewSession -> Unit
-            is PrimaryDestination.Conversation -> {
-                val isEnc = tunnelPool.requiresE2ee(d.deviceId)
-                val dev = devices.firstOrNull { it.id == d.deviceId }
-                val shared: Boolean? = dev?.let(DeviceSync::isSharedDevice)
-                webPool.main.navigate(
-                    BridgeRoute(
-                        kind = "chat",
-                        deviceId = d.deviceId,
-                        sessionId = d.sessionId,
-                        encrypted = isEnc,
-                        paired = if (isEnc) isDevicePaired(d.deviceId) else null,
-                        me = auth.currentUser?.label,
-                        userId = auth.currentUser?.id,
-                        isShared = shared,
-                        sharedOwnerName = if (shared == true) dev.ownerDisplayName else null,
-                    ),
-                )
-                activeSnapshotRaw?.let { snap ->
-                    webPool.main.send(NativeToWebMessage.AapSnapshot(d.deviceId, d.sessionId, snap))
-                }
-            }
-            is PrimaryDestination.Device -> {
-                val isEnc = tunnelPool.requiresE2ee(d.deviceId)
-                webPool.main.navigate(
-                    BridgeRoute(
-                        kind = "device",
-                        deviceId = d.deviceId,
-                        tab = d.initialTab,
-                        encrypted = isEnc,
-                        paired = if (isEnc) isDevicePaired(d.deviceId) else null,
-                        userId = auth.currentUser?.id,
-                        devices = devicesJsonForBridge(),
-                    ),
-                )
-            }
-            is PrimaryDestination.Drive -> {
-                webPool.main.navigate(BridgeRoute(kind = "drive", path = d.path, userId = auth.currentUser?.id))
-            }
-            PrimaryDestination.Orches -> {
-                webPool.main.navigate(
-                    BridgeRoute(
-                        kind = "orches",
-                        me = auth.currentUser?.label,
-                        userId = auth.currentUser?.id,
-                        devices = devicesJsonForBridge(),
-                        pairedDeviceIds = pairedDeviceIdsForBridge(),
-                    ),
-                )
-            }
-        }
-    }
+    internal fun replayCurrentRouteToMain() = bridgeCoordinator.replayCurrentRouteToMain()
 
     // ── Active Conversation AAP Streaming, 3-Stage Sync Lifecycle (`8c18f8eca`), Todo Slot Watch & Actions ──
     // Delegates cleanly to `ConversationRuntimeController` (owns `conversationScope`) & `ConversationActionExecutor`.
@@ -3426,7 +2031,7 @@ class AppState(
         syncLiveUpdateFromMerged()
     }
 
-    private fun syncLiveUpdateFromMerged() {
+    internal fun syncLiveUpdateFromMerged() {
         if (!liveUpdatesEnabled) {
             liveUpdates.dismiss(
                 keepForegroundNotification = LiveKeepAliveService.isActive && (mainHasActiveTerminals || sheetHasActiveTerminals),
@@ -3640,323 +2245,15 @@ class AppState(
     fun retryEncryptedDevice(deviceId: String) =
         deviceTrust.retryEncryptedDevice(deviceId)
 
-    // ── Bridge Message Handling (aa.native/3) ──
+    // ── Bridge Message Handling (aa.native/3 — delegates to `AppBridgeCoordinator`) ──
 
-    private fun handleBridgeMessage(
-        bridge: NativeWebViewBridge,
-        dispatcher: BridgeTransportDispatcher,
-        msg: WebToNativeMessage,
-    ) {
-        if (msg is WebToNativeMessage.RpcUnary &&
-            msg.service == "aa.v3.Agents" &&
-            msg.method in USAGE_INVALIDATING_AGENT_METHODS
-        ) {
-            val agentId = (msg.payload as? JsonObject)?.get("agent_id")?.let { (it as? JsonPrimitive)?.content }
-            if (!agentId.isNullOrBlank()) {
-                subscriptionUsageStore.invalidate(msg.deviceId, agentId)
-            } else {
-                subscriptionUsageStore.invalidateDevice(msg.deviceId)
-            }
-        }
-        if (dispatcher.handle(msg)) return
+    fun copyToClipboard(text: String) = bridgeCoordinator.copyToClipboard(text)
 
-        when (msg) {
-            is WebToNativeMessage.Copy -> {
-                copyToClipboard(msg.text)
-                showToast("已复制")
-            }
-            is WebToNativeMessage.UiToast -> showToast(msg.message, msg.tone)
-            is WebToNativeMessage.UiConfirm -> {
-                activeOverlay = ActiveNativeOverlay.Confirm(
-                    reqId = msg.reqId,
-                    bridge = bridge,
-                    title = msg.title,
-                    message = msg.message,
-                    confirmLabel = msg.confirmLabel,
-                    cancelLabel = msg.cancelLabel,
-                    destructive = msg.destructive,
-                    anchor = msg.anchor,
-                )
-            }
-            is WebToNativeMessage.UiMenu -> {
-                activeOverlay = ActiveNativeOverlay.Menu(
-                    reqId = msg.reqId,
-                    bridge = bridge,
-                    title = msg.title,
-                    options = msg.options,
-                    anchor = msg.anchor,
-                )
-            }
-            is WebToNativeMessage.UiPrompt -> {
-                activeOverlay = ActiveNativeOverlay.Prompt(
-                    reqId = msg.reqId,
-                    bridge = bridge,
-                    title = msg.title,
-                    message = msg.message,
-                    placeholder = msg.placeholder,
-                    initialValue = msg.initialValue,
-                    confirmLabel = msg.confirmLabel,
-                )
-            }
-            is WebToNativeMessage.UiImageViewer -> {
-                val resolvedDeviceId = msg.deviceId
-                    ?: panelSheet?.deviceId
-                    ?: (destination as? PrimaryDestination.Conversation)?.deviceId
-                    ?: (destination as? PrimaryDestination.Device)?.deviceId
-                    ?: deviceSettingsRequest?.deviceId
-                activeOverlay = ActiveNativeOverlay.ImageViewer(
-                    title = msg.title,
-                    dataBase64 = msg.dataBase64,
-                    path = msg.path,
-                    deviceId = resolvedDeviceId,
-                )
-            }
-            is WebToNativeMessage.AapLoadOlder -> {
-                scope.launch {
-                    try {
-                        val slice = tunnelPool.withAapSessions(msg.deviceId) {
-                            it.getTimelineRaw(
-                                sessionId = msg.sessionId,
-                                beforeTurnSeq = msg.beforeTurnSeq,
-                                epoch = msg.epoch,
-                            )
-                        }
-                        val liveConv = destination as? PrimaryDestination.Conversation
-                        if (liveConv?.deviceId == msg.deviceId && liveConv.sessionId == msg.sessionId) {
-                            (slice as? JsonObject)?.get("has_more")?.bool?.let { activeHasMore = it }
-                        }
-                        bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, slice))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (err: Throwable) {
-                        // Release WebView's `loadingOlder` spinner on error / epoch_mismatch
-                        // while preserving the last known `has_more` state instead of forcing `true`.
-                        val fallback = buildJsonObject {
-                            put("epoch", msg.epoch.orEmpty())
-                            put("turns", kotlinx.serialization.json.JsonArray(emptyList()))
-                            put("has_more", activeHasMore)
-                        }
-                        bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, fallback))
-                        showToast(err.message ?: "加载历史消息失败", "danger")
-                    }
-                }
-            }
-            is WebToNativeMessage.AapInteract -> respondInteraction(msg.interactionId, msg.actionId, msg.input)
-            is WebToNativeMessage.AapOpenSlot -> openPanelSheet(tab = "subagent", slotId = msg.slotId)
-            is WebToNativeMessage.NavOpenPanel -> {
-                if (settingsOpen && onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
-                    // Handled inside SettingsSheet's native nav stack (Model Gateway editor / Sync PIN).
-                } else if (deviceSettingsRequest != null && onDeviceSettingsWebNav?.invoke(msg.tab) == true) {
-                    // Handled inside DeviceSettingsSheet (remote device sign-out confirmation).
-                } else if (msg.tab == "close") {
-                    if (deviceSettingsRequest != null) {
-                        closeDeviceSettingsSheet()
-                    } else {
-                        closePanelSheet()
-                    }
-                } else {
-                    openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
-                }
-            }
-            is WebToNativeMessage.NavOpenFile -> {
-                val resolvedPath = resolveActiveSessionFilePath(msg.deviceId, msg.path)
-                val lower = resolvedPath.lowercase()
-                if (lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx")) {
-                    openBinaryFileExternally(msg.deviceId, resolvedPath)
-                } else {
-                    openPanelSheet(tab = "file", path = resolvedPath)
-                }
-            }
-            is WebToNativeMessage.NavDownloadFile -> {
-                downloadAndShareDeviceFile(msg.deviceId, msg.path, msg.filename)
-            }
-            is WebToNativeMessage.NavOpenSession -> {
-                panelSheet = null
-                complexWebSheet = null
-                openConversation(msg.deviceId, msg.sessionId)
-            }
-            is WebToNativeMessage.NavOpenNewSession -> {
-                panelSheet = null
-                complexWebSheet = null
-                openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
-            }
-            is WebToNativeMessage.NavOpenDeviceSettings -> {
-                panelSheet = null
-                complexWebSheet = null
-                openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
-            }
-            is WebToNativeMessage.NavPairDevice -> {
-                panelSheet = null
-                complexWebSheet = null
-                sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, resolveDeviceName(msg.deviceId))
-            }
-            is WebToNativeMessage.NavExportContext -> {
-                val active = destination as? PrimaryDestination.Conversation
-                if (active != null && active.deviceId == msg.deviceId && active.sessionId == msg.sessionId) {
-                    panelSheet = null
-                    complexWebSheet = null
-                    exportContextOpen = true
-                }
-            }
-            is WebToNativeMessage.NavOpenRoute -> {
-                when (msg.kind) {
-                    "device" -> {
-                        val devId = msg.deviceId?.takeIf { it.isNotBlank() } ?: return
-                        panelSheet = null
-                        complexWebSheet = null
-                        val settingsSection = DeviceSettingsSection.fromWire(msg.section)
-                        if (settingsSection != null) {
-                            openDeviceSettings(devId, settingsSection)
-                            return
-                        }
-                        val normalizedTab = msg.tab?.trim()?.lowercase()
-                        val validTab = when (normalizedTab) {
-                            "overview", "conversations", "terminals", "files", "previews", "logs" -> normalizedTab
-                            "sessions" -> "conversations"
-                            else -> null
-                        }
-                        openDevice(devId, tab = validTab)
-                    }
-                    "orches" -> {
-                        panelSheet = null
-                        complexWebSheet = null
-                        openOrches()
-                    }
-                    "settings" -> {
-                        panelSheet = null
-                        complexWebSheet = null
-                        pendingSettingsSection = msg.section
-                        settingsOpen = true
-                    }
-                    "help" -> {
-                        CustomTabsLauncher.open(app, resolveHelpCenterUrl(msg.slug))
-                    }
-                    else -> Unit
-                }
-            }
-            is WebToNativeMessage.NavOpenSheet -> {
-                val route = BridgeRoute(
-                    kind = "sheet",
-                    deviceId = msg.deviceId,
-                    sessionId = msg.sessionId,
-                    tab = msg.tab ?: msg.kind,
-                    path = msg.path,
-                    userId = auth.currentUser?.id,
-                )
-                complexWebSheet = ComplexWebSheetState(
-                    kind = msg.kind,
-                    title = msg.title ?: msg.kind,
-                    route = route,
-                )
-            }
-            is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(app, msg.url)
-            is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(app, msg.url)
-            is WebToNativeMessage.NavOpenDrive -> {
-                if (!isSignedInCloud) {
-                    showToast("云盘需要登录云端账号后使用。", "info")
-                } else {
-                    panelSheet = null
-                    complexWebSheet = null
-                    openDrive(msg.refOrPath)
-                }
-            }
-            else -> Unit
-        }
-    }
+    fun resolveConfirmOverlay(confirmed: Boolean) = bridgeCoordinator.resolveConfirmOverlay(confirmed)
 
-    fun copyToClipboard(text: String) {
-        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(AppChannelConfig.current.appName, text))
-    }
+    fun resolveMenuOverlay(selectedId: String?) = bridgeCoordinator.resolveMenuOverlay(selectedId)
 
-    private fun openBinaryFileExternally(deviceId: String, path: String) {
-        val resolvedPath = resolveActiveSessionFilePath(deviceId, path)
-        scope.launch {
-            try {
-                val res = tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
-                val bytes = if (res.encoding == "base64") {
-                    Base64.decode(res.content, Base64.DEFAULT)
-                } else {
-                    res.content.toByteArray(Charsets.UTF_8)
-                }
-                val fileName = resolvedPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
-                val mime = when {
-                    fileName.endsWith(".pdf", true) -> "application/pdf"
-                    fileName.endsWith(".docx", true) -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    fileName.endsWith(".xlsx", true) -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    else -> "*/*"
-                }
-                val file = withContext(Dispatchers.IO) { FileIntentLauncher.writePreviewFile(app, fileName, bytes) }
-                if (!FileIntentLauncher.openWithSystemViewer(app, file, mime)) {
-                    showToast("未找到可打开该文件的应用", "warning")
-                }
-            } catch (err: Throwable) {
-                showToast(err.message ?: "无法预览文件", "danger")
-            }
-        }
-    }
-
-    private fun downloadAndShareDeviceFile(deviceId: String, path: String, suggestedFilename: String? = null) {
-        val resolvedPath = resolveActiveSessionFilePath(deviceId, path).trim()
-        if (resolvedPath.isEmpty()) return
-        showToast("正在下载文件…", "info")
-        scope.launch {
-            try {
-                FileIntentLauncher.downloadAndShare(
-                    context = app,
-                    displayName = FileIntentLauncher.sanitizeDownloadFileName(suggestedFilename, resolvedPath),
-                    readChunk = { offset, maxBytes ->
-                        tunnelPool.withDeviceClient(deviceId) {
-                            it.fsRead(filePath = resolvedPath, maxBytes = maxBytes, offsetBytes = offset)
-                        }
-                    },
-                    onOversize = { showToast("文件超过 10 MB，请使用「转存到云盘」下载。", "warning") },
-                    onShareFailed = { showToast("未能打开系统分享面板", "warning") },
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                showToast(err.message ?: "文件下载失败", "danger")
-            }
-        }
-    }
-
-    fun resolveConfirmOverlay(confirmed: Boolean) {
-        val ov = activeOverlay as? ActiveNativeOverlay.Confirm ?: return
-        activeOverlay = null
-        ov.bridge.send(NativeToWebMessage.UiResult(ov.reqId, buildJsonObject { put("confirmed", confirmed) }))
-    }
-
-    fun resolveMenuOverlay(selectedId: String?) {
-        val ov = activeOverlay as? ActiveNativeOverlay.Menu ?: return
-        activeOverlay = null
-        ov.bridge.send(
-            NativeToWebMessage.UiResult(
-                ov.reqId,
-                buildJsonObject {
-                    if (selectedId != null) put("selected_id", selectedId) else put("selected_id", JsonNull)
-                },
-            ),
-        )
-    }
-
-    fun resolvePromptOverlay(value: String?) {
-        val ov = activeOverlay as? ActiveNativeOverlay.Prompt ?: return
-        activeOverlay = null
-        ov.bridge.send(
-            NativeToWebMessage.UiResult(
-                ov.reqId,
-                buildJsonObject {
-                    if (value != null) {
-                        put("cancelled", false)
-                        put("value", value)
-                    } else {
-                        put("cancelled", true)
-                    }
-                },
-            ),
-        )
-    }
+    fun resolvePromptOverlay(value: String?) = bridgeCoordinator.resolvePromptOverlay(value)
 
     // ── Settings & Preferences ──
 
@@ -3984,17 +2281,9 @@ class AppState(
         prefs.edit().putString("chat_font_size", value).apply()
     }
 
-    fun chromePrefsPayload(): Map<String, JsonElement> = mapOf(
-        "detail" to JsonPrimitive(chatDetail),
-        "subagent_detail" to JsonPrimitive(subagentDetail),
-        "send_while_running" to JsonPrimitive(sendWhileRunning),
-    )
+    fun chromePrefsPayload(): Map<String, JsonElement> = bridgeCoordinator.chromePrefsPayload()
 
-    fun broadcastChromePrefs() {
-        val msg = NativeToWebMessage.ChromePrefs(chromePrefsPayload())
-        webPool.main.send(msg)
-        webPool.sheetIfCreated?.send(msg)
-    }
+    fun broadcastChromePrefs() = bridgeCoordinator.broadcastChromePrefs()
 
     fun updateChatDetail(value: String) {
         chatDetail = value
@@ -4231,7 +2520,7 @@ class AppState(
         }
     }
 
-    private fun observeWatchSessionNotification(deviceId: String, ev: dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent) {
+    internal fun observeWatchSessionNotification(deviceId: String, ev: dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent) {
         when (ev.type) {
             "sessions_snapshot" -> {
                 watchNotificationTracker.onSessionsSnapshot(deviceId, ev.sessions.orEmpty())
@@ -4578,10 +2867,9 @@ class AppState(
     // ── Debug-only Visual Demo Seeder (delegates to `debug/DebugDemoSeeder.kt`, NEVER active in Release) ──
 
     internal fun stopBackgroundTasksForDebugDemo() {
-        controlWatchJob?.cancel()
-        controlWatchJob = null
+        workspaceSync.stopControlPlaneWatch()
         conversationRuntime.stopWatch(clearState = false)
-        cancelAllDeviceWatchers()
+        workspaceSync.disposeAllDeviceScopes()
         lanTopology.disposeAllPeerScopes()
     }
 
@@ -4602,20 +2890,6 @@ class AppState(
         private const val UPDATE_INITIAL_CHECK_DELAY_MS = 15_000L
         private const val UPDATE_PERIODIC_CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
         const val NORMAL_DOWNGRADE_BLOCKED_MSG = "此设备已切换为标准保护，但本机仍要求端到端加密连接。"
-        private const val SLICE_PERSIST_DEBOUNCE_MS = 600L
-        private const val HEALTHY_WATCH_RESET_MS = 10_000L
         private const val BACKGROUND_IDLE_CLOSE_DELAY_MS = 30_000L
-        private val USAGE_INVALIDATING_AGENT_METHODS = setOf(
-            "set_provider",
-            "remove_provider",
-            "switch_provider",
-            "apply_agent_config",
-            "restore_agent_config",
-            "sign_out",
-            "save_provider",
-            "use_official_login",
-            "set_active_provider",
-            "update_settings",
-        )
     }
 }
