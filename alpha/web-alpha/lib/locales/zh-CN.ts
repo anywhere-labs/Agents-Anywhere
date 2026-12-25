@@ -72,6 +72,7 @@ export const zhCN: Messages = {
   "shell.openWebApp": "打开网页版",
   "shell.navAdmin": "管理后台",
   "shell.navDrive": "云盘",
+  "shell.navMobileConnect": "手机连接",
   "admin.navGroup": "概览与分析",
   "admin.navManageGroup": "管理与治理",
   "admin.nav.overview": "概览与统计",

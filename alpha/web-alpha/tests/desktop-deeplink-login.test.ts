@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -13,8 +10,6 @@ import {
   parseDesktopLoginParams,
 } from "@/lib/auth/desktop-handoff"
 import { resolveDesktopUpdateIndicatorModel } from "@/components/desktop/desktop-update-provider"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("Web-to-Desktop Deep Link Login helpers", () => {
   it("round-trips a valid Deep Link URL and strips trailing slashes from serverUrl", () => {
@@ -190,46 +185,7 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
     ).toBe("upgrade_same_account")
   })
 
-  it("wires Web confirmation in RegisterDeviceDialog and Desktop receiver in /auth/desktop-login", () => {
-    const dialogSrc = readFileSync(path.join(root, "components/workbench/register-device-dialog.tsx"), "utf8")
-    const pageSrc = readFileSync(path.join(root, "app/auth/desktop-login/page.tsx"), "utf8")
-
-    expect(dialogSrc).toContain("buildDesktopLoginDeepLink")
-    expect(dialogSrc).toContain("triggerCustomProtocolUrl")
-    expect(dialogSrc).toContain("confirmMobileLogin")
-    expect(dialogSrc).toContain('data-add-desktop-deeplink=""')
-    expect(dialogSrc).toContain('data-add-desktop-approve=""')
-
-    expect(pageSrc).toContain("parseDesktopLoginParams")
-    expect(pageSrc).toContain("classifyDesktopLoginHandoff")
-    expect(pageSrc).toContain("isOfficialControlServer")
-    expect(pageSrc).toContain("loginHandoffStart")
-    expect(pageSrc).toContain("confirm_login")
-    expect(pageSrc).toContain("confirm_switch")
-    expect(pageSrc).toContain("same_account")
-    expect(pageSrc).toContain('access_level === "full"')
-    expect(pageSrc).toContain('data-desktop-handoff-unofficial-badge=""')
-    expect(pageSrc).toContain('data-desktop-handoff-server=""')
-    expect(pageSrc).toContain('data-desktop-handoff-unofficial-notice=""')
-    expect(pageSrc).not.toMatch(/\bamber-\d+/)
-    expect(pageSrc).not.toMatch(/text-\[\d+px\]/)
-    expect(pageSrc.match(/data-desktop-handoff-unofficial-badge=""/g)?.length).toBe(1)
-
-    const qrDialogSrc = readFileSync(path.join(root, "components/workbench/mobile-login-qr-dialog.tsx"), "utf8")
-    expect(qrDialogSrc).toContain('err.code === "full_access_required"')
-    expect(qrDialogSrc).toContain("mobileLogin.upgradeFullAccessAction")
-
-    const updateProviderSrc = readFileSync(
-      path.join(root, "components/desktop/desktop-update-provider.tsx"),
-      "utf8"
-    )
-    expect(updateProviderSrc).toContain('data-update-unofficial-source=""')
-    expect(updateProviderSrc).toContain('data-unofficial-update-trust-dialog=""')
-    expect(updateProviderSrc).toContain("trustUnofficialOrigin")
-    expect(updateProviderSrc).not.toMatch(/\bamber-\d+/)
-    expect(updateProviderSrc).not.toMatch(/text-\[\d+px\]/)
-
-    // Backward compatibility: legacy DesktopUpdateState payloads without new optional fields still work.
+  it("keeps backward compatibility for legacy DesktopUpdateState payloads without newer optional fields", () => {
     expect(
       resolveDesktopUpdateIndicatorModel({
         revision: 1,

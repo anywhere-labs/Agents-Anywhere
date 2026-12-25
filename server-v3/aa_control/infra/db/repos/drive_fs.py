@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import and_, bindparam, delete, func, or_, select, text, update
@@ -19,7 +21,7 @@ from aa_control.core.drive import (
     join_drive_path,
 )
 from aa_control.core.errors import ConflictError
-from aa_control.core.utc import utc_now_iso
+from aa_control.core.utc import utc_now, utc_now_iso
 from aa_control.infra.db import schema
 from aa_control.infra.db.repos.rows import (
     DriveFileRow,
@@ -42,6 +44,10 @@ _DRIVE_ACTIVE_STATUSES = ("pending", "ready")
 def _drive_lock_key(user_id: str) -> int:
     digest = hashlib.blake2b(f"aa-drive-namespace:{user_id}".encode(), digest_size=8).digest()
     return int.from_bytes(digest, "big", signed=True)
+
+
+def _wall_clock_now() -> int:
+    return int(utc_now().timestamp())
 
 
 def _path_within(column: Any, path: str) -> Any:
@@ -261,6 +267,32 @@ class _DriveNamespace:
 class DriveFilesystemRepoMixin(RepositoryBase):
     """Persistence methods for Drive folders, path lookups, atomic placements, moves, and recursive deletes."""
 
+    def _get_non_pg_drive_lock(self) -> asyncio.Lock:
+        lock: asyncio.Lock | None = getattr(self, "_non_pg_drive_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._non_pg_drive_lock = lock
+        return lock
+
+    @asynccontextmanager
+    async def _drive_account_tx(self, user_id: str) -> AsyncIterator[AsyncConnection]:
+        """Serialize account-scoped drive mutations inside one DB transaction.
+
+        PostgreSQL uses a per-account transaction-scoped advisory lock (``pg_advisory_xact_lock``);
+        non-PostgreSQL engines (in-memory SQLite unit tests) fall back to a repo-scoped ``asyncio.Lock``.
+        """
+        if self._engine.dialect.name == "postgresql":
+            async with self._engine.begin() as conn:
+                await conn.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": _drive_lock_key(user_id)},
+                )
+                yield conn
+        else:
+            async with self._get_non_pg_drive_lock():
+                async with self._engine.begin() as conn:
+                    yield conn
+
     async def get_drive_folder(self, folder_id: str) -> DriveFolderRow | None:
         async with self._engine.connect() as conn:
             row = (
@@ -330,13 +362,14 @@ class DriveFilesystemRepoMixin(RepositoryBase):
         user_id: str,
         path: str,
         exist_ok: bool,
-        now_ts: int,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> tuple[DriveFolderRow, bool]:
         """mkdir -p ``path``; returns the folder and whether it was created."""
         try:
-            async with self._engine.begin() as conn:
-                ns = _DriveNamespace(conn, user_id, now_ts)
-                await ns.lock()
+            async with self._drive_account_tx(user_id) as conn:
+                current_now = clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+                ns = _DriveNamespace(conn, user_id, current_now)
                 existing = await ns.folder(path)
                 if existing is not None:
                     if exist_ok:
@@ -355,34 +388,54 @@ class DriveFilesystemRepoMixin(RepositoryBase):
         *,
         file_id: str,
         user_id: str,
-        target_path: str,
         on_conflict: str,
         fallback_path: str | None,
-        now_ts: int,
         etag: str | None,
-        expires_at: int,
         rename_filename: bool,
         supersede_vfs_path: str | None,
+        now_ts: int | None = None,
+        expires_at: int | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> DrivePlacement | None:
-        """Turn a pending upload into a ready file at ``target_path`` (settled by ``on_conflict``).
+        """Turn a pending upload into a ready file at its freshly re-read DB ``row.path`` (settled by ``on_conflict``).
 
-        ``fallback_path`` is used when the target cannot be taken at all (Orches files whose path collides with a
-        folder or sits under a file). ``supersede_vfs_path`` soft-deletes older ready versions of an Orches file.
-        Returns None when the reservation is gone (deleted meanwhile).
+        Re-reads both the row and wall clock inside the per-account lock so concurrent folder renames and upload
+        reservation expiry cannot race with placement:
+        - Conflict resolution, fallback, and returned path always use the fresh ``row.path`` from the DB.
+        - Expired pending reservations (``upload_expires_at <= now``) are atomically transitioned to
+          ``status = 'deleted'`` inside the transaction and reported with ``expired=True`` so quota cannot be
+          overcommitted.
+        - Already-ready rows return idempotently (with ``already_ready=True``).
+        - Missing or already soft-deleted rows return ``None``.
         """
         tbl = schema.drive_files
         for attempt in range(3):
+            current_path = file_id
             try:
-                async with self._engine.begin() as conn:
-                    ns = _DriveNamespace(conn, user_id, now_ts)
-                    await ns.lock()
+                async with self._drive_account_tx(user_id) as conn:
+                    current_now = (
+                        clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+                    )
+                    ns = _DriveNamespace(conn, user_id, current_now)
                     row = await ns.file(file_id)
-                    if row is None or row.user_id != user_id or row.status != "pending":
+                    if row is None or row.user_id != user_id:
                         return None
+                    if row.status == "ready":
+                        if row.expires_at <= current_now:
+                            return DrivePlacement(file=row, superseded=[], already_ready=True, expired=True)
+                        return DrivePlacement(file=row, superseded=[], already_ready=True)
+                    if row.status != "pending":
+                        return None
+                    if row.upload_expires_at <= current_now:
+                        await ns.mark_deleted([row.id])
+                        deleted_row = await ns.file(file_id)
+                        return DrivePlacement(file=deleted_row or row, superseded=[], expired=True)
+
+                    current_path = row.path
                     try:
-                        final_path, replaced = await ns.claim(target_path, on_conflict)
+                        final_path, replaced = await ns.claim(current_path, on_conflict)
                     except ConflictError:
-                        if fallback_path is None or fallback_path == target_path:
+                        if fallback_path is None or fallback_path == current_path:
                             raise
                         final_path, replaced = await ns.claim(fallback_path, "rename")
                     superseded = {old.id: old for old in replaced}
@@ -401,25 +454,35 @@ class DriveFilesystemRepoMixin(RepositoryBase):
                         for item in older:
                             superseded.setdefault(str(item["id"]), _to_drive_file(item))
                         await ns.mark_deleted(list(superseded))
+                    effective_expires_at = expires_at if expires_at is not None else (current_now + row.ttl_seconds)
                     values: dict[str, Any] = {
                         "status": "ready",
                         "path": final_path,
                         "parent_path": drive_parent(final_path),
                         "etag": etag,
-                        "expires_at": expires_at,
+                        "expires_at": effective_expires_at,
                         "completed_at": ns.now_iso,
                         "updated_at": ns.now_iso,
                     }
                     if rename_filename:
                         values["filename"] = drive_basename(final_path)
-                    await conn.execute(update(tbl).where(tbl.c.id == file_id).values(**values))
+                    res = await conn.execute(
+                        update(tbl)
+                        .where(tbl.c.id == file_id, tbl.c.status == "pending")
+                        .values(**values)
+                    )
+                    if res.rowcount != 1:
+                        raise ConflictError(
+                            f"{current_path} changed while placing the file; try again",
+                            code="drive_path_conflict",
+                        )
                     placed = await ns.file(file_id)
                     assert placed is not None
                     return DrivePlacement(file=placed, superseded=list(superseded.values()))
             except IntegrityError as exc:
                 if attempt == 2:
                     raise ConflictError(
-                        f"{target_path} changed while placing the file; try again",
+                        f"{current_path} changed while placing the file; try again",
                         code="drive_path_conflict",
                     ) from exc
         return None
@@ -430,17 +493,18 @@ class DriveFilesystemRepoMixin(RepositoryBase):
         file_id: str,
         user_id: str,
         new_path: str,
-        now_ts: int,
         rename_filename: bool,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> DriveFileRow | None:
         """Rename/move one ready file; a taken target is 409 drive_path_conflict. None when the file is gone."""
         tbl = schema.drive_files
         try:
-            async with self._engine.begin() as conn:
-                ns = _DriveNamespace(conn, user_id, now_ts)
-                await ns.lock()
+            async with self._drive_account_tx(user_id) as conn:
+                current_now = clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+                ns = _DriveNamespace(conn, user_id, current_now)
                 row = await ns.file(file_id)
-                if row is None or row.user_id != user_id or row.status != "ready" or row.expires_at <= now_ts:
+                if row is None or row.user_id != user_id or row.status != "ready" or row.expires_at <= current_now:
                     return None
                 if row.path == new_path:
                     return row
@@ -468,15 +532,16 @@ class DriveFilesystemRepoMixin(RepositoryBase):
         folder_id: str,
         user_id: str,
         new_path: str,
-        now_ts: int,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> DriveFolderMove | None:
         """Rename/move a folder with its whole subtree (subfolders, files and pending uploads into it)."""
         folders = schema.drive_folders
         files = schema.drive_files
         try:
-            async with self._engine.begin() as conn:
-                ns = _DriveNamespace(conn, user_id, now_ts)
-                await ns.lock()
+            async with self._drive_account_tx(user_id) as conn:
+                current_now = clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+                ns = _DriveNamespace(conn, user_id, current_now)
                 folder = await ns.folder_by_id(folder_id)
                 if folder is None:
                     return None
@@ -564,14 +629,15 @@ class DriveFilesystemRepoMixin(RepositoryBase):
         *,
         folder_id: str,
         user_id: str,
-        now_ts: int,
+        now_ts: int | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> DriveFolderDeletion | None:
         """Delete a folder recursively: its folder rows go, every file (and pending upload) below it is soft-deleted."""
         folders = schema.drive_folders
         files = schema.drive_files
-        async with self._engine.begin() as conn:
-            ns = _DriveNamespace(conn, user_id, now_ts)
-            await ns.lock()
+        async with self._drive_account_tx(user_id) as conn:
+            current_now = clock() if clock is not None else (now_ts if now_ts is not None else _wall_clock_now())
+            ns = _DriveNamespace(conn, user_id, current_now)
             folder = await ns.folder_by_id(folder_id)
             if folder is None:
                 return None

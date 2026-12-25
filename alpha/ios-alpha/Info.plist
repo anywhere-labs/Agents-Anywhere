@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>AADisplayVersion</key>
-	<string>3.0.0-beta.12</string>
+	<string>3.0.1</string>
 	<key>AAAppChannel</key>
 	<string>$(AA_APP_CHANNEL)</string>
 	<key>AAURLScheme</key>

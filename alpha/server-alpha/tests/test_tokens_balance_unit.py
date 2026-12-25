@@ -10,6 +10,9 @@ from aa_control.core.config import ControlSettings, TokensAnywhereConfig
 from aa_control.infra.tokens_client import (
     HttpTokensAnywhereClient,
     TokensBalanceResult,
+    TokensDevicePollResult,
+    TokensDeviceStartResult,
+    TokensManagedKeyResult,
     TokensRefreshResult,
 )
 from aa_control.services.assistant_service import AssistantService
@@ -25,6 +28,7 @@ class _FakeTokensRow:
     refreshed_at: int
     created_at: str
     tokens_url: str | None
+    client_id: str | None = None
     model_overrides_json: str | None = None
 
 
@@ -83,8 +87,9 @@ class _FakeTokensClient:
         self.reject_first_token: str | None = None
 
     async def refresh_token(
-        self, *, refresh_token: str, base_url: str | None = None
+        self, *, refresh_token: str, base_url: str | None = None, client_id: str | None = None
     ) -> TokensRefreshResult:
+        del refresh_token, base_url, client_id
         self.refresh_calls += 1
         return TokensRefreshResult(
             status="refreshed",
@@ -95,6 +100,7 @@ class _FakeTokensClient:
     async def get_balance(
         self, *, access_token: str, base_url: str | None = None
     ) -> TokensBalanceResult:
+        del base_url
         self.balance_calls.append(access_token)
         if self.reject_first_token == access_token:
             self.reject_first_token = None
@@ -107,8 +113,29 @@ class _FakeTokensClient:
             bonus="2.000000",
         )
 
-    async def revoke_token(self, *, token: str, base_url: str | None = None) -> bool:
+    async def revoke_token(
+        self, *, token: str, base_url: str | None = None, client_id: str | None = None
+    ) -> bool:
+        del token, base_url, client_id
         return True
+
+    async def start_device_authorization(
+        self, *, base_url: str | None = None, client_id: str | None = None
+    ) -> TokensDeviceStartResult:
+        del base_url, client_id
+        return TokensDeviceStartResult(status="transient_error")
+
+    async def poll_device_token(
+        self, *, device_code: str, base_url: str | None = None, client_id: str | None = None
+    ) -> TokensDevicePollResult:
+        del device_code, base_url, client_id
+        return TokensDevicePollResult(status="transient_error")
+
+    async def create_managed_key(
+        self, *, access_token: str, app: str, base_url: str | None = None
+    ) -> TokensManagedKeyResult:
+        del access_token, app, base_url
+        return TokensManagedKeyResult(status="transient_error")
 
     async def close(self) -> None:
         return None

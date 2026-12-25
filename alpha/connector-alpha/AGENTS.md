@@ -27,9 +27,12 @@
   - 纯配置 / 存储 / 规则模块 → 照 `src/runtime/agent-config/backup-store.ts`、`src/runtime/agent-config/vendor-models.ts` 写：与宿主解耦、易于纯单测覆盖。
   - 新增或维护 Agent 原生配置驱动 → 照 `src/runtime/agent-config/vendor-drivers/`（如 `claude.ts`、`codex.ts`、`omp.ts`、`opencode.ts`、`readonly.ts`）写：单 Agent 或紧密家族独立成文件，`src/runtime/agent-config/drivers.ts` 仅保留薄注册表门面。
 - **反例（历史大文件，禁止继续膨胀）**：
-  - `src/services/agents-service.ts`（3064 行）
-  - `src/runtime/agents/multi-agent-aap-hub.ts`（3180 行）
-  - `src/host/connector-host.ts`（3208 行）
+  - `src/services/agents-service.ts`（3566 行）
+  - `src/runtime/agents/multi-agent-aap-hub.ts`（3810 行；后续按 3 个领域抽屉逐步拆解：① 会话列表 SWR 缓存、② 活跃子 Agent 路由表、③ Sidecar Overlay 桥接，不再只包外层事件总线）
+- **Cordis 架构硬边界（由 `tests/connector-full-cordis.test.ts` 自动化守护）**：
+  - 全仓 `extends Service` 子类禁用 ES `#private`（必须用 TypeScript `private _`）。
+  - `src/host/cordis/*.ts` 严禁回引 `../connector-host`（依赖一律经 Cordis `ctx` / `hostBus` 注入）且单文件 `≤ 750` 行；`src/runtime/agents/drivers/*.ts` 单文件 `≤ 450` 行。
+  - `connector-host.ts` 锁定 `≤ 1300` 行、`agent-process.ts` 锁定 `≤ 500` 行；全仓新建源文件 `≤ 1200` 行，既有历史大文件冻结只降不升。
 
 ## 预置抽屉与「碰了就搬一块」
 

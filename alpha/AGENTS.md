@@ -1,6 +1,6 @@
 # Agents Anywhere Alpha (`alpha/`) — Agent 工作指南
 
-> **实验性快速迭代沙箱**：`alpha/` 是 Agents Anywhere v3 的全栈独立实验区，**不承诺稳定性、可用性或数据持久性**，可随时部署至 [`https://alpha.agents-anywhere.com`](https://alpha.agents-anywhere.com)。所有 Alpha 端在包名、数据目录、端口、mDNS 与 URL Scheme 上均与 Stable/Beta 彻底隔离，可在同一台电脑与手机上 100% 并存运行。
+> **默认开发主工作区（Alpha-First）**：本仓库所有日常功能开发、Bug 修复与本地验证**默认一律在 `alpha/` 内进行**；只有在准备发布或合入 Stable 之前，才通过 `node scripts/alpha-sync.mjs promote` 同步到 `alpha/` 之外。`alpha/` 面向 [`https://alpha.agents-anywhere.com`](https://alpha.agents-anywhere.com)，不承诺稳定性、可用性或数据持久性；所有 Alpha 端在包名、数据目录、端口、mDNS 与 URL Scheme 上均与 Stable/Beta 彻底隔离，可在同一台电脑与手机上 100% 并存运行。
 
 本文件写给在 `alpha/` 目录下工作的编码 Agent 与外部贡献者。人类快速上手指南见 [alpha/README.md](README.md)；主线规范见根目录 [AGENTS.md](../AGENTS.md)。
 

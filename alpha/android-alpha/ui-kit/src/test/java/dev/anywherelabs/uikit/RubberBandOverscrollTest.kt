@@ -123,4 +123,29 @@ class RubberBandOverscrollTest {
         assertEquals(UIKitRubberBandOverscrollFactory(0.55f), UIKitRubberBandOverscrollFactory(0.55f))
         assertEquals(UIKitRubberBandOverscrollFactory(0.55f).hashCode(), UIKitRubberBandOverscrollFactory(0.55f).hashCode())
     }
+
+    @Test
+    fun isolatedNestedScrollCapturesTopAndBottomBoundaryAndUnwindsBeforeListScrolls() {
+        val effect = UIKitRubberBandOverscrollEffect()
+        effect.setViewportHeightForTest(640f)
+        val conn = effect.asIsolatedVerticalNestedScroll(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+
+        // Pulling down at top boundary (`available.y = +270`) is fully consumed so ancestor ModalSheet never dismisses.
+        val postConsumed = conn.onPostScroll(
+            consumed = Offset.Zero,
+            available = Offset(0f, 270f),
+            source = NestedScrollSource.UserInput,
+        )
+        assertEquals(Offset(0f, 270f), postConsumed)
+        assertTrue("Isolated overscroll must activate on top boundary pull", effect.isStretchedY)
+
+        // Dragging back up unwinds the rubber band first during onPreScroll before list content scrolls.
+        val pre1 = conn.onPreScroll(Offset(0f, -100f), NestedScrollSource.UserInput)
+        assertEquals(Offset(0f, -100f), pre1)
+        assertTrue("Remaining stretch should stay active until fully unwound", effect.isStretchedY)
+
+        val pre2 = conn.onPreScroll(Offset(0f, -200f), NestedScrollSource.UserInput)
+        assertEquals(Offset(0f, -170f), pre2)
+        assertFalse("Overscroll should settle cleanly at zero once fully unwound", effect.isStretchedY)
+    }
 }

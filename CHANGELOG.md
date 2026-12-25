@@ -4,30 +4,61 @@
 
 ## 未发布
 
+### 升级须知
+
+- 手机端直接连接 Tokens Anywhere（设备授权码登录）需要 Server v3 执行 `v3_16` 数据库迁移（仅在 Tokens 连接表新增可空列，不改写已有数据，兼容旧版客户端与已有连接）。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+
+### iOS
+
+- 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过系统内置浏览器打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+
+### Android
+
+- 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过 Chrome Custom Tabs 打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+
+## 3.0.1（2026-12-22）
+
+### 升级须知
+
+- 退出登录解绑浏览器云推送与服务端排队推送发前校验需要 Server v3 执行 `v3_15` 数据库迁移（仅在客户端表新增可空列，不改写已有数据，兼容旧版客户端与设备端）。（[#1297](https://github.com/anywhere-labs/Agents-Anywhere/pull/1297)）
+
+### 会话创建与消息交付
+
+- 升级控制面与内置 `aa-router` 镜像至 `meshcall v0.5.3`：建立设备连接隧道时改为由 Router 原生按 O(1) 交集计算可用服务与协作者方法权限，彻底移除建连前全量拉取注册表的开销，并同步为共享设备在线连接统计启用 Router 侧按设备过滤查询，显著降低高并发下的连接延迟与 Router 锁竞争（兼容滚动升级期间的旧版 Router 自动回退）。（[#1306](https://github.com/anywhere-labs/Agents-Anywhere/pull/1306)）
+- 大幅优化 Antigravity 实验性原生模式的长对话打开速度、多会话并发流畅度与历史翻页体验：移除本地数据库直读并全面改用官方接口与分页状态订阅，数万步超长对话首屏仅按需加载最近轮次并在向上滚动时惰性翻页（不影响实时消息流与审批），缓存模型/权限策略/命令目录与已知模式并解除跨会话全局串行阻塞与临时媒体无限累积，同时补齐图片、文件引用、提问结果、系统提示、命令状态与累计文件变更展示，并将桌面端辅助插件升级至 `0.1.7`（在「设备设置 › Agent › Antigravity」可一键更新，兼容旧版插件自动降级）。（[#1303](https://github.com/anywhere-labs/Agents-Anywhere/pull/1303)、[#1304](https://github.com/anywhere-labs/Agents-Anywhere/pull/1304)）
+- 修复创建新对话已成功但首条消息发送失败时，使用同一请求重试会重复建出第二个对话的问题；同步优化 WorkBuddy 超长历史对话的轮询开销并在无人查看且空闲时自动裁剪重缓存。（[#1299](https://github.com/anywhere-labs/Agents-Anywhere/pull/1299)）
+- 修复 `orches` 命令行在多台设备存在相同原生会话编号时短编号可能跨设备错投到另一台电脑的问题，并修复本机多个 `orches` 进程并发执行时分配重复或丢失短编号的问题（存在跨设备歧义时现会明确提示指定设备）。（[#1298](https://github.com/anywhere-labs/Agents-Anywhere/pull/1298)）
+- 修复云盘文件上传确认期间移动或重命名所在文件夹时可能误覆盖旧路径下同名文件的问题，并修复上传额度预留临近过期时与完成确认或过期清理并发竞争导致超额或误删已完成文件的问题。（[#1296](https://github.com/anywhere-labs/Agents-Anywhere/pull/1296)）
+- 修复鸿蒙客户端新建对话、发送消息、首次加载对话快照与响应审批时与设备端协议不一致导致报错或重复建会话的问题，并修复解除设备配对或退出账号期间在途连接完成后仍回填连接池的问题。（[#1301](https://github.com/anywhere-labs/Agents-Anywhere/pull/1301)）
+
 ### Codex 与 Claude
 
 - 修复打开超长或大体积分页 Codex 对话（`historyMode: "paginated"`）时持续转圈卡死并超时的问题：首屏改用按需分页加载最新轮次并在向上翻页时惰性拉取更早历史，控制单帧体积并移除全量历史隐式加载，同时为底层 Codex RPC 补齐请求超时、取消透传与损坏响应快速失败恢复（保持对旧版 Codex 的自动回退兼容）。（[#1289](https://github.com/anywhere-labs/Agents-Anywhere/pull/1289)）
 
+### Web 与 Desktop 界面
+
+- 对话最后一轮已完成回复的底部操作栏（及右键菜单）新增「导出上下文」快捷按钮，点击即可直接进入导出上下文交互，无需再到顶栏菜单里寻找。（[#1305](https://github.com/anywhere-labs/Agents-Anywhere/pull/1305)）
+- 修复网页端退出当前账号或全部登出后仍可能继续收到旧账号云端通知的问题：退出时自动解绑当前账号的浏览器推送并在展示通知前核验当前有效账号（不影响同浏览器中其他已登录账号），同时服务端云端推送队列在发出与每次重试前复核目标客户端与远程启动令牌归属，自动丢弃已注销或过期任务。（[#1297](https://github.com/anywhere-labs/Agents-Anywhere/pull/1297)）
+- 修复设备连接临近续期并丢包时写操作（如新建终端）可能被自动重放两次的问题，修复同一设备不同对话出现相同提问编号时通知互相吞掉的问题，并修复手机扫码登录切换账号或刷新二维码后旧确认结果延迟返回误覆盖新二维码状态的问题。（[#1299](https://github.com/anywhere-labs/Agents-Anywhere/pull/1299)）
+- 优化「手机扫码登录」与「在手机上使用」页面提示并完善双语帮助文档：登录弹窗现明确标注需使用 3.0.0 及以上版本手机 App 扫码，并在二维码下方以朴实提示卡片说明旧版（v2）扫码常见报错与直达帮助中心的「查看详细排查说明」入口；点击「下载最新版（3.0.0+）」会以叠层二级弹窗展示官网下载二维码并醒目标注「请使用手机系统相机扫码」，点击「我已下载」即可直接回到登录二维码继续登录；同步在应用内帮助中心（`/help/mobile`）与安装/升级文档补充深浅色实机配图、TestFlight 安装说明及完整的扫码与 v2 升级排查问答。（[#1292](https://github.com/anywhere-labs/Agents-Anywhere/pull/1292)、[#1293](https://github.com/anywhere-labs/Agents-Anywhere/pull/1293)）
+
 ### iOS
 
+- 对话最后一轮已完成回复的底部操作栏新增「导出上下文」快捷按钮，点按即可直接打开原生导出上下文面板。（[#1305](https://github.com/anywhere-labs/Agents-Anywhere/pull/1305)）
+- 修复关闭灵动岛远程启动或退出账号时，在途的旧注册请求晚于注销完成返回导致远端配置被重新写回的问题。（[#1300](https://github.com/anywhere-labs/Agents-Anywhere/pull/1300)）
 - 移动端设备页项目操作现与侧边栏及桌面端统一为仅保留「隐藏项目」（带撤销提示，可在「设备设置 › 已隐藏」找回），移除残留的「归档项目」「移除项目」及「已归档项目」分组，并过滤已隐藏项目下的未置顶对话同时保留置顶对话可见。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）
 - 「设备设置」首页及「通用」页新增「在此设备上登出」入口，支持远程吊销其他工作电脑的云端凭据并使其回到离线模式（离线或未配对状态下也可直接操作）。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）
 - 修复平板及宽屏分栏侧边栏中「Orches」图标显示异常的问题：改用原生模板矢量图资源并复用统一的侧栏菜单行渲染，完整适配原生液态玻璃侧边栏的前景着色与深浅色对比。（[#1288](https://github.com/anywhere-labs/Agents-Anywhere/pull/1288)）
 
 ### Android
 
+- 对话最后一轮已完成回复的底部操作栏新增「导出上下文」快捷按钮，点按即可直接打开原生导出上下文面板。（[#1305](https://github.com/anywhere-labs/Agents-Anywhere/pull/1305)）
+- 修复重命名或置顶对话请求延迟返回时，可能误改到另一台设备上的同名对话或覆盖较新状态的问题。（[#1300](https://github.com/anywhere-labs/Agents-Anywhere/pull/1300)）
 - 移动端设备页项目操作现与侧边栏及桌面端统一为仅保留「隐藏项目」（带撤销提示，可在「设备设置 › 已隐藏」找回），移除残留的「归档项目」「移除项目」及「已归档项目」分组，并过滤已隐藏项目下的未置顶对话同时保留置顶对话可见。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）
 - 「设备设置」首页及「通用」页新增「在此设备上登出」入口，支持远程吊销其他工作电脑的云端凭据并使其回到离线模式（离线或未配对状态下也可直接操作）。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）
 - 优化系统返回键交互：在侧边栏未展开时按返回键先展开侧边栏；侧边栏已展开时再按返回键收起侧边栏并提示「再按一次返回退出应用」，2 秒内再次返回即可退出（弹窗、菜单、二级侧栏与页内返回保持优先响应，且悬浮提示条不再中断退出计时或暂停页面转圈）。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）
 - 优化页面与弹窗滑入动画流畅度：重写弹窗二级页横向导航为纯 GPU 位移与轻量暗层并增加离屏首帧预热，为底部弹窗与侧边栏程序化开关补充首帧预热并暂停滑行期间内部转圈，同时将按需创建的辅助 WebView 延后至滑入动画落定后挂载，消除滑入首帧卡顿与跳帧。（[#1286](https://github.com/anywhere-labs/Agents-Anywhere/pull/1286)）
 - 升级小控件液态玻璃为双尺度非线性文字柔化光学管线，新增全屏「设置 › 通用 › 液态玻璃」实时调节展示台与「更多选项」页、首次启动新手指引流程（支持在登录页重看），以及不干扰外层手势的独立橡胶带回弹效果。（[#1287](https://github.com/anywhere-labs/Agents-Anywhere/pull/1287)）
-- 实时更新适配 ColorOS 16 流体云，并可在通知里直接处理请求：
-  - 胶囊显示 Agent 标志和当前动作、待办进度或琥珀色「待审批」「有提问」，多个任务等待时显示「2 待处理」；
-  - 打开中的对话，通知标题显示正在执行的步骤（如正在运行的命令）；等待审批时可直接点「拒绝」或解锁后「允许」，简单的单选提问可直接点选项回答；
-  - 锁屏时只显示 Agent、设备和状态，不显示对话内容和按钮；
-  - 「设置 › 通知」新增「状态栏实时更新」，可跳转系统设置打开「实时更新」（Android 16）。
-
-  （[#1290](https://github.com/anywhere-labs/Agents-Anywhere/pull/1290)）
 
 ## 3.0.0（2026-12-20）
 

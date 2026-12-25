@@ -3,64 +3,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
 from aa_control.app import create_app
-from aa_control.core.models import PresenceReport, PresignedHttpTarget
+from aa_control.core.models import PresenceReport
 from aa_control.core.utc import utc_now_iso
-from aa_control.infra.object_store import StoredObjectMeta
+from tests.fakes import FakeObjectStore as _SharedFakeObjectStore
 
 
-class FakeObjectStore:
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-        self.url_to_key: dict[str, str] = {}
-
-    def build_object_key(self, *, user_id: str, purpose: str, file_id: str) -> str:
-        return f"u/{user_id}/{purpose}/{file_id}"
-
-    async def presign_upload(
-        self,
-        *,
-        object_key: str,
-        size_bytes: int,
-        content_type: str | None,
-        expires_seconds: int,
-    ) -> PresignedHttpTarget:
-        url = f"https://s3.test/{object_key}"
-        self.url_to_key[url] = object_key
-        exp = (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat().replace("+00:00", "Z")
-        headers = {"Content-Length": str(size_bytes)}
-        if content_type:
-            headers["Content-Type"] = content_type
-        return PresignedHttpTarget(method="PUT", url=url, headers=headers, expires_at=exp)
-
-    async def presign_download(
-        self,
-        *,
-        object_key: str,
-        filename: str | None,
-        content_type: str | None,
-        expires_seconds: int,
-    ) -> PresignedHttpTarget:
-        exp = (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat().replace("+00:00", "Z")
-        return PresignedHttpTarget(method="GET", url=f"https://s3.test/{object_key}", headers={}, expires_at=exp)
-
-    async def head_object(self, object_key: str) -> StoredObjectMeta | None:
-        raw = self.objects.get(object_key)
-        if raw is None:
-            return None
-        return StoredObjectMeta(size_bytes=len(raw), etag="etag-transfer-test")
-
-    async def delete_object(self, object_key: str) -> bool:
-        self.objects.pop(object_key, None)
-        return True
-
-    async def close(self) -> None:
-        return None
+def FakeObjectStore() -> _SharedFakeObjectStore:
+    return _SharedFakeObjectStore(etag="etag-transfer-test")
 
 
 def _sha256_hex(data: bytes) -> str:

@@ -135,8 +135,18 @@ class FakeRouterPool:
         self.active_tunnels = [t for t in self.active_tunnels if t.tunnel_id != tunnel_id]
         return True
 
-    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
-        return list(self.active_tunnels)
+    async def list_tunnels(
+        self,
+        *,
+        device_id: str | None = None,
+        principal: str | None = None,
+    ) -> list[ActiveRouterTunnel]:
+        tunnels = list(self.active_tunnels)
+        if device_id is not None:
+            tunnels = [t for t in tunnels if t.instance_id == device_id]
+        if principal is not None:
+            tunnels = [t for t in tunnels if t.principal == principal]
+        return tunnels
 
     async def call_device_admin(
         self,
@@ -331,3 +341,24 @@ async def http_client(app):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="https://api.v3.example.test") as client:
         yield client
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus: int, config) -> None:  # type: ignore[no-untyped-def]
+    """Emit compact [AI-FIX-HINT] guidance ONLY when one or more tests failed/errored."""
+    if exitstatus == 0:
+        return
+    from tests.ai_failure_hints import FailedPytestCase, format_pytest_ai_hints
+
+    reports = [
+        *terminalreporter.stats.get("failed", []),
+        *terminalreporter.stats.get("error", []),
+    ]
+    failures = [
+        FailedPytestCase(nodeid=rep.nodeid, message=str(getattr(rep, "longreprtext", "")))
+        for rep in reports
+    ]
+    hint_block = format_pytest_ai_hints(failures)
+    if hint_block:
+        terminalreporter.write_line("")
+        for line in hint_block.splitlines():
+            terminalreporter.write_line(line)

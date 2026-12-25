@@ -23,7 +23,6 @@ import {
   ScrollTextIcon,
   SearchIcon,
   SquareIcon,
-  SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -40,6 +39,7 @@ import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap
 import { isUnsupportedSlotsMethodError, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { Control, DeviceRecord, Message } from "@/lib/types/v3"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
+import { useSlotEntries, useSlotRegistry } from "@/lib/kernel"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { isTerminalStreamError } from "@/lib/platform/reconnect-policy"
@@ -142,26 +142,21 @@ export function PanelNewTab({
     !urlLike &&
     q !== "" &&
     (isAbsoluteDevicePath(q) || q.startsWith("./") || q.startsWith(".\\") || q.includes("/") || q.includes("\\"))
-  const entries = [
-    { kind: "files" as const, label: t("panel.files"), Icon: FilesIcon },
-    { kind: "diff" as const, label: t("panel.diff"), Icon: FileDiffIcon },
-    { kind: "terminal" as const, label: t("panel.terminal"), Icon: SquareTerminalIcon },
-    { kind: "browser" as const, label: t("panel.browser"), Icon: GlobeIcon },
-  ]
+  const slotRegistry = useSlotRegistry()
+  const sidePanelViews = useSlotEntries("sidepanel.view")
+  const entries = useMemo(
+    () =>
+      sidePanelViews
+        .filter((entry) => entry.meta.showInNewTab && entry.key)
+        .map((entry) => ({
+          kind: entry.key as "files" | "diff" | "terminal" | "browser",
+          label: t(entry.meta.labelKey),
+          Icon: entry.meta.icon,
+        })),
+    [sidePanelViews, t],
+  )
   const tabIcon = (kind: PanelViewKind) =>
-    kind === "blank"
-      ? LayoutListIcon
-      : kind === "files"
-        ? FilesIcon
-        : kind === "diff"
-          ? FileDiffIcon
-          : kind === "terminal"
-            ? SquareTerminalIcon
-            : kind === "browser"
-              ? GlobeIcon
-              : kind === "subagent"
-                ? BotIcon
-                : FileTextIcon
+    slotRegistry.getKeyed("sidepanel.view", kind)?.meta.icon ?? LayoutListIcon
   const tabLabel = (tab: PanelTabSpec): string => {
     if (tab.kind === "file") return tab.path ? (devicePathBaseName(tab.path) || tab.path) : t("panel.files")
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")

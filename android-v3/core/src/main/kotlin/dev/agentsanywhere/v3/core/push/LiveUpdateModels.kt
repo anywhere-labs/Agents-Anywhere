@@ -107,10 +107,6 @@ data class LiveUpdateSessionEntry(
     val updatedAtEpoch: Double = 0.0,
     val lastOpenedAtEpoch: Double? = null,
     val encrypted: Boolean = false,
-    /** What the Agent is doing now (open conversation only); never set for encrypted entries. */
-    val activity: LiveUpdateActivity? = null,
-    /** The request the Agent is waiting on, with notification buttons (open conversation only). */
-    val prompt: LiveUpdatePrompt? = null,
 ) {
     val canonicalKey: String
         get() = LiveUpdatePlanner.sessionKey(deviceId, sessionId, encrypted)
@@ -133,9 +129,7 @@ data class LiveUpdateSessionEntry(
             phase == other.phase &&
             todoDone == other.todoDone &&
             todoTotal == other.todoTotal &&
-            encrypted == other.encrypted &&
-            activity == other.activity &&
-            prompt == other.prompt
+            encrypted == other.encrypted
 }
 
 /** Transient spotlight targeting a non-primary session waiting for approval or question while another session is pinned. */
@@ -359,8 +353,6 @@ object LiveUpdatePrivacy {
             updatedAtEpoch = updated,
             lastOpenedAtEpoch = entry.lastOpenedAtEpoch,
             encrypted = false,
-            activity = entry.activity.takeIf { entry.phase == LiveUpdatePhase.RUNNING },
-            prompt = entry.prompt.takeIf { entry.phase.isAttentionNeeded },
         )
     }
 }

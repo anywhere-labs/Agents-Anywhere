@@ -109,6 +109,7 @@ export function sessionSummaryListEqual(a: SessionSummary, b: SessionSummary): b
     (a.last_actor_role ?? null) === (b.last_actor_role ?? null) &&
     (a.last_actor_user_id ?? null) === (b.last_actor_user_id ?? null) &&
     (a.last_interrupted_at ?? null) === (b.last_interrupted_at ?? null) &&
+    (a.forked_from ?? null) === (b.forked_from ?? null) &&
     pendingInteractionsEqual(a.pending_interactions, b.pending_interactions) &&
     a.updated_at === b.updated_at
   )

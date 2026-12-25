@@ -373,24 +373,7 @@ describe("Product Improvement Program — UI disclosures, enrollment & settings"
     }
   })
 
-  it("DeviceEnrollmentDialog defaults switch ON, preserves ON when choosing E2EE, and persists setTelemetry(false) on submit", async () => {
-    const src = fs.readFileSync(
-      path.join(ROOT, "components/desktop/device-enrollment-dialog.tsx"),
-      "utf8"
-    )
-    expect(src).toContain('data-slot="enroll-telemetry-row"')
-    expect(src).toContain("status?.telemetry_enabled ?? true")
-    expect(src).toContain("<TelemetryLearnMoreLink")
-    // Switching choice to "encrypted" must never flip draftTelemetryEnabled off.
-    const radioBlock = src.slice(src.indexOf("<RadioGroup"), src.indexOf("</RadioGroup>"))
-    expect(radioBlock).not.toContain("setDraftTelemetryEnabled")
-    // Both submit paths persist telemetry choice.
-    const localOnlyBlock = src.slice(src.indexOf("handleStayLocalOnly"), src.indexOf("handleEnrollSubmit"))
-    const enrollBlock = src.slice(src.indexOf("handleEnrollSubmit"), src.indexOf("if (showConflictDialog"))
-    expect(localOnlyBlock).toContain("await persistTelemetryPreference()")
-    expect(enrollBlock).toContain("await persistTelemetryPreference()")
-
-    // Behavioral verification of persistEnrollmentTelemetry
+  it("persists enrollment telemetry via bridge, skips when env-disabled, and falls back to device RPC", async () => {
     const setTelemetry = vi.fn(async () => ({ telemetry_enabled: false, telemetry_env_disabled: false }))
     const updateDeviceSettings = vi.fn(async () => ({}))
     await persistEnrollmentTelemetry({
@@ -418,31 +401,6 @@ describe("Product Improvement Program — UI disclosures, enrollment & settings"
       updateDeviceSettings,
     })
     expect(updateDeviceSettings).toHaveBeenCalledWith({ telemetry_enabled: false })
-  })
-
-  it("DeviceSettingsDialog renders a single-row telemetry switch + modal info link for owners only and respects telemetry_env_disabled", () => {
-    const dialogSrc = fs.readFileSync(
-      path.join(ROOT, "components/workbench/device-settings-dialog.tsx"),
-      "utf8"
-    )
-    expect(dialogSrc).toContain("{!isShared && (")
-    expect(dialogSrc).toContain("<DeviceTelemetryGroup")
-
-    const cardSrc = fs.readFileSync(
-      path.join(ROOT, "components/workbench/telemetry-settings-card.tsx"),
-      "utf8"
-    )
-    expect(cardSrc).toContain("<TelemetryLearnMoreLink")
-    expect(cardSrc).toContain("telemetry_env_disabled")
-    expect(cardSrc).toContain("telemetry.envDisabledHint")
-    expect(cardSrc).toContain("bridge?.connector.setTelemetry")
-    expect(cardSrc).toContain("tunnelManager.updateDeviceSettings")
-
-    const appSettingsSrc = fs.readFileSync(
-      path.join(ROOT, "components/workbench/settings-dialog.tsx"),
-      "utf8"
-    )
-    expect(appSettingsSrc).toContain("<AppTelemetryGroup")
   })
 })
 

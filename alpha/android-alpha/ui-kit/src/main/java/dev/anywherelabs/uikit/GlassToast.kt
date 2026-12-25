@@ -60,7 +60,7 @@ fun GlassToastHost(
             enter = fadeIn(UIKitMotion.iosTween(170)) + slideInVertically(iosSpring(0.24f, 0.90f)) { -it / 2 },
             exit = fadeOut(UIKitMotion.iosTween(120)) + slideOutVertically(UIKitMotion.iosTween(120)) { -it / 2 },
         ) {
-            RegisterGlassOverlay()
+            RegisterModalOverlay(occludesWorkspace = false, requestsBackdrop = true)
             val current = toast ?: return@AnimatedVisibility
             val c = UIKit.colors
             val dotColor = when (current.tone) {

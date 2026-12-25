@@ -7,6 +7,10 @@
  * - Inspects additive `SessionSummary.pending_interactions` (`ext["aa/pending_interactions"]`) to emit:
  *   - Distinct `"approval"` alerts for consecutive blocking approvals (`eventId = int:<dev>:<sess>:<id>`)
  *   - Silent-by-default `"question"` alerts for non-blocking Agent questions (`blocking === false && role === "question"`)
+ * - Keys normal interaction deduplication strictly by `(deviceId, sessionId, interactionId)` so two
+ *   independent sessions on the same device emitting the same bare interaction ID (e.g. `q1`) BOTH alert.
+ * - Suppresses inherited interactions ONLY for explicitly forked sessions (`forked_from` lineage or
+ *   `source: "fork_inherited"`), initial snapshots, reconnect snapshots, and explicit `seedInteractionIds`.
  * - Falls back cleanly to state-transition `"approval"` (without `eventId`, using 4s legacy cooldown)
  *   for older Connectors that omit `ext["aa/pending_interactions"]`.
  * - Suppresses `"complete"` and `"error"` transitions following manual Stop/Interrupt (`interrupted` /
@@ -23,7 +27,9 @@ import {
   type NotificationEventKind,
 } from "./dispatcher"
 
-const MAX_SEEN_IDS_PER_DEVICE = 500
+const MAX_SEEN_IDS_PER_SESSION = 500
+const MAX_TRACKED_SESSIONS = 1024
+const MAX_SEEDED_IDS_PER_DEVICE = 500
 const MAX_TRACKED_DEVICES = 128
 
 export type SnapshotObserveSource =
@@ -48,8 +54,12 @@ export class SessionNotificationObserver {
   private readonly dedup: EventDedupTracker
   private readonly sessionStates = new Map<string, SessionState>()
   private readonly seededDevices = new Set<string>()
-  /** Bounded set of seen interaction IDs per device (catches reconnect replays AND forked inheritance). */
-  private readonly seenInteractionsByDevice = new Map<string, Set<string>>()
+  /** Bounded set of seen interaction IDs per `(deviceId, sessionId)` (catches reconnect replays without cross-session collisions). */
+  private readonly seenInteractionsBySession = new Map<string, Set<string>>()
+  /** Explicit device-scoped interaction IDs seeded via `seedInteractionIds(deviceId, ids)` without a session ID. */
+  private readonly explicitSeededByDevice = new Map<string, Set<string>>()
+  /** Explicit fork lineage `sessionKey(dev, child) -> sessionKey(dev, parent)` on the same device. */
+  private readonly forkParentBySession = new Map<string, string>()
   /** Sessions whose current turn was manually interrupted; cleared once the session runs again. */
   private readonly interruptedSessions = new Set<string>()
   private accountKey: string | null | undefined = undefined
@@ -62,30 +72,88 @@ export class SessionNotificationObserver {
     this.dedup = new EventDedupTracker(opts)
   }
 
-  private rememberInteraction(deviceId: string, interactionId: string): void {
+  private sessionKey(deviceId: string, sessionId: string): string {
+    return `${deviceId}::${sessionId}`
+  }
+
+  private rememberSessionInteraction(sessionKey: string, interactionId: string): void {
     if (!interactionId) return
-    let set = this.seenInteractionsByDevice.get(deviceId)
+    let set = this.seenInteractionsBySession.get(sessionKey)
     if (!set) {
       set = new Set<string>()
-      if (this.seenInteractionsByDevice.size >= MAX_TRACKED_DEVICES) {
-        const oldestDev = this.seenInteractionsByDevice.keys().next().value
-        if (oldestDev !== undefined) this.seenInteractionsByDevice.delete(oldestDev)
+      if (this.seenInteractionsBySession.size >= MAX_TRACKED_SESSIONS) {
+        const oldestKey = this.seenInteractionsBySession.keys().next().value
+        if (oldestKey !== undefined) this.seenInteractionsBySession.delete(oldestKey)
       }
-      this.seenInteractionsByDevice.set(deviceId, set)
+      this.seenInteractionsBySession.set(sessionKey, set)
     }
     set.add(interactionId)
-    if (set.size > MAX_SEEN_IDS_PER_DEVICE) {
+    if (set.size > MAX_SEEN_IDS_PER_SESSION) {
       const oldest = set.values().next().value
       if (oldest !== undefined) set.delete(oldest)
     }
   }
 
-  private hasSeenInteraction(deviceId: string, interactionId: string): boolean {
-    return this.seenInteractionsByDevice.get(deviceId)?.has(interactionId) === true
+  private hasSeenSessionInteraction(sessionKey: string, interactionId: string): boolean {
+    return this.seenInteractionsBySession.get(sessionKey)?.has(interactionId) === true
   }
 
-  private sessionKey(deviceId: string, sessionId: string): string {
-    return `${deviceId}::${sessionId}`
+  private rememberExplicitDeviceInteraction(deviceId: string, interactionId: string): void {
+    if (!interactionId) return
+    let set = this.explicitSeededByDevice.get(deviceId)
+    if (!set) {
+      set = new Set<string>()
+      if (this.explicitSeededByDevice.size >= MAX_TRACKED_DEVICES) {
+        const oldestDev = this.explicitSeededByDevice.keys().next().value
+        if (oldestDev !== undefined) this.explicitSeededByDevice.delete(oldestDev)
+      }
+      this.explicitSeededByDevice.set(deviceId, set)
+    }
+    set.add(interactionId)
+    if (set.size > MAX_SEEDED_IDS_PER_DEVICE) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+  }
+
+  private isExplicitlySeededOnDevice(deviceId: string, interactionId: string): boolean {
+    return this.explicitSeededByDevice.get(deviceId)?.has(interactionId) === true
+  }
+
+  private recordForkParent(session: SessionSummary): void {
+    const parentId = session.forked_from?.trim()
+    if (!parentId || parentId === session.id) return
+    const childKey = this.sessionKey(session.device_id, session.id)
+    const parentKey = this.sessionKey(session.device_id, parentId)
+    if (this.forkParentBySession.size >= MAX_TRACKED_SESSIONS && !this.forkParentBySession.has(childKey)) {
+      const oldest = this.forkParentBySession.keys().next().value
+      if (oldest !== undefined) this.forkParentBySession.delete(oldest)
+    }
+    this.forkParentBySession.set(childKey, parentKey)
+  }
+
+  /**
+   * True when `session` has an explicit `forked_from` ancestor on the same device that already
+   * saw (or currently holds in the same snapshot batch) `interactionId`.
+   */
+  private isInheritedFromForkAncestor(
+    sessionKey: string,
+    interactionId: string,
+    batchPendingBySession: ReadonlyMap<string, ReadonlySet<string>>
+  ): boolean {
+    let cursor = this.forkParentBySession.get(sessionKey)
+    const visited = new Set<string>([sessionKey])
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor)
+      if (
+        this.hasSeenSessionInteraction(cursor, interactionId) ||
+        batchPendingBySession.get(cursor)?.has(interactionId) === true
+      ) {
+        return true
+      }
+      cursor = this.forkParentBySession.get(cursor)
+    }
+    return false
   }
 
   /** Reset baselines on account switch so the newly loaded account hydrates silently. */
@@ -94,14 +162,16 @@ export class SessionNotificationObserver {
     this.accountKey = accountId
     this.sessionStates.clear()
     this.seededDevices.clear()
-    this.seenInteractionsByDevice.clear()
+    this.seenInteractionsBySession.clear()
+    this.explicitSeededByDevice.clear()
+    this.forkParentBySession.clear()
     this.interruptedSessions.clear()
     this.dedup.clear()
   }
 
   /**
    * Mark a device as disconnected so its next snapshot upon reconnect re-seeds states silently
-   * (while retaining `seenInteractionsByDevice` so already-handled interactions never re-alert).
+   * (while retaining per-session seen interaction IDs so already-handled interactions never re-alert).
    */
   markDeviceDisconnected(deviceId: string): void {
     this.seededDevices.delete(deviceId)
@@ -116,10 +186,20 @@ export class SessionNotificationObserver {
     this.interruptedSessions.add(this.sessionKey(deviceId, sessionId))
   }
 
-  /** Explicitly seed interaction IDs (e.g. from fork inheritance or history replay) without alerting. */
-  seedInteractionIds(deviceId: string, interactionIds: Iterable<string>): void {
+  /**
+   * Explicitly seed interaction IDs (e.g. from fork inheritance or history replay) without alerting.
+   * Prefer passing `sessionId` when known; omitting it seeds device-wide for explicit caller use.
+   */
+  seedInteractionIds(deviceId: string, interactionIds: Iterable<string>, sessionId?: string): void {
+    if (sessionId) {
+      const key = this.sessionKey(deviceId, sessionId)
+      for (const id of interactionIds) {
+        this.rememberSessionInteraction(key, id)
+      }
+      return
+    }
     for (const id of interactionIds) {
-      this.rememberInteraction(deviceId, id)
+      this.rememberExplicitDeviceInteraction(deviceId, id)
     }
   }
 
@@ -151,6 +231,25 @@ export class SessionNotificationObserver {
     const newlySeenDevices = new Set<string>()
     const alerts: ObservedSessionAlert[] = []
 
+    // Pre-index explicit fork links and current batch pending IDs so fork inheritance works
+    // regardless of whether the forked child appears before or after its parent in `sessions`.
+    const batchPendingBySession = new Map<string, Set<string>>()
+    for (const session of sessions) {
+      this.recordForkParent(session)
+      const pending = session.pending_interactions
+      if (pending && pending.length > 0) {
+        const key = this.sessionKey(session.device_id, session.id)
+        let ids = batchPendingBySession.get(key)
+        if (!ids) {
+          ids = new Set<string>()
+          batchPendingBySession.set(key, ids)
+        }
+        for (const item of pending) {
+          if (item.id) ids.add(item.id)
+        }
+      }
+    }
+
     for (const session of sessions) {
       const key = this.sessionKey(session.device_id, session.id)
       nextStates.set(key, session.state)
@@ -161,7 +260,7 @@ export class SessionNotificationObserver {
       if (silentSeedOnly || !this.seededDevices.has(session.device_id)) {
         newlySeenDevices.add(session.device_id)
         for (const item of pending) {
-          this.rememberInteraction(session.device_id, item.id)
+          this.rememberSessionInteraction(key, item.id)
         }
         if (session.last_interrupted_at) {
           this.interruptedSessions.add(key)
@@ -180,10 +279,20 @@ export class SessionNotificationObserver {
       }
 
       // 1) Inspect live `ext["aa/pending_interactions"]` first for distinct approvals & non-blocking questions.
+      // Dedup is scoped by `(deviceId, sessionId, interactionId)` — only explicitly forked sessions
+      // inherit suppression from their `forked_from` ancestor.
       let emittedApprovalFromPending = false
       for (const item of pending) {
-        if (this.hasSeenInteraction(session.device_id, item.id)) continue
-        this.rememberInteraction(session.device_id, item.id)
+        if (this.hasSeenSessionInteraction(key, item.id)) continue
+        if (this.isExplicitlySeededOnDevice(session.device_id, item.id)) {
+          this.rememberSessionInteraction(key, item.id)
+          continue
+        }
+        if (this.isInheritedFromForkAncestor(key, item.id, batchPendingBySession)) {
+          this.rememberSessionInteraction(key, item.id)
+          continue
+        }
+        this.rememberSessionInteraction(key, item.id)
 
         const interactionKind = classifyPendingInteraction(item)
         if (!interactionKind) continue

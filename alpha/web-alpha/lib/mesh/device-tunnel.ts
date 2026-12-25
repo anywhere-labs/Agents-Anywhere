@@ -40,6 +40,11 @@ import {
   mapGeneratedAgentToEntry,
   toWebSocketUrl,
 } from "@/lib/mesh/tunnel/mappers"
+import {
+  canRetryAfterTunnelError,
+  createRpcDispatchTracker,
+  wrapDispatchTrackingRpc,
+} from "@/lib/mesh/tunnel/retry-guard"
 import * as sasPairing from "@/lib/mesh/tunnel/sas-pairing"
 import * as sessionsApi from "@/lib/mesh/tunnel/sessions-api"
 import type {
@@ -69,6 +74,7 @@ import type {
   UpdatePreviewParams,
   UpsertLocalProfileInput,
   WatchLogsParams,
+  WithRefreshOptions,
 } from "@/lib/mesh/tunnel/types"
 import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
 import { vault } from "@/lib/storage/idb"
@@ -160,7 +166,7 @@ export class DeviceTunnelManager {
     this.bridgeTransport = bridgeTransport
     this.getUserDisplayName = getUserDisplayName
     this.rpcHost = {
-      withRefresh: (device, fn) => this.withRefresh(device, fn),
+      withRefresh: (device, fn, options) => this.withRefresh(device, fn, options),
       streamWithRefresh: (device, open, signal) => this.streamWithRefresh(device, open, signal),
       openRawTunnel: async (device) => {
         const pooled = await this.openTunnelForDevice(device, false)
@@ -217,6 +223,11 @@ export class DeviceTunnelManager {
     return Boolean(conn && conn.deviceId === deviceId)
   }
 
+  /** Expose the tunnel transport host for Cordis per-device RPC sub-contexts (`meshcall/cordis/web`). */
+  getRpcHost(): TunnelRpcHost {
+    return this.rpcHost
+  }
+
   setLanPeerIds(peerIds: Iterable<string>): void {
     const next = new Set(peerIds)
     for (const prevId of this.lanPeerIds) {
@@ -271,8 +282,11 @@ export class DeviceTunnelManager {
    */
   private isTunnelRefreshableError(err: unknown, pooled: PooledTunnel): boolean {
     if (isRouterRefusal(err)) return true
+    const inspected = inspectRpcError(err)
     if (
-      (err instanceof UnavailableError || inspectRpcError(err).code === "unavailable") &&
+      (err instanceof UnavailableError ||
+        inspected.code === "unavailable" ||
+        inspected.meshCode === "unavailable") &&
       this.isTunnelExpiringSoon(pooled)
     ) {
       return true
@@ -729,13 +743,30 @@ export class DeviceTunnelManager {
 
   private async withRefresh<T>(
     device: TunnelDeviceTarget,
-    fn: (mesh: MeshCallRpc) => Promise<T>
+    fn: (mesh: MeshCallRpc) => Promise<T>,
+    options?: WithRefreshOptions
   ): Promise<T> {
-    let pooled = await this.openTunnelForDevice(device, false)
+    // Keep healthy live WebSockets open past credential margin (avoid tearing down shared watch
+    // and terminal streams), and enforce strict post-dispatch retry safety below.
+    let pooled: PooledTunnel
     try {
-      return await fn(this.withClientPlatform(pooled.mesh))
+      pooled = await this.openTunnelForDevice(device, false)
+    } catch (openErr) {
+      if (isRouterRefusal(openErr)) {
+        pooled = await this.openTunnelForDevice(device, true)
+      } else {
+        throw openErr
+      }
+    }
+    const tracker = createRpcDispatchTracker()
+    try {
+      return await fn(wrapDispatchTrackingRpc(this.withClientPlatform(pooled.mesh), tracker))
     } catch (err) {
       if (pooled.mode !== "bridge" && this.isTunnelRefreshableError(err, pooled)) {
+        if (!canRetryAfterTunnelError(tracker, err, options)) {
+          await this.evict(device.id, pooled)
+          return this.handlePossibleRevocation(device, pooled, err)
+        }
         pooled = await this.openTunnelForDevice(device, true, pooled)
         try {
           return await fn(this.withClientPlatform(pooled.mesh))

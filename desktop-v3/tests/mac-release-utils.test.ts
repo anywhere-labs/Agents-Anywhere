@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 interface MacReleaseUtilsModule {
   isExcludedConnectorPackage(name: string): boolean;
+  resolveCodexBridgeSourceDir(desktopRoot: string, options?: { env?: Record<string, string | undefined> }): string;
   findMacUpdateManifestPaths(releaseDir: string): string[];
   computeSha512Base64(filePath: string): Promise<string>;
   syncMacUpdateManifest(
@@ -43,6 +44,25 @@ test("isExcludedConnectorPackage excludes platform Claude SDK binaries while kee
   assert.equal(mod.isExcludedConnectorPackage("meshcall-router-darwin-arm64"), false);
   assert.equal(mod.isExcludedConnectorPackage("@lydell/node-pty-darwin-arm64"), false);
   assert.equal(mod.isExcludedConnectorPackage("@corsair-dev/frpc-darwin-arm64"), false);
+});
+
+test("resolveCodexBridgeSourceDir pins Stable and Alpha Desktop to their own channel bridge source", () => {
+  const repoRoot = path.resolve(os.tmpdir(), "aa-codex-bridge-layout");
+  assert.equal(
+    mod.resolveCodexBridgeSourceDir(path.join(repoRoot, "desktop-v3"), { env: {} }),
+    path.join(repoRoot, "codex-bridge"),
+  );
+  assert.equal(
+    mod.resolveCodexBridgeSourceDir(path.join(repoRoot, "alpha", "desktop-alpha"), { env: {} }),
+    path.join(repoRoot, "alpha", "codex-bridge-alpha"),
+  );
+  // Explicit AA_CODEX_BRIDGE_SRC override wins over layout defaults.
+  assert.equal(
+    mod.resolveCodexBridgeSourceDir(path.join(repoRoot, "alpha", "desktop-alpha"), {
+      env: { AA_CODEX_BRIDGE_SRC: path.join(repoRoot, "custom-bridge") },
+    }),
+    path.join(repoRoot, "custom-bridge"),
+  );
 });
 
 test("syncMacUpdateManifest updates post-staple zip & dmg hashes/sizes and verifyMacUpdateManifest enforces exact match", async (t) => {

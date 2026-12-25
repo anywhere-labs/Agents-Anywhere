@@ -107,34 +107,55 @@ class PressFeedbackChannelsTest {
     }
 
     @Test
-    fun downsampledGlassCacheIgnoresPressChanges() {
-        val cache = DownsampledGlassCache().apply {
-            w = 240f
-            h = 64f
-            visW = 240f
-            visH = 64f
-            density = 3f
-            dark = true
-            frost = 0.5f
-            isSheet = false
-            shape = CircleShape
-            layoutDirection = LayoutDirection.Ltr
-            rimPressed = 0f
-        }
-        // Changing rimPressed alone never invalidates the interior blur/refraction RenderEffect cache.
-        cache.rimPressed = 0.85f
+    fun controlCacheIgnoresPressChangesAndNeverTriggersReRecord() {
+        val snap = BackdropDirtyTracker.ControlSnapshot(
+            pyramidVersion = 7L,
+            posX = 32f,
+            posY = 64f,
+            widthPx = 240f * 3f,
+            heightPx = 64f * 3f,
+            shape = CircleShape,
+            dark = true,
+            frost = 0.5f,
+            density = 3f,
+            isSheet = false,
+            edgeRevision = 0L,
+            edgeAlpha = 0f,
+        )
+        // Continuous press/hold/release leaves pyramidVersion, posInStage, and frost untouched -> 0 re-records.
         assertTrue(
-            cache.matches(
-                w = 240f,
-                h = 64f,
-                visW = 240f,
-                visH = 64f,
-                density = 3f,
+            !BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 7L,
+                posInStage = androidx.compose.ui.geometry.Offset(32f, 64f),
+                widthPx = 240f * 3f,
+                heightPx = 64f * 3f,
+                shape = CircleShape,
                 dark = true,
                 frost = 0.5f,
+                density = 3f,
                 isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
+            ),
+        )
+        // Changing frost invalidates the fused shader cache cleanly.
+        assertTrue(
+            BackdropDirtyTracker.shouldReRecordControl(
+                last = snap,
+                pyramidVersion = 7L,
+                posInStage = androidx.compose.ui.geometry.Offset(32f, 64f),
+                widthPx = 240f * 3f,
+                heightPx = 64f * 3f,
                 shape = CircleShape,
-                layoutDirection = LayoutDirection.Ltr,
+                dark = true,
+                frost = 0.75f,
+                density = 3f,
+                isSheet = false,
+                edgeRevision = 0L,
+                edgeAlpha = 0f,
+                frozen = false,
             ),
         )
     }

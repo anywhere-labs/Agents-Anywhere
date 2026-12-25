@@ -62,6 +62,9 @@ class RedisPushStoreMixin:
     def _live_activity_item_key(user_id: str, activity_id: str) -> str:
         raise NotImplementedError
 
+    async def delete_live_activity(self, *, user_id: str, activity_id: str) -> bool:
+        raise NotImplementedError
+
     # ------------------------------------------------------------------
     # Stable event_id deduplication (banner + per-Live-Activity)
     # ------------------------------------------------------------------
@@ -450,3 +453,43 @@ class RedisPushStoreMixin:
 
     async def is_live_activity_pts_rate_limited(self, *, user_id: str, client_id: str) -> bool:
         return bool(await self._redis.exists(self._live_activity_pts_ratelimit_key(user_id, client_id)))
+
+    # ------------------------------------------------------------------
+    # Logout / revocation Redis push cleanup (client-scoped & user-wide)
+    # ------------------------------------------------------------------
+
+    async def clear_client_push_state(self, *, user_id: str, client_id: str) -> None:
+        """Clear client push preferences, Push-to-Start token, and Live Activities for `(user_id, client_id)`."""
+        await self.delete_client_push_preferences(user_id=user_id, client_id=client_id)
+        await self.delete_live_activity_start_token(user_id=user_id, client_id=client_id)
+        activities = await self.list_user_live_activities(user_id=user_id, multi_session_only=False)
+        for la in activities:
+            if str(la.get("client_id") or "") == client_id:
+                aid = str(la.get("activity_id") or "")
+                if aid:
+                    await self.delete_live_activity(user_id=user_id, activity_id=aid)
+
+    async def clear_all_user_push_state(
+        self,
+        *,
+        user_id: str,
+        client_ids: list[str] | tuple[str, ...] = (),
+    ) -> None:
+        """Clear all Redis push state (Push-to-Start tokens, Live Activities, client push prefs) for `user_id`."""
+        seen_clients: set[str] = {cid for cid in client_ids if cid}
+        pts_records = await self.list_live_activity_start_tokens(user_id=user_id)
+        for pts in pts_records:
+            cid = str(pts.get("client_id") or "")
+            if cid:
+                seen_clients.add(cid)
+                await self.delete_live_activity_start_token(user_id=user_id, client_id=cid)
+        activities = await self.list_user_live_activities(user_id=user_id, multi_session_only=False)
+        for la in activities:
+            cid = str(la.get("client_id") or "")
+            if cid:
+                seen_clients.add(cid)
+            aid = str(la.get("activity_id") or "")
+            if aid:
+                await self.delete_live_activity(user_id=user_id, activity_id=aid)
+        for cid in seen_clients:
+            await self.delete_client_push_preferences(user_id=user_id, client_id=cid)

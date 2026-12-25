@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { flushTurns, waitUntil } from "./_helpers/test-helpers.js";
 
 import { AapError, cap, type AapHandler, type AgentDescriptor } from "@anywhere-labs/aap";
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, createAapMeshServices } from "@anywhere-labs/aap/meshcall";
@@ -1548,9 +1549,11 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
   const stateDb = new StateDb(stateDir);
   const cacheDb = new CacheDb(stateDir);
   let router1: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
+  let decoyRouter: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
   let router2: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
   t.after(async () => {
     await router1?.stop().catch(() => undefined);
+    await decoyRouter?.stop().catch(() => undefined);
     await router2?.stop().catch(() => undefined);
     cacheDb.close();
     stateDb.close();
@@ -1574,7 +1577,11 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
     );
   };
 
+  // Pre-start all three routers before triggering disconnect so spawning meshcall-router
+  // child processes on slow CI runners can never exhaust the bounded reconnect backoff window.
   router1 = await startTestDshRouter(bridgeHome, "inst-alpha-1");
+  decoyRouter = await startTestDshRouter(bridgeHome, "inst-beta-1");
+  router2 = await startTestDshRouter(bridgeHome, "inst-alpha-2");
   await writeEndpoint("inst-alpha-1", router1.routerUrl, router1.token);
 
   const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
@@ -1585,7 +1592,7 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
     catalog: dshCatalog,
     tickIntervalMs: 0,
     env: { ...process.env, DSH_AGENT_BRIDGE_HOME: bridgeHome },
-    dshReconnectBackoffMs: [30, 60, 120, 200, 300],
+    dshReconnectBackoffMs: [40, 80, 150, 300, 500],
   });
   t.after(async () => {
     await hub.dispose();
@@ -1599,32 +1606,20 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
   await hub.ensureStarted("dsh");
   assert.equal(hub.runtimeInfo("dsh").status, "running");
 
-  // Simulate plugin reload: stop router #1 and remove its endpoint briefly, then start router #2 with matching prefix
+  // Simulate plugin reload: stop router #1 and remove its endpoint briefly.
   await router1.stop();
   router1 = undefined;
   await rm(path.join(bridgeHome, "endpoints", "inst-alpha-1.json"), { force: true });
 
   // Wait until hub notices unexpected disconnect
-  const waitUntil = async (pred: () => boolean, timeoutMs = 5_000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (!pred() && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
-    return pred();
-  };
   assert.equal(await waitUntil(() => hub.runtimeInfo("dsh").status !== "running"), true);
 
   // First publish a NON-matching instance (`inst-beta-1`) to prove `--instance inst-alpha` is strictly respected!
-  const decoyRouter = await startTestDshRouter(bridgeHome, "inst-beta-1");
-  t.after(async () => {
-    await decoyRouter.stop().catch(() => undefined);
-  });
   await writeEndpoint("inst-beta-1", decoyRouter.routerUrl, decoyRouter.token);
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 60));
   assert.notEqual(hub.runtimeInfo("dsh").status, "running", "auto-reconnect must NOT attach to wrong --instance");
 
-  // Now bring up matching `inst-alpha-2` -> bounded backoff auto-reconnect recovers automatically!
-  router2 = await startTestDshRouter(bridgeHome, "inst-alpha-2");
+  // Now publish matching `inst-alpha-2` (<1ms write) -> bounded backoff auto-reconnect recovers automatically!
   await writeEndpoint("inst-alpha-2", router2.routerUrl, router2.token);
   assert.equal(
     await waitUntil(() => hub.runtimeInfo("dsh").status === "running", 4_000),
@@ -1639,7 +1634,7 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
   await hub.disableAgent("dsh");
   await router2.stop();
   router2 = undefined;
-  await new Promise((r) => setTimeout(r, 120));
+  await flushTurns();
   assert.equal(hub.runtimeInfo("dsh").enabled, false);
   assert.equal(hub.runtimeInfo("dsh").status, "disabled");
 });
@@ -1657,13 +1652,6 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
   });
 
   const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
-  const waitUntil = async (pred: () => boolean, timeoutMs = 4_000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (!pred() && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    return pred();
-  };
 
   // ── Race 1A & 1B: Manual restart during resolveSpec AND manual ensureStarted during in-flight dshAutoStart=false connect ──
   {

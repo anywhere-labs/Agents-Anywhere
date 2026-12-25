@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -48,7 +49,7 @@ enum class AlertButtonRole {
  * Shared iOS 26 `UIAlertController` Liquid Glass dialog surface:
  * - Portals to root [ModalPortalHost] outside the backdrop capture layer so callers anywhere in the tree
  *   refract and blur live underlying content without self-sampling cycles.
- * - Registers on-demand backdrop recording via [RegisterGlassOverlay].
+ * - Registers on-demand backdrop recording via [RegisterModalOverlay].
  * - Automatically lifts above the soft keyboard via `WindowInsets.ime`.
  */
 @Composable
@@ -59,8 +60,9 @@ fun GlassAlertDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalPortal {
-        RegisterGlassOverlay()
+        RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = true)
         BackHandler(enabled = dismissEnabled) { onDismiss() }
+        val alertSurface = remember { SurfaceState(SurfacePhase.Active) }
         val dark = LocalDark.current
         val enterProgress = remember { Animatable(0f) }
         LaunchedEffect(Unit) {
@@ -70,34 +72,36 @@ fun GlassAlertDialog(
         val veilAlpha = (if (dark) 0.32f else 0.14f) * p.coerceIn(0f, 1f)
         val alertShape = continuousRect(28.dp)
 
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = veilAlpha))
-                .clickable(remember { MutableInteractionSource() }, null) {
-                    if (dismissEnabled) onDismiss()
-                }
-                .windowInsetsPadding(WindowInsets.ime)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
+        CompositionLocalProvider(LocalSurfaceState provides alertSurface) {
+            Box(
                 Modifier
-                    .widthIn(max = maxWidth)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        val s = 0.94f + 0.06f * p
-                        scaleX = s
-                        scaleY = s
-                        alpha = p.coerceIn(0f, 1f)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = veilAlpha))
+                    .clickable(remember { MutableInteractionSource() }, null) {
+                        if (dismissEnabled) onDismiss()
                     }
-                    .glass(alertShape, GlassKind.Sheet)
-                    .clip(alertShape)
-                    .clickable(remember { MutableInteractionSource() }, null) {}
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                content = content,
-            )
+                    .windowInsetsPadding(WindowInsets.ime)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(max = maxWidth)
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val s = 0.94f + 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                            alpha = p.coerceIn(0f, 1f)
+                        }
+                        .glass(alertShape, GlassStyle.Sheet)
+                        .clip(alertShape)
+                        .clickable(remember { MutableInteractionSource() }, null) {}
+                        .padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content,
+                )
+            }
         }
     }
 }

@@ -1,20 +1,53 @@
-# Anywhere Labs Android UI Kit (`:ui-kit`)
+# Anywhere Labs Android UI Kit (`:ui-kit` v2)
 
-iOS 26 UIKit / SwiftUI 语义与液态玻璃（Liquid Glass）视觉框架在 Jetpack Compose 上的原生实现（零 Material 3 依赖、零产品业务依赖，包名 `dev.anywherelabs.uikit`）。
+iOS 26 UIKit / SwiftUI 语义与场景中心液态玻璃（Liquid Glass）视觉框架在 Jetpack Compose 上的原生实现（零 Material 3 依赖、零 `kyant:backdrop` 依赖、零产品业务依赖，包名 `dev.anywherelabs.uikit`）。
 
 ## 依赖边界
 
-- **只依赖**：Jetpack Compose Foundation / UI / Graphics / Animation、`activity-compose`、`core-ktx`、`io.github.kyant0:backdrop:2.0.1`、`io.github.kyant0:shapes:1.2.1`。
-- **严禁依赖**：`:app`、`:core`、`material3`、产品字体/图标资源或 `SharedPreferences` 文件名（例如 `aa.glass`）。
+- **只依赖**：Jetpack Compose Foundation / UI / Graphics / Animation、`activity-compose`、`core-ktx`、`io.github.kyant0:shapes:1.2.1`（G2 连续曲率轮廓）。
+- **严禁依赖**：`:app`、`:core`、`material3`、`io.github.kyant0:backdrop`、产品字体/图标资源或 `SharedPreferences` 文件名（例如 `aa.glass`）。
 - **独立可编译验证**：仓内提供零 AA 依赖的最小示例模块 [`:ui-kit-sample`](../ui-kit-sample/)，只依赖 `project(":ui-kit")` 与 `activity-compose`。
+
+## v2 核心架构
+
+1. **`UIKitRoot` + 唯一层次化状态机 `SurfaceState`**：
+   - `SurfacePhase`：`Active(0)` / `Transitioning(1)` / `Occluded(2)` / `Hidden(3)`，父子按最高优先级自动合并；
+   - `UIKitRoot` 统一托管 `UIKitTheme`、`SheetPortalHost`、`ModalPortalHost`、`GlobalOverlayCoordinator` 与按需根层 backdrop（仅 `sheetGlass == true` 且浮层可见时分配，默认 0 FBO）；
+   - `AdaptiveSplitShell`、`ModalSheet`、`NavigationStack` 自动传播 `SurfaceState`，`UIKitSpinner` / `GlassProgressBar` / `GlassStage` 自动响应，`WebViewHost` 订阅 `isOccludedOrHidden` 自动暂停/恢复后台渲染。
+2. **场景级唯一宿主 `GlassStage` + 按需条带共享模糊金字塔**：
+   - 每个 `GlassStage(backdrop = BackdropPolicy.Live)` 内部通过 `BackdropRegionRegistry` + `BackdropRegionPlanner` 自动收集当前活跃的 Live 玻璃控件与柔边区域（业务零配置），按 64px 粗网格量化并聚类为 **0～2 条不重叠的 8px 对齐金字塔条带**（`1/2 → 1/4 → 1/8` 模糊）：
+     - **0 活跃消费者**（例如只有 `Prominent`/`Subtle` 按钮、或柔边 `alpha == 0`）：自动跳过 `contentLayer` 录制与金字塔分配（**0 录制、0 FBO、0 模糊**）；
+     - **稀疏上下分布**（如对话页顶底栏、侧边栏）：自动切为顶带 + 底带，直接跳过中间 55%～95% 无玻璃区域（实测对话页降采样金字塔处理区域覆盖率 `39%`，侧边栏静止仅 `5%`；底层 `contentLayer` 仍以整屏 DisplayList 记录，供各条带按需裁切降采样），并在消费者失活时立即裁剪释放闲置条带；
+     - **密集铺满场景**（如 14 块玻璃压测页，合并面积 `≥ 78%`）：自动合并为 1 份全屏金字塔，绝不漏采或穿帮；
+   - `TopEdge` / `BottomEdge` 在 API 33+ 上直接从所属条带的 `1/4`（Core，单 Pass 9-tap AGSL 高斯）与 `1/8`（Halo，单 Pass 13-tap 扩散恢复 30dp 宽柔化）裁切渲染，按 `Core → Halo → Scrim` 合成（0 `createBlurEffect`、0 `Offscreen saveLayer`、0 重复全屏录屏）；
+   - `topBar` / `bottomBar` / `floatingOverlay` 在物理树上严格位于 `content` 录屏层之外，从结构上根绝 `RenderNode` 循环采样；
+   - 子控件通过中心点反推未缩放相对 `GlassStage` 局部坐标 `posInStage`，整页平移与中心按压缩放（`Press.Scale` / `liquidScale`）均 0 区域抖动、0 失效。
+3. **统一 `Modifier.Node` 玻璃引擎（2 条路径 + 单 Pass 融合）**：
+   - **Live 路径（API 33+）**：单控件仅 1 个 `opticalLayer` + 单 Pass `FUSED_GLASS_AGSL`（SDF/梯度只算 1 遍，同时完成边缘折射、通道非线性文字柔化、色调、浅色内斜角、`1.0×` 极坐标高光细边与 SDF 边缘抗锯齿）；按压采用 `GlassPressController` + 前景 Draw 阶段绘制，实机长按与连续按压均保持 **0 Recomposition、0 金字塔重录、0 `opticalLayer` 重录**。
+   - **0-FBO Static / Prominent / Subtle / 降级路径**：零离屏 `GraphicsLayer`、零 Stencil 挖空（`punchOutInterior = false`）；`GlassStyle.Subtle` 取代旧 `OnGlass` 二次录屏套娃。
 
 ## 快速接入
 
-### 1. 添加 Gradle 依赖
-
 ```kotlin
-dependencies {
-    implementation(project(":ui-kit"))
+UIKitRoot(
+    dark = isSystemInDarkTheme(),
+    glassMode = glass.mode,
+    glassFrost = glass.frost,
+    glassSoftEdge = glass.softEdge,
+    sheetGlass = glass.sheetGlass,
+    overlays = {
+        MenuHost(request = menuRequest, onDismiss = { menuRequest = null })
+        GlassToastHost(toast = toast, onDismiss = { toast = null })
+    },
+) {
+    GlassStage(
+        backdrop = BackdropPolicy.Live,
+        topEdge = SoftEdgeConfig(safeInset = statusTop),
+        topBar = { /* GlassCircleButton / GlassToolbarGroup */ },
+        bottomBar = { /* Composer / GlassButton */ },
+    ) { innerPadding ->
+        // 滚动列表或 WebView（非纯 Compose 内容调用 LocalBackdropInvalidator.current?.invalidateContent()）
+    }
 }
 ```
 
@@ -24,133 +57,40 @@ dependencies {
 IOSLiquidGlass.prewarmShadersAsync()
 ```
 
-### 2. 包裹根主题（开箱即用或宿主定制）
-
-默认主题使用内置黑白语义色板（`UIKitLightColors` / `UIKitDarkColors`）、系统字体、内置核心 chrome 矢量图标（`X`、`BackChevron`、`ChevronRight`、`ChevronDown`、`Check`、`Search`、`Share`、`ShieldAlert`）与默认英文文案（`UIKitDefaultStrings`），无需额外资源即可直接渲染：
-
-```kotlin
-UIKitTheme(dark = isSystemInDarkTheme()) {
-    // 你的页面内容
-}
-```
-
-宿主应用可按需覆盖任意 4 个注入点（无需分叉组件）：
-
-```kotlin
-UIKitTheme(
-    dark = dark,
-    colors = (if (dark) UIKitDarkColors else UIKitLightColors).copy(
-        primaryControlBackground = Color(0xFF0A84FF),
-        primaryControlForeground = Color.White,
-    ),
-    fontResolver = UiFontFamilyResolver { weight -> myFontFamily(weight) },
-    symbolResolver = SymbolResolver { name -> myIconRegistry.get(name) },
-    strings = UIKitStrings(
-        close = "关闭",
-        back = "返回",
-        cancel = "取消",
-        busy = "处理中…",
-        searchPlaceholder = "搜索",
-        clearSearch = "清空搜索",
-    ),
-) {
-    // 你的页面内容
-}
-```
-
-### 3. 挂载根层 Portal 与玻璃环境
-
-```kotlin
-val glass = remember { GlassSettings(context, myGlassConfigStore) }
-val sheetPortal = remember { SheetPortalState() }
-val modalPortal = remember { ModalPortalState() }
-val overlayCount = remember { OverlayCount() }
-val glassOverlayCount = remember { GlassOverlayCount() }
-
-CompositionLocalProvider(
-    LocalGlassMode provides glass.mode,
-    LocalGlassFrost provides glass.frost,
-    LocalGlassSoftEdge provides glass.softEdge,
-    LocalOverlayCount provides overlayCount,
-    LocalGlassOverlayCount provides glassOverlayCount,
-    LocalSheetPortal provides sheetPortal,
-    LocalModalPortal provides modalPortal,
-) {
-    Box(Modifier.fillMaxSize()) {
-        // 1. 主内容层（有浮动玻璃弹窗时按需记录 rootBackdrop）
-        MyAppContent()
-        // 2. 根级浮层（位于 backdrop 采样层之外，避免自采样循环）
-        SheetPortalHost(sheetPortal)
-        ModalPortalHost(modalPortal)
-        MenuHost(request = menuRequest, onDismiss = { menuRequest = null })
-        GlassToastHost(toast = toast, onDismiss = { toast = null })
-    }
-}
-```
-
-### 4. 持久化适配（`GlassConfigStore`）
-
-`:ui-kit` 不读写任何应用私有存储，默认使用内存实现 `InMemoryGlassConfigStore`。宿主应用实现 `GlassConfigStore` 即可对接自己的 `SharedPreferences` / `DataStore`：
-
-```kotlin
-class MyGlassConfigStore(private val prefs: SharedPreferences) : GlassConfigStore {
-    override fun load(): GlassConfig = GlassConfig(
-        enabled = prefs.getBoolean("enabled", true),
-        frost = prefs.getFloat("frost", GlassConfig.DEFAULT_FROST),
-        // ...
-    ).normalized()
-
-    override fun save(config: GlassConfig) {
-        val c = config.normalized()
-        prefs.edit().putBoolean("enabled", c.enabled).putFloat("frost", c.frost).apply()
-    }
-}
-```
-
 ## iOS 26 ↔ Compose 接口对照
 
-| iOS 26 (UIKit / SwiftUI) | `:ui-kit` (`dev.anywherelabs.uikit`) | 源文件 |
+| iOS 26 (UIKit / SwiftUI) | `:ui-kit` v2 (`dev.anywherelabs.uikit`) | 源文件 |
 | --- | --- | --- |
-| Appearance / Typography / Copy | `UIKitTheme`（含 `reducedMotion`、`rubberBandOverscroll`）、`UIKit.colors`、`UIKitColors`、`UIKitFonts`、`UIKitMetrics`、`UIKitMotion`、`UIKitStrings`、`UIKitText`、`UIKitSymbol`、`UIKitSpinner`、`UIKitHairline` | `UIKitTheme.kt`、`UIKitTokens.kt`、`UIKitStrings.kt`、`UIKitIcons.kt` |
-| `.glassEffect()` / `GlassEffectContainer` | `Modifier.glass(...)`（含 `pressPosition` 局部跟手高光）、`animateGlassPressGlow`、`OnGlass`、`BackdropFreezeState`、`GlassSettings`、`GlassConfig`、`GlassConfigStore`、`IOSLiquidGlass.prewarmShadersAsync()` | `Glass.kt`、`GlassSettings.kt`、`LiquidGlassShader.kt` |
-| `UIScrollView` Rubber-Band Overscroll | `RubberBandPhysics`、`UIKitRubberBandOverscrollFactory`、`rememberUIKitRubberBandOverscrollFactory` | `RubberBandOverscroll.kt` |
+| Appearance / Typography / Copy | `UIKitRoot`、`UIKitTheme`、`UIKit.colors`、`UIKitColors`、`UIKitFonts`、`UIKitMetrics`、`UIKitMotion`、`UIKitStrings`、`UIKitText`、`UIKitSymbol`、`UIKitSpinner`、`UIKitHairline` | `SurfaceState.kt`、`UIKitTheme.kt`、`UIKitTokens.kt`、`UIKitStrings.kt`、`UIKitIcons.kt` |
+| Lifecycle / Occlusion / Motion | `SurfacePhase`、`SurfaceState`、`LocalSurfaceState`、`RegisterModalOverlay`、`BackdropInvalidator`、`LocalBackdropInvalidator` | `SurfaceState.kt`、`BackdropPyramid.kt` |
+| Scene Container & `.scrollEdgeEffectStyle(.soft)` | `GlassStage`、`BackdropPolicy`、`SoftEdgeConfig`、`TopEdge`、`BottomEdge`、`SidebarEdgePolicy`、`softEdgeScrimBrush` | `GlassStage.kt`、`BackdropPyramid.kt`、`SoftEdge.kt` |
+| `.glassEffect()` | `GlassStyle`（`Regular` / `Prominent` / `Subtle` / `Sheet`）、`Modifier.glass(...)`、`Modifier.iosDropShadow(...)`、`GlassSettings`、`GlassConfig`、`GlassConfigStore`、`IOSLiquidGlass.prewarmShadersAsync()` | `Glass.kt`、`GlassSettings.kt`、`LiquidGlassShader.kt` |
+| `UIScrollView` Rubber-Band Overscroll | `RubberBandPhysics`、`UIKitRubberBandOverscrollFactory`、`rememberUIKitRubberBandOverscrollFactory`、`Modifier.isolatedRubberBandOverscroll` | `RubberBandOverscroll.kt` |
 | `Capsule / RoundedRectangle(.continuous)` | `ContinuousCapsule`、`continuousRect(Dp)`、`continuousRect(topStart, topEnd, bottomEnd, bottomStart)` | `UIKitShapes.kt` |
-| `.scrollEdgeEffectStyle(.soft)` | `TopEdge`、`BottomEdge`、`SoftEdgeBackdrop`、`rememberSoftEdgeBackdrop`、`SidebarEdgePolicy`、`softEdgeScrimBrush` | `SoftEdge.kt` |
 | `UISheetPresentationController` | `ModalSheet`、`SheetPortalHost`、`SheetPortalState`、`SheetHeader`、`SheetLargeTitleHeader`、`SheetSubpageHeader`、`SheetInlineRootHeader` | `ModalSheet.kt` |
-| `UINavigationController` / `NavigationStack` | `NavigationStackState<T>`、`rememberNavigationStack`、`SheetNavigationStack` | `NavigationStack.kt` |
+| `UINavigationController` / `NavigationStack` | `NavigationStackState<T>`、`rememberNavigationStack`、`NavigationStack`、`SheetNavigationStack` | `NavigationStack.kt` |
 | `UISplitViewController` | `AdaptiveSplitShell`、`SidebarSurface`、`LocalSidebarSurface` | `AdaptiveSplitShell.kt` |
-| `UIMenu` | `MenuHost`、`MenuRequest`、`MenuItem` | `GlassMenu.kt` |
-| `UIAlertController` | `GlassAlertDialog`、`GlassConfirmDialog`、`GlassAlertActionButton`、`GlassAlertTextField`、`ModalPortal`、`ModalPortalHost` | `GlassAlert.kt`、`ModalSheet.kt` |
+| `UIMenu` / `UIAlertController` | `MenuHost`、`MenuRequest`、`MenuItem`、`GlassAlertDialog`、`GlassConfirmDialog`、`GlassAlertActionButton`、`GlassAlertTextField` | `GlassMenu.kt`、`GlassAlert.kt` |
 | `UITableView(.insetGrouped)` / `Form` | `InsetGroupedList`、`GroupedSection`、`GroupedDivider`、`GroupedNavigationRow`、`GroupedValueRow`、`GroupedToggleRow`、`GroupedCheckRow`、`GroupedActionRow` | `InsetGroupedList.kt` |
-| Controls & Feedback | `GlassButton`、`GlassCircleButton`、`GlassToolbarGroup`、`GlassToolbarAction`、`GlassCapsule`、`GlassSwitch`、`GlassSlider`、`GlassTextField`、`GlassSearchField`、`GlassProgressBar`、`GlassBadgePill`、`GlassToastHost`、`GlassImageViewer` | `Glass.kt`、`GlassSwitch.kt`、`GlassSlider.kt`、`GlassInput.kt`、`GlassProgress.kt`、`GlassToast.kt`、`GlassImageViewer.kt` |
-| Confirmation / Onboarding Flow | `ActionFlowLayout` | `ActionFlowLayout.kt` |
-| Safe Area / System Corners | `BottomSafeAreaPolicy`、`DisplayCornerRadii`、`rememberDisplayCornerRadii`、`rememberRestingBottomSafeInset`、`imeAwareBottomPadding` | `BottomSafeArea.kt` |
-
-## 公共 API 与内部实现边界
-
-- **对外暴露**：语义组件、布局模板、主题与注入接口（`UIKitTheme`、`UIKitColors`、`UIKitStrings`、`UiFontFamilyResolver`、`SymbolResolver`、`GlassConfigStore`）、安全区策略与手势数学。
-- **收敛为 `internal`**：AGSL 光学参数与着色器构造（`IOSLiquidGlass` 除 `prewarmShadersAsync()` 外全部内部化）、`SheetPortalEntry` / `ModalPortalEntry`、`SheetDismissPolicy`、`SheetFloatingPolicy`、`MenuPlacementPolicy`、`SidebarDrawerGesturePolicy`、`IOSSoftEdge`、`UIKitBuiltinIcons` 与 `rememberSystemSheetCornerRadii`。
-
-## 液态玻璃渲染与分级降级
-
-- **Android 13+（API 33+，AGSL）**：
-  - 内部折射与宽模糊在降采样 `GraphicsLayer` 上执行（高密默认/重磨砂与面板 `0.50×`、高清晰低磨砂 `< 0.20` 与低密设备 `0.75×`、`<= 1.25` 密度 `1.0×`）；轮廓、文字与图标始终保持 `1.0×`。
-  - 折射阶段先计算 SDF 距离与位移，平直中心区（`disp <= 0.01`）跳过法线梯度求导与坐标偏移，保留原 `microSoften` 与边缘 `padding` 衰减语义。
-  - 宽模糊保留在单 `RenderEffect` 图内交由 Skia 内部金字塔降采样执行（经真机/AVD 对照实测，拆出独立 `0.25×` `GraphicsLayer` 会引入 3 层录制与额外 `saveLayer` 屏障，反而抬高 RenderThread 与 RenderTarget 开销）。
-  - 抗振铃锐化（CAS）仅在低磨砂透明折射区间保留，经 `0.18..0.48` 平滑衰减至默认磨砂（`0.50`）处严格归零，默认与重磨砂跳过 4 次邻域纹理读取。
-  - 全分辨率 `1.0×` 高光与细边在常规/静态液态玻璃上合并为单次预乘 `SrcOver` 绘制（`rgb = m * s`，`alpha = 1 - m * (1 - s)`），并采用与 Kyant `Continuous` 轮廓肩部贴合的解析连续圆角 SDF（常规控件偏差 `≤ 0.06 dp`，`r=50 dp` 面板 `≤ 0.11 dp`，零每像素贝塞尔迭代）；按压采用三通道（触点跟手、校准形变、独立慢衰减局部高光），不重建内部 `RenderEffect` 链；`Prominent` 按钮仍按深浅色仅绘制单种边缘。
-- **Android 12 / 12L（API 31–32）**：使用 `RenderEffect` 模糊 + 色彩增强 + 透明遮罩，绝不装载 `RuntimeShader`。
-- **Android 10–11（API 29–30）、省电模式与高对比度/减少动效无障碍模式**：自动降级为高对比度实色表面、描边与投影，零离屏 backdrop 录制。
+| Controls & Feedback | `GlassButton`、`GlassCircleButton`、`GlassToolbarGroup`、`GlassToolbarAction`、`GlassCapsule`、`GlassSwitch`、`GlassSlider`、`GlassTextField`、`GlassSearchField`、`GlassProgressBar`、`GlassBadgePill`、`GlassToastHost`、`GlassImageViewer`、`ActionFlowLayout` | `Glass.kt`、`GlassSwitch.kt`、`GlassSlider.kt`、`GlassInput.kt`、`GlassProgress.kt`、`GlassToast.kt`、`GlassImageViewer.kt`、`ActionFlowLayout.kt` |
 
 ## 验证
 
 ```bash
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 
-# 编译库、跑组件库纯 JVM 单测、编译零 AA 独立示例 APK
-./gradlew :ui-kit:assembleDebug :ui-kit:testDebugUnitTest :ui-kit-sample:assembleDebug
+# 编译库、跑纯 JVM 单测、编译零 AA 独立示例 APK 与主应用
+./gradlew :core:test :ui-kit:assembleDebug :ui-kit:testDebugUnitTest :ui-kit-sample:assembleDebug :app:testDebugUnitTest :app:assembleDebug
 
-# 可选：在独立示例中启动可重复液态玻璃压力/校准场景（零 AA 依赖）
+# 可选：在独立示例中启动液态玻璃压力 / 按压预算 / 零消费者直通 / 条带缓存回归场景（零 AA 依赖）
 adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
   --es mode stress --es theme dark --ef frost 0.5 --ez animate true
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode press_budget --es theme dark --ef frost 0.5 --ez animate true
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode empty_live --es theme dark --ef frost 0.5 --ez animate true
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode probe_pair --es theme dark --ef frost 0.5
+adb shell am start -n dev.anywherelabs.uikit.sample/.SampleActivity \
+  --es mode probe_soft --es theme dark --ef frost 0.5
 ```

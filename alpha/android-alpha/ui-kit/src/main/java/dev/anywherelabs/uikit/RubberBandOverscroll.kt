@@ -3,14 +3,19 @@ package dev.anywherelabs.uikit
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
+import androidx.compose.foundation.overscroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
@@ -19,6 +24,7 @@ import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -135,6 +141,27 @@ fun rememberUIKitRubberBandOverscrollFactory(
     coeff: Float = RubberBandPhysics.DEFAULT_COEFF,
 ): OverscrollFactory? = remember(enabled, coeff) {
     if (enabled) UIKitRubberBandOverscrollFactory(coeff = coeff) else null
+}
+
+/**
+ * Self-contained vertical iOS rubber-band overscroll modifier that intercepts boundary scroll
+ * remainder BEFORE ancestor [NestedScrollConnection]s (such as [ModalSheet] swipe-to-dismiss) can
+ * hijack the drag. Pair with `overscrollEffect = null` on the inner scrollable so GPU `translationY`
+ * is applied exactly once.
+ */
+fun Modifier.isolatedRubberBandOverscroll(
+    enabled: Boolean = true,
+    coeff: Float = RubberBandPhysics.DEFAULT_COEFF,
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val effect = remember(coeff) { UIKitRubberBandOverscrollEffect(coeff = coeff) }
+    val scope = rememberCoroutineScope()
+    val connection = remember(effect, scope) {
+        effect.asIsolatedVerticalNestedScroll(scope)
+    }
+    this
+        .overscroll(effect)
+        .nestedScroll(connection)
 }
 
 internal class UIKitRubberBandOverscrollEffect(
@@ -304,6 +331,60 @@ internal class UIKitRubberBandOverscrollEffect(
             runBounce(initialVelocityX = impactVx, initialVelocityY = impactVy)
         }
     }
+
+    internal val isStretchedY: Boolean
+        get() = abs(offsetY) > 0.5f
+
+    internal fun setViewportHeightForTest(heightPx: Float) {
+        viewportHeightPx = heightPx.coerceAtLeast(1f)
+    }
+
+    internal fun asIsolatedVerticalNestedScroll(scope: CoroutineScope): NestedScrollConnection =
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput || abs(available.y) <= 1e-3f) {
+                    return Offset.Zero
+                }
+                syncDragDistanceFromLiveOffsetIfBouncing()
+                val (pullBackY, nextDragY) = RubberBandPhysics.consumePullBack(dragDistY, available.y)
+                if (pullBackY == 0f) return Offset.Zero
+                dragDistY = nextDragY
+                offsetY = RubberBandPhysics.offset(dragDistY, viewportHeightPx, coeff)
+                return Offset(0f, pullBackY)
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source != NestedScrollSource.UserInput || abs(available.y) <= 1e-3f) {
+                    return Offset.Zero
+                }
+                syncDragDistanceFromLiveOffsetIfBouncing()
+                dragDistY += available.y
+                offsetY = RubberBandPhysics.offset(dragDistY, viewportHeightPx, coeff)
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!isStretchedY) return Velocity.Zero
+                cancelBounce()
+                val raw = available.y * RubberBandPhysics.slope(dragDistY, viewportHeightPx, coeff)
+                val vy = if (sign(raw) != sign(offsetY)) raw.coerceIn(-abs(offsetY) * 4f, abs(offsetY) * 4f) else raw
+                scope.launch { runBounce(initialVelocityX = 0f, initialVelocityY = vy) }
+                return Velocity(0f, available.y)
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val impactVy = RubberBandPhysics.clampedFlingVelocity(available.y, viewportHeightPx)
+                if (abs(impactVy) > 1f) {
+                    cancelBounce()
+                    scope.launch { runBounce(initialVelocityX = 0f, initialVelocityY = impactVy) }
+                }
+                return Velocity(0f, available.y)
+            }
+        }
 
     private suspend fun runBounce(initialVelocityX: Float, initialVelocityY: Float) {
         coroutineScope {

@@ -16,5 +16,6 @@ export * from "./src/main/ets/security/SasPairing";
 export * from "./src/main/ets/mesh/ControlPlaneClient";
 export * from "./src/main/ets/mesh/DeviceTunnelPool";
 
+export * from "./src/main/ets/aap/AapProtocol";
 export * from "./src/main/ets/bridge/NativeBridgeProtocol";
 export * from "./src/main/ets/models/DevicePalette";

@@ -35,6 +35,7 @@ function cleanBaseEnv(overrides = {}) {
   delete env.AA_LOCAL_MCP_URL;
   delete env.AA_LOCAL_MCP_TOKEN;
   delete env.AA_FRPC_BIN;
+  delete env.AA_CODEX_BRIDGE_BIN;
   return { ...env, ...overrides };
 }
 
@@ -174,6 +175,8 @@ function runDesktop(args) {
     AA_DESKTOP_CONNECTOR_SRC:
       process.env.AA_DESKTOP_CONNECTOR_SRC || path.join(REPO_ROOT, "alpha", "connector-alpha"),
     AA_ORCHES_SRC: process.env.AA_ORCHES_SRC || path.join(REPO_ROOT, "alpha", "orches-cli-alpha"),
+    AA_CODEX_BRIDGE_SRC:
+      process.env.AA_CODEX_BRIDGE_SRC || path.join(REPO_ROOT, "alpha", "codex-bridge-alpha"),
   });
 
   if (!fs.existsSync(path.join(dir, "node_modules"))) {

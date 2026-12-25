@@ -10,6 +10,7 @@ from aa_control.core.models import (
 )
 from aa_control.core.push import ENCRYPTED_PUSH_TITLE, GENERIC_ENCRYPTED_ALERTS
 from aa_control.core.utc import utc_now_iso
+from tests.fakes import FakeObjectStore
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -18,15 +19,21 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http_client, router_pool) -> None:
+async def _setup_mcp_oauth_session(
+    app,
+    http_client,
+    *,
+    email: str = "mcp@example.test",
+    scopes: list[str] | None = None,
+) -> tuple[dict[str, str], dict, dict, dict, dict[str, str]]:
+    """Register user, normal + encrypted devices, bring normal online, and mint an OAuth MCP token."""
     u = (
         await http_client.post(
             "/auth/register",
-            json={"email": "mcp@example.test", "password": "password-1234", "display_name": "MCP"},
+            json={"email": email, "password": "password-1234", "display_name": "MCP"},
         )
     ).json()
     hdr = {"Authorization": f"Bearer {u['access_token']}"}
-
     norm = (
         await http_client.post(
             "/devices/register",
@@ -46,7 +53,6 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
             headers=hdr,
         )
     ).json()["device"]
-
     await app.state.device_service.handle_presence_report(
         authenticated_device_id=norm["id"],
         report=PresenceReport(
@@ -57,47 +63,13 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
             sent_at=utc_now_iso(),
         ),
     )
-
-    router_pool.rpc_handlers[norm["id"]] = lambda svc, method, payload, meta: (
-        {"sessions": [{"id": "codex:1", "title": "Hello", "cwd": "/work", "state": "idle", "updated_at": utc_now_iso()}]}
-        if svc == "aap.v1.Sessions" and method == "get_sessions"
-        else {"session_id": "codex:1", "turns": []}
-    )
-
-    # Dynamic client registration + consent preview (encrypted device excluded, approvals unchecked).
     reg = (
         await http_client.post(
             "/oauth/register",
             json={"client_name": "Orches", "redirect_uris": ["https://agents-anywhere.local/cb"]},
         )
     ).json()
-    preview = (
-        await http_client.get(
-            f"/oauth/authorize?client_id={reg['client_id']}&redirect_uri=https://agents-anywhere.local/cb&scope=devices:read+sessions:read+approvals:answer",
-            headers=hdr,
-        )
-    ).json()
-    assert [d["id"] for d in preview["eligible_devices"]] == [norm["id"]]
-    approvals_scope = next(s for s in preview["scopes"] if s["scope"] == "approvals:answer")
-    assert approvals_scope["default_checked"] is False
-
-    # Approving an encrypted device is forbidden.
     verifier, challenge = _pkce_pair()
-    enc_deny = await http_client.post(
-        "/oauth/authorize",
-        json={
-            "client_id": reg["client_id"],
-            "redirect_uri": "https://agents-anywhere.local/cb",
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "scopes": ["devices:read", "sessions:read"],
-            "device_ids": [enc["id"]],
-        },
-        headers=hdr,
-    )
-    assert enc_deny.status_code == 403
-
-    # Approve normal device & exchange PKCE code.
     approved = (
         await http_client.post(
             "/oauth/authorize",
@@ -106,7 +78,7 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
                 "redirect_uri": "https://agents-anywhere.local/cb",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-                "scopes": ["devices:read", "sessions:read", "sessions:write"],
+                "scopes": scopes or ["devices:read", "sessions:read", "sessions:write"],
                 "device_ids": [norm["id"]],
             },
             headers=hdr,
@@ -124,7 +96,44 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
             },
         )
     ).json()
-    mcp_hdr = {"Authorization": f"Bearer {tok['access_token']}"}
+    return hdr, norm, enc, reg, {"Authorization": f"Bearer {tok['access_token']}"}
+
+
+async def test_mcp_oauth_consent_denies_encrypted_and_propagates_caller_metadata(app, http_client, router_pool) -> None:
+    hdr, norm, enc, reg, mcp_hdr = await _setup_mcp_oauth_session(app, http_client)
+
+    router_pool.rpc_handlers[norm["id"]] = lambda svc, method, payload, meta: (
+        {"sessions": [{"id": "codex:1", "title": "Hello", "cwd": "/work", "state": "idle", "updated_at": utc_now_iso()}]}
+        if svc == "aap.v1.Sessions" and method == "get_sessions"
+        else {"session_id": "codex:1", "turns": []}
+    )
+
+    # Consent preview excludes encrypted devices and leaves approvals:answer unchecked by default.
+    preview = (
+        await http_client.get(
+            f"/oauth/authorize?client_id={reg['client_id']}&redirect_uri=https://agents-anywhere.local/cb&scope=devices:read+sessions:read+approvals:answer",
+            headers=hdr,
+        )
+    ).json()
+    assert [d["id"] for d in preview["eligible_devices"]] == [norm["id"]]
+    approvals_scope = next(s for s in preview["scopes"] if s["scope"] == "approvals:answer")
+    assert approvals_scope["default_checked"] is False
+
+    # Approving an encrypted device is forbidden.
+    _, challenge = _pkce_pair()
+    enc_deny = await http_client.post(
+        "/oauth/authorize",
+        json={
+            "client_id": reg["client_id"],
+            "redirect_uri": "https://agents-anywhere.local/cb",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "scopes": ["devices:read", "sessions:read"],
+            "device_ids": [enc["id"]],
+        },
+        headers=hdr,
+    )
+    assert enc_deny.status_code == 403
 
     # Call MCP `read_session` -> verifies it calls `aap.v1.Sessions/get_snapshot` with `aa-caller: mcp`!
     res = await http_client.post(
@@ -144,6 +153,10 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert aap_calls[0].metadata["aa-caller"] == "mcp"
     assert aap_calls[0].metadata["aa-via"] == "mcp"
     assert aap_calls[0].payload["max_turns"] == 6
+
+
+async def test_mcp_list_sessions_and_read_session_budget_pagination(app, http_client, router_pool) -> None:
+    _, norm, _, _, mcp_hdr = await _setup_mcp_oauth_session(app, http_client, email="mcp-page@example.test")
 
     # Verify list_sessions filtering & pagination, plus read_session context-budget truncation & before_turn_seq pagination.
     router_pool.rpc_handlers[norm["id"]] = lambda svc, method, payload, meta: (
@@ -247,6 +260,10 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert len(timeline_calls) == 1
     assert timeline_calls[0].payload["before_turn_seq"] == 11
 
+
+async def test_mcp_initialize_and_tools_list_respect_granted_scopes(app, http_client) -> None:
+    _, _, _, _, mcp_hdr = await _setup_mcp_oauth_session(app, http_client, email="mcp-tools@example.test")
+
     # Verify initialize returns instructions and tools/list exposes list_agents, list_projects, wait_session with annotations.
     init_res = (
         await http_client.post(
@@ -276,6 +293,10 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     assert tools_by_name["wait_session"]["annotations"]["readOnlyHint"] is True
     assert tools_by_name["create_session"]["annotations"]["readOnlyHint"] is False
     assert "answer_approval" not in tools_by_name  # not granted approvals:answer
+
+
+async def test_mcp_agents_projects_create_wait_and_read_only_locks(app, http_client, router_pool) -> None:
+    _, norm, _, _, mcp_hdr = await _setup_mcp_oauth_session(app, http_client, email="mcp-wait@example.test")
 
     # Test list_agents, list_projects, create_session with prompt + selections, read_only surface, and wait_session.
     wait_polls = {"count": 0}
@@ -626,49 +647,9 @@ async def test_s3_ensure_bucket_creates_missing_bucket() -> None:
 
 
 async def test_mcp_files_drive_shell_and_terminals(settings, db_engine, redis_client, router_pool, push_provider) -> None:
-    import base64
-    import hashlib
-    from datetime import UTC, datetime, timedelta
-
     import httpx
 
     from aa_control.app import create_app
-    from aa_control.core.models import PresignedHttpTarget
-    from aa_control.infra.object_store import StoredObjectMeta
-
-    class FakeObjectStore:
-        def __init__(self) -> None:
-            self.objects: dict[str, bytes] = {}
-            self.url_to_key: dict[str, str] = {}
-
-        def build_object_key(self, *, user_id: str, purpose: str, file_id: str) -> str:
-            return f"u/{user_id}/{purpose}/{file_id}"
-
-        async def presign_upload(self, *, object_key: str, size_bytes: int, content_type: str | None, expires_seconds: int) -> PresignedHttpTarget:
-            url = f"https://s3.test/{object_key}"
-            self.url_to_key[url] = object_key
-            exp = (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat().replace("+00:00", "Z")
-            headers = {"Content-Length": str(size_bytes)}
-            if content_type:
-                headers["Content-Type"] = content_type
-            return PresignedHttpTarget(method="PUT", url=url, headers=headers, expires_at=exp)
-
-        async def presign_download(self, *, object_key: str, filename: str | None, content_type: str | None, expires_seconds: int) -> PresignedHttpTarget:
-            exp = (datetime.now(UTC) + timedelta(seconds=expires_seconds)).isoformat().replace("+00:00", "Z")
-            return PresignedHttpTarget(method="GET", url=f"https://s3.test/{object_key}", headers={}, expires_at=exp)
-
-        async def head_object(self, object_key: str) -> StoredObjectMeta | None:
-            raw = self.objects.get(object_key)
-            if raw is None:
-                return None
-            return StoredObjectMeta(size_bytes=len(raw), etag="etag-test")
-
-        async def delete_object(self, object_key: str) -> bool:
-            self.objects.pop(object_key, None)
-            return True
-
-        async def close(self) -> None:
-            return None
 
     fake_store = FakeObjectStore()
     test_app = create_app(
@@ -859,15 +840,22 @@ async def test_assistant_tokens_multisite_and_revoke_target(
 
     from aa_control.app import create_app
     from aa_control.core.config import TokensAnywhereConfig
-    from aa_control.infra.tokens_client import TokensBalanceResult, TokensRefreshResult
+    from aa_control.infra.tokens_client import (
+        TokensBalanceResult,
+        TokensDevicePollResult,
+        TokensDeviceStartResult,
+        TokensManagedKeyResult,
+        TokensRefreshResult,
+    )
 
     calls: list[tuple[str, str | None]] = []
     balance_tokens_seen: list[str] = []
 
     class RecordingTokensClient:
         async def refresh_token(
-            self, *, refresh_token: str, base_url: str | None = None
+            self, *, refresh_token: str, base_url: str | None = None, client_id: str | None = None
         ) -> TokensRefreshResult:
+            del refresh_token, client_id
             calls.append(("refresh", base_url))
             return TokensRefreshResult(
                 status="refreshed",
@@ -888,9 +876,30 @@ async def test_assistant_tokens_multisite_and_revoke_target(
                 bonus="5.000000",
             )
 
-        async def revoke_token(self, *, token: str, base_url: str | None = None) -> bool:
+        async def revoke_token(
+            self, *, token: str, base_url: str | None = None, client_id: str | None = None
+        ) -> bool:
+            del token, client_id
             calls.append(("revoke", base_url))
             return True
+
+        async def start_device_authorization(
+            self, *, base_url: str | None = None, client_id: str | None = None
+        ) -> TokensDeviceStartResult:
+            del base_url, client_id
+            return TokensDeviceStartResult(status="transient_error")
+
+        async def poll_device_token(
+            self, *, device_code: str, base_url: str | None = None, client_id: str | None = None
+        ) -> TokensDevicePollResult:
+            del device_code, base_url, client_id
+            return TokensDevicePollResult(status="transient_error")
+
+        async def create_managed_key(
+            self, *, access_token: str, app: str, base_url: str | None = None
+        ) -> TokensManagedKeyResult:
+            del access_token, app, base_url
+            return TokensManagedKeyResult(status="transient_error")
 
         async def close(self) -> None:
             return None

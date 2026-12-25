@@ -55,7 +55,7 @@ function runCliProc(cwd, args) {
 }
 
 /**
- * Create a realistic temporary git repository containing all 8 Stable modules
+ * Create a realistic temporary git repository containing all 9 Stable modules
  * with all identity files, runtime channel lookup tables, and sample source files.
  */
 function createFixtureRepo(t) {
@@ -293,7 +293,16 @@ function createFixtureRepo(t) {
   );
   writeFile(dir, "orches-cli/cmd/orches/main.go", "package main\nfunc main() {}\n");
 
-  // 8. contracts
+  // 8. codex-bridge
+  writeFile(
+    dir,
+    "codex-bridge/go.mod",
+    "module github.com/anywhere-labs/anywhere-agent-protocol/adapters/codex/bridge\n\ngo 1.24\n",
+  );
+  writeFile(dir, "codex-bridge/main.go", "package main\nfunc main() {}\n");
+  writeFile(dir, "codex-bridge/bin/codex-bridge", "binary\n");
+
+  // 9. contracts
   writeFile(dir, "contracts/aa-v3/sas-vectors.json", '{"version":1}\n');
 
   git(dir, ["add", "."]);
@@ -301,7 +310,7 @@ function createFixtureRepo(t) {
   return dir;
 }
 
-test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 modules and ignore rules respect Android app/src/release", () => {
+test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rules respect Android app/src/release", () => {
   assert.deepEqual(MODULE_NAMES, [
     "connector",
     "server",
@@ -310,15 +319,19 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 modules and ignore rul
     "ios",
     "android",
     "orches",
+    "codex-bridge",
     "contracts",
   ]);
   assert.equal(MODULE_MAP.connector.stable, "connector-v3");
   assert.equal(MODULE_MAP.connector.alpha, "alpha/connector-alpha");
+  assert.equal(MODULE_MAP["codex-bridge"].stable, "codex-bridge");
+  assert.equal(MODULE_MAP["codex-bridge"].alpha, "alpha/codex-bridge-alpha");
   assert.equal(MODULE_MAP.contracts.alpha, "alpha/contracts");
   assert.ok(PROTECTED_IDENTITY_FILES.connector.includes("src/common/channel.ts"));
   assert.ok(PROTECTED_IDENTITY_FILES.ios.includes("Config/Channel.xcconfig"));
   assert.ok(PROTECTED_IDENTITY_FILES.android.includes("channel.properties"));
   assert.ok(PROTECTED_IDENTITY_FILES.orches.includes("internal/config/channel.go"));
+  assert.deepEqual(PROTECTED_IDENTITY_FILES["codex-bridge"], []);
 
   // Ignore rules precision check
   assert.equal(isIgnoredPath("android", "release/app.apk"), true);
@@ -330,6 +343,8 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 modules and ignore rul
   assert.equal(isIgnoredPath("web", "out-mobile/index.html"), true);
   assert.equal(isIgnoredPath("server", ".venv/bin/python"), true);
   assert.equal(isIgnoredPath("connector", "foo.log"), true);
+  assert.equal(isIgnoredPath("codex-bridge", "bin/codex-bridge"), true);
+  assert.equal(isIgnoredPath("codex-bridge", "main.go"), false);
 });
 
 test("bootstrap creates complete alpha mirror, applies all Alpha identity overlays, skips build artifacts, and writes manifest", (t) => {
@@ -360,6 +375,8 @@ test("bootstrap creates complete alpha mirror, applies all Alpha identity overla
   assert.equal(fs.existsSync(path.join(dir, "alpha/android-alpha/release")), false);
   assert.equal(fs.existsSync(path.join(dir, "alpha/android-alpha/local.properties")), false);
   assert.equal(fs.existsSync(path.join(dir, "alpha/android-alpha/app/src/main/assets/web-embed")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/codex-bridge-alpha/bin")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/codex-bridge-alpha/main.go")), true);
 
   // Verify tracked Android source under app/src/release/ WAS copied and exec bit preserved
   assert.equal(
@@ -849,4 +866,180 @@ test("status ignores local .artifacts screenshots under web-v3", (t) => {
   const parsed = JSON.parse(statusProc.stdout);
   assert.equal(parsed.counts["stable-only"], 0);
   assert.equal(parsed.counts["alpha-only"], 0);
+});
+
+test("codex-bridge supports bidirectional status, promote, and pull without leaking binaries", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Alpha-only edit in codex-bridge-alpha promotes cleanly into codex-bridge
+  writeFile(dir, "alpha/codex-bridge-alpha/main.go", "package main\n// alpha fix\nfunc main() {}\n");
+  const alphaStatus = computeStatus({ repoRoot: dir, modules: ["codex-bridge"] });
+  assert.equal(alphaStatus.counts["alpha-only"], 1);
+  assert.equal(alphaStatus.counts.unchanged, 1);
+
+  const promoted = promoteAlpha({ repoRoot: dir, modules: ["codex-bridge"] });
+  assert.equal(promoted.conflicts.length, 0);
+  assert.equal(promoted.fastForwarded.length, 1);
+  assert.match(readFile(dir, "codex-bridge/main.go"), /alpha fix/);
+
+  // Stable-only edit in codex-bridge pulls cleanly into alpha/codex-bridge-alpha
+  writeFile(dir, "codex-bridge/main.go", "package main\n// alpha fix\n// stable follow-up\nfunc main() {}\n");
+  const pulled = pullStable({ repoRoot: dir, modules: ["codex-bridge"] });
+  assert.equal(pulled.conflicts.length, 0);
+  assert.equal(pulled.fastForwarded.length, 1);
+  assert.match(readFile(dir, "alpha/codex-bridge-alpha/main.go"), /stable follow-up/);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+function extractWorkflowPathsScript(workflowRelPath) {
+  const repoRoot = path.resolve(THIS_DIR, "..");
+  const yml = fs.readFileSync(path.join(repoRoot, workflowRelPath), "utf8");
+  const match = /id:\s*paths[\s\S]*?run:\s*\|\r?\n([\s\S]*?)\r?\n\s{2}[a-zA-Z0-9_-]+:/m.exec(yml);
+  assert.ok(match, `failed to extract paths step bash script from ${workflowRelPath}`);
+  const lines = match[1].split(/\r?\n/);
+  const minIndent = Math.min(
+    ...lines.filter((l) => l.trim().length > 0).map((l) => /^ */.exec(l)[0].length),
+  );
+  return {
+    yml,
+    script: lines.map((l) => l.slice(minIndent)).join("\n"),
+  };
+}
+
+function runWorkflowPathSelector(t, workflowRelPath, changedRelPaths, materializedDirs = []) {
+  const { script } = extractWorkflowPathsScript(workflowRelPath);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-wf-paths-"));
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), "aa-wf-tmp-"));
+  const githubOutput = path.join(runnerTemp, "github_output");
+  t.after(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(runnerTemp, { recursive: true, force: true });
+  });
+
+  git(workDir, ["init", "-b", "main"]);
+  git(workDir, ["config", "user.name", "AA Test"]);
+  git(workDir, ["config", "user.email", "test@agents-anywhere.local"]);
+  writeFile(workDir, "README.md", "base\n");
+  for (const d of materializedDirs) {
+    fs.mkdirSync(path.join(workDir, d), { recursive: true });
+  }
+  git(workDir, ["add", "."]);
+  git(workDir, ["commit", "-m", "base"]);
+  const baseSha = git(workDir, ["rev-parse", "HEAD"]);
+
+  for (const rel of changedRelPaths) {
+    writeFile(workDir, rel, `changed ${rel}\n`);
+  }
+  git(workDir, ["add", "."]);
+  git(workDir, ["commit", "-m", "change"]);
+  const headSha = git(workDir, ["rev-parse", "HEAD"]);
+
+  // Replace `git fetch --no-tags --depth=1 origin "$BASE_SHA"` with a no-op because commits are local.
+  const runnableScript = script.replace(/git fetch --no-tags --depth=1 origin "\$BASE_SHA"/g, ":");
+  fs.writeFileSync(githubOutput, "", "utf8");
+  const res = spawnSync("bash", ["-euo", "pipefail", "-c", runnableScript], {
+    cwd: workDir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GITHUB_EVENT_NAME: "pull_request",
+      CHECK_SCOPE: "all",
+      BASE_SHA: baseSha,
+      GITHUB_SHA: headSha,
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_OUTPUT: githubOutput,
+    },
+  });
+  assert.equal(res.status, 0, `path selector failed for ${workflowRelPath}:\n${res.stderr}\n${res.stdout}`);
+
+  const outputs = {};
+  for (const line of fs.readFileSync(githubOutput, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) outputs[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
+  }
+  return outputs;
+}
+
+test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha jobs accurately", (t) => {
+  const ciOnlyBridge = runWorkflowPathSelector(t, ".github/workflows/ci.yml", ["codex-bridge/main.go"]);
+  assert.equal(ciOnlyBridge.codex_bridge, "true");
+  assert.equal(ciOnlyBridge.orches_cli, "false");
+  assert.equal(ciOnlyBridge.connector_v3, "false");
+  assert.equal(ciOnlyBridge.web_v3, "false");
+  assert.equal(ciOnlyBridge.desktop_v3, "false");
+  assert.equal(ciOnlyBridge.server_v3, "false");
+  assert.equal(ciOnlyBridge.android_v3, "false");
+  assert.equal(ciOnlyBridge.docs, "false");
+
+  const ciOnlyAndroid = runWorkflowPathSelector(t, ".github/workflows/ci.yml", [
+    "android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/Foo.kt",
+  ]);
+  assert.equal(ciOnlyAndroid.android_v3, "true");
+  assert.equal(ciOnlyAndroid.web_v3, "false");
+
+  const ciAlphaBridge = runWorkflowPathSelector(t, ".github/workflows/ci.yml", [
+    "alpha/codex-bridge-alpha/main.go",
+  ]);
+  assert.equal(ciAlphaBridge.codex_bridge, "false");
+
+  const alphaMaterialized = [
+    "alpha/connector-alpha",
+    "alpha/web-alpha",
+    "alpha/desktop-alpha",
+    "alpha/server-alpha",
+    "alpha/android-alpha",
+    "alpha/orches-cli-alpha",
+    "alpha/codex-bridge-alpha",
+    "alpha/ios-alpha",
+  ];
+  const alphaOnlyBridge = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["alpha/codex-bridge-alpha/main.go"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaOnlyBridge.codex_bridge_alpha, "true");
+  assert.equal(alphaOnlyBridge.orches_cli_alpha, "false");
+  assert.equal(alphaOnlyBridge.connector_alpha, "false");
+  assert.equal(alphaOnlyBridge.web_alpha, "false");
+  assert.equal(alphaOnlyBridge.desktop_alpha, "false");
+  assert.equal(alphaOnlyBridge.server_alpha, "false");
+  assert.equal(alphaOnlyBridge.android_alpha, "false");
+  assert.equal(alphaOnlyBridge.ios_alpha, "false");
+
+  const alphaOnlyAndroid = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["alpha/android-alpha/core/src/test/kotlin/dev/agentsanywhere/v3/core/FooTest.kt"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaOnlyAndroid.android_alpha, "true");
+  assert.equal(alphaOnlyAndroid.web_alpha, "false");
+
+  const alphaStableBridge = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["codex-bridge/main.go"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaStableBridge.codex_bridge_alpha, "false");
+
+  // Confirm both workflows define Go vet + race test jobs bound to their bridge directory
+  const ciYml = extractWorkflowPathsScript(".github/workflows/ci.yml").yml;
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*if:\s*needs\.changes\.outputs\.codex_bridge == 'true'/);
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*working-directory:\s*codex-bridge/);
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*go vet \.\.\.|\n  codex-bridge:\n[\s\S]*go vet \.\/\.\.\./);
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*go test -race/);
+
+  const alphaCiYml = extractWorkflowPathsScript(".github/workflows/alpha-ci.yml").yml;
+  assert.match(
+    alphaCiYml,
+    /\n  codex-bridge-alpha:\n[\s\S]*if:\s*needs\.changes\.outputs\.codex_bridge_alpha == 'true'/,
+  );
+  assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*working-directory:\s*alpha\/codex-bridge-alpha/);
+  assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go vet \.\/\.\.\./);
+  assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go test -race/);
 });

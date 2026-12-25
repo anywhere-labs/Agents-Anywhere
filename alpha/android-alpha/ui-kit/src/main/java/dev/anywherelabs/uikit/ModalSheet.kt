@@ -63,15 +63,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -592,7 +595,7 @@ private fun ModalSheetOverlay(
         }
     }
     if (!shown) return
-    RegisterOverlay()
+    RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = false)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val c = UIKit.colors
@@ -640,7 +643,12 @@ private fun ModalSheetOverlay(
             var dragDeltaY by remember { mutableFloatStateOf(0f) }
             var dismissing by remember { mutableStateOf(false) }
             val tabletMotion = remember { SheetMotionFlags(wasVisible = visible) }
-            val sheetFreeze = remember { BackdropFreezeState() }
+            val tabletSurfaceState = remember {
+                SurfaceState(
+                    initialOwnPhase = if (!reducedMotion && visible) SurfacePhase.Transitioning else SurfacePhase.Active,
+                    parent = null,
+                )
+            }
             if (visible && !tabletMotion.wasVisible) {
                 dismissing = false
                 tabletMotion.settling = false
@@ -652,8 +660,9 @@ private fun ModalSheetOverlay(
             val latestOnDismiss by rememberUpdatedState(onDismiss)
             val scope = rememberCoroutineScope()
 
-            fun syncTabletFreeze() {
-                sheetFreeze.frozen = tabletMotion.entryAnimating || dismissing || abs(dragDeltaY) > 0.5f
+            fun syncTabletSurface() {
+                val transitioning = tabletMotion.entryAnimating || dismissing || abs(dragDeltaY) > 0.5f
+                tabletSurfaceState.ownPhase = if (transitioning) SurfacePhase.Transitioning else SurfacePhase.Active
             }
 
             fun cancelTabletSettle() {
@@ -665,7 +674,7 @@ private fun ModalSheetOverlay(
             fun notifyTabletDismissing() {
                 cancelTabletSettle()
                 dismissing = true
-                syncTabletFreeze()
+                syncTabletSurface()
             }
 
             fun requestTabletDismiss() {
@@ -680,7 +689,7 @@ private fun ModalSheetOverlay(
                 if (shouldBeOpen) {
                     tabletMotion.pendingExitVelocity = 0f
                     tabletMotion.entryAnimating = true
-                    syncTabletFreeze()
+                    syncTabletSurface()
                     try {
                         if (reducedMotion) {
                             animOffsetY.snapTo(0f)
@@ -691,15 +700,21 @@ private fun ModalSheetOverlay(
                             val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
                             animOffsetY.snapTo(startY)
                             dragDeltaY = 0f
+                            if (abs(startY - offscreenY) <= 1f) {
+                                // Commit initial sheet composition, layout, and RenderNode upload offscreen
+                                // before starting the spring clock so Frame 0 never drops or jumps.
+                                withFrameNanos { }
+                                withFrameNanos { }
+                            }
                             animOffsetY.animateTo(0f, presentSpec)
                         }
                     } finally {
                         tabletMotion.entryAnimating = false
-                        syncTabletFreeze()
+                        syncTabletSurface()
                     }
                 } else {
                     tabletMotion.entryAnimating = false
-                    syncTabletFreeze()
+                    syncTabletSurface()
                     val startY = (animOffsetY.value + dragDeltaY).coerceIn(0f, offscreenY)
                     val v = tabletMotion.pendingExitVelocity
                     tabletMotion.pendingExitVelocity = 0f
@@ -742,7 +757,7 @@ private fun ModalSheetOverlay(
                     (cur + delta).coerceAtMost(offscreenY)
                 }
                 dragDeltaY = next - animOffsetY.value
-                syncTabletFreeze()
+                syncTabletSurface()
                 return next - cur
             }
 
@@ -761,11 +776,11 @@ private fun ModalSheetOverlay(
                             val startY = animOffsetY.value + dragDeltaY
                             animOffsetY.snapTo(startY)
                             dragDeltaY = 0f
-                            syncTabletFreeze()
+                            syncTabletSurface()
                             animOffsetY.animateTo(0f, presentSpec, initialVelocity = velocityPxPerSec)
                         } finally {
                             tabletMotion.settling = false
-                            syncTabletFreeze()
+                            syncTabletSurface()
                         }
                     }
                 }
@@ -790,7 +805,7 @@ private fun ModalSheetOverlay(
                             cancelTabletSettle()
                             val next = (cur + available.y).coerceAtLeast(0f)
                             dragDeltaY = next - animOffsetY.value
-                            syncTabletFreeze()
+                            syncTabletSurface()
                             return Offset(0f, next - cur)
                         }
                         return Offset.Zero
@@ -802,7 +817,7 @@ private fun ModalSheetOverlay(
                             val cur = animOffsetY.value + dragDeltaY
                             val next = (cur + available.y).coerceAtMost(offscreenY)
                             dragDeltaY = next - animOffsetY.value
-                            syncTabletFreeze()
+                            syncTabletSurface()
                             return Offset(0f, next - cur)
                         }
                         return Offset.Zero
@@ -841,17 +856,11 @@ private fun ModalSheetOverlay(
                     .graphicsLayer {
                         translationY = animOffsetY.value + dragDeltaY
                         alpha = tabletFadeAlpha.value
+                        shape = cardShape
+                        clip = true
                     }
-                    .iosDropShadow(
-                        shape = cardShape,
-                        radius = if (dark) 26.dp else 24.dp,
-                        offsetY = 10.dp,
-                        color = Color.Black.copy(alpha = if (dark) 0.44f else 0.18f),
-                        punchOutInterior = false,
-                    )
                     .background(sheetBg, cardShape)
                     .border(0.75.dp, rimColor, cardShape)
-                    .clip(cardShape)
                     .nestedScroll(tabletNested)
                     // Passive safety net: if a nested scroll or pointer sequence ends/cancels
                     // without delivering `onPreFling` / `onDragStopped`, settle on the next frame
@@ -880,14 +889,13 @@ private fun ModalSheetOverlay(
                         }
                     },
             ) {
-                // Provide `LocalWebBackdrop = null` so glass controls over the uniform opaque sheet
-                // canvas take the zero-FBO analytical `staticLiquidGlass` path (exact tone + specular
-                // + hairline rim, zero full-screen backdrop GraphicsLayer allocations).
+                // Provide detached `SurfaceState` + `LocalGlassStageEnv = null` so controls over the
+                // uniform opaque sheet canvas use the 0-FBO analytical Static path while embedded
+                // live `GlassStage` subpages inherit sheet transition freezing cleanly.
                 CompositionLocalProvider(
-                    LocalWebBackdrop provides null,
-                    LocalBackdropFreeze provides sheetFreeze,
-                    LocalIsSidebarBackdropScope provides false,
-                    LocalNestedGlass provides false,
+                    LocalGlassStageEnv provides null,
+                    LocalActiveEdgeBand provides null,
+                    LocalSurfaceState provides tabletSurfaceState,
                     LocalSheetHeaderDrag provides tabletHeaderDrag,
                     LocalSheetIsTabletCard provides true,
                     LocalSheetCornerMetrics provides tabletCornerMetrics,
@@ -912,7 +920,12 @@ private fun ModalSheetOverlay(
         var dragDeltaH by remember { mutableFloatStateOf(0f) }
         var phoneDismissing by remember { mutableStateOf(false) }
         val phoneMotion = remember { SheetMotionFlags(wasVisible = visible) }
-        val sheetFreeze = remember { BackdropFreezeState() }
+        val phoneSurfaceState = remember {
+            SurfaceState(
+                initialOwnPhase = if (!reducedMotion && visible) SurfacePhase.Transitioning else SurfacePhase.Active,
+                parent = null,
+            )
+        }
         // Lock initial height during entry/exit slide so both `.large` and `.medium` sheets slide
         // purely on outer GPU `translationY` with ZERO per-frame relayouts or shape/shadow invalidations!
         var activeDetentFloor by remember(targetOpenHeight, minOpenHeight) {
@@ -930,8 +943,9 @@ private fun ModalSheetOverlay(
         val latestOnDetentChanged by rememberUpdatedState(onDetentChanged)
         val scope = rememberCoroutineScope()
 
-        fun syncPhoneFreeze() {
-            sheetFreeze.frozen = phoneMotion.entryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
+        fun syncPhoneSurface() {
+            val transitioning = phoneMotion.entryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
+            phoneSurfaceState.ownPhase = if (transitioning) SurfacePhase.Transitioning else SurfacePhase.Active
         }
 
         fun cancelPhoneSettle() {
@@ -943,7 +957,7 @@ private fun ModalSheetOverlay(
         fun notifyPhoneDismissing() {
             cancelPhoneSettle()
             phoneDismissing = true
-            syncPhoneFreeze()
+            syncPhoneSurface()
         }
 
         fun requestPhoneDismiss() {
@@ -958,7 +972,7 @@ private fun ModalSheetOverlay(
             if (phoneShouldBeOpen) {
                 phoneMotion.pendingExitVelocity = 0f
                 phoneMotion.entryAnimating = true
-                syncPhoneFreeze()
+                syncPhoneSurface()
                 try {
                     if (reducedMotion) {
                         height.snapTo(targetOpenHeight)
@@ -970,16 +984,22 @@ private fun ModalSheetOverlay(
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
+                        if (startH <= 1f) {
+                            // Commit initial sheet composition, layout, and RenderNode upload offscreen
+                            // before starting the spring clock so Frame 0 never drops or jumps.
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
                         height.animateTo(targetOpenHeight, presentSpec)
                         activeDetentFloor = minOpenHeight
                     }
                 } finally {
                     phoneMotion.entryAnimating = false
-                    syncPhoneFreeze()
+                    syncPhoneSurface()
                 }
             } else {
                 phoneMotion.entryAnimating = false
-                syncPhoneFreeze()
+                syncPhoneSurface()
                 val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                 val exitV = phoneMotion.pendingExitVelocity
                 phoneMotion.pendingExitVelocity = 0f
@@ -1040,11 +1060,11 @@ private fun ModalSheetOverlay(
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
-                        syncPhoneFreeze()
+                        syncPhoneSurface()
                         height.animateTo(target, presentSpec, -velocity)
                     } finally {
                         phoneMotion.settling = false
-                        syncPhoneFreeze()
+                        syncPhoneSurface()
                     }
                 }
             }
@@ -1079,7 +1099,7 @@ private fun ModalSheetOverlay(
             val cur = height.value + dragDeltaH
             val next = (cur - delta).coerceIn(0f, latestMaxOpenHeight)
             dragDeltaH = next - height.value
-            syncPhoneFreeze()
+            syncPhoneSurface()
         }
         val headerDragController = remember(drag) {
             SheetHeaderDragController(drag = drag, onDragStopped = { latestPhoneSettle(it) })
@@ -1095,7 +1115,7 @@ private fun ModalSheetOverlay(
                         activeDetentFloor = minOpenHeight
                         val next = (cur - available.y).coerceAtMost(large)
                         dragDeltaH = next - height.value
-                        syncPhoneFreeze()
+                        syncPhoneSurface()
                         return Offset(0f, -(next - cur))
                     }
                     return Offset.Zero
@@ -1109,7 +1129,7 @@ private fun ModalSheetOverlay(
                         val cur = height.value + dragDeltaH
                         val next = (cur - available.y).coerceAtLeast(0f)
                         dragDeltaH = next - height.value
-                        syncPhoneFreeze()
+                        syncPhoneSurface()
                         return Offset(0f, cur - next)
                     }
                     return Offset.Zero
@@ -1243,6 +1263,11 @@ private fun ModalSheetOverlay(
         }
 
         val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
+        val rimPaint = remember {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+            }
+        }
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -1252,7 +1277,13 @@ private fun ModalSheetOverlay(
                     transformOrigin = TransformOrigin(0.5f, 1f)
                     scaleX = geom.scale
                     scaleY = geom.scale
-                    translationY = geom.translationYPx
+                    // Snap Y to integer pixels while unscaled (.large slide) so Skia's clip/outline
+                    // cache hits 1 entry instead of rasterizing ~15 sub-pixel 2.3 MB SW Path Masks!
+                    translationY = if (abs(geom.scale - 1f) < 0.0005f) {
+                        geom.translationYPx.roundToInt().toFloat()
+                    } else {
+                        geom.translationYPx
+                    }
                     alpha = phoneFadeAlpha.value
                 }
                 .layout { measurable, constraints ->
@@ -1264,31 +1295,41 @@ private fun ModalSheetOverlay(
                         placeable.place(0, 0)
                     }
                 }
-                .iosDropShadow(
-                    shapeProvider = { shapeCache.shapeFor(floatProgressState.value) },
-                    radius = if (dark) 20.dp else 18.dp,
-                    offsetYPxProvider = { lerp(largeShadowOffsetYPx, 0f, floatProgressState.value) },
-                    color = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
-                    punchOutInterior = false,
-                )
-                // Everything inside stays clipped to the live 4-corner G2 continuous outline (dynamically
-                // interpolating bottom corners between `.medium` floating card and `.large` full bleed).
+                // Live 4-corner G2 continuous outline clip (zero full-screen BlurMaskFilter/shadowElevation
+                // 20-32 MB generic-Path shadow scratch allocations; subtle top rim + sheetScrim handle depth).
                 .graphicsLayer {
                     shape = shapeCache.shapeFor(floatProgressState.value)
                     clip = true
                 }
                 // 1:1 iOS `AppSheetPresentation.swift`: pure monochrome canvas + continuous 0.75dp rim
                 // drawn strictly in the draw phase for zero per-frame recompositions during drag.
+                // Outer edge is already clipped to the G2 continuous outline above; stroking with
+                // hardware `drawRoundRect` inside the clip avoids 2.33 MB full-screen SW Path Masks!
                 .drawWithContent {
-                    val activeShape = shapeCache.shapeFor(floatProgressState.value)
+                    val fp = floatProgressState.value
                     drawRect(sheetBg)
                     drawContent()
                     val borderPx = 0.75.dp.toPx()
-                    drawOutline(
-                        outline = shapeCache.outlineFor(activeShape, size, layoutDirection, this),
-                        color = rimColor,
-                        style = Stroke(width = borderPx * 2f),
-                    )
+                    val topR = systemPhoneRadii.topStart.toPx()
+                    val botR = lerp(0f, systemPhoneRadii.bottomStart.toPx(), fp)
+                    if (abs(topR - botR) < 0.5f) {
+                        drawRoundRect(
+                            color = rimColor,
+                            cornerRadius = CornerRadius(topR, topR),
+                            style = Stroke(width = borderPx * 2f),
+                        )
+                    } else {
+                        // Top corners rounded, bottom corners flush or smaller: draw top hairline via clipped RRect (0 SW Path Mask!)
+                        drawIntoCanvas { canvas ->
+                            val native = canvas.nativeCanvas
+                            native.save()
+                            native.clipRect(0f, 0f, size.width, size.height)
+                            rimPaint.strokeWidth = borderPx * 2f
+                            rimPaint.color = rimColor.toArgb()
+                            native.drawRoundRect(0f, 0f, size.width, size.height + topR, topR, topR, rimPaint)
+                            native.restore()
+                        }
+                    }
                 }
                 .nestedScroll(nested)
                 .pointerInput(Unit) {
@@ -1347,10 +1388,9 @@ private fun ModalSheetOverlay(
                             },
                     ) {
                         CompositionLocalProvider(
-                            LocalWebBackdrop provides null,
-                            LocalBackdropFreeze provides sheetFreeze,
-                            LocalIsSidebarBackdropScope provides false,
-                            LocalNestedGlass provides false,
+                            LocalGlassStageEnv provides null,
+                            LocalActiveEdgeBand provides null,
+                            LocalSurfaceState provides phoneSurfaceState,
                             LocalSheetHeaderDrag provides headerDragController,
                             LocalSheetIsTabletCard provides false,
                             LocalSheetCornerMetrics provides phoneCornerMetrics,
@@ -1381,10 +1421,9 @@ private fun ModalSheetOverlay(
                     // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
                     // over the opaque Web canvas without eating vertical height above Web's tab strip.
                     CompositionLocalProvider(
-                        LocalWebBackdrop provides null,
-                        LocalBackdropFreeze provides sheetFreeze,
-                        LocalIsSidebarBackdropScope provides false,
-                        LocalNestedGlass provides false,
+                        LocalGlassStageEnv provides null,
+                        LocalActiveEdgeBand provides null,
+                        LocalSurfaceState provides phoneSurfaceState,
                         LocalSheetHeaderDrag provides headerDragController,
                         LocalSheetIsTabletCard provides false,
                         LocalSheetCornerMetrics provides phoneCornerMetrics,

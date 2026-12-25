@@ -1,5 +1,13 @@
-import { BridgeInsets, ListDevicesResponseDeviceRecord, NativeBarAction } from "@aa/core";
-import { JsonObject, JsonValue } from "meshcall";
+import {
+  AAP_METHOD_SEND,
+  AAP_SESSIONS_SERVICE,
+  BridgeInsets,
+  buildAapSendRequest,
+  createAapClientId,
+  ListDevicesResponseDeviceRecord,
+  NativeBarAction,
+} from "@aa/core";
+import { CallOptions, JsonValue } from "meshcall";
 import { ChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
 import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
@@ -71,6 +79,8 @@ export struct MainShellPage {
 
   @State private chatDraft: string = "";
   @State private chatSending: boolean = false;
+  private pendingSendKey: string = "";
+  private pendingSendClientMsgId: string = "";
 
   @State private activeSheet: string = "none";
   @State private sheetOpen: boolean = false;
@@ -357,6 +367,8 @@ export struct MainShellPage {
     this.webSubtitle = "";
     this.webActions = [];
     this.atBottom = true;
+    this.pendingSendKey = "";
+    this.pendingSendClientMsgId = "";
     this.webBridge.sendRoute(dest);
     const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
     hub.resetScrollAnchor("detail");
@@ -382,16 +394,25 @@ export struct MainShellPage {
     if (store.tunnels === null) {
       return;
     }
+    const attemptKey: string = dest.deviceId + "\u0000" + dest.sessionId + "\u0000" + text;
+    if (this.pendingSendKey !== attemptKey || this.pendingSendClientMsgId.length === 0) {
+      this.pendingSendKey = attemptKey;
+      this.pendingSendClientMsgId = createAapClientId("msg");
+    }
+    const clientMsgId: string = this.pendingSendClientMsgId;
     this.chatSending = true;
     try {
-      const partObj: JsonObject = new Map<string, JsonValue>();
-      partObj.set("type", JsonValue.fromString("text"));
-      partObj.set("text", JsonValue.fromString(text));
-      const req: JsonObject = new Map<string, JsonValue>();
-      req.set("session_id", JsonValue.fromString(dest.sessionId));
-      req.set("content", JsonValue.fromArray([JsonValue.fromObject(partObj)]));
-      await store.tunnels.rawUnary(dest.deviceId, "aap.v1.Sessions", "send", JsonValue.fromObject(req));
+      const req: JsonValue = buildAapSendRequest(dest.sessionId, text, clientMsgId, "auto");
+      await store.tunnels.rawUnary(
+        dest.deviceId,
+        AAP_SESSIONS_SERVICE,
+        AAP_METHOD_SEND,
+        req,
+        CallOptions.DEFAULT.withIdempotent(true).withIdempotencyKey(clientMsgId),
+      );
       this.chatDraft = "";
+      this.pendingSendKey = "";
+      this.pendingSendClientMsgId = "";
     } catch (err) {
       store.showToast("发送失败：" + (err instanceof Error ? err.message : String(err)));
     } finally {

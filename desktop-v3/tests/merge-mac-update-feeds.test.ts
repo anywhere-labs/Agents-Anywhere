@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,4 +81,69 @@ test("mergeSha256Sums preserves CI hashes while adding/overwriting macOS hashes 
       "",
     ].join("\n"),
   );
+});
+
+test("sanitizeReleaseEnv strips inherited host AA_* binary/runtime overrides while preserving signing env", async () => {
+  const relModUrl = pathToFileURL(path.resolve(here, "..", "..", "scripts", "release-mac-local.mjs")).href;
+  const relMod = (await import(relModUrl)) as {
+    sanitizeReleaseEnv(baseEnv: Record<string, string | undefined>): {
+      env: Record<string, string | undefined>;
+      stripped: string[];
+    };
+    loadEnvFile(
+      env: Record<string, string | undefined>,
+      envFilePath?: string,
+    ): { env: Record<string, string | undefined>; loadedKeys: string[] };
+  };
+
+  const { env, stripped } = relMod.sanitizeReleaseEnv({
+    PATH: "/usr/bin",
+    MACOS_SIGN_IDENTITY: "Developer ID Application: Test",
+    AA_CHANNEL: "stable",
+    AA_ORCHES_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches-darwin-arm64",
+    AA_CODEX_BRIDGE_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/codex-bridge-darwin-arm64",
+    AA_FRPC_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/node_modules/@corsair-dev/frpc-darwin-arm64/frpc",
+    AA_CONNECTOR_CLI_ENTRY: "/Applications/Agents Anywhere.app/Contents/Resources/connector/desktop-entry.mjs",
+    AA_DESKTOP_TARGET_ARCH: "arm64",
+    ELECTRON_RUN_AS_NODE: "1",
+  });
+
+  assert.equal(env.PATH, "/usr/bin");
+  assert.equal(env.MACOS_SIGN_IDENTITY, "Developer ID Application: Test");
+  assert.equal(env.AA_CHANNEL, "stable");
+  assert.equal(env.AA_ORCHES_BIN, undefined);
+  assert.equal(env.AA_CODEX_BRIDGE_BIN, undefined);
+  assert.equal(env.AA_FRPC_BIN, undefined);
+  assert.equal(env.AA_CONNECTOR_CLI_ENTRY, undefined);
+  assert.equal(env.AA_DESKTOP_TARGET_ARCH, undefined);
+  assert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.ok(stripped.includes("AA_CODEX_BRIDGE_BIN"));
+  assert.ok(stripped.includes("AA_ORCHES_BIN"));
+  assert.ok(stripped.includes("ELECTRON_RUN_AS_NODE"));
+
+  const dir = mkdtempSync(path.join(tmpdir(), "aa-mac-env-test-"));
+  try {
+    const envPath = path.join(dir, ".env.release.local");
+    writeFileSync(
+      envPath,
+      [
+        "# Local release secrets",
+        'export MAC_CERT_P12_BASE64="from-file"',
+        'export MACOS_SIGN_IDENTITY="Developer ID Application: File Identity"',
+        "APPLE_TEAM_ID=TEAM123456",
+      ].join("\n"),
+      "utf8",
+    );
+    const loaded = relMod.loadEnvFile({ MAC_CERT_P12_BASE64: "from-shell", MACOS_SIGN_IDENTITY: "" }, envPath);
+    assert.equal(loaded.env.MAC_CERT_P12_BASE64, "from-shell", "existing non-empty shell env must win");
+    assert.equal(
+      loaded.env.MACOS_SIGN_IDENTITY,
+      "Developer ID Application: File Identity",
+      "missing/empty keys must still load even when another signing key is already set",
+    );
+    assert.equal(loaded.env.APPLE_TEAM_ID, "TEAM123456");
+    assert.deepEqual(loaded.loadedKeys, ["MACOS_SIGN_IDENTITY", "APPLE_TEAM_ID"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

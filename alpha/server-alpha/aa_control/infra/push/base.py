@@ -33,6 +33,8 @@ class PushDeliveryEnvelope:
     todo_done: int | None = None
     todo_total: int | None = None
     detail: str | None = None
+    user_id: str | None = None
+    push_token_version: str | None = None
 
 
 class PushProvider(Protocol):

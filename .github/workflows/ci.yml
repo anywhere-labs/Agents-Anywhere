@@ -1,8 +1,8 @@
 name: CI
 
 # Headless checks for Agents Anywhere v3 (`connector-v3`, `web-v3`, `desktop-v3`,
-# `server-v3`, `orches-cli`, `ios-v3`). The `changes` job inspects modified paths
-# and triggers only the checks affected by a commit or pull request.
+# `server-v3`, `android-v3` :core JVM, `orches-cli`, `codex-bridge`, plus manual opt-in `ios-v3`).
+# The `changes` job inspects modified paths and triggers only affected checks.
 
 on:
   pull_request:
@@ -14,8 +14,12 @@ on:
       scope:
         description: Checks to execute
         type: choice
-        options: [all, server-v3]
+        options: [all, server-v3, android-v3, ios-v3]
         default: all
+      include_ios:
+        description: Run macOS iOS v3 checks (manual opt-in only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,8 +49,9 @@ jobs:
       web_v3: ${{ steps.paths.outputs.web_v3 }}
       desktop_v3: ${{ steps.paths.outputs.desktop_v3 }}
       server_v3: ${{ steps.paths.outputs.server_v3 }}
-      ios_v3: ${{ steps.paths.outputs.ios_v3 }}
+      android_v3: ${{ steps.paths.outputs.android_v3 }}
       orches_cli: ${{ steps.paths.outputs.orches_cli }}
+      codex_bridge: ${{ steps.paths.outputs.codex_bridge }}
       docs: ${{ steps.paths.outputs.docs }}
     steps:
       - name: Check out repository
@@ -62,8 +67,9 @@ jobs:
           web_v3=false
           desktop_v3=false
           server_v3=false
-          ios_v3=false
+          android_v3=false
           orches_cli=false
+          codex_bridge=false
           docs=false
 
           run_everything() {
@@ -72,15 +78,18 @@ jobs:
             web_v3=true
             desktop_v3=true
             server_v3=true
-            ios_v3=true
+            android_v3=true
             orches_cli=true
+            codex_bridge=true
             docs=true
           }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             if [[ "$CHECK_SCOPE" == server-v3 ]]; then
               server_v3=true
-            else
+            elif [[ "$CHECK_SCOPE" == android-v3 ]]; then
+              android_v3=true
+            elif [[ "$CHECK_SCOPE" != ios-v3 ]]; then
               run_everything "manual run"
             fi
           elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
@@ -98,20 +107,21 @@ jobs:
                 .github/actions/setup-yarn/action.yml)
                   connector_v3=true; web_v3=true; desktop_v3=true ;;
                 contracts/aa-v3/*)
-                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true; ios_v3=true; orches_cli=true ;;
-                .github/workflows/*|.github/actions/*|contracts/*)
+                  connector_v3=true; web_v3=true; desktop_v3=true; server_v3=true; android_v3=true; orches_cli=true ;;
+                .github/workflows/ci.yml|.github/actions/*|contracts/*)
                   run_everything "shared file changed: $path"
                   ;;
                 # Web and Desktop check the Connector's generated contract, Desktop runs a real Connector,
                 # and all three install the vendored AAP tarballs.
-                connector-v3/generated/*) connector_v3=true; web_v3=true; desktop_v3=true; ios_v3=true ;;
+                connector-v3/generated/*) connector_v3=true; web_v3=true; desktop_v3=true; android_v3=true ;;
                 connector-v3/*|vendor/aap/*) connector_v3=true; web_v3=true; desktop_v3=true ;;
                 web-v3/*|changelog/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
-                server-v3/generated/*) server_v3=true; ios_v3=true ;;
+                server-v3/generated/*) server_v3=true; android_v3=true ;;
                 server-v3/*|scripts/sync-release-to-modelscope.py|scripts/test_sync_release_to_modelscope.py) server_v3=true ;;
-                ios-v3/*) ios_v3=true ;;
+                android-v3/*) android_v3=true ;;
                 orches-cli/*) orches_cli=true ;;
+                codex-bridge/*) codex_bridge=true ;;
                 skills/*) connector_v3=true; web_v3=true; orches_cli=true ;;
                 *.md|docs/*|docker/*.md|docker/*/*.md|*/README*.md|scripts/docs-blocks.mjs) docs=true ;;
               esac
@@ -121,7 +131,7 @@ jobs:
             done < "$RUNNER_TEMP/changed-paths"
           fi
 
-          for scope in connector_v3 web_v3 desktop_v3 server_v3 ios_v3 orches_cli docs; do
+          for scope in connector_v3 web_v3 desktop_v3 server_v3 android_v3 orches_cli codex_bridge docs; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -246,11 +256,39 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
           cache-dependency-glob: server-v3/pyproject.toml
-      - name: Lint and test the control plane
+      - name: Lint, check contracts, and test the control plane
         run: |
-          uv run ruff check aa_control tests
-          uv run pytest -q
+          uv run ruff check aa_control migrations scripts tests
+          MESHCALL_STRICT=1 uv run python scripts/export_contracts.py --check
+          MESHCALL_STRICT=1 uv run pytest -q
           uv run --with pytest --with httpx --with loguru pytest -q ../scripts/test_sync_release_to_modelscope.py
+
+  android-v3:
+    name: Android v3 core (JVM) checks
+    needs: changes
+    if: needs.changes.outputs.android_v3 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: Clone MeshCall JVM SDK (v0.5.1)
+        shell: bash
+        run: |
+          rm -rf "${RUNNER_TEMP}/meshcall"
+          git clone --depth 1 --branch v0.5.1 https://github.com/t4wefan/meshcall.git "${RUNNER_TEMP}/meshcall"
+      - name: Run Android v3 :core pure-JVM unit tests
+        working-directory: android-v3
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+        run: ./gradlew :core:test --no-daemon
 
   orches-cli:
     name: Orches CLI (Go) checks
@@ -279,10 +317,36 @@ jobs:
           GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-darwin-amd64 ./cmd/orches
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-windows-amd64.exe ./cmd/orches
 
+  codex-bridge:
+    name: Codex Bridge (Go) checks
+    needs: changes
+    if: needs.changes.outputs.codex_bridge == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: codex-bridge
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Vet, test, and cross-compile Codex Bridge
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/codex-bridge .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-darwin-arm64 .
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-darwin-amd64 .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-windows-amd64.exe .
+
   ios-v3:
     name: iOS v3 core & contract checks
     needs: changes
-    if: needs.changes.outputs.ios_v3 == 'true'
+    if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'ios-v3' || inputs.include_ios == true)
     runs-on: macos-latest
     timeout-minutes: 15
     steps:

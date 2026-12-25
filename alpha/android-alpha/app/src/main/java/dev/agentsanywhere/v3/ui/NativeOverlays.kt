@@ -68,8 +68,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.ActiveNativeOverlay
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.ComplexWebSheetState
@@ -87,13 +85,10 @@ import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.anywherelabs.uikit.GlassCapsule
 import dev.anywherelabs.uikit.GlassCircleButton
-import dev.anywherelabs.uikit.GlassKind
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
 import dev.anywherelabs.uikit.Press
-import dev.anywherelabs.uikit.RegisterGlassOverlay
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
@@ -202,12 +197,17 @@ fun NativeOverlaysHost(state: AppState) {
 private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
     ModalSheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
         val current = sheet ?: return@ModalSheet
-        val sheetBridge = remember(current.kind) { state.acquireSheetBridge() }
+        val sheetBridge = rememberDeferredSheetBridge(state, current.kind)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
 
-        LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
-            sheetBridge.setTheme(
+        LaunchedEffect(sheetBridge, current.route) {
+            sheetBridge?.navigate(current.route)
+        }
+
+        LaunchedEffect(sheetBridge, dark, config.fontScale, sheetBridge?.isReady) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
+            bridge.setTheme(
                 dark = dark,
                 topDp = 0f,
                 bottomDp = 0f,
@@ -215,17 +215,16 @@ private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
                 reduceMotion = false,
                 highContrast = false,
             )
-            if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
+            if (bridge.isReady) bridge.setSafeTop(0f)
         }
 
         SheetHeader(title = current.title) { state.closeComplexWebSheet() }
-        CompositionLocalProvider(LocalWebBackdrop provides null) {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (sheetBridge != null) {
                 WebViewHost(
                     bridge = sheetBridge,
                     owner = "complex_sheet:${current.kind}",
                     modifier = Modifier.fillMaxSize(),
-                    backdrop = null,
                 )
             }
         }

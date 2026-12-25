@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { waitFor } from "./_helpers/test-helpers.js";
 
 import { LocalRouter, Mesh, UnauthenticatedError, method, query, service, z } from "meshcall";
 
@@ -339,14 +340,6 @@ class FakeControl {
     this.streams++;
     for await (const item of items) this.reports.push(item as PresenceReport);
     return { ok: true };
-  }
-}
-
-async function waitFor(cond: () => boolean, timeoutMs = 5000, label = "condition"): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
-    await new Promise((r) => setTimeout(r, 20));
   }
 }
 

@@ -42,14 +42,14 @@ val releaseKeystoreFile: File? = releaseKeystorePath?.let { raw ->
     if (f.isAbsolute) f else rootProject.file(raw)
 }
 
-val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.0-beta.12"
+val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.1"
 val resolvedVersionCode = resolveBuildOption("aa.versionCode", "AA_ANDROID_VERSION_CODE")?.let { raw ->
     val parsed = raw.toIntOrNull()
     if (parsed == null || parsed <= 0) {
         throw GradleException("Invalid aa.versionCode / AA_ANDROID_VERSION_CODE: '$raw' (must be a positive integer).")
     }
     parsed
-} ?: 300002012
+} ?: 300019000
 
 val resolvedChannel = resolveBuildOption("aa.channel", "AA_APP_CHANNEL") ?: "release"
 val resolvedApplicationId = resolveBuildOption("aa.applicationId", "AA_ANDROID_APPLICATION_ID") ?: "dev.agentsanywhere.v3"
@@ -169,8 +169,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
     implementation("com.google.zxing:core:3.5.3")
-    // Kyant backdrop: blurred / refracting glass over hardware-layer WebView; shapes gives continuous-curvature corners matching iOS.
-    implementation("io.github.kyant0:backdrop:2.0.1")
+    // G2 continuous-curvature shapes matching iOS (Liquid Glass backdrop pipeline lives natively in :ui-kit).
     implementation("io.github.kyant0:shapes:1.2.1")
     // JPush SDK (strictly privacy-consent-gated & lazy-initialized via AndroidJPushTokenProvider; NEVER in Application.onCreate).
     implementation("cn.jiguang.sdk:jpush:6.3.1")

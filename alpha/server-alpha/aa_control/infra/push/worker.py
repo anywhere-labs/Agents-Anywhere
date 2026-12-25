@@ -132,6 +132,12 @@ class PushRetryWorker:
 
         attempt = int(job.get("attempt", 0)) + 1
         la = job.get("live_activity") if isinstance(job.get("live_activity"), dict) else None
+        raw_user_id = job.get("user_id")
+        envelope_user_id = raw_user_id.strip() if isinstance(raw_user_id, str) and raw_user_id.strip() else None
+        raw_token_ver = job.get("push_token_version")
+        envelope_token_ver = (
+            raw_token_ver.strip() if isinstance(raw_token_ver, str) and raw_token_ver.strip() else None
+        )
         envelope = PushDeliveryEnvelope(
             job_id=str(job["job_id"]),
             client_id=str(job["client_id"]),
@@ -156,6 +162,8 @@ class PushRetryWorker:
             todo_done=job.get("todo_done"),
             todo_total=job.get("todo_total"),
             detail=job.get("detail"),
+            user_id=envelope_user_id,
+            push_token_version=envelope_token_ver,
         )
 
         # Wrap the entire pre-send check + delivery in cancellation recovery so shutdown never drops a popped job.
@@ -163,7 +171,62 @@ class PushRetryWorker:
         la_user_id = ""
         la_activity_id = ""
         try:
-            if envelope.platform == "ios_live_activity" and la is not None and not bool(la.get("push_to_start")):
+            if envelope.platform == "ios_live_activity" and la is not None and bool(la.get("push_to_start")):
+                pts_user_id = str(la.get("user_id") or job.get("user_id") or "").strip()
+                has_pts_reg_id = "registration_id" in la and isinstance(la.get("registration_id"), str)
+                if not pts_user_id or not envelope.client_id or not has_pts_reg_id:
+                    logger.info(
+                        "dropping unverifiable push-to-start job={} client={} reason=missing_pts_metadata",
+                        envelope.job_id,
+                        envelope.client_id,
+                    )
+                    return
+                expected_pts_reg_id = str(la.get("registration_id") or "")
+                current_pts = await self._redis.get_live_activity_start_token(
+                    user_id=pts_user_id,
+                    client_id=envelope.client_id,
+                )
+                if (
+                    current_pts is None
+                    or not bool(current_pts.get("enabled", True))
+                    or str(current_pts.get("push_to_start_token") or "") != envelope.push_token
+                    or str(current_pts.get("registration_id") or "") != expected_pts_reg_id
+                ):
+                    reason = (
+                        "pts_unregistered"
+                        if current_pts is None
+                        else (
+                            "pts_disabled"
+                            if not bool(current_pts.get("enabled", True))
+                            else (
+                                "pts_token_mismatch"
+                                if str(current_pts.get("push_to_start_token") or "") != envelope.push_token
+                                else "pts_version_mismatch"
+                            )
+                        )
+                    )
+                    logger.info(
+                        "dropping stale push-to-start job={} client={} reason={}",
+                        envelope.job_id,
+                        envelope.client_id,
+                        reason,
+                    )
+                    return
+                verify_owner = getattr(self._token_store, "verify_client_push_owner", None)
+                if verify_owner is not None:
+                    owner_ok, owner_reason = await verify_owner(
+                        client_id=envelope.client_id,
+                        user_id=pts_user_id,
+                    )
+                    if not owner_ok:
+                        logger.info(
+                            "dropping stale push-to-start job={} client={} reason={}",
+                            envelope.job_id,
+                            envelope.client_id,
+                            owner_reason,
+                        )
+                        return
+            elif envelope.platform == "ios_live_activity" and la is not None and not bool(la.get("push_to_start")):
                 raw_expected = la.get("expected_activity_version")
                 expected_version = raw_expected if isinstance(raw_expected, str) else ""
                 la_user_id = str(la.get("user_id") or "")
@@ -207,6 +270,34 @@ class PushRetryWorker:
                         ):
                             now = fixed_now_unix if fixed_now_unix is not None else self._clock()
                             await self._enqueue_fallback_alert_once(job, now_unix=now)
+                        return
+            elif envelope.platform != "ios_live_activity":
+                verify_reg = getattr(self._token_store, "verify_client_push_registration", None)
+                if verify_reg is not None:
+                    has_reg_version = "push_token_version" in job and isinstance(job.get("push_token_version"), str)
+                    if not envelope_user_id or not has_reg_version:
+                        logger.info(
+                            "dropping unverifiable legacy push job={} platform={} client={} reason=missing_registration_metadata",
+                            envelope.job_id,
+                            envelope.platform,
+                            envelope.client_id,
+                        )
+                        return
+                    reg_ok, reg_reason = await verify_reg(
+                        client_id=envelope.client_id,
+                        push_token=envelope.push_token,
+                        user_id=envelope_user_id,
+                        push_token_version=str(job.get("push_token_version") or ""),
+                        check_version=True,
+                    )
+                    if not reg_ok:
+                        logger.info(
+                            "dropping stale push job={} platform={} client={} reason={}",
+                            envelope.job_id,
+                            envelope.platform,
+                            envelope.client_id,
+                            reg_reason,
+                        )
                         return
 
             await self._provider.send(envelope)
@@ -293,6 +384,7 @@ class PushRetryWorker:
             end_job: dict[str, Any] = {
                 "schema_version": 2,
                 "job_id": f"push_la_end_{secrets.token_hex(10)}",
+                "user_id": envelope.user_id or la_user_id,
                 "client_id": envelope.client_id,
                 "platform": envelope.platform,
                 "push_token": envelope.push_token,
@@ -314,6 +406,7 @@ class PushRetryWorker:
                 "deliver_at_unix": deliver_at,
                 "end_job": sanitized_end_job,
                 "job_id": sanitized_end_job["job_id"],
+                "user_id": envelope.user_id or la_user_id,
                 "client_id": envelope.client_id,
                 "platform": envelope.platform,
                 "push_token": envelope.push_token,
@@ -519,9 +612,11 @@ class PushRetryWorker:
             "retry_dedup_id": retry_dedup_id,
             "retry_job": sanitize_encrypted_push_job(job),
             "job_id": envelope.job_id,
+            "user_id": envelope.user_id,
             "client_id": envelope.client_id,
             "platform": envelope.platform,
             "push_token": envelope.push_token,
+            "push_token_version": str(job.get("push_token_version") or "") if "push_token_version" in job else None,
             "device_id": envelope.device_id,
             "event_type": envelope.event_type,
             "encrypted_device": envelope.encrypted_device,

@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -68,8 +69,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
 import dev.agentsanywhere.v3.bridge.ConversationBottomInsetPolicy
@@ -81,39 +80,37 @@ import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
 import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
-import dev.anywherelabs.uikit.UIKit
 import dev.agentsanywhere.v3.design.AABrandMetrics
-import dev.anywherelabs.uikit.UIKitFonts
-import dev.anywherelabs.uikit.UIKitMetrics
-import dev.anywherelabs.uikit.UIKitMotion
-import dev.anywherelabs.uikit.ModalSheet
-import dev.anywherelabs.uikit.iosSpring
-import dev.anywherelabs.uikit.UIKitSpinner
-import dev.anywherelabs.uikit.UIKitSymbol
-import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AgentIcon
+import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.BottomSafeAreaPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassCircleButton
-import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
-import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.ModalSheet
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SoftEdgeConfig
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.imeAwareBottomPadding
+import dev.anywherelabs.uikit.iosSpring
 import dev.anywherelabs.uikit.pressable
 import dev.anywherelabs.uikit.rememberRestingBottomSafeInset
-import dev.anywherelabs.uikit.TopEdge
-import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
@@ -147,7 +144,6 @@ fun ConversationScreen(
     val config = LocalConfiguration.current
     val hostView = LocalView.current
     val bridge = state.webPool.main
-    val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val restingBottomSafe = rememberRestingBottomSafeInset()
@@ -602,33 +598,16 @@ fun ConversationScreen(
         if (blockingInteraction != null) isTodoExpanded = false
     }
 
-    CompositionLocalProvider(LocalWebBackdrop provides backdrop) {
-        Box(Modifier.fillMaxSize().background(c.background)) {
-            // Full-bleed conversation thread WebView with 120Hz `WindowInsetsAnimationCompat` glide.
-            // `suppressWebViewImeInsets = true` prevents Chromium M139+ from shrinking visual/layout
-            // viewports for IME on top of native `--aa-inset-bottom` (zero keyboard double-counting).
-            WebViewHost(
-                bridge = bridge,
-                owner = "chat:$deviceId:$sessionId",
-                modifier = Modifier.fillMaxSize(),
-                backdrop = backdrop,
-                imeAnimationCallback = imeAnimationCallback,
-                suppressWebViewImeInsets = true,
-            )
-
-            // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner:
-            // Floating toolbar buttons & top status banners sample `topBarBackdrop` (`WebView + TopEdge`)
-            // so Liquid Glass refracts the already-softened scroll edge rather than x-raying straight through
-            // `TopEdge` to raw sharp WebView content (1:1 iOS `ScrollEdgeEffectView` → `.glassEffect()`).
-            val topBarBackdrop = rememberSoftEdgeBackdrop(backdrop)
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(
-                    start = headerHeight + UIKitMetrics.topEdgeBelowHeader,
-                    safeInset = statusTop,
-                    compositeBackdrop = topBarBackdrop,
-                )
-                CompositionLocalProvider(LocalWebBackdrop provides (topBarBackdrop ?: backdrop)) {
-                Column(Modifier.fillMaxWidth()) {
+    GlassStage(
+        backdrop = BackdropPolicy.Live,
+        background = c.background,
+        topEdge = SoftEdgeConfig(
+            safeInset = statusTop,
+            explicitHeight = headerHeight + UIKitMetrics.topEdgeBelowHeader,
+            tintColor = c.background,
+        ),
+        topBar = {
+            Column(Modifier.fillMaxWidth()) {
                     run {
                         Row(
                             Modifier
@@ -943,10 +922,9 @@ fun ConversationScreen(
                             }
                         }
                     }
-                }
-                }
             }
-
+        },
+        floatingOverlay = {
             // Bottom floating chrome split cleanly into TWO measurement zones (1:1 iOS `ConversationChrome`):
             // 1. `ConversationFloatingPillRow` (`[↓ 到底部]` + Todo pill/card): floats ABOVE the docked bar
             //    and is NEVER measured into WebView `--aa-inset-bottom`, preventing post-bottom -38dp/-240dp
@@ -1116,7 +1094,19 @@ fun ConversationScreen(
                     }
                 }
             }
-        }
+        },
+    ) {
+        // Full-bleed conversation thread WebView with 120Hz `WindowInsetsAnimationCompat` glide.
+        // `suppressWebViewImeInsets = true` prevents Chromium M139+ from shrinking visual/layout
+        // viewports for IME on top of native `--aa-inset-bottom` (zero keyboard double-counting).
+        WebViewHost(
+            bridge = bridge,
+            owner = "chat:$deviceId:$sessionId",
+            modifier = Modifier.fillMaxSize(),
+            imeAnimationCallback = imeAnimationCallback,
+            suppressWebViewImeInsets = true,
+            pauseWhenOccluded = true,
+        )
     }
 }
 
@@ -1148,13 +1138,13 @@ fun ConversationPanelSheet(
     ) {
         val current = panel ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
-        val sheetBridge = remember(current.deviceId, current.sessionId) { state.acquireSheetBridge() }
+        val sheetBridge = rememberDeferredSheetBridge(state, current.deviceId, current.sessionId)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         val haptics = LocalHapticFeedback.current
 
-        val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
+        val activeTab = sheetBridge?.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
         val isTabletFloatingCard = config.screenWidthDp >= 600
         val restingBottomSafe = rememberRestingBottomSafeInset()
@@ -1172,7 +1162,12 @@ fun ConversationPanelSheet(
         var controlsClearanceDp by remember(panelEndDp) { mutableFloatStateOf((104f + panelEndDp.value).coerceAtLeast(116f)) }
         val panelTabHeightDp = UIKitMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
+        LaunchedEffect(sheetBridge, current) {
+            sheetBridge?.navigate(state.panelBridgeRoute(current))
+        }
+
         LaunchedEffect(
+            sheetBridge,
             dark,
             config.fontScale,
             restingBottomSafe,
@@ -1182,8 +1177,9 @@ fun ConversationPanelSheet(
             state.chatDetail,
             state.subagentDetail,
             state.sendWhileRunning,
-            sheetBridge.isReady,
+            sheetBridge?.isReady,
         ) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
             snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
                 val baseSafeDp = if (isTabletFloatingCard) 0f else restingBottomSafe.value
                 val bottomDp = if (showTerminalExtraKeys) {
@@ -1191,7 +1187,7 @@ fun ConversationPanelSheet(
                 } else {
                     baseSafeDp
                 }
-                sheetBridge.setTheme(
+                bridge.setTheme(
                     dark = dark,
                     topDp = panelTopDp,
                     bottomDp = bottomDp,
@@ -1199,9 +1195,9 @@ fun ConversationPanelSheet(
                     reduceMotion = false,
                     highContrast = false,
                 )
-                if (sheetBridge.isReady) {
-                    sheetBridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
-                    sheetBridge.setPanelHeaderMetrics(
+                if (bridge.isReady) {
+                    bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
+                    bridge.setPanelHeaderMetrics(
                         topDp = panelTopDp,
                         heightDp = panelTabHeightDp,
                         clearanceDp = controlsClearanceDp,
@@ -1209,9 +1205,10 @@ fun ConversationPanelSheet(
                 }
             }
         }
-        LaunchedEffect(panelTopDp, controlsClearanceDp, sheetBridge.isReady) {
-            if (sheetBridge.isReady) {
-                sheetBridge.setPanelHeaderMetrics(
+        LaunchedEffect(sheetBridge, panelTopDp, controlsClearanceDp, sheetBridge?.isReady) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
+            if (bridge.isReady) {
+                bridge.setPanelHeaderMetrics(
                     topDp = panelTopDp,
                     heightDp = panelTabHeightDp,
                     clearanceDp = controlsClearanceDp,
@@ -1219,68 +1216,67 @@ fun ConversationPanelSheet(
             }
         }
 
-        // Provide `LocalWebBackdrop = null` so `[+ ×]` and `TerminalExtraKeysBar` use zero-FBO
-        // analytical `staticLiquidGlass` without recording `SheetWV` or a full-screen static FBO.
-        CompositionLocalProvider(LocalWebBackdrop provides null) {
-            Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
+        // ModalSheet already provides `LocalGlassStageEnv = null` so `[+ ×]` and `TerminalExtraKeysBar`
+        // use zero-FBO analytical Static glass without recording `SheetWV`.
+        Box(Modifier.fillMaxSize()) {
+            if (sheetBridge != null) {
                 WebViewHost(
                     bridge = sheetBridge,
                     owner = "panel:${current.deviceId}:${current.sessionId}",
                     modifier = Modifier.fillMaxSize(),
-                    backdrop = null,
                     suppressWebViewImeInsets = showTerminalExtraKeys,
                 )
+            }
 
-                // Top-right floating Liquid Glass [+ ×] pill concentric with the top-right sheet corner
-                // and aligned pixel-for-pixel with Web's panel tab strip.
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = sheetCorners.topInset, end = panelEndDp)
-                        .onGloballyPositioned { coords ->
-                            val wDp = with(density) { coords.size.width.toDp().value }
-                            controlsClearanceDp = (wDp + panelEndDp.value + 12f).coerceAtLeast(108f)
-                        }
-                        .claimTouches(),
-                ) {
-                    GlassToolbarGroup { interaction ->
-                        GlassToolbarAction("Plus", "新建标签页", interaction) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            sheetBridge.triggerAction("panel.new_tab")
-                        }
-                        GlassToolbarAction("xmark", "关闭面板", interaction) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            notifyDismissing?.invoke()
-                            state.closePanelSheet()
-                        }
+            // Top-right floating Liquid Glass [+ ×] pill concentric with the top-right sheet corner
+            // and aligned pixel-for-pixel with Web's panel tab strip.
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = sheetCorners.topInset, end = panelEndDp)
+                    .onGloballyPositioned { coords ->
+                        val wDp = with(density) { coords.size.width.toDp().value }
+                        controlsClearanceDp = (wDp + panelEndDp.value + 12f).coerceAtLeast(108f)
+                    }
+                    .claimTouches(),
+            ) {
+                GlassToolbarGroup { interaction ->
+                    GlassToolbarAction("Plus", "新建标签页", interaction) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        sheetBridge?.triggerAction("panel.new_tab")
+                    }
+                    GlassToolbarAction("xmark", "关闭面板", interaction) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        notifyDismissing?.invoke()
+                        state.closePanelSheet()
                     }
                 }
+            }
 
-                // Bottom floating Liquid Glass capsule TerminalExtraKeysBar (1:1 `TerminalExtraKeysBar.swift`)
-                if (showTerminalExtraKeys) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                val next = with(density) { coords.size.height.toDp().value }
-                                if (abs(terminalBarHeightDpState.floatValue - next) >= 1f) {
-                                    terminalBarHeightDpState.floatValue = next
-                                }
+            // Bottom floating Liquid Glass capsule TerminalExtraKeysBar (1:1 `TerminalExtraKeysBar.swift`)
+            if (showTerminalExtraKeys) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            val next = with(density) { coords.size.height.toDp().value }
+                            if (abs(terminalBarHeightDpState.floatValue - next) >= 1f) {
+                                terminalBarHeightDpState.floatValue = next
                             }
-                            .let { mod ->
-                                if (isTabletFloatingCard) mod.padding(bottom = tabletCardBottomInsetDp.dp)
-                                else mod.imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
-                            }
-                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
-                            .claimTouches(),
-                    ) {
-                        TerminalExtraKeysBar(
-                            onSendKey = { key, ctrl, alt, shift ->
-                                sheetBridge.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
-                            },
-                        )
-                    }
+                        }
+                        .let { mod ->
+                            if (isTabletFloatingCard) mod.padding(bottom = tabletCardBottomInsetDp.dp)
+                            else mod.imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                        }
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                        .claimTouches(),
+                ) {
+                    TerminalExtraKeysBar(
+                        onSendKey = { key, ctrl, alt, shift ->
+                            sheetBridge?.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
+                        },
+                    )
                 }
             }
         }

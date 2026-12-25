@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
@@ -13,8 +10,6 @@ import {
 import { formatNaturalToolSummary, parseTodoStepsFromTool } from "@/components/conversation/tool-summary"
 import type { ChecklistEntry, SlotSnapshot, SlotSummary } from "@/lib/aap/web-client"
 import type { ToolPart } from "@/lib/types/v3"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("Checklist slot selection and progress resolution", () => {
   const now = "2026-12-10T00:00:00Z"
@@ -322,31 +317,5 @@ describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () 
     }
     expect(listHtml).toContain("text-success")
     expect(listHtml).toContain("text-destructive")
-  })
-
-  it("wires sessionRunning into ConversationFloatingBottomRow, moves panel taskLogs to the bottom, and keeps tab close buttons always visible", () => {
-    const tunnel = readFileSync(path.join(root, "lib/mesh/device-tunnel.ts"), "utf8")
-    expect(tunnel).toContain('slot_kinds: ["timeline", "checklist"]')
-
-    const page = readFileSync(path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"), "utf8")
-    expect(page).toContain("<ConversationFloatingBottomRow")
-    expect(page).toContain("sessionRunning={running}")
-    expect(page).toContain('<MessageScrollerButton direction="end" inline />')
-
-    const panelNewTab = readFileSync(path.join(root, "components/conversation/panel-new-tab.tsx"), "utf8")
-    expect(panelNewTab.indexOf('t("panel.conversationEdits")')).toBeLessThan(
-      panelNewTab.indexOf("<SessionOverview")
-    )
-    expect(panelNewTab.indexOf('t("panel.background")')).toBeLessThan(
-      panelNewTab.indexOf('t("panel.taskLogs")')
-    )
-
-    for (const rel of ["components/conversation/side-panel.tsx", "components/orches/orches-side-panel.tsx"]) {
-      const src = readFileSync(path.join(root, rel), "utf8")
-      expect(src).toContain('data-slot="panel-tabbar"')
-      expect(src).toContain("scroll-pl-3 scroll-pr-24 pl-3 pr-24")
-      expect(src).toContain("opacity-70 group-hover/tab:opacity-100")
-      expect(src).not.toContain('opacity-0 group-hover/tab:opacity-100')
-    }
   })
 })

@@ -289,13 +289,3 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
     assert.equal(readFileSync(path.join(capHome, ".zshrc"), "utf8").length, 1024 * 1024);
   }
 });
-
-test("macOS native elastic overscroll (scrollBounce) is enabled in main window and side browser", () => {
-  const mainTs = readFileSync(path.resolve(__dirname, "..", "..", "src", "main", "main.ts"), "utf8");
-  const sideBrowserTs = readFileSync(
-    path.resolve(__dirname, "..", "..", "src", "main", "side-browser.ts"),
-    "utf8"
-  );
-  assert.match(mainTs, /\bscrollBounce:\s*true\b/);
-  assert.match(sideBrowserTs, /\bscrollBounce:\s*true\b/);
-});

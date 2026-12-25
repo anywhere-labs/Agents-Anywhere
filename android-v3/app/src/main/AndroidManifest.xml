@@ -91,9 +91,6 @@
             </intent-filter>
         </activity>
 
-        <receiver
-            android:name=".push.LiveUpdateActionReceiver"
-            android:exported="false" />
         <service
             android:name=".push.LiveKeepAliveService"
             android:enabled="true"

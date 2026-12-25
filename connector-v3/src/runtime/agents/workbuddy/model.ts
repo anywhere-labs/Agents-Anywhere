@@ -858,13 +858,16 @@ export function parseHistoryPage(raw: unknown): HistoryPage {
 }
 
 /**
- * Maintains stable monotonic `turn.seq` numbers across prepended older pages and detects history divergence.
+ * Maintains stable monotonic `turn.seq` numbers across prepended older pages, detects history
+ * divergence, and serves tail polls in O(|page|) time via an incremental `id -> seq` index.
  */
 export class WorkBuddyTimelineStore {
   records: RawRow[] = [];
   hasOlder = false;
   baseSeq = 1_000_000_000;
   readonly sessionId: string;
+  /** Maps `record.id -> absolute seq (= baseSeq + index)` so prepends never re-index existing items. */
+  private readonly seqById = new Map<string, number>();
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -874,13 +877,34 @@ export class WorkBuddyTimelineStore {
     return this.records.at(-1);
   }
 
+  private indexOf(id: string): number | undefined {
+    const seq = this.seqById.get(id);
+    if (seq === undefined) return undefined;
+    const idx = seq - this.baseSeq;
+    return idx >= 0 && idx < this.records.length && this.records[idx]?.id === id ? idx : undefined;
+  }
+
+  private resetRecords(next: readonly RawRow[], hasOlder: boolean): void {
+    this.baseSeq = 1_000_000_000;
+    this.records = [...next];
+    this.seqById.clear();
+    for (let i = 0; i < this.records.length; i += 1) {
+      this.seqById.set(this.records[i]!.id, this.baseSeq + i);
+    }
+    this.hasOlder = hasOlder;
+  }
+
   merge(page: HistoryPage, older: boolean): { reset: boolean; dirty: RawRow[] } {
     const next = page.records;
-    const indexById = new Map(this.records.map((r, i) => [r.id, i]));
-    const overlapping = next.filter((r) => indexById.has(r.id));
 
     if (older) {
-      const prepended = next.filter((r) => !indexById.has(r.id));
+      const prepended: RawRow[] = [];
+      const seenPrepended = new Set<string>();
+      for (const r of next) {
+        if (this.indexOf(r.id) !== undefined || seenPrepended.has(r.id)) continue;
+        seenPrepended.add(r.id);
+        prepended.push(r);
+      }
       if (prepended.length === 0) {
         this.hasOlder = false;
         return { reset: false, dirty: [] };
@@ -889,44 +913,105 @@ export class WorkBuddyTimelineStore {
         throw new AapError("internal", "WorkBuddy timeline sequence underflow.");
       }
       this.baseSeq -= prepended.length;
+      for (let i = 0; i < prepended.length; i += 1) {
+        this.seqById.set(prepended[i]!.id, this.baseSeq + i);
+      }
       this.records = [...prepended, ...this.records];
       this.hasOlder = page.hasOlder;
       return { reset: false, dirty: prepended };
     }
 
-    const from = overlapping[0] ? indexById.get(overlapping[0].id)! : 0;
-    const diverged =
-      this.records.length > 0 &&
-      next.length > 0 &&
-      (overlapping.length === 0 ||
-        (from > 0 && !page.hasOlder) ||
-        from + overlapping.length !== this.records.length ||
-        overlapping.some((r, i) => this.records[from + i]?.id !== r.id || next[i]?.id !== r.id));
-
-    if (diverged) {
-      this.baseSeq = 1_000_000_000;
-      this.records = next;
-      this.hasOlder = page.hasOlder;
-      return { reset: true, dirty: next };
-    }
-
     if (next.length === 0) {
       if (this.records.length === 0) {
         this.hasOlder = false;
-        return { reset: false, dirty: [] };
       }
       return { reset: false, dirty: [] };
     }
 
-    const dirty = next.filter((r, i) => !isDeepStrictEqual(r, this.records[from + i]));
+    if (this.records.length === 0) {
+      this.records = [...next];
+      this.seqById.clear();
+      for (let i = 0; i < this.records.length; i += 1) {
+        this.seqById.set(this.records[i]!.id, this.baseSeq + i);
+      }
+      this.hasOlder = page.hasOlder;
+      return { reset: false, dirty: [...this.records] };
+    }
+
+    let firstOverlapIdx = -1;
+    let overlapCount = 0;
+    for (let i = 0; i < next.length; i += 1) {
+      const existingIdx = this.indexOf(next[i]!.id);
+      if (existingIdx !== undefined) {
+        if (firstOverlapIdx === -1) firstOverlapIdx = existingIdx;
+        overlapCount += 1;
+      }
+    }
+
+    const from = firstOverlapIdx >= 0 ? firstOverlapIdx : 0;
+    let diverged =
+      overlapCount === 0 ||
+      (from > 0 && !page.hasOlder) ||
+      from + overlapCount !== this.records.length;
+
+    if (!diverged) {
+      for (let i = 0; i < overlapCount; i += 1) {
+        if (this.records[from + i]?.id !== next[i]?.id) {
+          diverged = true;
+          break;
+        }
+      }
+    }
+
+    if (diverged) {
+      this.resetRecords(next, page.hasOlder);
+      return { reset: true, dirty: [...this.records] };
+    }
+
+    const dirty: RawRow[] = [];
+    for (let i = 0; i < overlapCount; i += 1) {
+      const incoming = next[i]!;
+      const existing = this.records[from + i];
+      if (!isDeepStrictEqual(incoming, existing)) {
+        this.records[from + i] = incoming;
+        dirty.push(incoming);
+      }
+    }
+    for (let i = overlapCount; i < next.length; i += 1) {
+      const incoming = next[i]!;
+      const idx = this.records.length;
+      this.records.push(incoming);
+      this.seqById.set(incoming.id, this.baseSeq + idx);
+      dirty.push(incoming);
+    }
+
     if (from === 0) this.hasOlder = page.hasOlder;
-    this.records = [...this.records.slice(0, from), ...next];
     return { reset: false, dirty };
   }
 
+  /**
+   * Trims older loaded records down to the newest `maxRecords` tail items while preserving
+   * absolute `seq` numbers and marking `hasOlder = true` so later pagination resumes cleanly.
+   */
+  trimToTail(maxRecords: number): string[] {
+    const keep = Math.max(1, Math.floor(maxRecords));
+    if (this.records.length <= keep) return [];
+    const dropCount = this.records.length - keep;
+    const droppedIds: string[] = [];
+    for (let i = 0; i < dropCount; i += 1) {
+      const rec = this.records[i]!;
+      droppedIds.push(rec.id);
+      this.seqById.delete(rec.id);
+    }
+    this.records = this.records.slice(dropCount);
+    this.baseSeq += dropCount;
+    this.hasOlder = true;
+    return droppedIds;
+  }
+
   seqOf(nativeRequestId: string): number {
-    const idx = this.records.findIndex((r) => r.id === nativeRequestId);
-    return idx >= 0 ? this.baseSeq + idx : this.baseSeq + this.records.length;
+    const idx = this.indexOf(nativeRequestId);
+    return idx !== undefined ? this.baseSeq + idx : this.baseSeq + this.records.length;
   }
 
   projectDirty(
@@ -935,16 +1020,24 @@ export class WorkBuddyTimelineStore {
     clientMsgIds: ReadonlyMap<string, string>,
     localTools?: Map<string, LocalToolDetail>,
   ): Turn[] {
-    const wanted = new Set(dirty.map((r) => r.id));
+    if (dirty.length === 0) return [];
+    const ordered: Array<{ idx: number; rec: RawRow }> = [];
+    const seen = new Set<string>();
+    for (const item of dirty) {
+      if (seen.has(item.id)) continue;
+      const idx = this.indexOf(item.id);
+      if (idx === undefined) continue;
+      seen.add(item.id);
+      ordered.push({ idx, rec: this.records[idx]! });
+    }
+    ordered.sort((a, b) => a.idx - b.idx);
     const turns: Turn[] = [];
-    for (let i = 0; i < this.records.length; i += 1) {
-      const rec = this.records[i]!;
-      if (!wanted.has(rec.id)) continue;
+    for (const { idx, rec } of ordered) {
       turns.push(
         mapRequestToTurn({
           sessionId: this.sessionId,
           request: rec,
-          seq: this.baseSeq + i,
+          seq: this.baseSeq + idx,
           fallbackIso,
           clientMsgId: clientMsgIds.get(rec.id),
           localTools,

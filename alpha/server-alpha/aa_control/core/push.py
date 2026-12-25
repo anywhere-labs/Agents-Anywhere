@@ -159,6 +159,11 @@ def sanitize_encrypted_push_job(job: dict[str, Any]) -> dict[str, Any]:
         "agent_id": None,
         "attempt": int(job.get("attempt", 0)),
     }
+    if isinstance(job.get("user_id"), str) and job["user_id"]:
+        sanitized["user_id"] = job["user_id"]
+    if "push_token_version" in job:
+        raw_ver = job.get("push_token_version")
+        sanitized["push_token_version"] = str(raw_ver) if raw_ver is not None else ""
     if safe_event_id is not None:
         sanitized["event_id"] = safe_event_id
     if bool(job.get("silent")):
@@ -192,6 +197,9 @@ def sanitize_encrypted_push_job(job: dict[str, Any]) -> dict[str, Any]:
             clean_la["apns_event_override"] = apns_override
         if bool(raw_la.get("push_to_start")):
             clean_la["push_to_start"] = True
+        if "registration_id" in raw_la:
+            raw_reg_id = raw_la.get("registration_id")
+            clean_la["registration_id"] = str(raw_reg_id) if raw_reg_id is not None else ""
         if isinstance(raw_la.get("attributes"), dict):
             raw_attrs = raw_la["attributes"]
             clean_la["attributes"] = {

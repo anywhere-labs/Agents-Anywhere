@@ -10,9 +10,21 @@ export interface CompiledChangelogEntry {
   readonly localizedTitles?: Readonly<Record<string, string>>
 }
 
-export const COMPILED_APP_VERSION = "3.0.0" as const
+export const COMPILED_APP_VERSION = "3.0.1" as const
 
 export const COMPILED_CHANGELOG: readonly CompiledChangelogEntry[] = [
+  {
+    "version": "3.0.1",
+    "date": "2026-12-22",
+    "title": "3.0.1 性能与稳定性全面加固：长会话加速、高并发路由升级与多端体验打磨",
+    "markdown": "### 功能与界面体验\n\n- **最后一轮快捷「导出上下文」**：在 Web、Desktop、iOS 与 Android 对话最后一轮已完成回复的底部操作栏（及桌面右键菜单）新增「导出上下文」按钮，一点直达导出交互。\n- **手机扫码登录升级指引**：登录弹窗明确提示使用 3.0.0 及以上手机端扫码，附旧版（v2）常见扫码报错排查与系统相机扫码下载入口，同步完善应用内双语「帮助中心 › 手机端」实机图解。\n- **移动端项目与远端设备管理统一**：iOS 与 Android 设备页统一为仅保留「隐藏项目」（支持撤销找回），并在「设备设置」新增「在此设备上登出」以远程吊销其他工作电脑云端凭据。\n- **Android 液态玻璃与导航动画升级**：升级小控件双尺度非线性文字柔化光学管线，新增全屏「设置 › 通用 › 液态玻璃」调节台与新手指引，优化系统返回键与侧栏/弹窗滑入流畅度；iOS 修复平板/分栏侧栏 Orches 图标显示。\n\n### 性能与协议升级\n\n- **Antigravity 原生模式大幅提速与 Codex 分页修复**：Antigravity 实验性原生模式全面改用官方接口与分页订阅（超长对话首屏仅拉近期轮次并向上惰性翻页、缓存元数据并解除跨会话全局阻塞，配套桌面插件升级至 `0.1.7`）；修复超长分页 Codex 对话加载转圈超时问题。\n- **MeshCall v0.5.3 高并发路由升级**：控制面与内置 `aa-router` 升至 `v0.5.3`，建连由 Router 原生按 O(1) 交集计算权限并移除建连前全量注册表查询，共享设备在线统计改用服务端按设备过滤查询。\n\n### 安全与稳定性修复\n\n- **全项目 16 项并发与安全边界修复**：修复网页端登出后云推送残留与服务端队列发前归属复核、云盘文件夹改名误覆盖与预留过期竞态、`orches` CLI 跨设备同名短编号错投及多进程锁竞争、写操作临近续期重放、部分建会话重试产生重复会话、同设备跨会话提问通知互吞、手机扫码旧确认覆盖新码、iOS 灵动岛远程启动注销竞态、Android 跨设备重命名串写，以及鸿蒙主路径 AAP 协议对齐。",
+    "localized": {
+      "en": "### Features & UX Polish\n\n- **Last-Turn \"Export Context\" Shortcut**: Added an Export Context icon button to the footer of the last completed reply (and right-click context menu on desktop) across Web, Desktop, iOS, and Android.\n- **Clearer Mobile QR Sign-In & v2 Upgrade Help**: Highlighted the 3.0.0+ mobile app requirement in the QR sign-in dialog, added plain-spoken troubleshooting for older v2 scanner errors plus a nested system-camera download QR modal, and updated the bilingual Help Center (`/help/mobile`) with light/dark screenshots.\n- **Unified Mobile Project Hiding & Remote Sign-Out**: Unified iOS and Android project actions around \"Hide project\" (with undo and recovery under Device Settings › Hidden) and added \"Sign out on this device\" in Device Settings to revoke other machines remotely.\n- **Android Liquid Glass & Navigation Polish**: Upgraded small-control Liquid Glass typography optics, added a full-screen Liquid Glass tuning studio and onboarding flow, improved system back-key drawer navigation and slide-in transition smoothness, and fixed the Orches icon in iPad/split-view sidebars on iOS.\n\n### Performance & Routing\n\n- **Antigravity Native Acceleration & Paginated Codex Fix**: Switched experimental Antigravity native mode to official RPCs with bounded lazy history paging, metadata caching, concurrent reads, and Sidecar `0.1.7`; fixed spinning/timeouts when opening long paginated Codex threads.\n- **MeshCall v0.5.3 Routing Upgrade**: Upgraded `server-v3` and bundled `aa-router` to `v0.5.3` with router-native O(1) tunnel scope intersection (eliminating full `Registry/list` pre-queries) and server-side device-filtered tunnel listing, keeping automatic fallback for older Routers.\n\n### Security & Stability Fixes\n\n- **Full-Stack Audit Hardening (16 Fixes)**: Unbound Web Push on sign-out and re-verified queued push jobs before delivery; fixed Cloud Drive rename overwrite and reservation expiry races; scoped `orches` CLI short handles by `(device, session)` with cross-process locking; guarded non-idempotent write retries, partial session-create retries, cross-session question dedup, stale QR confirmation races, iOS Push-to-Start deregistration races, Android cross-device rename races, and HarmonyOS AAP wire alignment."
+    },
+    "localizedTitles": {
+      "en": "3.0.1 Performance & Reliability Release: Faster Long Threads, MeshCall v0.5.3 Routing & Cross-Platform Polish"
+    }
+  },
   {
     "version": "3.0.0",
     "date": "2026-12-20",

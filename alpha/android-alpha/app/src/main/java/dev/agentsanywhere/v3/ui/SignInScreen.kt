@@ -72,15 +72,13 @@ import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalWebBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.SheetInlineRootHeader
@@ -91,6 +89,7 @@ import dev.anywherelabs.uikit.style
 import dev.anywherelabs.uikit.GlassTextField
 import dev.anywherelabs.uikit.GroupedSection
 import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.NavigationStack
 import dev.anywherelabs.uikit.NavigationStackState
 import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -127,6 +126,7 @@ private val anywhereCloudUrl: String
 @Composable
 fun SignInScreen(
     state: AppState,
+    glass: GlassSettings,
     debugInitialSheet: String? = null,
 ) {
     val c = UIKit.colors
@@ -149,71 +149,144 @@ fun SignInScreen(
         )
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(c.background)
-            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
-    ) {
-        // Centered Welcome Lockup + G2 Continuous Liquid Glass Action Capsules
-        Column(
-            Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(28.dp),
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                AAWordmark(fontSize = 42f)
-                UIKitText(
-                    "将这台设备连接到你的工作区。",
-                    font = UIKitFonts.body,
-                    color = c.secondaryLabel,
-                    align = TextAlign.Center,
-                )
+    val stack = remember(debugInitialSheet) {
+        val initialPages = when (debugInitialSheet) {
+            "onboarding" -> listOf(UnauthPage.Welcome)
+            "onboarding_glass" -> listOf(UnauthPage.Welcome, UnauthPage.LiquidGlass)
+            "onboarding_complete" -> if (glass.supported) {
+                listOf(UnauthPage.Welcome, UnauthPage.LiquidGlass, UnauthPage.Complete)
+            } else {
+                listOf(UnauthPage.Welcome, UnauthPage.Complete)
             }
-
-            Column(
-                Modifier.widthIn(max = 340.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                GlassButton(
-                    title = "扫码登录",
-                    symbol = "ScanQrCode",
-                    prominent = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { activeSheet = ActiveSignInSheet.Qr() },
-                )
-                GlassButton(
-                    title = "手动登录",
-                    symbol = "Link",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { activeSheet = ActiveSignInSheet.Manual },
-                )
-                GlassButton(
-                    title = "在局域网内使用",
-                    symbol = "Wifi",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
-                )
-            }
+            null -> if (state.onboardingCompleted) listOf(UnauthPage.SignIn) else listOf(UnauthPage.Welcome)
+            else -> listOf(UnauthPage.SignIn)
         }
+        NavigationStackState(initialPages)
+    }
 
-        // Bottom safe-area Privacy Policy link
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp)
-                .height(44.dp)
-                .pressable(Press.Dim) { activeSheet = ActiveSignInSheet.Privacy }
-                .padding(horizontal = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            UIKitText("隐私政策", font = UIKitFonts.footnote, color = c.secondaryLabel)
+    fun finishToSignIn() {
+        state.completeOnboarding()
+        stack.pushAsRoot(UnauthPage.SignIn)
+    }
+
+    fun skipOnboarding() {
+        if (stack.backStack.firstOrNull() == UnauthPage.SignIn) {
+            stack.popToRoot()
+        } else {
+            finishToSignIn()
+        }
+    }
+
+    NavigationStack(
+        stack = stack,
+        modifier = Modifier.fillMaxSize(),
+        backgroundColor = c.background,
+    ) { page ->
+        when (page) {
+            UnauthPage.Welcome -> OnboardingWelcomePage(
+                canGoBack = stack.canPop,
+                onBack = { stack.pop() },
+                onContinue = {
+                    stack.push(if (glass.supported) UnauthPage.LiquidGlass else UnauthPage.Complete)
+                },
+                onSkip = ::skipOnboarding,
+            )
+
+            UnauthPage.LiquidGlass -> OnboardingLiquidGlassPage(
+                glass = glass,
+                onBack = { stack.pop() },
+                onContinue = { stack.push(UnauthPage.Complete) },
+                onSkip = ::skipOnboarding,
+            )
+
+            UnauthPage.Complete -> OnboardingCompletePage(
+                supportsLiquidGlass = glass.supported,
+                onBack = { stack.pop() },
+                onConnect = ::finishToSignIn,
+            )
+
+            UnauthPage.SignIn -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(c.background)
+                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
+            ) {
+                // Centered Welcome Lockup + G2 Continuous Liquid Glass Action Capsules
+                Column(
+                    Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(28.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        AAWordmark(fontSize = 42f)
+                        UIKitText(
+                            "将这台设备连接到你的工作区。",
+                            font = UIKitFonts.body,
+                            color = c.secondaryLabel,
+                            align = TextAlign.Center,
+                        )
+                    }
+
+                    Column(
+                        Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        GlassButton(
+                            title = "扫码登录",
+                            symbol = "ScanQrCode",
+                            prominent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { activeSheet = ActiveSignInSheet.Qr() },
+                        )
+                        GlassButton(
+                            title = "手动登录",
+                            symbol = "Link",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { activeSheet = ActiveSignInSheet.Manual },
+                        )
+                        GlassButton(
+                            title = "在局域网内使用",
+                            symbol = "Wifi",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                        )
+                    }
+                }
+
+                // Bottom safe-area links: Replay Onboarding + Privacy Policy
+                Row(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .height(44.dp)
+                            .pressable(Press.Dim) { stack.push(UnauthPage.Welcome) }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UIKitText("新手指引", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                    }
+                    Box(
+                        Modifier
+                            .height(44.dp)
+                            .pressable(Press.Dim) { activeSheet = ActiveSignInSheet.Privacy }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UIKitText("隐私政策", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                    }
+                }
+            }
         }
     }
 

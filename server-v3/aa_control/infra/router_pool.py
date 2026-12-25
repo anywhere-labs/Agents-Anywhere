@@ -158,7 +158,12 @@ class RouterPoolPort(Protocol):
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool: ...
 
-    async def list_tunnels(self) -> list[ActiveRouterTunnel]: ...
+    async def list_tunnels(
+        self,
+        *,
+        device_id: str | None = None,
+        principal: str | None = None,
+    ) -> list[ActiveRouterTunnel]: ...
 
     async def call_device_admin(
         self,
@@ -190,7 +195,42 @@ _REVOKE_TUNNEL_TIMEOUT_SECONDS = 5.0
 _REVOKE_TOKEN_TIMEOUT_SECONDS = 5.0
 _LIST_TUNNELS_TIMEOUT_SECONDS = 3.0
 _SERVE_DRAIN_TIMEOUT_SECONDS = 5.0
-_OFFLINE_REASONS = frozenset({"instance_unknown", "instance_offline", "instance_draining", "instance_lost"})
+_OFFLINE_REASONS = frozenset({
+    "instance_unknown",
+    "instance_offline",
+    "instance_draining",
+    "instance_lost",
+    "no_matching_scopes",
+})
+
+
+def _is_legacy_router_scope_mismatch_error(exc: BaseException) -> bool:
+    """True when an older meshcall-router (<= v0.5.2) ignored ``intersect_scopes=True``
+    and rejected a requested service or method not registered on the target instance."""
+    if not isinstance(exc, MeshCallError) or exc.code != "invalid_argument":
+        return False
+    msg = str(exc).lower()
+    return "services the instance registers" in msg or "is not served by the instance" in msg
+
+
+def _build_requested_tunnel_scopes(
+    service_methods: Mapping[str, tuple[str, ...]] | None,
+) -> list[TunnelScope]:
+    if service_methods is not None:
+        return [
+            TunnelScope(service=svc, methods=list(allowed))
+            for svc, allowed in service_methods.items()
+            if allowed
+        ]
+    return [TunnelScope(service=svc, methods=["*"]) for svc in TUNNEL_SCOPES]
+
+
+def _extract_error_reason(exc: BaseException) -> str | None:
+    if isinstance(exc, MeshCallError) and isinstance(exc.details, dict):
+        reason = exc.details.get("reason")
+        if isinstance(reason, str):
+            return reason
+    return None
 
 
 def _hash_router_scopes(scopes: list[RouterScope]) -> str:
@@ -779,6 +819,42 @@ class MeshCallRouterPool:
         rotated = preferred[start:] + preferred[:start]
         return rotated + others
 
+    async def _intersect_scopes_via_registry_list(
+        self,
+        *,
+        mesh: Mesh,
+        device_id: str,
+        service_methods: Mapping[str, tuple[str, ...]] | None,
+    ) -> list[TunnelScope]:
+        """Legacy rolling-upgrade fallback for meshcall-router <= v0.5.2 without ``intersect_scopes``."""
+        registered_services = await asyncio.wait_for(
+            mesh.registry.list(),
+            timeout=_REGISTRY_LIST_TIMEOUT_SECONDS,
+        )
+        if service_methods is not None:
+            active_scopes: list[TunnelScope] = []
+            for svc in registered_services:
+                allowed = service_methods.get(svc.name)
+                if not allowed or not any(inst.id == device_id for inst in svc.instances):
+                    continue
+                if "*" in allowed:
+                    active_scopes.append(TunnelScope(service=svc.name, methods=["*"]))
+                    continue
+                served = {
+                    m.name
+                    for m in svc.methods
+                    if (not m.instances) or (device_id in m.instances)
+                }
+                matched = [m for m in allowed if m in served] if svc.methods else list(allowed)
+                if matched:
+                    active_scopes.append(TunnelScope(service=svc.name, methods=matched))
+            return active_scopes
+        return [
+            TunnelScope(service=svc.name, methods=["*"])
+            for svc in registered_services
+            if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
+        ]
+
     async def open_tunnel(
         self,
         *,
@@ -790,74 +866,109 @@ class MeshCallRouterPool:
         service_methods: Mapping[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel:
         candidates = self._ordered_endpoints(preferred_router_ids)
+        requested_scopes = _build_requested_tunnel_scopes(service_methods)
+        if not requested_scopes:
+            raise DeviceOfflineError(f"device {device_id} has no tunnelable services registered on any router")
+
         last_router_error: Exception | None = None
         last_router_id: str | None = None
         last_offline_error: Exception | None = None
         last_offline_msg: str | None = None
-        checked_any_registry = False
+        any_router_responded = False
+
         for ep in candidates:
             mesh = self._meshes.get(ep.id)
             if mesh is None:
                 continue
-            # Intersect requested 7 business services (or collaborator method allowlist) with those
-            # currently registered by this instance so headless/partial Connectors accept tunnels cleanly.
-            try:
-                registered_services = await asyncio.wait_for(
-                    mesh.registry.list(),
-                    timeout=_REGISTRY_LIST_TIMEOUT_SECONDS,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("failed to query router {} registry for device={}: {}", ep.id, device_id, exc)
-                last_router_error = exc
-                last_router_id = ep.id
-                continue
-            checked_any_registry = True
-            if service_methods is not None:
-                active_scopes = []
-                for svc in registered_services:
-                    allowed = service_methods.get(svc.name)
-                    if not allowed or not any(inst.id == device_id for inst in svc.instances):
-                        continue
-                    if "*" in allowed:
-                        active_scopes.append(TunnelScope(service=svc.name, methods=["*"]))
-                        continue
-                    served = {
-                        m.name
-                        for m in svc.methods
-                        if (not m.instances) or (device_id in m.instances)
-                    }
-                    matched = [m for m in allowed if m in served] if svc.methods else list(allowed)
-                    if matched:
-                        active_scopes.append(TunnelScope(service=svc.name, methods=matched))
-            else:
-                active_scopes = [
-                    TunnelScope(service=svc.name, methods=["*"])
-                    for svc in registered_services
-                    if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
-                ]
-            if not active_scopes:
-                continue
+            # MeshCall v0.5.3 intersects requested scopes atomically on the Router in O(1),
+            # eliminating full Registry/list pre-queries on every open_tunnel call.
             try:
                 opened = await asyncio.wait_for(
                     mesh.with_options(timeout=_OPEN_TUNNEL_TIMEOUT_SECONDS).tunnels.open(
                         instance=device_id,
-                        scopes=active_scopes,
+                        scopes=requested_scopes,
                         principal=principal,
                         ttl_seconds=ttl_seconds,
                         e2e_key=e2e_key,
+                        intersect_scopes=True,
                     ),
                     timeout=_OPEN_TUNNEL_TIMEOUT_SECONDS + 1.0,
                 )
             except Exception as exc:  # noqa: BLE001
+                if _is_legacy_router_scope_mismatch_error(exc):
+                    logger.debug(
+                        "router {} rejected intersect_scopes for device={}; falling back to registry.list()",
+                        ep.id,
+                        device_id,
+                    )
+                    try:
+                        active_scopes = await self._intersect_scopes_via_registry_list(
+                            mesh=mesh,
+                            device_id=device_id,
+                            service_methods=service_methods,
+                        )
+                    except Exception as reg_exc:  # noqa: BLE001
+                        logger.warning(
+                            "failed to query router {} registry for device={}: {}",
+                            ep.id,
+                            device_id,
+                            reg_exc,
+                        )
+                        last_router_error = reg_exc
+                        last_router_id = ep.id
+                        continue
+                    any_router_responded = True
+                    if not active_scopes:
+                        continue
+                    try:
+                        opened = await asyncio.wait_for(
+                            mesh.with_options(timeout=_OPEN_TUNNEL_TIMEOUT_SECONDS).tunnels.open(
+                                instance=device_id,
+                                scopes=active_scopes,
+                                principal=principal,
+                                ttl_seconds=ttl_seconds,
+                                e2e_key=e2e_key,
+                            ),
+                            timeout=_OPEN_TUNNEL_TIMEOUT_SECONDS + 1.0,
+                        )
+                    except Exception as retry_exc:  # noqa: BLE001
+                        exc = retry_exc
+                    else:
+                        return OpenedRouterTunnel(
+                            router_id=ep.id,
+                            router_url=ep.public_url,
+                            tunnel_id=opened.tunnel_id,
+                            credential=opened.credential,
+                            expires_at=unix_ms_to_iso(opened.expires_at_unix_ms),
+                        )
+
                 if _is_device_offline_rpc_error(exc):
-                    logger.warning("device {} offline on router {}, trying remaining candidates", device_id, ep.id)
-                    last_offline_error = exc
-                    last_offline_msg = f"device {device_id} is not connected to router {ep.id}"
+                    any_router_responded = True
+                    reason = _extract_error_reason(exc)
+                    if reason == "no_matching_scopes":
+                        logger.warning(
+                            "device {} has no matching tunnelable scopes on router {}, trying remaining candidates",
+                            device_id,
+                            ep.id,
+                        )
+                        last_offline_error = exc
+                        last_offline_msg = f"device {device_id} has no tunnelable services registered on any router"
+                    else:
+                        logger.warning("device {} offline on router {}, trying remaining candidates", device_id, ep.id)
+                        last_offline_error = exc
+                        last_offline_msg = f"device {device_id} is not connected to router {ep.id}"
                     continue
                 if _is_device_timeout_rpc_error(exc):
-                    logger.warning("open_tunnel timed out on router {} for device={}, trying remaining candidates", ep.id, device_id)
+                    any_router_responded = True
+                    logger.warning(
+                        "open_tunnel timed out on router {} for device={}, trying remaining candidates",
+                        ep.id,
+                        device_id,
+                    )
                     last_offline_error = exc
-                    last_offline_msg = f"device {device_id} did not respond in time when opening tunnel on router {ep.id}"
+                    last_offline_msg = (
+                        f"device {device_id} did not respond in time when opening tunnel on router {ep.id}"
+                    )
                     continue
                 logger.warning("failed to open tunnel on router {} for device={}: {}", ep.id, device_id, exc)
                 last_router_error = exc
@@ -870,7 +981,7 @@ class MeshCallRouterPool:
                 credential=opened.credential,
                 expires_at=unix_ms_to_iso(opened.expires_at_unix_ms),
             )
-        if not checked_any_registry and last_router_error is not None:
+        if not any_router_responded and last_router_error is not None:
             raise UpstreamUnavailableError(
                 f"failed to open tunnel on router {last_router_id}: {last_router_error}"
             ) from last_router_error
@@ -901,11 +1012,22 @@ class MeshCallRouterPool:
         )
         return any(results)
 
-    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
+    async def list_tunnels(
+        self,
+        *,
+        device_id: str | None = None,
+        principal: str | None = None,
+    ) -> list[ActiveRouterTunnel]:
         """List currently open tunnels across router clusters (best-effort; degrades gracefully on timeout)."""
         groups = self._endpoint_cluster_groups()
         if not groups:
             return []
+
+        list_kwargs: dict[str, Any] = {}
+        if device_id:
+            list_kwargs["instance"] = device_id
+        if principal:
+            list_kwargs["principal"] = principal
 
         async def _list_group(group: list[RouterEndpoint]) -> list[ActiveRouterTunnel]:
             for ep in group:
@@ -914,7 +1036,7 @@ class MeshCallRouterPool:
                     continue
                 try:
                     tunnels = await asyncio.wait_for(
-                        mesh.tunnels.list(),
+                        mesh.tunnels.list(**list_kwargs),
                         timeout=_LIST_TUNNELS_TIMEOUT_SECONDS,
                     )
                     return [

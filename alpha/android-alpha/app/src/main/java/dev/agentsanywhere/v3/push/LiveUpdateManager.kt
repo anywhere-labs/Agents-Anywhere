@@ -1,26 +1,36 @@
 package dev.agentsanywhere.v3.push
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.agentsanywhere.v3.MainActivity
 import dev.agentsanywhere.v3.R
+import dev.agentsanywhere.v3.core.push.ColorOsFluidCloudExtras
 import dev.agentsanywhere.v3.core.push.E2eeNotificationRedaction
 import dev.agentsanywhere.v3.core.push.LiveUpdateAlertFocus
+import dev.agentsanywhere.v3.core.push.LiveUpdateButton
+import dev.agentsanywhere.v3.core.push.LiveUpdateCapsule
+import dev.agentsanywhere.v3.core.push.LiveUpdateCardPresenter
+import dev.agentsanywhere.v3.core.push.LiveUpdateCardText
 import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
 import dev.agentsanywhere.v3.core.push.LiveUpdatePrivacy
+import dev.agentsanywhere.v3.core.push.LiveUpdatePrompt
 import dev.agentsanywhere.v3.core.push.LiveUpdateSessionEntry
 import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.NotificationEventType
@@ -42,6 +52,10 @@ data class LiveUpdateChildPlan(
     val deepLinkSessionId: String?,
     val encrypted: Boolean,
     val shortCriticalText: String,
+    /** Status-bar capsule (Android 16 status chip / ColorOS 流体云) for this task. */
+    val capsule: LiveUpdateCapsule = LiveUpdateCapsule.from(entry),
+    /** Other active tasks, named on the lock screen ("另有 N 个任务"). */
+    val otherActiveCount: Int = 0,
 )
 
 data class LiveUpdateNotificationPlan(
@@ -93,16 +107,26 @@ object LiveUpdateNotificationPlanner {
         LiveUpdatePhase.ERROR -> "遇到异常"
     }
 
-    fun shortCriticalText(entry: LiveUpdateSessionEntry, totalActiveCount: Int = 1): String = when (entry.phase) {
-        LiveUpdatePhase.WAITING_APPROVAL -> "待审批"
-        LiveUpdatePhase.WAITING_QUESTION -> "有提问"
-        LiveUpdatePhase.ERROR -> "出错"
-        LiveUpdatePhase.COMPLETED -> "已完成"
-        LiveUpdatePhase.RUNNING -> when {
-            entry.hasTodoProgress -> "${entry.todoDone}/${entry.todoTotal}"
-            totalActiveCount > 1 -> "${totalActiveCount} 任务"
-            else -> "运行中"
-        }
+    private fun childPlan(
+        state: LiveUpdateMultiState,
+        entry: LiveUpdateSessionEntry,
+        notificationId: Int,
+        sortKey: String,
+        isPromotedSpotlight: Boolean,
+    ): LiveUpdateChildPlan {
+        val capsule = LiveUpdateCapsule.from(entry, state)
+        return LiveUpdateChildPlan(
+            notificationId = notificationId,
+            sortKey = sortKey,
+            entry = entry,
+            isPromotedSpotlight = isPromotedSpotlight,
+            deepLinkDeviceId = entry.deviceId,
+            deepLinkSessionId = if (entry.encrypted) null else entry.sessionId,
+            encrypted = entry.encrypted,
+            shortCriticalText = capsule.shortText,
+            capsule = capsule,
+            otherActiveCount = maxOf(0, state.totalActiveCount - 1),
+        )
     }
 
     fun displayTitle(entry: LiveUpdateSessionEntry): String =
@@ -157,16 +181,7 @@ object LiveUpdateNotificationPlanner {
 
         if (state.visibleSessions.size == 1) {
             val only = state.visibleSessions[0]
-            val child = LiveUpdateChildPlan(
-                notificationId = SUMMARY_NOTIFICATION_ID,
-                sortKey = "00",
-                entry = only,
-                isPromotedSpotlight = true,
-                deepLinkDeviceId = only.deviceId,
-                deepLinkSessionId = if (only.encrypted) null else only.sessionId,
-                encrypted = only.encrypted,
-                shortCriticalText = shortCriticalText(only, state.totalActiveCount),
-            )
+            val child = childPlan(state, only, SUMMARY_NOTIFICATION_ID, sortKey = "00", isPromotedSpotlight = true)
             return LiveUpdateNotificationPlan(
                 mode = LiveUpdateRenderMode.SINGLE,
                 groupKey = GROUP_KEY_LIVE_TASKS,
@@ -190,16 +205,12 @@ object LiveUpdateNotificationPlanner {
             0
         }
         val children = state.visibleSessions.mapIndexed { idx, entry ->
-            val notifId = taskNotificationId(entry.deviceId, entry.sessionId, entry.encrypted)
-            LiveUpdateChildPlan(
-                notificationId = notifId,
-                sortKey = idx.toString().padStart(2, '0'),
+            childPlan(
+                state = state,
                 entry = entry,
+                notificationId = taskNotificationId(entry.deviceId, entry.sessionId, entry.encrypted),
+                sortKey = idx.toString().padStart(2, '0'),
                 isPromotedSpotlight = idx == spotlightIndex,
-                deepLinkDeviceId = entry.deviceId,
-                deepLinkSessionId = if (entry.encrypted) null else entry.sessionId,
-                encrypted = entry.encrypted,
-                shortCriticalText = shortCriticalText(entry, state.totalActiveCount),
             )
         }
         val nextChildIds = children.map { it.notificationId }.toSet()
@@ -269,8 +280,46 @@ class LiveUpdateManager(private val context: Context) {
     @Volatile private var updateSeq: Long = 0L
     private val activeChildIds = LinkedHashSet<Int>()
 
+    /** `true` from screen-off until the user unlocks; covers the keyguard's lock delay. */
+    @Volatile private var screenOffSinceUnlock = false
+
     init {
         notifyExecutor.execute { ensureChannel() }
+        registerLockStateReceiver()
+    }
+
+    /**
+     * While locked, task notifications show only Agent · device · status and no answer buttons
+     * (the ColorOS 流体云 capsule and card ignore the public version), so they are re-posted
+     * whenever the screen locks or the user unlocks.
+     */
+    private fun isLocked(): Boolean =
+        screenOffSinceUnlock || (context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: true)
+
+    private fun registerLockStateReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> screenOffSinceUnlock = true
+                    Intent.ACTION_USER_PRESENT -> screenOffSinceUnlock = false
+                    else -> return
+                }
+                repostForLockChange()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+    }
+
+    private fun repostForLockChange() {
+        val state = lastMultiState ?: return
+        lastMultiState = null
+        updateMulti(state)
     }
 
     private fun ensureChannel() {
@@ -653,6 +702,7 @@ class LiveUpdateManager(private val context: Context) {
     private fun buildSingleOrChildNotification(
         child: LiveUpdateChildPlan,
         isChildInGroup: Boolean,
+        locked: Boolean = isLocked(),
     ): Notification {
         val entry = child.entry
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -671,6 +721,8 @@ class LiveUpdateManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val largeIcon = renderEntryIcon(entry)
+        val text = cardText(child, locked)
+        val prompt = entry.prompt?.takeIf { !locked && !entry.encrypted && !entry.sessionId.isNullOrBlank() }
 
         // Android 16+ (API 36+): use native Notification.ProgressStyle + promoted ongoing Live Update when eligible.
         if (Build.VERSION.SDK_INT >= 36 && child.isPromotedSpotlight && !entry.phase.isTerminal) {
@@ -681,18 +733,19 @@ class LiveUpdateManager(private val context: Context) {
                     pending = pending,
                     largeIcon = largeIcon,
                     canPromote = canPostPromotedNotificationsApi36(),
+                    text = text,
+                    prompt = prompt,
+                    locked = locked,
                 )
             }
         }
 
         val statusLabel = LiveUpdateNotificationPlanner.phaseStatusLabel(entry)
-        val title = LiveUpdateNotificationPlanner.displayTitle(entry)
-        val detail = LiveUpdateNotificationPlanner.displayDetail(entry)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
             .setLargeIcon(largeIcon)
-            .setContentTitle(title)
+            .setContentTitle(text.title)
             .setSubText("${entry.deviceName} · $statusLabel")
             .setContentIntent(pending)
             .setOnlyAlertOnce(true)
@@ -709,6 +762,9 @@ class LiveUpdateManager(private val context: Context) {
                     NotificationCompat.PRIORITY_LOW
                 },
             )
+        publicVersion(child)?.let {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(it)
+        }
 
         if (isChildInGroup) {
             builder
@@ -717,15 +773,25 @@ class LiveUpdateManager(private val context: Context) {
                 .setSortKey(child.sortKey)
         }
 
-        if (!detail.isNullOrBlank()) {
-            builder.setContentText(detail)
-            builder.setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+        if (!text.text.isNullOrBlank()) {
+            builder.setContentText(text.text)
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(text.expandedText ?: text.text))
         }
 
-        if (entry.hasTodoProgress) {
+        if (entry.hasTodoProgress && prompt == null) {
             builder.setProgress(entry.todoTotal, entry.todoDone, false)
         } else {
             builder.setProgress(0, 0, false)
+        }
+
+        prompt?.let { p ->
+            promptActions(entry, p, pending).forEach { action ->
+                builder.addAction(
+                    NotificationCompat.Action.Builder(null, action.label, action.intent)
+                        .setAuthenticationRequired(action.requiresUnlock)
+                        .build(),
+                )
+            }
         }
 
         return builder.build()
@@ -738,15 +804,16 @@ class LiveUpdateManager(private val context: Context) {
         pending: PendingIntent,
         largeIcon: Bitmap?,
         canPromote: Boolean,
+        text: LiveUpdateCardText,
+        prompt: LiveUpdatePrompt?,
+        locked: Boolean,
     ): Notification {
         val entry = child.entry
         val statusLabel = LiveUpdateNotificationPlanner.phaseStatusLabel(entry)
-        val title = LiveUpdateNotificationPlanner.displayTitle(entry)
-        val detail = LiveUpdateNotificationPlanner.displayDetail(entry)
 
         val builder = Notification.Builder(context, CHANNEL_LIVE_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
-            .setContentTitle(title)
+            .setContentTitle(text.title)
             .setSubText("${entry.deviceName} · $statusLabel")
             .setContentIntent(pending)
             .setOnlyAlertOnce(true)
@@ -759,8 +826,11 @@ class LiveUpdateManager(private val context: Context) {
         if (largeIcon != null) {
             builder.setLargeIcon(Icon.createWithBitmap(largeIcon))
         }
-        if (!detail.isNullOrBlank()) {
-            builder.setContentText(detail)
+        if (!text.text.isNullOrBlank()) {
+            builder.setContentText(text.text)
+        }
+        publicVersion(child)?.let {
+            builder.setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(it)
         }
         if (isChildInGroup) {
             builder
@@ -769,43 +839,148 @@ class LiveUpdateManager(private val context: Context) {
                 .setSortKey(child.sortKey)
         }
 
-        val progressStyle = Notification.ProgressStyle()
-        when {
-            entry.hasTodoProgress -> {
-                progressStyle
-                    .addProgressSegment(Notification.ProgressStyle.Segment(entry.todoTotal))
-                    .setProgress(entry.todoDone)
+        if (prompt != null) {
+            // The request itself (command, options) matters more than a progress bar.
+            builder.setStyle(Notification.BigTextStyle().bigText(text.expandedText ?: text.text))
+            promptActions(entry, prompt, pending).forEach { action ->
+                builder.addAction(
+                    Notification.Action.Builder(null as Icon?, action.label, action.intent)
+                        .setAuthenticationRequired(action.requiresUnlock)
+                        .build(),
+                )
             }
-            entry.phase == LiveUpdatePhase.RUNNING -> {
-                progressStyle.setProgressIndeterminate(true)
+        } else {
+            val progressStyle = Notification.ProgressStyle()
+            when {
+                entry.hasTodoProgress -> {
+                    progressStyle
+                        .addProgressSegment(Notification.ProgressStyle.Segment(entry.todoTotal))
+                        .setProgress(entry.todoDone)
+                }
+                entry.phase == LiveUpdatePhase.RUNNING -> {
+                    progressStyle.setProgressIndeterminate(true)
+                }
+                else -> {
+                    progressStyle
+                        .addProgressSegment(Notification.ProgressStyle.Segment(100))
+                        .setProgress(100)
+                }
             }
-            else -> {
-                progressStyle
-                    .addProgressSegment(Notification.ProgressStyle.Segment(100))
-                    .setProgress(100)
-            }
+            builder.setStyle(progressStyle)
         }
-        builder.setStyle(progressStyle)
         if (canPromote) {
             builder.setRequestPromotedOngoing(true)
             builder.setShortCriticalText(child.shortCriticalText)
+            builder.addExtras(colorOsExtras(child, largeIcon, prompt, pending))
         }
         return builder.build()
     }
 
-    private fun renderEntryIcon(entry: LiveUpdateSessionEntry): Bitmap? =
-        NotificationIconBitmapRenderer.render(
-            NotificationIconSpec(
-                agent = if (entry.encrypted) null else entry.agentId,
-                agentName = if (entry.encrypted) null else entry.agentName,
-                deviceId = entry.deviceId,
-                deviceColor = entry.deviceColor,
-            ),
+    /** Step-aware text ([LiveUpdateCardPresenter]), falling back to the planner's default text. */
+    private fun cardText(child: LiveUpdateChildPlan, locked: Boolean): LiveUpdateCardText {
+        val entry = child.entry
+        return LiveUpdateCardPresenter.present(entry, locked, child.otherActiveCount)
+            ?: LiveUpdateCardText(
+                title = LiveUpdateNotificationPlanner.displayTitle(entry),
+                text = LiveUpdateNotificationPlanner.displayDetail(entry),
+            )
+    }
+
+    /** Lock-screen version: Agent · device · status only (encrypted entries are already generic). */
+    private fun publicVersion(child: LiveUpdateChildPlan): Notification? {
+        if (child.encrypted) return null
+        val text = LiveUpdateCardPresenter.present(child.entry, locked = true, otherActiveCount = child.otherActiveCount)
+            ?: return null
+        return NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
+            .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
+            .setContentTitle(text.title)
+            .setContentText(text.text)
+            .build()
+    }
+
+    /**
+     * Buttons answering [prompt] from the notification: one-tap answers through
+     * [LiveUpdateActionReceiver] (positive ones need unlocking, Android 12+ only), plus a button
+     * that opens the conversation when the answer needs the app. Android shows at most three.
+     */
+    private fun promptActions(
+        entry: LiveUpdateSessionEntry,
+        prompt: LiveUpdatePrompt,
+        open: PendingIntent,
+    ): List<PromptAction> {
+        // Unlock-gated buttons need Android 12+; older versions answer those in the app.
+        val usable = prompt.buttons.filter { !it.requiresUnlock || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
+        val actions = usable.map { button ->
+            PromptAction(button.label, respondIntent(entry, prompt, button), button.requiresUnlock)
+        }.toMutableList()
+        val openLabel = prompt.openLabel
+        if (openLabel != null && actions.size < MAX_PROMPT_ACTIONS) {
+            actions += PromptAction(openLabel, open, requiresUnlock = false)
+        }
+        return actions.take(MAX_PROMPT_ACTIONS)
+    }
+
+    private data class PromptAction(val label: String, val intent: PendingIntent, val requiresUnlock: Boolean)
+
+    private fun respondIntent(
+        entry: LiveUpdateSessionEntry,
+        prompt: LiveUpdatePrompt,
+        button: LiveUpdateButton,
+    ): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        "${entry.deviceId}:${entry.sessionId}:${prompt.interactionId}:${button.actionId}:${button.inputJson}".hashCode(),
+        LiveUpdateActionReceiver.intent(
+            context = context,
+            deviceId = entry.deviceId,
+            sessionId = entry.sessionId.orEmpty(),
+            interactionId = prompt.interactionId,
+            actionId = button.actionId,
+            inputJson = button.inputJson,
+        ),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    /**
+     * Optional ColorOS 16 流体云 decoration (ignored elsewhere): the Agent logo in colour, the
+     * capsule text colour, the card template, and one card button — a harmless answer such as
+     * 「拒绝」, or "open the request" when the answer needs the app.
+     */
+    private fun colorOsExtras(
+        child: LiveUpdateChildPlan,
+        logo: Bitmap?,
+        prompt: LiveUpdatePrompt?,
+        open: PendingIntent,
+    ): Bundle {
+        val cardButton = prompt?.let { p ->
+            p.cardButton?.let { Notification.Action.Builder(null as Icon?, it.label, respondIntent(child.entry, p, it)).build() }
+                ?: p.openLabel?.let { Notification.Action.Builder(null as Icon?, it, open).build() }
+        }
+        return Bundle().apply {
+            logo?.let { putParcelable(ColorOsFluidCloudExtras.KEY_SMALL_ICON, Icon.createWithBitmap(it)) }
+            child.capsule.accentArgb?.let { putInt(ColorOsFluidCloudExtras.KEY_SHORT_TEXT_COLOR, it) }
+            putString(
+                ColorOsFluidCloudExtras.KEY_CUSTOM_UI,
+                ColorOsFluidCloudExtras.customUiJson(child.capsule, hasCardButton = cardButton != null),
+            )
+            cardButton?.let { putParcelableArrayList(ColorOsFluidCloudExtras.KEY_CARD_BUTTONS, arrayListOf(it)) }
+        }
+    }
+
+    /** The Agent's real logo (same mark as the app header); encrypted entries keep the generic tile. */
+    private fun renderEntryIcon(entry: LiveUpdateSessionEntry): Bitmap? {
+        val spec = NotificationIconSpec(
+            agent = if (entry.encrypted) null else entry.agentId,
+            agentName = if (entry.encrypted) null else entry.agentName,
+            deviceId = entry.deviceId,
+            deviceColor = entry.deviceColor,
         )
+        return if (entry.encrypted) NotificationIconBitmapRenderer.render(spec) else NotificationIconBitmapRenderer.renderAgentLogo(spec)
+    }
 
     companion object {
         const val CHANNEL_LIVE_UPDATES = "aa_live_updates"
         const val GROUP_KEY_LIVE_TASKS = LiveUpdateNotificationPlanner.GROUP_KEY_LIVE_TASKS
         const val NOTIFICATION_ID = LiveUpdateNotificationPlanner.SUMMARY_NOTIFICATION_ID
+        private const val MAX_PROMPT_ACTIONS = 3
     }
 }

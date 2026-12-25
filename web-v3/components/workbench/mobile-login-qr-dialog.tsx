@@ -1,14 +1,17 @@
 "use client"
 
+import { useState } from "react"
 import {
-  ArrowUpRightIcon,
+  AlertTriangleIcon,
   CheckCircle2Icon,
+  DownloadIcon,
   ExternalLinkIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   SmartphoneIcon,
 } from "lucide-react"
 
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -20,9 +23,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
+import { MobileDownloadQrDialog } from "@/components/workbench/mobile-download-qr-dialog"
 import { useMobileLoginQr } from "@/components/workbench/use-mobile-login-qr"
-import { getDesktopBridge } from "@/lib/platform/desktop"
-import { officialDownloadPageUrl } from "@/lib/platform/download-url"
 
 export function MobileLoginQrDialog({
   open,
@@ -31,12 +33,11 @@ export function MobileLoginQrDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** When set, shows the Step-2 post-enrollment wording ("Scan to continue on your phone") with app download link. */
+  /** When set, shows the Step-2 post-enrollment wording ("Scan to continue on your phone"). */
   postEnrollDeviceName?: string | null
 }) {
-  const { t, locale } = useI18n()
-  const bridge = getDesktopBridge()
-  const downloadUrl = officialDownloadPageUrl(locale)
+  const { t } = useI18n()
+  const [downloadDialogOpen, setDownloadDialogOpen] = useState(false)
 
   const {
     qrRecord,
@@ -57,14 +58,21 @@ export function MobileLoginQrDialog({
     handleConfirm,
   } = useMobileLoginQr({ active: open })
 
+  const nestedDownloadOpen = open && downloadDialogOpen
+  const showUpgradeNotice =
+    !loading && !error && status !== "pending_web_confirm" && !isApproved
+
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!confirmBusy) onOpenChange(next)
+        if (!confirmBusy) {
+          if (!next) setDownloadDialogOpen(false)
+          onOpenChange(next)
+        }
       }}
     >
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
             {postEnrollDeviceName ? t("mobileLogin.postEnrollTitle") : t("mobileLogin.dialogTitle")}
@@ -124,7 +132,7 @@ export function MobileLoginQrDialog({
               <p className="text-base font-semibold text-foreground">
                 {t("mobileLogin.confirmHeading", { device: resolvedDevice })}
               </p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 {t("mobileLogin.confirmBody")}
               </p>
             </div>
@@ -136,7 +144,7 @@ export function MobileLoginQrDialog({
               <p className="text-base font-semibold text-foreground">
                 {t("mobileLogin.approvedTitle", { device: resolvedDevice })}
               </p>
-              <p className="text-xs text-muted-foreground">{t("mobileLogin.approvedDesc")}</p>
+              <p className="text-sm text-muted-foreground">{t("mobileLogin.approvedDesc")}</p>
             </div>
           </div>
         ) : status === "rejected" || status === "expired" ? (
@@ -178,29 +186,43 @@ export function MobileLoginQrDialog({
                 {t("mobileLogin.refreshQr")}
               </Button>
             </div>
-            {postEnrollDeviceName && (
-              <div className="mt-1 w-full space-y-1.5 rounded-xl bg-muted/50 px-3.5 py-3 text-xs text-muted-foreground">
-                <p>1. {t("mobileLogin.step1")}</p>
-                <p>2. {t("mobileLogin.step2")}</p>
-                <p className="pt-1">
-                  {t("mobileLogin.noAppYet")}{" "}
-                  <a
-                    href={downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => {
-                      if (!bridge) return
-                      e.preventDefault()
-                      void bridge.openExternal(downloadUrl).catch(() => undefined)
+          </div>
+        )}
+
+        {showUpgradeNotice && (
+          <div
+            role="note"
+            className="flex flex-col gap-3 rounded-2xl bg-warning/10 p-4 ring-1 ring-warning/30"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {t("mobileLogin.upgradeNoticeTitle")}
+                </p>
+                <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
+                  {t("mobileLogin.upgradeNoticeBody")}
+                  <HelpLearnMoreLink
+                    href="/help/mobile#troubleshooting"
+                    label={t("mobileLogin.troubleshootingLink")}
+                    onNavigate={() => {
+                      setDownloadDialogOpen(false)
+                      onOpenChange(false)
                     }}
-                    className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
-                  >
-                    {t("mobileLogin.downloadApps")}
-                    <ArrowUpRightIcon className="size-3" aria-hidden="true" />
-                  </a>
+                  />
                 </p>
               </div>
-            )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full border-warning/35 bg-background/85 text-foreground hover:bg-background"
+              onClick={() => setDownloadDialogOpen(true)}
+            >
+              <DownloadIcon data-icon="inline-start" aria-hidden="true" />
+              {t("mobileLogin.downloadLatestAction")}
+            </Button>
           </div>
         )}
 
@@ -233,6 +255,12 @@ export function MobileLoginQrDialog({
         ) : (
           <DialogFooter showCloseButton />
         )}
+
+        <MobileDownloadQrDialog
+          open={nestedDownloadOpen}
+          onOpenChange={setDownloadDialogOpen}
+          variant="upgrade"
+        />
       </DialogContent>
     </Dialog>
   )

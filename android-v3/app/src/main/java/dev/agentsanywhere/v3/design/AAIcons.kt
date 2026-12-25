@@ -977,62 +977,6 @@ object AAIcons {
 
     private val cache = HashMap<String, ImageVector>()
 
-    /**
-     * Draws icon [name] (e.g. `AgentClaudeCode`) in [color], fitted into [bounds] of [canvas]
-     * keeping its aspect ratio. For bitmaps outside Compose (notification icons). Returns `false`
-     * when there is no such icon.
-     */
-    fun drawInto(name: String, canvas: android.graphics.Canvas, bounds: android.graphics.RectF, color: Int): Boolean {
-        val spec = specs[name] ?: return false
-        val scale = minOf(bounds.width() / spec.w, bounds.height() / spec.h)
-        val matrix = android.graphics.Matrix().apply {
-            setTranslate(-spec.minX, -spec.minY)
-            postScale(scale, scale)
-            postTranslate(
-                bounds.left + (bounds.width() - spec.w * scale) / 2f,
-                bounds.top + (bounds.height() - spec.h * scale) / 2f,
-            )
-        }
-        for (p in spec.paths) {
-            val path = runCatching { androidx.core.graphics.PathParser.createPathFromPathData(p.d) }.getOrNull() ?: continue
-            path.fillType = if (p.evenOdd) android.graphics.Path.FillType.EVEN_ODD else android.graphics.Path.FillType.WINDING
-            path.transform(matrix)
-            val alpha = (p.alpha * 255).toInt().coerceIn(0, 255)
-            if (p.fill) {
-                canvas.drawPath(
-                    path,
-                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        this.color = color
-                        this.alpha = alpha
-                        style = android.graphics.Paint.Style.FILL
-                    },
-                )
-            }
-            if (p.stroke) {
-                canvas.drawPath(
-                    path,
-                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        this.color = color
-                        this.alpha = alpha
-                        style = android.graphics.Paint.Style.STROKE
-                        strokeWidth = (p.strokeWidth ?: spec.strokeWidth) * scale
-                        strokeCap = when (spec.cap) {
-                            StrokeCap.Round -> android.graphics.Paint.Cap.ROUND
-                            StrokeCap.Square -> android.graphics.Paint.Cap.SQUARE
-                            else -> android.graphics.Paint.Cap.BUTT
-                        }
-                        strokeJoin = when (spec.join) {
-                            StrokeJoin.Round -> android.graphics.Paint.Join.ROUND
-                            StrokeJoin.Bevel -> android.graphics.Paint.Join.BEVEL
-                            else -> android.graphics.Paint.Join.MITER
-                        }
-                    },
-                )
-            }
-        }
-        return true
-    }
-
     val names: Set<String> get() = specs.keys
 
     /** By asset name ("Copy", "AgentCodex") or by the SF Symbol name iOS uses ("doc.on.doc"). */

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/3.0.0.md"><img src="https://img.shields.io/badge/release-v3.0.0-222222?style=flat" alt="Release v3.0.0"></a>
+  <a href="docs/releases/3.0.1.md"><img src="https://img.shields.io/badge/release-v3.0.1-222222?style=flat" alt="Release v3.0.1"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#开源许可"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
   <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
@@ -116,7 +116,7 @@ Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——
 | **macOS** | [官网下载页](https://www.agents-anywhere.com/download) · [GitHub Releases（Apple Silicon / Intel）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Windows** | [官网下载页](https://www.agents-anywhere.com/download) · [GitHub Releases（x64 安装包）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Linux** | [GitHub Releases（x64 / arm64）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
-| **iOS / iPadOS** | [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) · [TestFlight](https://testflight.apple.com/join/GKGaut99) |
+| **iOS / iPadOS** | [TestFlight（推荐，3.0 最新版）](https://testflight.apple.com/join/GKGaut99) · [App Store（当前为旧版 v2）](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) |
 | **Android** | [官网下载页](https://www.agents-anywhere.com/download) · [GitHub Releases（APK）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Web** | [立即打开 Web（v3）](https://v3.agents-anywhere.com) |
 | **CLI / 无界面服务器** | `npm install -g anywhere-cli`（含 `anywhere-cli` 与 `orches`，详见 [Connector v3 文档](connector-v3/README.md)） |
@@ -137,7 +137,7 @@ anywhere-cli serve          # 将当前主机接入工作台；详见 connector-
 - **macOS**：Apple Silicon / Intel，已签名并公证；支持应用内静默更新。
 - **Windows**：x64 桌面工作台（内含托管 Connector 与 `anywhere-cli` / `orches` 一键安装到 PATH）；支持静默原位更新重启。
 - **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli` 后执行 `anywhere-cli serve` 接入设备。
-- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；可通过 App Store 或 TestFlight 安装。
+- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；3.0 最新版当前请通过 **TestFlight** 安装（App Store 仍为旧版 v2，暂不支持连接 3.0）。
 - **Android**：原生 Jetpack Compose 客户端，适配手机、平板与折叠屏（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
 - **版本说明与历史归档**：当前 `main` 为 v3 主线，最新正式版为 [v3.0.0](docs/releases/3.0.0.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。历史 v2.x 代码与文档已归档至 `_deprecated/v2/`；如需查阅历史 v2.x 发布说明，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
 

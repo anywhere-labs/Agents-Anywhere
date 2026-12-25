@@ -64,8 +64,9 @@ const SYNCED_TO_RESOLVED_KEY: Record<SyncedPrefField, keyof NotificationPrefs> =
 
 export function NotificationsSettingsSection({ active }: { active: boolean }) {
   const { t } = useI18n()
-  const { activeAccount, clientIdentity, getFreshAccessToken } = useWorkbench()
+  const { accounts, activeAccount, clientIdentity, getFreshAccessToken } = useWorkbench()
   const accountId = activeAccount?.accountId ?? null
+  const userId = activeAccount?.user?.id ?? null
   const serverUrl = activeAccount?.serverUrl ?? null
   const clientId = clientIdentity?.clientId ?? null
   const desktop = isDesktopApp()
@@ -211,8 +212,15 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
       setWebPushBusy(true)
       try {
         const token = serverUrl ? await getFreshAccessToken().catch(() => null) : null
-        await unsubscribeWebPush({ serverUrl, token, clientId })
-        setHasBrowserSub(false)
+        const remainingAccounts = accounts.filter((a) => a.accountId !== accountId)
+        await unsubscribeWebPush({
+          serverUrl,
+          token,
+          clientId,
+          accountId,
+          remainingAccounts,
+        })
+        setHasBrowserSub(Boolean(await getActiveWebPushSubscription()))
         setLocalPrefs({ webPushEnabled: false })
         toast.success(t("notifications.webPushDisabledToast"))
       } finally {
@@ -229,6 +237,8 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
         serverUrl,
         token,
         clientId,
+        accountId,
+        userId,
         label: clientLabel(typeof navigator === "undefined" ? "" : navigator.userAgent),
         vapidPublicKey: vapidState.publicKey,
       })

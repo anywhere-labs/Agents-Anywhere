@@ -1,14 +1,19 @@
 import { common } from "@kit.AbilityKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import {
+  AAP_METHOD_CREATE,
+  AAP_SESSIONS_SERVICE,
   AgentsClient,
   AgentsListResponseAgentInfo,
   AuthSession,
   AuthTokenResponse,
+  buildAapCreateSessionRequest,
   ControlHttpClient,
   ControlPlaneClient,
+  createAapClientId,
   DeviceRecord,
   DeviceTunnelPool,
+  extractCreatedSessionId,
   ListDevicesResponseDeviceRecord,
   ListSessionsOnceResponseDeviceSessionResult,
   PinnedDeviceRecord,
@@ -19,7 +24,7 @@ import {
   UserView,
   WatchDevicesEvent,
 } from "@aa/core";
-import { JsonObject, JsonValue, Mesh, ServerStream } from "meshcall";
+import { CallOptions, JsonValue, Mesh, ServerStream } from "meshcall";
 import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
@@ -952,6 +957,9 @@ export class AppStore {
     if (this.trust !== null) {
       await this.trust.unpin(deviceId);
     }
+    if (this.tunnels !== null) {
+      this.tunnels.invalidate(deviceId);
+    }
     if (!this.isSignedIn || reqEpoch !== this.accountEpoch) {
       return;
     }
@@ -966,6 +974,9 @@ export class AppStore {
     }
     if (this.trust !== null) {
       await this.trust.unpin(deviceId);
+    }
+    if (this.tunnels !== null) {
+      this.tunnels.invalidate(deviceId);
     }
     this.bump();
   }
@@ -997,35 +1008,33 @@ export class AppStore {
     agentId: string,
     cwd: string,
     promptText: string,
+    clientRequestId?: string,
+    initialClientMsgId?: string,
   ): Promise<string> {
     if (this.tunnels === null) {
       throw new Error("隧道池未初始化");
     }
-    const createReq: JsonObject = new Map<string, JsonValue>();
-    createReq.set("agent", JsonValue.fromString(agentId));
-    if (cwd.length > 0) {
-      createReq.set("cwd", JsonValue.fromString(cwd));
-    }
+    const stableRequestId: string =
+      clientRequestId !== undefined && clientRequestId.trim().length > 0
+        ? clientRequestId.trim()
+        : createAapClientId("req");
+    const createReq: JsonValue = buildAapCreateSessionRequest(
+      agentId,
+      cwd,
+      promptText,
+      stableRequestId,
+      initialClientMsgId,
+    );
     const created: JsonValue = await this.tunnels.rawUnary(
       deviceId,
-      "aap.v1.Sessions",
-      "create",
-      JsonValue.fromObject(createReq),
+      AAP_SESSIONS_SERVICE,
+      AAP_METHOD_CREATE,
+      createReq,
+      CallOptions.DEFAULT.withIdempotent(true).withIdempotencyKey(stableRequestId),
     );
-    const createdObj: JsonObject | undefined = created.asObject();
-    const sessionId: string = createdObj?.get("session_id")?.asString() ?? createdObj?.get("id")?.asString() ?? "";
+    const sessionId: string = extractCreatedSessionId(created);
     if (sessionId.length === 0) {
-      throw new Error("创建会话未返回 session_id");
-    }
-
-    if (promptText.trim().length > 0) {
-      const partObj: JsonObject = new Map<string, JsonValue>();
-      partObj.set("type", JsonValue.fromString("text"));
-      partObj.set("text", JsonValue.fromString(promptText));
-      const sendReq: JsonObject = new Map<string, JsonValue>();
-      sendReq.set("session_id", JsonValue.fromString(sessionId));
-      sendReq.set("content", JsonValue.fromArray([JsonValue.fromObject(partObj)]));
-      await this.tunnels.rawUnary(deviceId, "aap.v1.Sessions", "send", JsonValue.fromObject(sendReq));
+      throw new Error("创建会话未返回 session.id");
     }
 
     this.selectDestination(MainDestination.chat(deviceId, sessionId));

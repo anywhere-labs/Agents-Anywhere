@@ -51,6 +51,20 @@ class PooledDeviceTunnel {
   }
 }
 
+export type TunnelMeshFactory = (grant: TunnelGrant, identity?: E2EIdentity, options?: MeshOptions) => Mesh;
+
+class InFlightTunnelOpen {
+  public readonly task: Promise<PooledDeviceTunnel>;
+  public readonly poolEpoch: number;
+  public readonly deviceEpoch: number;
+
+  public constructor(task: Promise<PooledDeviceTunnel>, poolEpoch: number, deviceEpoch: number) {
+    this.task = task;
+    this.poolEpoch = poolEpoch;
+    this.deviceEpoch = deviceEpoch;
+  }
+}
+
 /**
  * Pooled MeshCall device tunnels covering the 7 v3 business services with strict
  * Noise_IK enforcement for encrypted/pinned devices (zero plaintext downgrade).
@@ -59,15 +73,46 @@ export class DeviceTunnelPool {
   private readonly control: ControlPlaneClient;
   private readonly auth: AuthSession;
   private readonly trust: TrustStore;
+  private readonly meshFactory: TunnelMeshFactory;
   private readonly pool: Map<string, PooledDeviceTunnel> = new Map<string, PooledDeviceTunnel>();
-  private readonly opening: Map<string, Promise<PooledDeviceTunnel>> = new Map<string, Promise<PooledDeviceTunnel>>();
+  private readonly opening: Map<string, InFlightTunnelOpen> = new Map<string, InFlightTunnelOpen>();
   private readonly modeHints: Map<string, string> = new Map<string, string>();
   private readonly pubHints: Map<string, string> = new Map<string, string>();
+  private poolEpoch: number = 0;
+  private readonly deviceEpochs: Map<string, number> = new Map<string, number>();
 
-  public constructor(control: ControlPlaneClient, auth: AuthSession, trust: TrustStore) {
+  public constructor(
+    control: ControlPlaneClient,
+    auth: AuthSession,
+    trust: TrustStore,
+    meshFactory?: TunnelMeshFactory,
+  ) {
     this.control = control;
     this.auth = auth;
     this.trust = trust;
+    this.meshFactory =
+      meshFactory !== undefined
+        ? meshFactory
+        : (grant: TunnelGrant, identity?: E2EIdentity, options?: MeshOptions): Mesh =>
+            Mesh.fromTunnel(grant, identity, options);
+  }
+
+  private currentDeviceEpoch(deviceId: string): number {
+    return this.deviceEpochs.get(deviceId) ?? 0;
+  }
+
+  private bumpDeviceEpoch(deviceId: string): number {
+    const next: number = this.currentDeviceEpoch(deviceId) + 1;
+    this.deviceEpochs.set(deviceId, next);
+    return next;
+  }
+
+  private isEpochCurrent(deviceId: string, expectedPoolEpoch: number, expectedDeviceEpoch: number): boolean {
+    return this.poolEpoch === expectedPoolEpoch && this.currentDeviceEpoch(deviceId) === expectedDeviceEpoch;
+  }
+
+  private invalidatedError(deviceId: string): MeshCallError {
+    return new MeshCallError(ErrorCodes.CANCELLED, "Device tunnel invalidated: " + deviceId, false);
   }
 
   public updateDeviceHint(deviceId: string, modeHint?: string, e2ePublicKey?: string): void {
@@ -88,25 +133,55 @@ export class DeviceTunnelPool {
       this.pool.delete(deviceId);
       existing.mesh.close();
     }
-    const inFlight: Promise<PooledDeviceTunnel> | undefined = this.opening.get(deviceId);
+    const inFlight: InFlightTunnelOpen | undefined = this.opening.get(deviceId);
     if (inFlight !== undefined) {
-      const done: PooledDeviceTunnel = await inFlight;
+      const done: PooledDeviceTunnel = await inFlight.task;
+      if (!this.isEpochCurrent(deviceId, inFlight.poolEpoch, inFlight.deviceEpoch)) {
+        throw this.invalidatedError(deviceId);
+      }
       return done.mesh;
     }
-    const task: Promise<PooledDeviceTunnel> = this.openOne(deviceId);
-    this.opening.set(deviceId, task);
+    const expectedPoolEpoch: number = this.poolEpoch;
+    const expectedDeviceEpoch: number = this.currentDeviceEpoch(deviceId);
+    const task: Promise<PooledDeviceTunnel> = this.openAndCommit(deviceId, expectedPoolEpoch, expectedDeviceEpoch);
+    const entry: InFlightTunnelOpen = new InFlightTunnelOpen(task, expectedPoolEpoch, expectedDeviceEpoch);
+    this.opening.set(deviceId, entry);
     try {
       const opened: PooledDeviceTunnel = await task;
-      this.pool.set(deviceId, opened);
+      if (!this.isEpochCurrent(deviceId, expectedPoolEpoch, expectedDeviceEpoch)) {
+        throw this.invalidatedError(deviceId);
+      }
       return opened.mesh;
     } finally {
-      if (this.opening.get(deviceId) === task) {
+      if (this.opening.get(deviceId) === entry) {
         this.opening.delete(deviceId);
       }
     }
   }
 
-  private async openOne(deviceId: string): Promise<PooledDeviceTunnel> {
+  private async openAndCommit(
+    deviceId: string,
+    expectedPoolEpoch: number,
+    expectedDeviceEpoch: number,
+  ): Promise<PooledDeviceTunnel> {
+    const opened: PooledDeviceTunnel = await this.openOne(deviceId, expectedPoolEpoch, expectedDeviceEpoch);
+    if (!this.isEpochCurrent(deviceId, expectedPoolEpoch, expectedDeviceEpoch)) {
+      opened.mesh.close();
+      throw this.invalidatedError(deviceId);
+    }
+    const prior: PooledDeviceTunnel | undefined = this.pool.get(deviceId);
+    if (prior !== undefined && prior !== opened) {
+      prior.mesh.close();
+    }
+    this.pool.set(deviceId, opened);
+    return opened;
+  }
+
+  private async openOne(
+    deviceId: string,
+    expectedPoolEpoch: number,
+    expectedDeviceEpoch: number,
+  ): Promise<PooledDeviceTunnel> {
     const pinned: PinnedDeviceRecord | undefined = this.trust.get(deviceId);
     const modeHint: string = this.modeHints.get(deviceId) ?? "normal";
     const pubHint: string | undefined = this.pubHints.get(deviceId);
@@ -124,6 +199,9 @@ export class DeviceTunnelPool {
 
     const e2eKey: string | undefined = requiresE2ee && pinned !== undefined ? pinned.devicePub : undefined;
     const resp: OpenTunnelResponse = await this.control.openTunnel(deviceId, e2eKey);
+    if (!this.isEpochCurrent(deviceId, expectedPoolEpoch, expectedDeviceEpoch)) {
+      throw this.invalidatedError(deviceId);
+    }
     const isEncryptedTunnel: boolean = resp.credential.startsWith("mtun_e2e.");
     if (requiresE2ee && !isEncryptedTunnel) {
       throw new PairingError("e2e_required_locally", "拒绝为加密设备建立明文隧道。");
@@ -143,21 +221,36 @@ export class DeviceTunnelPool {
     let identity: E2EIdentity | undefined = undefined;
     if (requiresE2ee) {
       const kp: E2EKeyPair = await this.auth.clientKeyPair();
+      if (!this.isEpochCurrent(deviceId, expectedPoolEpoch, expectedDeviceEpoch)) {
+        throw this.invalidatedError(deviceId);
+      }
       identity = new E2EIdentity(kp.privateKey, deviceId);
     }
 
-    const mesh: Mesh = Mesh.fromTunnel(grant, identity, opts);
+    const mesh: Mesh = this.meshFactory(grant, identity, opts);
+    if (!this.isEpochCurrent(deviceId, expectedPoolEpoch, expectedDeviceEpoch)) {
+      mesh.close();
+      throw this.invalidatedError(deviceId);
+    }
     const parsedExp: number = Date.parse(resp.expiresAt);
     const expiryMs: number = Number.isNaN(parsedExp) ? 0 : parsedExp;
     return new PooledDeviceTunnel(deviceId, mesh, isEncryptedTunnel, resp.tunnelId, expiryMs);
   }
 
-  public async rawUnary(deviceId: string, service: string, method: string, payload: JsonValue): Promise<JsonValue> {
+  public async rawUnary(
+    deviceId: string,
+    service: string,
+    method: string,
+    payload: JsonValue,
+    options?: CallOptions,
+  ): Promise<JsonValue> {
     if (!ALLOWED_DEVICE_SERVICES.has(service)) {
       throw new MeshCallError(ErrorCodes.PERMISSION_DENIED, "Service not allowed via bridge: " + service, false);
     }
     const mesh: Mesh = await this.acquire(deviceId);
-    return mesh.unary<JsonValue, JsonValue>(service, method, payload, JsonCodecs.any, JsonCodecs.any);
+    const baseOpts: CallOptions = options ?? CallOptions.DEFAULT;
+    const callOpts: CallOptions = baseOpts.instance === undefined ? baseOpts.withInstance(deviceId) : baseOpts;
+    return mesh.unary<JsonValue, JsonValue>(service, method, payload, JsonCodecs.any, JsonCodecs.any, callOpts);
   }
 
   public async rawServerStream(
@@ -165,15 +258,20 @@ export class DeviceTunnelPool {
     service: string,
     method: string,
     payload: JsonValue,
+    options?: CallOptions,
   ): Promise<ServerStream<JsonValue>> {
     if (!ALLOWED_DEVICE_SERVICES.has(service)) {
       throw new MeshCallError(ErrorCodes.PERMISSION_DENIED, "Service not allowed via bridge: " + service, false);
     }
     const mesh: Mesh = await this.acquire(deviceId);
-    return mesh.serverStream<JsonValue, JsonValue>(service, method, payload, JsonCodecs.any, JsonCodecs.any);
+    const baseOpts: CallOptions = options ?? CallOptions.DEFAULT;
+    const callOpts: CallOptions = baseOpts.instance === undefined ? baseOpts.withInstance(deviceId) : baseOpts;
+    return mesh.serverStream<JsonValue, JsonValue>(service, method, payload, JsonCodecs.any, JsonCodecs.any, callOpts);
   }
 
   public invalidate(deviceId: string): void {
+    this.bumpDeviceEpoch(deviceId);
+    this.opening.delete(deviceId);
     const existing: PooledDeviceTunnel | undefined = this.pool.get(deviceId);
     if (existing !== undefined) {
       this.pool.delete(deviceId);
@@ -182,10 +280,12 @@ export class DeviceTunnelPool {
   }
 
   public closeAll(): void {
+    this.poolEpoch += 1;
+    this.deviceEpochs.clear();
+    this.opening.clear();
     this.pool.forEach((entry: PooledDeviceTunnel) => {
       entry.mesh.close();
     });
     this.pool.clear();
-    this.opening.clear();
   }
 }
