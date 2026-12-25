@@ -40,20 +40,27 @@ public object DomainKeys {
 public data class MountedCoreDomains(
     public val accountSession: AccountSessionService,
     public val deviceTopology: DeviceTopologyService,
+    public val deviceTrust: DeviceTrustDomain? = null,
 )
 
 /**
- * Provides [DomainKeys.accountSession] and [DomainKeys.deviceTopology] on [appScope].
+ * Provides [DomainKeys.accountSession], [DomainKeys.deviceTopology], and optional
+ * [DomainKeys.deviceTrust] on [appScope].
  */
 public fun mountCoreDomainServices(
     appScope: Scope,
     accountSession: AccountSessionService,
     deviceTopology: DeviceTopologyService,
+    deviceTrust: DeviceTrustDomain? = null,
 ): MountedCoreDomains {
     appScope.provide(DomainKeys.accountSession, accountSession)
     appScope.provide(DomainKeys.deviceTopology, deviceTopology)
+    if (deviceTrust != null) {
+        appScope.provide(DomainKeys.deviceTrust, deviceTrust)
+    }
     return MountedCoreDomains(
         accountSession = accountSession,
         deviceTopology = deviceTopology,
+        deviceTrust = deviceTrust,
     )
 }

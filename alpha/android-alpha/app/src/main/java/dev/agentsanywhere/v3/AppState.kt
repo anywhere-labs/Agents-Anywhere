@@ -91,6 +91,7 @@ import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
+import dev.agentsanywhere.v3.core.security.DeviceTrustService
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
@@ -208,6 +209,7 @@ class AppState(
     private var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
     var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
         internal set
+    val deviceTrustService: DeviceTrustService = DeviceTrustService(trustStore)
     @Volatile
     var cache: LocalCache = LocalCache(accountCacheStore)
         private set
@@ -327,6 +329,7 @@ class AppState(
         appScope = appScope,
         accountSession = accountSessionService,
         deviceTopology = deviceTopologyService,
+        deviceTrust = deviceTrustService,
     )
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         private set
@@ -637,7 +640,7 @@ class AppState(
     val normalModeDowngradeDevices: List<ListDevicesResponseDeviceRecord> by derivedStateOf {
         @Suppress("UNUSED_VARIABLE")
         val rev = trustStoreRevision
-        DeviceSync.normalModeDowngradeDevices(devices, trustStore.localE2eeDeviceIds())
+        devices.filter { isDeviceNormalDowngraded(it) }
     }
 
     /** Active device awaiting user confirmation for `encrypted -> normal` downgrade protection. */
@@ -768,6 +771,7 @@ class AppState(
                 bridgeCoordinator.cancelAllActiveStreams()
                 accountCacheStore = FileCacheStore(app, accountKey)
                 trustStore = TrustStore(secureStore, accountKey)
+                deviceTrustService.replaceTrustStore(trustStore)
                 cache = LocalCache(accountCacheStore)
                 val newTunnelPool = createDeviceTunnelPool(trustStore, nextAccountScope)
                 tunnelPool = newTunnelPool
@@ -854,6 +858,7 @@ class AppState(
         sessionMetaMutations.resetAll()
         accountCacheStore = FileCacheStore(app, LAN_ONLY_CACHE_SCOPE)
         trustStore = TrustStore(secureStore, LAN_ONLY_CACHE_SCOPE)
+        deviceTrustService.replaceTrustStore(trustStore)
         cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
         val newTunnelPool = createDeviceTunnelPool(trustStore, nextAccountScope)
         tunnelPool = newTunnelPool

@@ -232,6 +232,7 @@ final class AppModel {
     @ObservationIgnored let appScope: Scope
     @ObservationIgnored let accountSessionService: AccountSessionService
     @ObservationIgnored let deviceTopologyService: DeviceTopologyService
+    @ObservationIgnored let deviceTrustService: DeviceTrustService
     var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
     @ObservationIgnored let devicesWatchSlot = ScopedTaskSlot()
@@ -649,10 +650,12 @@ final class AppModel {
             accountSession: accountSessionService,
             rpcFactory: { deviceID in tunnels.deviceRPC(for: deviceID) }
         )
+        let deviceTrustService = DeviceTrustService(trustStore: trust)
         _ = try? mountCoreDomainServices(
             appScope,
             accountSession: accountSessionService,
-            deviceTopology: deviceTopologyService
+            deviceTopology: deviceTopologyService,
+            deviceTrust: deviceTrustService
         )
         let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
         let push = PushCoordinator(
@@ -701,6 +704,7 @@ final class AppModel {
         self.appScope = appScope
         self.accountSessionService = accountSessionService
         self.deviceTopologyService = deviceTopologyService
+        self.deviceTrustService = deviceTrustService
         let weakBox = WeakAppModelBox(self)
         liveActivity.onActivityStarted = {
             Task { @MainActor in
@@ -1399,30 +1403,43 @@ final class AppModel {
         return trust.lockBadge(for: device.id, modeHint: device.modeHint)
     }
 
+    private func trustConnectionKind(for deviceID: String) -> (kind: DeviceTrustConnectionKind, relayHostAccessible: Bool) {
+        if isLanDirectDevice(deviceID) {
+            return (.lanDirect, true)
+        }
+        if let meta = lanRelayedPeers[deviceID] {
+            return (.lanRelayed, isRelayHostAccessible(meta: meta))
+        }
+        return (.cloud, true)
+    }
+
     func isDevicePaired(_ deviceID: String) -> Bool {
         _ = trustRevision
         _ = lanRevision
-        if isLanDirectDevice(deviceID) || isLanRelayedDevice(deviceID) {
-            return true
-        }
-        return trust.record(for: deviceID)?.requireE2EE == true
+        let conn = trustConnectionKind(for: deviceID)
+        return deviceTrustService.isPaired(deviceID, connectionKind: conn.kind)
     }
 
     func isDeviceDowngraded(_ device: ListDevicesResponseDeviceRecord) -> Bool {
+        _ = trustRevision
+        _ = lanRevision
         #if DEBUG
         if debugDowngradedDeviceID == device.id { return true }
         #endif
-        return device.modeHint == "normal" && isDevicePaired(device.id)
+        let conn = trustConnectionKind(for: device.id)
+        return deviceTrustService.isDowngraded(device, connectionKind: conn.kind)
     }
 
     /// All devices currently advertising `normal` mode while this app still holds a pinned E2EE key.
     var normalModeDowngradeDevices: [ListDevicesResponseDeviceRecord] {
         _ = trustRevision
+        _ = lanRevision
         return devices.filter {
             #if DEBUG
             if debugDowngradedDeviceID == $0.id { return true }
             #endif
-            return $0.modeHint == "normal" && trust.record(for: $0.id)?.requireE2EE == true
+            let conn = trustConnectionKind(for: $0.id)
+            return deviceTrustService.isNormalDowngraded($0, connectionKind: conn.kind)
         }
     }
 
@@ -1450,15 +1467,17 @@ final class AppModel {
     }
 
     func isDeviceAccessible(_ device: ListDevicesResponseDeviceRecord) -> Bool {
-        if isLanRelayedDevice(device.id) {
-            guard let meta = lanRelayedPeers[device.id] else { return false }
-            let hostAccessible = isRelayHostAccessible(meta: meta)
-            return hostAccessible && device.presence == "online"
-        }
-        if isLanDirectDevice(device.id) {
-            return device.presence == "online" && isDevicePaired(device.id)
-        }
-        return device.presence == "online" && !isDeviceDowngraded(device) && (device.modeHint != "encrypted" || isDevicePaired(device.id))
+        _ = trustRevision
+        _ = lanRevision
+        #if DEBUG
+        if debugDowngradedDeviceID == device.id { return false }
+        #endif
+        let conn = trustConnectionKind(for: device.id)
+        return deviceTrustService.isAccessible(
+            device,
+            connectionKind: conn.kind,
+            lanRelayHostAccessible: conn.relayHostAccessible
+        )
     }
 
     func resolveTrustedDeviceLabel(for record: DeviceTrustRecord) -> String {

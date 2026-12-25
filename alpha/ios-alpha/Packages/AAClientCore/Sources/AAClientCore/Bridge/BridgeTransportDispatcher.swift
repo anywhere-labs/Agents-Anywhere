@@ -12,7 +12,7 @@
 import Foundation
 import MeshCall
 
-public final class BridgeTransportDispatcher: @unchecked Sendable {
+public final class BridgeTransportDispatcher: BridgeTransportDomain, @unchecked Sendable {
     public typealias UnaryInvoker = @Sendable (
         _ deviceID: String,
         _ service: String,

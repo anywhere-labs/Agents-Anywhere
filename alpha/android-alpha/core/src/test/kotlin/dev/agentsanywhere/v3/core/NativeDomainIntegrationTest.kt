@@ -4,9 +4,14 @@ import dev.agentsanywhere.v3.core.auth.AccountLifecycleStatus
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
+import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
+import dev.agentsanywhere.v3.core.bridge.BridgeTransportDispatcher
 import dev.agentsanywhere.v3.core.generated.RpcKeys
 import dev.agentsanywhere.v3.core.generated.scopeDeviceRpcPlugins
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.security.DeviceTrustService
+import dev.agentsanywhere.v3.core.security.InMemorySecureStore
+import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.HttpResponse
@@ -230,10 +235,12 @@ class NativeDomainIntegrationTest {
         val deviceTopology = DeviceTopologyService(appScope, accountSession) { deviceId ->
             rpcsByDevice.computeIfAbsent(deviceId) { DeviceFakeRpc(it) }
         }
-        mountCoreDomainServices(appScope, accountSession, deviceTopology)
+        val deviceTrust = DeviceTrustService(TrustStore(InMemorySecureStore(), "integration"))
+        mountCoreDomainServices(appScope, accountSession, deviceTopology, deviceTrust)
 
         assertSame(accountSession, appScope.require(DomainKeys.accountSession))
         assertSame(deviceTopology, appScope.require(DomainKeys.deviceTopology))
+        assertSame(deviceTrust, appScope.require(DomainKeys.deviceTrust))
 
         val signedOutScope = assertNotNull(accountSession.currentAccountScope)
         assertEquals("account:signed_out", signedOutScope.name)
@@ -567,6 +574,39 @@ class NativeDomainIntegrationTest {
         assertNotSame(dev1ScopeAfter, restoredDev1)
         assertNotNull(deviceTopology.deviceClient("dev-1"))
         assertNull(deviceTopology.ensureDeviceScope("offline-unknown"))
+
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `5 DomainKeys deviceTrust and bridgeTransport mount on appScope and bridgeScope and cascade on account rotation`() = runBlocking {
+        val appScope = Scope.root("app")
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), FakeClockService())
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) { DeviceFakeRpc(it) }
+        val deviceTrust = DeviceTrustService(TrustStore(InMemorySecureStore(), "acct-1"))
+        mountCoreDomainServices(appScope, accountSession, deviceTopology, deviceTrust)
+
+        val accountScope = accountSession.rotateAccountScope("cloud:u-1")
+        val bridgeScope = accountScope.fork("bridge-main")
+        val dispatcher = BridgeTransportDispatcher(
+            bridgeScope = bridgeScope,
+            sendToWeb = {},
+            invokeUnary = { _, _, _, _ -> JsonObject(emptyMap()) },
+            openStream = { _, _, _, _ -> flow {} },
+            proxyHttp = { _, _, _, _ -> ProxiedHttpResponse(status = 200, headers = emptyMap(), body = ByteArray(0)) },
+        )
+        bridgeScope.provide(DomainKeys.bridgeTransport, dispatcher)
+
+        assertSame(deviceTrust, bridgeScope.require(DomainKeys.deviceTrust))
+        assertSame(dispatcher, bridgeScope.require(DomainKeys.bridgeTransport))
+
+        // Account rotation cascades disposal to bridgeScope and withdraws DomainKeys.bridgeTransport.
+        accountSession.rotateAccountScope("signed_out")
+        assertTrue(bridgeScope.isDisposed)
+        accountScope.dispose()
+        assertNull(bridgeScope.get(DomainKeys.bridgeTransport))
 
         appScope.dispose()
         assertEquals(0, appScope.abortListenerCountForTest)

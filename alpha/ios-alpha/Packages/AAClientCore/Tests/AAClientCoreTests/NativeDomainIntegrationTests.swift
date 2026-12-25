@@ -540,10 +540,17 @@ struct NativeDomainIntegrationTests {
             }
             return otherRPCs.rpc(for: deviceID)
         }
-        try mountCoreDomainServices(appScope, accountSession: accountSession, deviceTopology: deviceTopology)
+        let deviceTrust = DeviceTrustService(trustStore: TrustStore(store: MemorySecretStore()))
+        try mountCoreDomainServices(
+            appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            deviceTrust: deviceTrust
+        )
 
         #expect(try appScope.require(DomainKeys.accountSession) === accountSession)
         #expect(try appScope.require(DomainKeys.deviceTopology) === deviceTopology)
+        #expect((try appScope.require(DomainKeys.deviceTrust) as? DeviceTrustService) === deviceTrust)
 
         let signedOutScope = try #require(accountSession.currentAccountScope)
         #expect(signedOutScope.name == "account:signed_out")
@@ -930,6 +937,59 @@ struct NativeDomainIntegrationTests {
         #expect(restoredDev1 !== dev1ScopeAfter)
         #expect(deviceTopology.deviceClient(for: "dev-1") != nil)
         #expect(deviceTopology.ensureDeviceScope(for: "offline-unknown") == nil)
+
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
+
+    @Test("5. DomainKeys.deviceTrust and DomainKeys.bridgeTransport resolve lexically and cascade on account rotation")
+    func domainKeysDeviceTrustAndBridgeTransportCascade() async throws {
+        let appScope = Scope.root("app")
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: FakeClockService()
+        )
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let rpcs = LockedDeviceRPCRegistry()
+        let accountSession = try AccountSessionService.fromScope(
+            appScope,
+            identity: identity,
+            fallbackStore: memSecrets
+        )
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { deviceID in
+            rpcs.rpc(for: deviceID)
+        }
+        let deviceTrust = DeviceTrustService(trustStore: TrustStore(store: MemorySecretStore()))
+        try mountCoreDomainServices(
+            appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            deviceTrust: deviceTrust
+        )
+
+        let accountScope = accountSession.rotateAccountScope("cloud:u-1")
+        let bridgeScope = try accountScope.fork("bridge-main")
+        let dispatcher = BridgeTransportDispatcher(
+            bridgeScope: bridgeScope,
+            sendToWeb: { _ in },
+            invokeUnary: { _, _, _, _ in .object([:]) },
+            openStream: { _, _, _, _ in AsyncThrowingStream { $0.finish() } },
+            classifyStreamError: { _, err in err },
+            proxyHTTP: { _, _, _, _ in ProxiedHTTPResponse(status: 200, headers: [:], body: Data()) }
+        )
+        try bridgeScope.provide(DomainKeys.bridgeTransport, dispatcher)
+
+        #expect((try bridgeScope.require(DomainKeys.deviceTrust) as? DeviceTrustService) === deviceTrust)
+        #expect((try bridgeScope.require(DomainKeys.bridgeTransport) as? BridgeTransportDispatcher) === dispatcher)
+
+        // Account rotation cascades disposal to bridgeScope and withdraws DomainKeys.bridgeTransport.
+        accountSession.rotateAccountScope("signed_out")
+        #expect(bridgeScope.isDisposed)
+        await accountScope.dispose()
+        #expect(bridgeScope.get(DomainKeys.bridgeTransport) == nil)
 
         await appScope.dispose()
         #expect(appScope.abortListenerCountForTest == 0)

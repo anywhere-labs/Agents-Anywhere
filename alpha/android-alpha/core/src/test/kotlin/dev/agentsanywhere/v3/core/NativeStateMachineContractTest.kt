@@ -1,6 +1,10 @@
 package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.auth.AccountSessionStateMachine
+import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
+import dev.agentsanywhere.v3.core.security.DeviceTrustEvaluator
+import dev.agentsanywhere.v3.core.security.DeviceTrustInput
+import dev.agentsanywhere.v3.core.security.PinnedTrustSnapshot
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
 import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
@@ -242,6 +246,59 @@ class NativeStateMachineContractTest {
                 assertEquals(expectedKey, decision.snapshot.accountScopeKey, "$label account_scope_key")
                 assertEquals(expect.getValue("refresh_in_flight").jsonPrimitive.boolean, decision.snapshot.refreshInFlight, "$label refresh_in_flight")
             }
+        }
+    }
+
+    @Test
+    fun `device_trust_policy golden vectors match DeviceTrustEvaluator 1 to 1`() {
+        val root = loadContractRoot()
+        val cases = root.getValue("device_trust_policy").jsonArray
+        assertTrue(cases.size >= 10, "Expected >= 10 device_trust_policy cases, got ${cases.size}")
+
+        for (caseEl in cases) {
+            val item = caseEl.jsonObject
+            val name = item.getValue("name").jsonPrimitive.content
+            val inputObj = item.getValue("input").jsonObject
+            val expect = item.getValue("expect").jsonObject
+
+            val modeHintEl = inputObj["mode_hint"]
+            val modeHint = if (modeHintEl == null || modeHintEl is JsonNull) null else modeHintEl.jsonPrimitive.content
+            val keyHintEl = inputObj["e2e_public_key_hint"]
+            val keyHint = if (keyHintEl == null || keyHintEl is JsonNull) null else keyHintEl.jsonPrimitive.content
+            val pinnedEl = inputObj["pinned_trust"]
+            val pinned = if (pinnedEl == null || pinnedEl is JsonNull) {
+                null
+            } else {
+                val pObj = pinnedEl.jsonObject
+                PinnedTrustSnapshot(
+                    devicePub = pObj.getValue("device_pub").jsonPrimitive.content,
+                    requireE2ee = pObj.getValue("require_e2ee").jsonPrimitive.boolean,
+                )
+            }
+
+            val decision = DeviceTrustEvaluator.evaluate(
+                DeviceTrustInput(
+                    deviceId = inputObj.getValue("device_id").jsonPrimitive.content,
+                    presence = inputObj.getValue("presence").jsonPrimitive.content,
+                    modeHint = modeHint,
+                    e2ePublicKeyHint = keyHint,
+                    connectionKind = DeviceTrustConnectionKind.fromWire(
+                        inputObj.getValue("connection_kind").jsonPrimitive.content,
+                    ),
+                    lanDirectRevoked = inputObj.getValue("lan_direct_revoked").jsonPrimitive.boolean,
+                    lanRelayHostAccessible = inputObj.getValue("lan_relay_host_accessible").jsonPrimitive.boolean,
+                    pinnedTrust = pinned,
+                ),
+            )
+
+            val label = "device_trust_policy[$name]"
+            assertEquals(expect.getValue("paired").jsonPrimitive.boolean, decision.paired, "$label paired")
+            assertEquals(expect.getValue("normal_downgraded").jsonPrimitive.boolean, decision.normalDowngraded, "$label normal_downgraded")
+            assertEquals(expect.getValue("key_mismatch").jsonPrimitive.boolean, decision.keyMismatch, "$label key_mismatch")
+            assertEquals(expect.getValue("downgraded").jsonPrimitive.boolean, decision.downgraded, "$label downgraded")
+            assertEquals(expect.getValue("accessible").jsonPrimitive.boolean, decision.accessible, "$label accessible")
+            assertEquals(expect.getValue("needs_pairing").jsonPrimitive.boolean, decision.needsPairing, "$label needs_pairing")
+            assertEquals(expect.getValue("isolated_sidebar").jsonPrimitive.boolean, decision.isolatedSidebar, "$label isolated_sidebar")
         }
     }
 }

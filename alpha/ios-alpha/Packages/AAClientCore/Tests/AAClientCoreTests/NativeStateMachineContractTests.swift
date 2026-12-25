@@ -220,4 +220,51 @@ struct NativeStateMachineContractTests {
             }
         }
     }
+
+    @Test("device_trust_policy golden vectors match DeviceTrustEvaluator 1:1")
+    func deviceTrustPolicyVectors() throws {
+        let root = try Self.loadContractRoot()
+        let cases = try #require(root["device_trust_policy"] as? [[String: Any]])
+        #expect(cases.count >= 10)
+
+        for item in cases {
+            let name = try #require(item["name"] as? String)
+            let inputObj = try #require(item["input"] as? [String: Any])
+            let expect = try #require(item["expect"] as? [String: Any])
+
+            let rawKind = try #require(inputObj["connection_kind"] as? String)
+            let kind = try #require(DeviceTrustConnectionKind(rawValue: rawKind))
+            let pinned: PinnedTrustSnapshot?
+            if let pObj = inputObj["pinned_trust"] as? [String: Any] {
+                pinned = PinnedTrustSnapshot(
+                    devicePub: try #require(pObj["device_pub"] as? String),
+                    requireE2EE: try #require(pObj["require_e2ee"] as? Bool)
+                )
+            } else {
+                pinned = nil
+            }
+
+            let decision = DeviceTrustEvaluator.evaluate(
+                DeviceTrustInput(
+                    deviceID: try #require(inputObj["device_id"] as? String),
+                    presence: try #require(inputObj["presence"] as? String),
+                    modeHint: inputObj["mode_hint"] as? String,
+                    e2ePublicKeyHint: inputObj["e2e_public_key_hint"] as? String,
+                    connectionKind: kind,
+                    lanDirectRevoked: try #require(inputObj["lan_direct_revoked"] as? Bool),
+                    lanRelayHostAccessible: try #require(inputObj["lan_relay_host_accessible"] as? Bool),
+                    pinnedTrust: pinned
+                )
+            )
+
+            let label = "device_trust_policy[\(name)]"
+            #expect(decision.paired == (expect["paired"] as? Bool), "\(label) paired")
+            #expect(decision.normalDowngraded == (expect["normal_downgraded"] as? Bool), "\(label) normal_downgraded")
+            #expect(decision.keyMismatch == (expect["key_mismatch"] as? Bool), "\(label) key_mismatch")
+            #expect(decision.downgraded == (expect["downgraded"] as? Bool), "\(label) downgraded")
+            #expect(decision.accessible == (expect["accessible"] as? Bool), "\(label) accessible")
+            #expect(decision.needsPairing == (expect["needs_pairing"] as? Bool), "\(label) needs_pairing")
+            #expect(decision.isolatedSidebar == (expect["isolated_sidebar"] as? Bool), "\(label) isolated_sidebar")
+        }
+    }
 }
