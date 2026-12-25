@@ -2,10 +2,17 @@ package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AccountSessionStateMachine
+import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
+import dev.agentsanywhere.v3.core.bridge.BridgeTerminalDuplex
+import dev.agentsanywhere.v3.core.bridge.BridgeTransportDispatcher
+import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
+import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.security.DeviceTrustEvaluator
 import dev.agentsanywhere.v3.core.security.DeviceTrustInput
+import dev.agentsanywhere.v3.core.security.PairingErrorCode
+import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.security.PinnedTrustSnapshot
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
@@ -15,6 +22,10 @@ import dev.agentsanywhere.v3.core.sync.ActiveConversationHandle
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
+import dev.agentsanywhere.v3.core.sync.WatchBackoffController
+import dev.agentsanywhere.v3.core.sync.WatchErrorClassifier
+import dev.agentsanywhere.v3.core.sync.WatchErrorKind
+import dev.agentsanywhere.v3.core.sync.WatchRetryPolicy
 import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
@@ -24,12 +35,18 @@ import dev.agentsanywhere.v3.core.topology.RelayedLanPeerInput
 import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.DuplexCall
 import io.github.t4wefan.meshcall.MeshCallRpc
+import io.github.t4wefan.meshcall.MethodNotFoundException
+import io.github.t4wefan.meshcall.PermissionDeniedException
+import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -37,6 +54,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -44,6 +62,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -648,6 +667,291 @@ class NativeStateMachineContractTest {
             } finally {
                 appScope.dispose()
                 assertEquals(0, appScope.abortListenerCountForTest, "device_scope_lifecycle[$name] appScope abort leak")
+            }
+        }
+    }
+
+    @Test
+    fun `bridge_transport_lifecycle golden vectors match BridgeTransportDispatcher 1 to 1`() = runBlocking {
+        val root = loadContractRoot()
+        val scenarios = root.getValue("bridge_transport_lifecycle").jsonArray
+        assertTrue(scenarios.size >= 3, "Expected >= 3 bridge_transport_lifecycle scenarios, got ${scenarios.size}")
+
+        suspend fun awaitUntil(predicate: () -> Boolean) {
+            withTimeout(3_000L) {
+                while (!predicate()) {
+                    yield()
+                }
+            }
+        }
+
+        for (scenarioEl in scenarios) {
+            val scenario = scenarioEl.jsonObject
+            val name = scenario.getValue("name").jsonPrimitive.content
+            val attachTerminal = scenario.getValue("attach_terminal").jsonPrimitive.boolean
+            val steps = scenario.getValue("steps").jsonArray
+            assertTrue(steps.isNotEmpty(), "Scenario $name must have steps")
+
+            val bridgeScope = Scope.root("contract-bridge-$name")
+            val emitted = Collections.synchronizedList(mutableListOf<NativeToWebMessage>())
+            val unaryStarted = AtomicInteger(0)
+            val unaryCancelled = AtomicInteger(0)
+            val streamStarted = AtomicInteger(0)
+            val streamCancelled = AtomicInteger(0)
+            val httpStarted = AtomicInteger(0)
+            val httpCancelled = AtomicInteger(0)
+            val terminalsDisposed = AtomicInteger(0)
+            val terminalAttached = CompletableDeferred<Unit>()
+
+            val dispatcher = BridgeTransportDispatcher(
+                bridgeScope = bridgeScope,
+                sendToWeb = { emitted.add(it) },
+                invokeUnary = { _, _, _, payload ->
+                    unaryStarted.incrementAndGet()
+                    val mode = (payload as? JsonObject)?.get("mode")?.jsonPrimitive?.content ?: "ok"
+                    if (mode == "hang") {
+                        try {
+                            awaitCancellation()
+                        } catch (e: CancellationException) {
+                            unaryCancelled.incrementAndGet()
+                            throw e
+                        }
+                    }
+                    JsonObject(mapOf("ok" to JsonPrimitive(true)))
+                },
+                openStream = { _, _, _, _ ->
+                    flow {
+                        streamStarted.incrementAndGet()
+                        try {
+                            awaitCancellation()
+                        } catch (e: CancellationException) {
+                            streamCancelled.incrementAndGet()
+                            throw e
+                        }
+                    }
+                },
+                proxyHttp = { _, _, headers, _ ->
+                    httpStarted.incrementAndGet()
+                    if (headers["x-mode"] == "hang") {
+                        try {
+                            awaitCancellation()
+                        } catch (e: CancellationException) {
+                            httpCancelled.incrementAndGet()
+                            throw e
+                        }
+                    }
+                    ProxiedHttpResponse(status = 200, headers = emptyMap(), body = ByteArray(0))
+                },
+                attachTerminal = {
+                    terminalAttached.complete(Unit)
+                    object : BridgeTerminalDuplex {
+                        override val output: Flow<JsonElement> = flow { awaitCancellation() }
+                        override suspend fun send(frame: JsonElement) {}
+                        override suspend fun closeSend() {}
+                        override fun cancel() {}
+                    }
+                },
+                onActiveTerminalsChanged = { active ->
+                    if (!active) terminalsDisposed.incrementAndGet()
+                },
+            )
+
+            if (attachTerminal) {
+                dispatcher.handle(
+                    WebToNativeMessage.TermRaw(
+                        type = "term.attach",
+                        raw = JsonObject(
+                            mapOf(
+                                "terminal_id" to JsonPrimitive("term-1"),
+                                "device_id" to JsonPrimitive("dev-1"),
+                            ),
+                        ),
+                    ),
+                )
+                withTimeout(3_000L) { terminalAttached.await() }
+            }
+
+            try {
+                for ((index, stepEl) in steps.withIndex()) {
+                    val step = stepEl.jsonObject
+                    val event = step.getValue("event").jsonPrimitive.content
+                    val expect = step.getValue("expect").jsonObject
+                    val label = "bridge_transport_lifecycle[$name]#$index($event)"
+
+                    when (event) {
+                        "rpc_unary_start" -> {
+                            val mode = step["mode"]?.jsonPrimitive?.content ?: "ok"
+                            dispatcher.handle(
+                                WebToNativeMessage.RpcUnary(
+                                    reqId = step.getValue("id").jsonPrimitive.content,
+                                    deviceId = "dev-1",
+                                    service = step.getValue("service").jsonPrimitive.content,
+                                    method = step.getValue("method").jsonPrimitive.content,
+                                    payload = JsonObject(mapOf("mode" to JsonPrimitive(mode))),
+                                ),
+                            )
+                        }
+                        "rpc_unary_cancel" -> {
+                            dispatcher.handle(WebToNativeMessage.RpcUnaryCancel(step.getValue("id").jsonPrimitive.content))
+                        }
+                        "rpc_stream_open" -> {
+                            dispatcher.handle(
+                                WebToNativeMessage.RpcStreamOpen(
+                                    streamId = step.getValue("id").jsonPrimitive.content,
+                                    deviceId = "dev-1",
+                                    service = step.getValue("service").jsonPrimitive.content,
+                                    method = step.getValue("method").jsonPrimitive.content,
+                                    payload = JsonObject(emptyMap()),
+                                ),
+                            )
+                        }
+                        "http_start" -> {
+                            val mode = step["mode"]?.jsonPrimitive?.content ?: "ok"
+                            dispatcher.handle(
+                                WebToNativeMessage.HttpRequest(
+                                    reqId = step.getValue("id").jsonPrimitive.content,
+                                    method = "GET",
+                                    path = step.getValue("path").jsonPrimitive.content,
+                                    headers = mapOf("x-mode" to mode),
+                                    bodyBase64 = null,
+                                ),
+                            )
+                        }
+                        "http_cancel" -> {
+                            dispatcher.handle(WebToNativeMessage.HttpCancel(step.getValue("id").jsonPrimitive.content))
+                        }
+                        "reset_route_scope" -> dispatcher.resetRouteScope()
+                        "dispose_bridge_scope" -> bridgeScope.dispose()
+                        else -> error("Unknown bridge_transport_lifecycle event: $event")
+                    }
+
+                    expect["in_flight_unary"]?.jsonPrimitive?.int?.let { want ->
+                        if (want > 0) awaitUntil { unaryStarted.get() >= want }
+                        assertEquals(want, unaryStarted.get(), "$label in_flight_unary")
+                    }
+                    expect["cancelled_unary"]?.jsonPrimitive?.int?.let { want ->
+                        awaitUntil { unaryCancelled.get() >= want }
+                        assertEquals(want, unaryCancelled.get(), "$label cancelled_unary")
+                    }
+                    expect["in_flight_stream"]?.jsonPrimitive?.int?.let { want ->
+                        if (want > 0) awaitUntil { streamStarted.get() >= want }
+                        assertEquals(want, streamStarted.get(), "$label in_flight_stream")
+                    }
+                    expect["cancelled_stream"]?.jsonPrimitive?.int?.let { want ->
+                        awaitUntil { streamCancelled.get() >= want }
+                        assertEquals(want, streamCancelled.get(), "$label cancelled_stream")
+                    }
+                    expect["in_flight_http"]?.jsonPrimitive?.int?.let { want ->
+                        if (want > 0) awaitUntil { httpStarted.get() >= want }
+                        assertEquals(want, httpStarted.get(), "$label in_flight_http")
+                    }
+                    expect["cancelled_http"]?.jsonPrimitive?.int?.let { want ->
+                        awaitUntil { httpCancelled.get() >= want }
+                        assertEquals(want, httpCancelled.get(), "$label cancelled_http")
+                    }
+                    expect["emitted_count"]?.jsonPrimitive?.int?.let { want ->
+                        if (want > 0) awaitUntil { emitted.size >= want }
+                        assertEquals(want, emitted.size, "$label emitted_count")
+                    }
+                    expect["terminals_disposed_count"]?.jsonPrimitive?.int?.let { want ->
+                        if (want > 0) awaitUntil { terminalsDisposed.get() >= want }
+                        assertEquals(want, terminalsDisposed.get(), "$label terminals_disposed_count")
+                    }
+                    expect["bridge_disposed"]?.jsonPrimitive?.boolean?.let { want ->
+                        assertEquals(want, bridgeScope.isDisposed, "$label bridge_disposed")
+                    }
+                    expect["abort_listener_leaks"]?.jsonPrimitive?.int?.let { want ->
+                        assertEquals(want, bridgeScope.abortListenerCountForTest, "$label abort_listener_leaks")
+                    }
+                    expect["last_ok"]?.jsonPrimitive?.boolean?.let { want ->
+                        val last = emitted.lastOrNull() as? NativeToWebMessage.RpcUnaryResult
+                        assertEquals(want, last?.ok, "$label last_ok")
+                    }
+                    expect["last_error_code"]?.jsonPrimitive?.content?.let { want ->
+                        val code = when (val last = emitted.lastOrNull()) {
+                            is NativeToWebMessage.RpcUnaryResult -> last.errorCode
+                            is NativeToWebMessage.RpcStreamClose -> last.errorCode
+                            else -> null
+                        }
+                        assertEquals(want, code, "$label last_error_code")
+                    }
+                }
+            } finally {
+                bridgeScope.dispose()
+                assertEquals(0, bridgeScope.abortListenerCountForTest, "bridge_transport_lifecycle[$name] abort leak")
+            }
+        }
+    }
+
+    @Test
+    fun `watch_retry_and_error_classification golden vectors match WatchErrorClassifier and WatchBackoffController 1 to 1`() {
+        val root = loadContractRoot()
+        val section = root.getValue("watch_retry_and_error_classification").jsonObject
+        val errorCases = section.getValue("error_classification").jsonArray
+        assertTrue(errorCases.size >= 10, "Expected >= 10 error_classification cases, got ${errorCases.size}")
+
+        fun kindWire(kind: WatchErrorKind): String = when (kind) {
+            WatchErrorKind.Unsupported -> "unsupported"
+            WatchErrorKind.Terminal -> "terminal"
+            WatchErrorKind.Retryable -> "retryable"
+        }
+
+        for (caseEl in errorCases) {
+            val item = caseEl.jsonObject
+            val name = item.getValue("name").jsonPrimitive.content
+            val errorKind = item.getValue("error_kind").jsonPrimitive.content
+            val code = item.getValue("code").jsonPrimitive.content
+            val expected = item.getValue("expect").jsonPrimitive.content
+            val throwable: Throwable = when (errorKind) {
+                "meshcall" -> when (code) {
+                    "method_not_found" -> MethodNotFoundException("watch")
+                    "permission_denied" -> PermissionDeniedException("denied")
+                    "unavailable" -> UnavailableException("offline")
+                    else -> error("Unknown meshcall code: $code")
+                }
+                "pairing" -> {
+                    val pairingCode = PairingErrorCode.entries.first { it.wire == code }
+                    PairingException(pairingCode, code)
+                }
+                "generic" -> IllegalStateException(code)
+                else -> error("Unknown error_kind: $errorKind")
+            }
+            assertEquals(expected, kindWire(WatchErrorClassifier.classify(throwable)), "error_classification[$name]")
+        }
+
+        val backoffSeqs = section.getValue("backoff_sequences").jsonArray
+        assertTrue(backoffSeqs.size >= 2, "Expected >= 2 backoff_sequences, got ${backoffSeqs.size}")
+        for (seqEl in backoffSeqs) {
+            val seq = seqEl.jsonObject
+            val name = seq.getValue("name").jsonPrimitive.content
+            val pObj = seq.getValue("policy").jsonObject
+            val fixedJitter = seq.getValue("fixed_jitter_ms").jsonPrimitive.long
+            val clock = FakeClockService()
+            val controller = WatchBackoffController(
+                clock = clock,
+                policy = WatchRetryPolicy(
+                    initialBackoffMs = pObj.getValue("initial_backoff_ms").jsonPrimitive.long,
+                    maxBackoffMs = pObj.getValue("max_backoff_ms").jsonPrimitive.long,
+                    healthyResetMs = pObj.getValue("healthy_reset_ms").jsonPrimitive.long,
+                    maxJitterMs = pObj.getValue("max_jitter_ms").jsonPrimitive.long,
+                ),
+                jitterProvider = { fixedJitter },
+            )
+            for ((idx, stepEl) in seq.getValue("steps").jsonArray.withIndex()) {
+                val step = stepEl.jsonObject
+                val event = step.getValue("event").jsonPrimitive.content
+                when (event) {
+                    "mark_stream_started" -> controller.markStreamStarted()
+                    "advance_clock" -> clock.advanceBy(step.getValue("ms").jsonPrimitive.long)
+                    "on_event_received" -> controller.onEventReceived()
+                    "reset" -> controller.reset()
+                    "next_delay_ms" -> assertEquals(
+                        step.getValue("expect").jsonPrimitive.long,
+                        controller.nextDelayMs(),
+                        "backoff_sequences[$name]#$idx",
+                    )
+                    else -> error("Unknown backoff event: $event")
+                }
             }
         }
     }

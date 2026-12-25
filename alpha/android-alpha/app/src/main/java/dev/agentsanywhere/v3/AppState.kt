@@ -90,9 +90,12 @@ import dev.agentsanywhere.v3.core.push.PushSyncState
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
+import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
 import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import dev.agentsanywhere.v3.core.services.SystemClockService
+import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
@@ -217,7 +220,7 @@ class AppState(
     internal var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
     var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
         internal set
-    val deviceTrustService: DeviceTrustService = DeviceTrustService(trustStore)
+    val deviceTrustService: DeviceTrustDomain = DeviceTrustService(trustStore)
     @Volatile
     var cache: LocalCache = LocalCache(accountCacheStore)
         internal set
@@ -334,8 +337,10 @@ class AppState(
     var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore, accountScope)
         internal set
     val deviceTopologyService = DeviceTopologyService(appScope, accountSessionService) { tunnelPool.deviceRpc(it) }
-    val workspaceSyncService = WorkspaceSyncService(appScope, accountSessionService, deviceTopologyService, peripheralServices.clock)
-    val conversationSyncService = ConversationSyncService(appScope, accountSessionService, peripheralServices.clock)
+    val workspaceSyncService: WorkspaceSyncDomain =
+        WorkspaceSyncService(appScope, accountSessionService, deviceTopologyService, peripheralServices.clock)
+    val conversationSyncService: ConversationSyncDomain =
+        ConversationSyncService(appScope, accountSessionService, peripheralServices.clock)
     val coreDomains = mountCoreDomainServices(
         appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService,
     )

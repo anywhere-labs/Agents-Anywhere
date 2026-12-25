@@ -578,4 +578,274 @@ struct NativeStateMachineContractTests {
             #expect(appScope.abortListenerCountForTest == 0, "device_scope_lifecycle[\(name)] appScope abort leak")
         }
     }
+
+    @Test("bridge_transport_lifecycle golden vectors match BridgeTransportDispatcher 1:1")
+    func bridgeTransportLifecycleVectors() async throws {
+        let root = try Self.loadContractRoot()
+        let scenarios = try #require(root["bridge_transport_lifecycle"] as? [[String: Any]])
+        #expect(scenarios.count >= 3)
+
+        final class MessageSink: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [NativeToWebMessage] = []
+            func append(_ msg: NativeToWebMessage) { lock.withLock { items.append(msg) } }
+            var count: Int { lock.withLock { items.count } }
+            var last: NativeToWebMessage? { lock.withLock { items.last } }
+        }
+
+        func awaitCondition(_ predicate: @Sendable () -> Bool) async {
+            for _ in 0..<5_000 {
+                if predicate() { return }
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+
+        for scenario in scenarios {
+            let name = try #require(scenario["name"] as? String)
+            let steps = try #require(scenario["steps"] as? [[String: Any]])
+            #expect(!steps.isEmpty, "Scenario \(name) must have steps")
+
+            let bridgeScope = Scope.root("contract-bridge-\(name)")
+            let sink = MessageSink()
+            let unaryStarted = ContractCounter()
+            let unaryCancelled = ContractCounter()
+            let streamStarted = ContractCounter()
+            let streamCancelled = ContractCounter()
+            let httpStarted = ContractCounter()
+            let httpCancelled = ContractCounter()
+            let terminalsDisposed = ContractCounter()
+
+            let dispatcher = BridgeTransportDispatcher(
+                bridgeScope: bridgeScope,
+                sendToWeb: { sink.append($0) },
+                invokeUnary: { _, _, _, payload in
+                    unaryStarted.increment()
+                    let mode: String
+                    if case .object(let obj) = payload, let raw = obj["mode"]?.stringValue {
+                        mode = raw
+                    } else {
+                        mode = "ok"
+                    }
+                    if mode == "hang" {
+                        do {
+                            try await Task.sleep(for: .seconds(60))
+                        } catch {
+                            unaryCancelled.increment()
+                            throw error
+                        }
+                    }
+                    return .object(["ok": .bool(true)])
+                },
+                openStream: { _, _, _, _ in
+                    AsyncThrowingStream { continuation in
+                        streamStarted.increment()
+                        continuation.onTermination = { _ in
+                            streamCancelled.increment()
+                        }
+                    }
+                },
+                proxyHTTP: { _, _, headers, _ in
+                    httpStarted.increment()
+                    if headers["x-mode"] == "hang" {
+                        do {
+                            try await Task.sleep(for: .seconds(60))
+                        } catch {
+                            httpCancelled.increment()
+                            throw error
+                        }
+                    }
+                    return ProxiedHTTPResponse(status: 200, headers: [:], body: Data())
+                },
+                onDisposeTerminals: {
+                    terminalsDisposed.increment()
+                }
+            )
+
+            for (index, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                let expect = try #require(step["expect"] as? [String: Any])
+                let label = "bridge_transport_lifecycle[\(name)]#\(index)(\(event))"
+
+                switch event {
+                case "rpc_unary_start":
+                    let mode = (step["mode"] as? String) ?? "ok"
+                    dispatcher.handle(.rpcUnary(
+                        reqID: try #require(step["id"] as? String),
+                        deviceID: "dev-1",
+                        service: try #require(step["service"] as? String),
+                        method: try #require(step["method"] as? String),
+                        payload: .object(["mode": .string(mode)])
+                    ))
+                case "rpc_unary_cancel":
+                    dispatcher.handle(.rpcUnaryCancel(id: try #require(step["id"] as? String)))
+                case "rpc_stream_open":
+                    dispatcher.handle(.rpcStreamOpen(
+                        streamID: try #require(step["id"] as? String),
+                        deviceID: "dev-1",
+                        service: try #require(step["service"] as? String),
+                        method: try #require(step["method"] as? String),
+                        payload: .object([:])
+                    ))
+                case "http_start":
+                    let mode = (step["mode"] as? String) ?? "ok"
+                    dispatcher.handle(.httpRequest(
+                        reqID: try #require(step["id"] as? String),
+                        method: "GET",
+                        path: try #require(step["path"] as? String),
+                        headers: ["x-mode": mode],
+                        bodyBase64: nil
+                    ))
+                case "http_cancel":
+                    dispatcher.handle(.httpCancel(id: try #require(step["id"] as? String)))
+                case "reset_route_scope":
+                    dispatcher.resetRouteScope()
+                case "dispose_bridge_scope":
+                    await bridgeScope.dispose()
+                default:
+                    Issue.record("Unknown bridge_transport_lifecycle event: \(event)")
+                    return
+                }
+
+                if let want = (expect["in_flight_unary"] as? NSNumber)?.intValue {
+                    if want > 0 { await awaitCondition { unaryStarted.value >= want } }
+                    #expect(unaryStarted.value == want, "\(label) in_flight_unary")
+                }
+                if let want = (expect["cancelled_unary"] as? NSNumber)?.intValue {
+                    await awaitCondition { unaryCancelled.value >= want }
+                    #expect(unaryCancelled.value == want, "\(label) cancelled_unary")
+                }
+                if let want = (expect["in_flight_stream"] as? NSNumber)?.intValue {
+                    if want > 0 { await awaitCondition { streamStarted.value >= want } }
+                    #expect(streamStarted.value == want, "\(label) in_flight_stream")
+                }
+                if let want = (expect["cancelled_stream"] as? NSNumber)?.intValue {
+                    await awaitCondition { streamCancelled.value >= want }
+                    #expect(streamCancelled.value == want, "\(label) cancelled_stream")
+                }
+                if let want = (expect["in_flight_http"] as? NSNumber)?.intValue {
+                    if want > 0 { await awaitCondition { httpStarted.value >= want } }
+                    #expect(httpStarted.value == want, "\(label) in_flight_http")
+                }
+                if let want = (expect["cancelled_http"] as? NSNumber)?.intValue {
+                    await awaitCondition { httpCancelled.value >= want }
+                    #expect(httpCancelled.value == want, "\(label) cancelled_http")
+                }
+                if let want = (expect["emitted_count"] as? NSNumber)?.intValue {
+                    if want > 0 { await awaitCondition { sink.count >= want } }
+                    #expect(sink.count == want, "\(label) emitted_count")
+                }
+                if let want = (expect["terminals_disposed_count"] as? NSNumber)?.intValue {
+                    if want > 0 { await awaitCondition { terminalsDisposed.value >= want } }
+                    #expect(terminalsDisposed.value == want, "\(label) terminals_disposed_count")
+                }
+                if let want = expect["bridge_disposed"] as? Bool {
+                    #expect(bridgeScope.isDisposed == want, "\(label) bridge_disposed")
+                }
+                if let want = (expect["abort_listener_leaks"] as? NSNumber)?.intValue {
+                    #expect(bridgeScope.abortListenerCountForTest == want, "\(label) abort_listener_leaks")
+                }
+                if let want = expect["last_ok"] as? Bool {
+                    if case .rpcUnaryResult(_, let ok, _, _, _) = sink.last {
+                        #expect(ok == want, "\(label) last_ok")
+                    } else {
+                        Issue.record("\(label) expected rpcUnaryResult, got \(String(describing: sink.last))")
+                    }
+                }
+                if let want = expect["last_error_code"] as? String {
+                    let code: String? = switch sink.last {
+                    case .rpcUnaryResult(_, _, _, let errCode, _): errCode
+                    case .rpcStreamClose(_, let errCode, _): errCode
+                    default: nil
+                    }
+                    #expect(code == want, "\(label) last_error_code")
+                }
+            }
+            await bridgeScope.dispose()
+            #expect(bridgeScope.abortListenerCountForTest == 0, "bridge_transport_lifecycle[\(name)] abort leak")
+        }
+    }
+
+    @Test("watch_retry_and_error_classification golden vectors match WatchErrorClassifier and WatchBackoffController 1:1")
+    func watchRetryAndErrorClassificationVectors() throws {
+        let root = try Self.loadContractRoot()
+        let section = try #require(root["watch_retry_and_error_classification"] as? [String: Any])
+        let errorCases = try #require(section["error_classification"] as? [[String: Any]])
+        #expect(errorCases.count >= 10)
+
+        func kindWire(_ kind: WatchErrorKind) -> String {
+            switch kind {
+            case .unsupported: return "unsupported"
+            case .terminal: return "terminal"
+            case .retryable: return "retryable"
+            }
+        }
+
+        for item in errorCases {
+            let name = try #require(item["name"] as? String)
+            let errorKind = try #require(item["error_kind"] as? String)
+            let code = try #require(item["code"] as? String)
+            let expected = try #require(item["expect"] as? String)
+            let err: any Error
+            switch errorKind {
+            case "meshcall":
+                switch code {
+                case "method_not_found": err = MeshCallError(.methodNotFound, "watch")
+                case "permission_denied": err = MeshCallError(.permissionDenied, "denied")
+                case "unavailable": err = MeshCallError(.unavailable, "offline")
+                default:
+                    Issue.record("Unknown meshcall code: \(code)")
+                    return
+                }
+            case "pairing":
+                let pairingCode = try #require(PairingErrorCode(rawValue: code), "Unknown pairing code \(code)")
+                err = PairingError(pairingCode, code)
+            case "generic":
+                err = NSError(domain: "ContractTest", code: 1, userInfo: [NSLocalizedDescriptionKey: code])
+            default:
+                Issue.record("Unknown error_kind: \(errorKind)")
+                return
+            }
+            #expect(kindWire(WatchErrorClassifier.classify(err)) == expected, "error_classification[\(name)]")
+        }
+
+        let backoffSeqs = try #require(section["backoff_sequences"] as? [[String: Any]])
+        #expect(backoffSeqs.count >= 2)
+        for seq in backoffSeqs {
+            let name = try #require(seq["name"] as? String)
+            let pObj = try #require(seq["policy"] as? [String: Any])
+            let fixedJitter = try #require(seq["fixed_jitter_ms"] as? NSNumber).int64Value
+            let clock = FakeClockService()
+            let controller = WatchBackoffController(
+                clock: clock,
+                policy: WatchRetryPolicy(
+                    initialBackoffMs: try #require(pObj["initial_backoff_ms"] as? NSNumber).int64Value,
+                    maxBackoffMs: try #require(pObj["max_backoff_ms"] as? NSNumber).int64Value,
+                    healthyResetMs: try #require(pObj["healthy_reset_ms"] as? NSNumber).int64Value,
+                    maxJitterMs: try #require(pObj["max_jitter_ms"] as? NSNumber).int64Value
+                ),
+                jitterProvider: { _ in fixedJitter }
+            )
+            let steps = try #require(seq["steps"] as? [[String: Any]])
+            for (idx, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                switch event {
+                case "mark_stream_started":
+                    controller.markStreamStarted()
+                case "advance_clock":
+                    clock.advanceBy(try #require(step["ms"] as? NSNumber).int64Value)
+                case "on_event_received":
+                    controller.onEventReceived()
+                case "reset":
+                    controller.reset()
+                case "next_delay_ms":
+                    let want = try #require(step["expect"] as? NSNumber).int64Value
+                    #expect(controller.nextDelayMs() == want, "backoff_sequences[\(name)]#\(idx)")
+                default:
+                    Issue.record("Unknown backoff event: \(event)")
+                    return
+                }
+            }
+        }
+    }
 }

@@ -106,7 +106,8 @@ class BridgeTransportDispatcher(
     val hasActiveTerminals: Boolean get() = activeTerminals.isNotEmpty()
 
     init {
-        bridgeScope.effect { cancelAllStreams() }
+        bridgeScope.onAbort { cancelAll(includeTerminals = true) }
+        bridgeScope.effect { cancelAll(includeTerminals = true) }
     }
 
     constructor(
@@ -163,7 +164,7 @@ class BridgeTransportDispatcher(
      * and `http.request` belonging to the previous route while keeping [activeTerminals] on
      * [bridgeScope] completely untouched.
      */
-    fun resetRouteScope() {
+    override fun resetRouteScope() {
         val previous: Scope?
         synchronized(routeLock) {
             previous = routeScope
@@ -177,7 +178,7 @@ class BridgeTransportDispatcher(
         }
     }
 
-    fun handle(message: WebToNativeMessage): Boolean = when (message) {
+    override fun handle(message: WebToNativeMessage): Boolean = when (message) {
         is WebToNativeMessage.RpcUnary -> {
             dispatchRpcUnary(message)
             true
@@ -597,7 +598,7 @@ class BridgeTransportDispatcher(
         if (wasActive && activeTerminals.isEmpty()) onActiveTerminalsChanged?.invoke(false)
     }
 
-    fun cancelAllStreams() {
+    override fun cancelAll(includeTerminals: Boolean) {
         val unaryJobs = activeUnaryRpcs.values.toList()
         activeUnaryRpcs.clear()
         unaryJobs.forEach { it.job.cancel() }
@@ -610,17 +611,21 @@ class BridgeTransportDispatcher(
         activeHttpRequests.clear()
         httpJobs.forEach { it.job.cancel() }
 
-        val wasActive = activeTerminals.isNotEmpty()
-        val terms = activeTerminals.values.toList()
-        activeTerminals.clear()
-        terms.forEach {
-            it.detachedLocally = true
-            synchronized(it.pendingInputs) { it.pendingInputs.clear() }
-            it.duplexRef.getAndSet(null)?.cancel()
-            it.job?.cancel()
+        if (includeTerminals) {
+            val wasActive = activeTerminals.isNotEmpty()
+            val terms = activeTerminals.values.toList()
+            activeTerminals.clear()
+            terms.forEach {
+                it.detachedLocally = true
+                synchronized(it.pendingInputs) { it.pendingInputs.clear() }
+                it.duplexRef.getAndSet(null)?.cancel()
+                it.job?.cancel()
+            }
+            if (wasActive) onActiveTerminalsChanged?.invoke(false)
         }
-        if (wasActive) onActiveTerminalsChanged?.invoke(false)
     }
+
+    fun cancelAllStreams() = cancelAll(includeTerminals = true)
 
     private fun classifyError(err: Throwable): Pair<String, String> = when (err) {
         is PairingException -> err.code.wire to err.message

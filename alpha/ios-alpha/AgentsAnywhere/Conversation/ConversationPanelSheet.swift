@@ -81,7 +81,7 @@ final class ConversationPanelViewController: UIViewController {
     private var extraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var ctrlLatched = false
     private let panelBridgeSlot = ScopedTaskSlot()
-    private var bridgeDispatcher: BridgeTransportDispatcher?
+    private var bridgeDispatcher: (any BridgeTransportDomain)?
     private let inertTopScrollView = UIScrollView(frame: .zero)
     private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private var panelContentMounted = false

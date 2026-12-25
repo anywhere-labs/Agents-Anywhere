@@ -23,8 +23,9 @@ import dev.agentsanywhere.v3.core.composer.exportSessionContext
 import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.AttachmentUploadInput
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
+import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
-import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -36,7 +37,8 @@ internal class AppStateConversationRuntimeHost(
 ) : ConversationRuntimeHost {
     override fun appScope(): Scope = state.appScope
     override fun accountScope(): Scope = state.accountScope
-    override val conversationSyncService: ConversationSyncService get() = state.conversationSyncService
+    override val conversationSyncService: ConversationSyncDomain
+        get() = state.appScope.get(DomainKeys.conversationSync) ?: state.conversationSyncService
     override val isDebugBuild: Boolean get() = BuildConfig.DEBUG
     override val debugDemoActive: Boolean get() = state.debugDemoActive
     override val destination: PrimaryDestination get() = state.destination

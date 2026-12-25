@@ -19,10 +19,10 @@ import dev.agentsanywhere.v3.core.merge.SessionMergeState
 import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ProjectRefreshToken
 import dev.agentsanywhere.v3.core.sync.ProjectWatchToken
-import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
@@ -36,7 +36,7 @@ import kotlinx.serialization.json.JsonObject
 internal interface WorkspaceSyncHost {
     fun accountScope(): Scope
     val deviceTopologyService: DeviceTopologyService
-    val workspaceSyncService: WorkspaceSyncService
+    val workspaceSyncService: WorkspaceSyncDomain
     val debugDemoActive: Boolean
     val isSignedIn: Boolean
     val isSignedInCloud: Boolean

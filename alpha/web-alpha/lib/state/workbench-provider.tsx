@@ -21,10 +21,7 @@ import {
 
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
-import { mapAapSessionSummary } from "@/lib/aap/timeline-adapter"
 import { threadMemory } from "@/components/conversation/virtual"
-import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
-import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import {
   OFFLINE_ACCOUNT_ID,
   useHostEnv,
@@ -33,11 +30,11 @@ import {
 import type { ControlPlaneClient } from "@/lib/mesh/control-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
+import { applySessionMergeEvent } from "@/lib/mesh/session-merge"
 import {
-  applyDeviceSessionsWatchEvents,
-  applySessionMergeEvent,
-} from "@/lib/mesh/session-merge"
-import { createSessionWatchBatcher } from "@/lib/workbench/session-watch-batcher"
+  createDeviceWatchController,
+  type DeviceWatchController,
+} from "@/lib/workbench/device-watch-controller"
 import { unbindAccountsWebPushOnSignOut } from "@/lib/notifications/web-push-auth"
 import {
   emitNetworkWake,
@@ -63,18 +60,14 @@ import {
 } from "@/lib/workbench/device-sync"
 import {
   applyDeviceProjectsSnapshot,
-  applyDeviceProjectsWatchEvent,
   beginDeviceProjectsSnapshot,
-  beginDeviceProjectsWatch,
   beginProjectMutation,
   commitProjectMutation,
   rollbackProjectMutation,
 } from "@/lib/workbench/project-list-state"
 import {
-  explicitProjectCwdSet,
   findHiddenParentProject,
   isRemoteEncryptedDevice,
-  resolveProjectCwd,
 } from "@/lib/workbench/tree"
 import {
   isSharedDevice,
@@ -92,21 +85,8 @@ import {
   type WorkbenchContextValue,
 } from "@/lib/state/workbench-context"
 
-const PROJECT_CWD_REFRESH_COOLDOWN_MS = 60_000
 const VISIBILITY_PROJECTS_REFRESH_COOLDOWN_MS = 60_000
 const HEALTHY_WATCH_RESET_MS = 10_000
-
-function isTerminalWatchError(err: unknown): boolean {
-  return (
-    err instanceof SessionExpiredError ||
-    (err instanceof ControlApiError && (err.status === 401 || err.status === 403)) ||
-    isMethodNotFound(err) ||
-    (err instanceof PairingError &&
-      (err.code === "tunnel_revoked" ||
-        err.code === "e2e_not_paired" ||
-        err.code === "e2e_required_locally"))
-  )
-}
 
 export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const { isDesktop: desktopMode } = useHostEnv()
@@ -159,6 +139,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const projectsRefreshRef = useRef<Set<string>>(new Set())
   const liveSessionWatchDevicesRef = useRef<Set<string>>(new Set())
   const attemptedProjectCwdsRef = useRef<Map<string, number>>(new Map())
+  const deviceWatchControllerRef = useRef<DeviceWatchController | null>(null)
   const lastVisibilityProjectsRefreshRef = useRef(0)
   const prevLanDeviceIdsRef = useRef<Set<string>>(new Set())
   const refreshSessionsRef = useRef<{
@@ -851,261 +832,57 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     refreshDeviceProjectsRef.current = refreshDeviceProjects
   }, [refreshDeviceProjects])
 
-  // Live per-device watch streams: `watchDevice` & `watchAgents` flow through isolated per-device
-  // Cordis RPC sub-Contexts (`lib/generated/cordis.ts` + `meshcall/cordis/web`).
-  const activatedEncryptedKey = Array.from(activatedEncryptedIds).toSorted().join(",")
-  const trustedDevicesKey = Object.keys(deviceTrusts).toSorted().join(",")
-  const watchedDevicesKey = devices
-    .filter((d) => {
-      if (d.presence === "offline") return false
-      if (isRemoteEncryptedDevice(d, { isLocalDevice, hasTrust: Boolean(deviceTrusts[d.id]) })) {
-        return activatedEncryptedIds.has(d.id) && Boolean(deviceTrusts[d.id])
-      }
-      return true
-    })
-    .map((d) => `${d.id}:${d.mode_hint}`)
-    .join("|")
-
+  // Live incremental per-device watch streams: each eligible device owns an independent
+  // AbortController and Cordis RPC sub-Context so adding/removing/switching one device NEVER
+  // interrupts or restarts other online devices (`lib/workbench/device-watch-controller.ts`).
   useEffect(() => {
     const svcs = getServices()
-    if (!svcs || !tunnelManager || !watchedDevicesKey) return
-    const abort = new AbortController()
-    const liveWatchDevices = liveSessionWatchDevicesRef.current
-    const watched = stores.topology.getSnapshot().devices.filter((d) => {
-      if (d.presence === "offline") return false
-      const trusts = stores.connection.getSnapshot().deviceTrusts
-      const activated = stores.connection.getSnapshot().activatedEncryptedIds
-      if (
-        isRemoteEncryptedDevice(d, {
-          isLocalDevice: (id) => tunnelManager.isLocalDevice(id),
-          hasTrust: Boolean(trusts[d.id]),
-        })
-      ) {
-        return activated.has(d.id) && Boolean(trusts[d.id])
-      }
-      return true
+    if (!svcs || !tunnelManager) {
+      deviceWatchControllerRef.current?.disposeAll()
+      deviceWatchControllerRef.current = null
+      return
+    }
+    const controller = createDeviceWatchController({
+      tunnelManager,
+      liveWatchDevices: liveSessionWatchDevicesRef.current,
+      attemptedProjectCwds: attemptedProjectCwdsRef.current,
+      getEffectiveAccountId: () =>
+        stores.auth.getSnapshot().activeAccount?.accountId ?? OFFLINE_ACCOUNT_ID,
+      isDeviceKnown: (deviceId) =>
+        stores.topology.getSnapshot().devices.some((d) => d.id === deviceId),
+      getDeviceProjects: (deviceId) =>
+        stores.projection.getSnapshot().deviceProjectsMap[deviceId] ?? [],
+      setMergeState: (updater) => svcs.projection.setMergeState(updater),
+      updateProjectsState: (updater) => svcs.projection.updateProjectsState(updater),
+      setCloudDevices: (updater) => svcs.topology.setCloudDevices(updater),
+      ensureDeviceRpcScope: (device) => svcs.connection.ensureDeviceRpcScope(device),
+      disposeDeviceRpcScope: (deviceId) => svcs.connection.disposeDeviceRpcScope(deviceId),
+      refreshDeviceProjects: (deviceId) => refreshDeviceProjectsRef.current?.(deviceId),
+      refreshDesktopState: () => svcs.topology.refreshDesktopState(),
+      refreshCloudRelayedPeers: (hostDeviceId) =>
+        refreshCloudRelayedPeersRef.current?.(hostDeviceId),
     })
-
-    for (const dev of watched) {
-      // 1. AAP session stream (`aap.v1.Sessions/watch`).
-      void (async () => {
-        const isLocal = Boolean(dev.is_local || tunnelManager.isLocalDevice(dev.id))
-        const batcher = createSessionWatchBatcher({
-          isLocal,
-          onFlushEvents: (batch) => {
-            if (abort.signal.aborted) return null
-            const effectiveAccountId =
-              stores.auth.getSnapshot().activeAccount?.accountId ?? OFFLINE_ACCOUNT_ID
-            let cachePayload: { projects: string[]; sessions: SessionSummary[] } | null = null
-            svcs.projection.setMergeState((prev) => {
-              const next = applyDeviceSessionsWatchEvents(prev, dev.id, batch, (s) =>
-                mapAapSessionSummary(s, dev.id),
-              )
-              if (next === prev) return prev
-              const slice = next.byDevice[dev.id]
-              if (slice && !isLocal) {
-                cachePayload = { projects: slice.projects, sessions: slice.sessions }
-              }
-              return next
-            })
-
-            // Deduplicate new-project cwd refreshes across all upserts in this batch.
-            let shouldRefreshProjects = false
-            let knownProjects: ProjectRecordView[] | null = null
-            let explicitCwds: ReadonlySet<string> | null = null
-            let tempCtx: ReturnType<typeof buildTemporarySessionContext> | null = null
-            const nowMs = Date.now()
-            for (const ev of batch) {
-              if (ev.type !== "session_upsert" || !ev.session.cwd) continue
-              if (!knownProjects) {
-                knownProjects = stores.projection.getSnapshot().deviceProjectsMap[dev.id] ?? []
-                explicitCwds = explicitProjectCwdSet(knownProjects)
-                tempCtx = buildTemporarySessionContext([dev.id], tunnelManager)
-              }
-              const resolvedCwd = resolveProjectCwd(ev.session.cwd, {
-                deviceId: dev.id,
-                agent: ev.session.agent?.id,
-                tempContext: tempCtx!,
-                explicitManualCwds: explicitCwds!,
-              })
-              if (resolvedCwd && !knownProjects.some((p) => p.cwd === resolvedCwd)) {
-                const cwdKey = `${dev.id}\0${resolvedCwd}`
-                const lastAttempt = attemptedProjectCwdsRef.current.get(cwdKey) ?? 0
-                if (nowMs - lastAttempt >= PROJECT_CWD_REFRESH_COOLDOWN_MS) {
-                  attemptedProjectCwdsRef.current.set(cwdKey, nowMs)
-                  shouldRefreshProjects = true
-                }
-              }
-            }
-            if (shouldRefreshProjects) void refreshDeviceProjects(dev.id)
-
-            return cachePayload ? { accountId: effectiveAccountId, cachePayload } : null
-          },
-          onPersistCache: (accountId, payload) => {
-            void vault.saveDeviceSessionCache(accountId, dev.id, payload)
-          },
-        })
-        abort.signal.addEventListener("abort", () => batcher.dispose(), { once: true })
-
-        let attempt = 0
-        try {
-          while (!abort.signal.aborted) {
-            const streamStartedAt = Date.now()
-            try {
-              for await (const ev of tunnelManager.watchDeviceSessions(dev, abort.signal)) {
-                if (abort.signal.aborted) return
-                if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-                if (ev.type === "sessions_snapshot") liveWatchDevices.add(dev.id)
-                batcher.push(ev)
-              }
-              batcher.flushEvents()
-            } catch (err) {
-              batcher.flushEvents()
-              liveSessionWatchDevicesRef.current.delete(dev.id)
-              if (isTerminalWatchError(err)) return
-            }
-            liveSessionWatchDevicesRef.current.delete(dev.id)
-            if (abort.signal.aborted) return
-            if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-            attempt++
-            const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 30_000), abort.signal)
-            if (outcome === "aborted") return
-            if (outcome === "woken") attempt = 0
-          }
-        } finally {
-          batcher.dispose()
-        }
-      })()
-
-      // 2. Live device settings, projects & paired-clients stream via isolated Cordis `rpc:device`.
-      void (async () => {
-        let attempt = 0
-        let sawFirstSnapshot = false
-        while (!abort.signal.aborted) {
-          if (!stores.topology.getSnapshot().devices.some((d) => d.id === dev.id)) return
-          let watchToken!: ReturnType<typeof beginDeviceProjectsWatch>["token"]
-          svcs.projection.updateProjectsState((prev) => {
-            const started = beginDeviceProjectsWatch(prev, dev.id)
-            watchToken = started.token
-            return started.state
-          })
-          const streamStartedAt = Date.now()
-          try {
-            const deviceCtx = await svcs.connection.ensureDeviceRpcScope(dev)
-            if (abort.signal.aborted) return
-            const rpcDevice = deviceCtx?.get("rpc:device")
-            const stream = rpcDevice
-              ? rpcDevice.watch({ signal: abort.signal })
-              : tunnelManager.watchDevice(dev, abort.signal)
-            for await (const ev of stream) {
-              if (abort.signal.aborted) return
-              if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-              if ((ev.type === "snapshot" || ev.type === "projects_updated") && ev.projects) {
-                svcs.projection.updateProjectsState((prev) =>
-                  applyDeviceProjectsWatchEvent(
-                    prev,
-                    watchToken.accountId,
-                    dev.id,
-                    ev.projects!,
-                    watchToken.accountEpoch,
-                    watchToken.deviceGeneration,
-                  ),
-                )
-              }
-              if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
-                const info = ev.info
-                deviceInfoCache.patchFromDeviceInfo(tunnelManager, dev.id, info, dev.mode_hint)
-                if (ev.type === "settings_updated") {
-                  const nextName = info.device_name?.trim() || undefined
-                  const nextColor = info.device_color ?? info.settings.device_color ?? null
-                  svcs.topology.setCloudDevices((prev) => {
-                    let changed = false
-                    const next = prev.map((d) => {
-                      if (d.id !== dev.id) return d
-                      if ((!nextName || d.name === nextName) && (d.color ?? null) === nextColor) return d
-                      changed = true
-                      return { ...d, ...(nextName ? { name: nextName } : {}), color: nextColor }
-                    })
-                    return changed ? next : prev
-                  })
-                  if (tunnelManager.isLocalDevice(dev.id)) void svcs.topology.refreshDesktopState()
-                }
-                if (!dev.is_local && !dev.is_lan && !isSharedDevice(dev)) {
-                  void refreshCloudRelayedPeersRef.current?.(dev.id)
-                }
-              }
-              if ((ev.type === "snapshot" || ev.type === "update_updated") && ev.update) {
-                deviceInfoCache.patchRemoteUpdate(tunnelManager, dev.id, ev.update)
-              }
-              if (ev.type === "snapshot") {
-                if (sawFirstSnapshot) deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)
-                sawFirstSnapshot = true
-              } else if (ev.type === "paired_clients_updated") {
-                deviceInfoCache.bumpPairedClients(tunnelManager, dev.id)
-              }
-            }
-          } catch (err) {
-            if (isTerminalWatchError(err)) return
-          }
-          if (abort.signal.aborted) return
-          if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-          attempt++
-          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 30_000), abort.signal)
-          if (outcome === "aborted") return
-          if (outcome === "woken") attempt = 0
-        }
-      })()
-
-      // 3. Live agent runtime & scratch_dirs stream via isolated Cordis `rpc:agents`.
-      void (async () => {
-        let attempt = 0
-        while (!abort.signal.aborted) {
-          const streamStartedAt = Date.now()
-          const byId = new Map<string, AgentsListResponseAgentInfo>()
-          try {
-            const deviceCtx = await svcs.connection.ensureDeviceRpcScope(dev)
-            if (abort.signal.aborted) return
-            const rpcAgents = deviceCtx?.get("rpc:agents")
-            const stream = rpcAgents
-              ? rpcAgents.watch({ signal: abort.signal })
-              : tunnelManager.watchAgents(dev, abort.signal)
-            for await (const ev of stream) {
-              if (abort.signal.aborted) return
-              if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-              if (ev.type === "snapshot") {
-                byId.clear()
-                for (const a of ev.agents ?? []) byId.set(a.agent_id, a)
-                deviceInfoCache.syncAgentInfos(tunnelManager, dev.id, Array.from(byId.values()))
-              } else if (ev.agent) {
-                byId.set(ev.agent.agent_id, ev.agent)
-                deviceInfoCache.syncAgentInfos(tunnelManager, dev.id, Array.from(byId.values()))
-              }
-            }
-          } catch (err) {
-            if (isTerminalWatchError(err)) return
-          }
-          if (abort.signal.aborted) return
-          if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-          attempt++
-          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 30_000), abort.signal)
-          if (outcome === "aborted") return
-          if (outcome === "woken") attempt = 0
-        }
-      })()
-    }
-
+    deviceWatchControllerRef.current = controller
     return () => {
-      abort.abort()
-      for (const dev of watched) liveWatchDevices.delete(dev.id)
+      controller.disposeAll()
+      if (deviceWatchControllerRef.current === controller) {
+        deviceWatchControllerRef.current = null
+      }
     }
-  }, [getServices, refreshDeviceProjects, stores, tunnelManager, watchedDevicesKey])
+  }, [getServices, servicesReady, stores, tunnelManager])
 
-  // Fetch persistent projects whenever reachable devices change or an encrypted device is activated.
-  const projectFetchKey = `${watchedDevicesKey}::${activatedEncryptedKey}::${trustedDevicesKey}`
   useEffect(() => {
-    if (!tunnelManager || !watchedDevicesKey) return
-    void refreshDeviceProjects()
-  }, [projectFetchKey, refreshDeviceProjects, tunnelManager, watchedDevicesKey])
+    const controller = deviceWatchControllerRef.current
+    if (!controller || !tunnelManager) return
+    const diff = controller.reconcile(devices, {
+      deviceTrusts,
+      activatedEncryptedIds,
+      isLocalDevice: (id) => tunnelManager.isLocalDevice(id),
+    })
+    for (const deviceId of diff.needsProjectRefresh) {
+      void refreshDeviceProjectsRef.current?.(deviceId)
+    }
+  }, [activatedEncryptedIds, deviceTrusts, devices, servicesReady, tunnelManager])
 
   const refreshDevices = useCallback(
     async (opts?: { refreshSessions?: boolean }) => {

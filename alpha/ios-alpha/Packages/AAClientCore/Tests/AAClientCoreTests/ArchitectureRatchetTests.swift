@@ -177,4 +177,71 @@ struct ArchitectureRatchetTests {
         )
         #expect(violations.isEmpty, "iOS Scope/SSOT boundary guard violated:\n\(violations.joined(separator: "\n"))")
     }
+
+    @Test("DomainServices contracts are non-empty protocols (empty marker protocols forbidden)")
+    func domainContractsAreNonEmptyProtocols() throws {
+        let root = Self.iosProjectRoot()
+        let fileURL = root.appendingPathComponent("Packages/AAClientCore/Sources/AAClientCore/Services/DomainServices.swift")
+        let raw = try String(contentsOf: fileURL, encoding: .utf8)
+        let withoutBlockComments = raw.replacingOccurrences(
+            of: #"/\*[\s\S]*?\*/"#,
+            with: "",
+            options: .regularExpression
+        )
+        let stripped = withoutBlockComments.replacingOccurrences(
+            of: #"(?m)//.*$"#,
+            with: "",
+            options: .regularExpression
+        )
+
+        let requiredDomains = [
+            "WorkspaceSyncDomain",
+            "ConversationSyncDomain",
+            "DeviceTrustDomain",
+            "BridgeTransportDomain",
+        ]
+        var violations: [String] = []
+        let nsStripped = stripped as NSString
+        for name in requiredDomains {
+            let pattern = #"public\s+protocol\s+"# + name + #"\s*:\s*Sendable\s*\{"#
+            let regex = try NSRegularExpression(pattern: pattern)
+            guard let match = regex.firstMatch(
+                in: stripped,
+                range: NSRange(location: 0, length: nsStripped.length)
+            ) else {
+                violations.append("\(name) must declare a non-empty protocol body (empty marker protocols are forbidden)")
+                continue
+            }
+            let openBraceOffset = match.range.location + match.range.length - 1
+            var depth = 0
+            var closeOffset = -1
+            for offset in openBraceOffset..<nsStripped.length {
+                let ch = nsStripped.character(at: offset)
+                if ch == 123 { // '{'
+                    depth += 1
+                } else if ch == 125 { // '}'
+                    depth -= 1
+                    if depth == 0 {
+                        closeOffset = offset
+                        break
+                    }
+                }
+            }
+            let body: String = if closeOffset > openBraceOffset {
+                nsStripped.substring(with: NSRange(location: openBraceOffset + 1, length: closeOffset - openBraceOffset - 1))
+            } else {
+                ""
+            }
+            let memberRegex = try NSRegularExpression(pattern: #"\b(?:var|func)\s+"#)
+            let memberCount = memberRegex.numberOfMatches(
+                in: body,
+                range: NSRange(location: 0, length: (body as NSString).length)
+            )
+            if memberCount < 3 {
+                violations.append("\(name) declares only \(memberCount) member(s); domain contracts must expose real consumer methods")
+            }
+        }
+
+        #expect(violations.isEmpty, "iOS DomainServices contract guard violated:\n\(violations.joined(separator: "\n"))")
+    }
 }

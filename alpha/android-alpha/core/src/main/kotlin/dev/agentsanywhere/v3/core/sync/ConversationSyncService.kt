@@ -198,7 +198,7 @@ public class ActiveConversationHandle(
 public class ConversationSyncService(
     public val appScope: Scope,
     private val accountSession: AccountSessionService,
-    public val clock: ClockService,
+    override val clock: ClockService,
 ) : ConversationSyncDomain {
     private val lock = Any()
     private val conversationScopes = ScopedKeyedRegistry<String>()
@@ -215,17 +215,17 @@ public class ConversationSyncService(
     }
 
     /** Primary-window active conversation handle (`windowId == DEFAULT_WINDOW_ID`). */
-    public val currentConversation: ActiveConversationHandle?
+    override val currentConversation: ActiveConversationHandle?
         get() = conversation(DEFAULT_WINDOW_ID)
 
     /** Returns the live [ActiveConversationHandle] registered for [windowId], if any. */
-    public fun conversation(windowId: String = DEFAULT_WINDOW_ID): ActiveConversationHandle? {
+    override fun conversation(windowId: String): ActiveConversationHandle? {
         val candidate = synchronized(lock) { handles[windowId] }
         return candidate?.takeIf { it.isLive }
     }
 
     /** All window IDs currently hosting a live conversation handle. */
-    public val activeWindowIds: Set<String>
+    override val activeWindowIds: Set<String>
         get() {
             val snapshot = synchronized(lock) { handles.entries.map { it.key to it.value } }
             return snapshot.mapNotNullTo(LinkedHashSet()) { (win, handle) ->
@@ -234,13 +234,13 @@ public class ConversationSyncService(
         }
 
     /** Number of currently live conversation handles across all windows. */
-    public val activeConversationCount: Int
+    override val activeConversationCount: Int
         get() = activeWindowIds.size
 
-    public val currentPhase: ConversationSyncPhase
+    override val currentPhase: ConversationSyncPhase
         get() = currentConversation?.currentPhase ?: ConversationSyncPhase.Live
 
-    public val awaitingFreshSnapshot: Boolean
+    override val awaitingFreshSnapshot: Boolean
         get() = currentConversation?.awaitingFreshSnapshot ?: false
 
     /**
@@ -250,10 +250,10 @@ public class ConversationSyncService(
      * Returns `null` if `appScope` or `accountScope` is missing/disposed — NEVER falls back to an
      * orphan `Scope.root`.
      */
-    public fun openConversation(
+    override fun openConversation(
         deviceId: String,
         sessionId: String,
-        windowId: String = DEFAULT_WINDOW_ID,
+        windowId: String,
     ): ActiveConversationHandle? {
         val parentAccount = accountSession.currentAccountScope
         if (appScope.isDisposed || parentAccount == null || parentAccount.isDisposed) {
@@ -306,9 +306,9 @@ public class ConversationSyncService(
      * if [ifMatching] is still the active handle for [windowId] (preventing a stale controller's
      * teardown from closing a newer conversation that already replaced [windowId]).
      */
-    public fun closeConversation(
-        windowId: String = DEFAULT_WINDOW_ID,
-        ifMatching: ActiveConversationHandle? = null,
+    override fun closeConversation(
+        windowId: String,
+        ifMatching: ActiveConversationHandle?,
     ) {
         val removed = synchronized(lock) {
             val current = handles[windowId]
@@ -331,7 +331,7 @@ public class ConversationSyncService(
     }
 
     /** Atomically closes ALL active conversation handles across every window. */
-    public fun closeAllConversations() {
+    override fun closeAllConversations() {
         val all = synchronized(lock) {
             val copy = handles.values.toList()
             handles.clear()

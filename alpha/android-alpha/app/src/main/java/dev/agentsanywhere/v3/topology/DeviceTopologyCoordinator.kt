@@ -15,6 +15,8 @@ import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
+import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.DeviceUpsertTransition
@@ -42,6 +44,9 @@ internal class DeviceTopologyCoordinator(
     private val state: AppState,
     private val ioDispatcher: CoroutineDispatcher,
 ) {
+    private val deviceTrust: DeviceTrustDomain
+        get() = state.appScope.get(DomainKeys.deviceTrust) ?: state.deviceTrustService
+
     private fun connectionKindFor(deviceId: String): DeviceTrustConnectionKind = when {
         state.isLanDirectDevice(deviceId) -> DeviceTrustConnectionKind.LanDirect
         state.isLanRelayedDevice(deviceId) -> DeviceTrustConnectionKind.LanRelayed
@@ -59,7 +64,7 @@ internal class DeviceTopologyCoordinator(
     fun isDevicePaired(deviceId: String): Boolean {
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        return state.deviceTrustService.isPaired(
+        return deviceTrust.isPaired(
             deviceId = deviceId,
             connectionKind = connectionKindFor(deviceId),
             lanDirectRevoked = isLanDirectRevoked(deviceId),
@@ -75,7 +80,7 @@ internal class DeviceTopologyCoordinator(
     fun isRemoteEncryptedDevice(device: ListDevicesResponseDeviceRecord): Boolean {
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        return state.deviceTrustService.evaluate(
+        return deviceTrust.evaluate(
             device = device,
             connectionKind = connectionKindFor(device.id),
         ).isolatedSidebar
@@ -134,7 +139,7 @@ internal class DeviceTopologyCoordinator(
     fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        return state.deviceTrustService.isNormalDowngraded(
+        return deviceTrust.isNormalDowngraded(
             device = device,
             connectionKind = connectionKindFor(device.id),
         )
@@ -143,7 +148,7 @@ internal class DeviceTopologyCoordinator(
     fun isDeviceAccessible(device: ListDevicesResponseDeviceRecord): Boolean {
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        return state.deviceTrustService.isAccessible(
+        return deviceTrust.isAccessible(
             device = device,
             connectionKind = connectionKindFor(device.id),
             lanDirectRevoked = isLanDirectRevoked(device.id),
@@ -154,7 +159,7 @@ internal class DeviceTopologyCoordinator(
     fun isDeviceDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        return state.deviceTrustService.isDowngraded(
+        return deviceTrust.isDowngraded(
             device = device,
             connectionKind = connectionKindFor(device.id),
         )
