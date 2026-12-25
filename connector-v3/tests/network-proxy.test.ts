@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 
 import { sanitizeChildEnv } from "@anywhere-labs/aap/adapters";
@@ -14,6 +18,7 @@ import {
   applyAgentProxyEnv,
   connectThroughProxy,
   createProxyFetch,
+  installGlobalServiceProxyAgents,
   parseEnvProxy,
   parseMacScutilProxy,
   parseWindowsRegProxy,
@@ -23,6 +28,7 @@ import {
   shouldBypassProxy,
   validateProxyConfigInput,
   validateProxyUrl,
+  type ProxyConfig,
 } from "../src/common/network-proxy.js";
 import { buildFrpcToml } from "../src/runtime/preview/preview-manager.js";
 import { StateDb } from "../src/storage/state-db.js";
@@ -523,5 +529,243 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
         await host.stop();
       }
     });
+  });
+});
+
+const TEST_TLS_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDDUhNZ/SbcKLFl
+8wp7huHLdXF964xeF6qkrdj2h50GquOb/zzxiMOeTyXMX8b54t/O6TPhOK5lhHFh
+3D6FWCIDBkDW7MuTHKFkNnFY+aIq9YpdpDSsJwe+isWlaKan9qbaUjEFvV++xyE3
+WWmxhseLeQIiJGn5B8AFFjJq9Xs1HhybCgc73Dd1mHIn61U4igxUefYnERCVEgEU
+wwRkvLOvv1L5DpIMkA/RQEbhdTO09Zm8DWbvbgAv8rZaNOQ05f6IdkXX4Yf5qucd
+2MvOPpD9bNQTGWTv8fZarO3nUmc11hznewG2JCnHyD4TcPDLG9kOYnF0VN9200nk
+p7c3ulTXAgMBAAECggEAGJSCIe+FTeyDErDoz03UqY2gmDel5Qt2ap4EMVY0sSud
+VDrlOQI8l/Ye7B7bhAQEpV3crQm8jMMDn8yfQ5mpQhct3r5TCjLurpVZY1ibC2v2
+Gz24cTfCNjzxjZTjcDzOl6gDSlUgMPqPWA9VCUXMY+V5GsHZYkES7bDy7FnzROZK
+bDIpbzK9xIJxa0/U1pWZdJqfm+GwSgadBcZ/no28JJdSiU9AUKzxUTCOks0c7vqB
+88PXY0WO4rhSZNVQxxKSj5TY1xEm8AWEcqCeVKTPHPsDfsNuf9eDUzqv2LKzr7BW
+mhN7TNHeGdcoj2dZNELzEyJ628iBk7Rn8JKWxrs6oQKBgQDf0dJbh+mnacZxNRkl
+zowy3gb3sMYVky4gM6DlpLmMHKbOBELJ7pZaTkuH3yBu4NtxYgfGtNeHRFt29qOw
+xzKXb4HQqFTdw9cqx21pq496t2MGAJSOO/EraMAGtB7qfQOErVUw+BjoSE6Praio
++LVeEkYhltcabpEdIQoByqJgIQKBgQDfZ0jY3rr0wyJiHERMTJFhRUej8zvnyYJx
+ezqw+fvGzFWGIbOZECuXDrdbYERbajJPBMcfaRo7JILd04lUMcSMSzYIFXX5ht+I
+H9GNRcUeAk5DiJSpKM4dgM0B6cpr3uxRSd3ifNr53guWI1w2Y8EnCQl0n6IjE3bg
+NJGTrRD19wKBgDDFnyo05rSFdymqIW28oY5gFXKaAcAnz1BTD8ea6pfeknaoNQmd
+xQOutgTImV+v/gGqE/m35JNkUO4OdsMJ1TtsoAQg+kVM7LE0veHd8akTFy/ypmyM
+IVSNQfL0Axyj20VpI/xEw+CyCPSEKhGQCK2UG9Yr8XmgCF0pmu2jA1khAoGAZGO7
+XokoJhkR+FiPcGHv6nABc3E3+D6bOXeQtjp/o6Pqwq2eUSftDqJ0TsGBtjqQhOW2
+vSyztuP/UsNeMNF0az7Y9uT98LVk+Xyi5AL4QzXyCXL0qtdFWAirFzMB3Vt9gkHZ
+TY+hryrSthMJuv80qt/qudeKOozinHnC+UOKHZ0CgYEA270c35qyhN33q2BBKFd9
+P3D7MGj+qhG7qtT4sbrDzAU9nXocgdU/JhQ6txKImMy9Rsx4jrhgPi1WDzZlQilW
+e/wWKCb2jmZJtGIwJsVIOxkvB56aw+BWl26NQ95BNNzlab9YlwNbco/BwJkaV8Jt
+fC+p0YzaFrpsR4j9lM0AOaw=
+-----END PRIVATE KEY-----`;
+
+const TEST_TLS_CERT = `-----BEGIN CERTIFICATE-----
+MIIDHTCCAgWgAwIBAgIUVwEaXQgKUKXaZoRqyWRN+txCaPIwDQYJKoZIhvcNAQEL
+BQAwHjEcMBoGA1UEAwwTcm91dGVyLmV4YW1wbGUudGVzdDAeFw0yNjEyMjQyMTQz
+NThaFw0zNjEyMjEyMTQzNThaMB4xHDAaBgNVBAMME3JvdXRlci5leGFtcGxlLnRl
+c3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDDUhNZ/SbcKLFl8wp7
+huHLdXF964xeF6qkrdj2h50GquOb/zzxiMOeTyXMX8b54t/O6TPhOK5lhHFh3D6F
+WCIDBkDW7MuTHKFkNnFY+aIq9YpdpDSsJwe+isWlaKan9qbaUjEFvV++xyE3WWmx
+hseLeQIiJGn5B8AFFjJq9Xs1HhybCgc73Dd1mHIn61U4igxUefYnERCVEgEUwwRk
+vLOvv1L5DpIMkA/RQEbhdTO09Zm8DWbvbgAv8rZaNOQ05f6IdkXX4Yf5qucd2MvO
+PpD9bNQTGWTv8fZarO3nUmc11hznewG2JCnHyD4TcPDLG9kOYnF0VN9200nkp7c3
+ulTXAgMBAAGjUzBRMB0GA1UdDgQWBBQrAmKG8Mm39+0QC+u351c+p5wZeDAfBgNV
+HSMEGDAWgBQrAmKG8Mm39+0QC+u351c+p5wZeDAPBgNVHRMBAf8EBTADAQH/MA0G
+CSqGSIb3DQEBCwUAA4IBAQB7Dc0/+Oz/d5KGaOu0eNhlGdH9PiNFxv9/DLjhsXf0
+jRshH+yvu7KpS/+p19r+bfpi3hRphAUPqp0dm71OyYjdlZ/vdZNsvFGB2F59nA9h
+LDDvCiHfpdFajwd+j7SZealhI4vrtQARMJvtoBIOBO4JxBixzGNflGmcbMfZVXA0
++sqkqzsPCq9LNgDMccBNmHj6IzGYoWKogItnQ99vJ0eN9F9uVs4SZFzJiPdw2PCV
+viAJShOOhfMXmVTpSfrjJvB8uNsB/NLXGss1oI/4Q/z6zQOkJ0Q1E/h4xGCMU1rJ
+JzfEY6dTk6jCLGtJUUo+cVnXKnkMceEKkQVj4/pCva49
+-----END CERTIFICATE-----`;
+
+interface TestWebSocket {
+  once(event: "open", listener: () => void): void;
+  once(event: "error", listener: (err: Error) => void): void;
+  terminate(): void;
+}
+
+type TestWebSocketConstructor = new (url: string, options?: Record<string, unknown>) => TestWebSocket;
+
+const TestWebSocket = createRequire(import.meta.url)("ws") as TestWebSocketConstructor;
+
+async function startWebSocketTarget(
+  server: http.Server | https.Server,
+): Promise<{ port: number; close: () => Promise<void> }> {
+  const sockets = new Set<Duplex>();
+  server.on("upgrade", (req, socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => undefined);
+    socket.on("data", () => undefined);
+    const key = req.headers["sec-websocket-key"];
+    if (!key) {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+async function startConnectProxy(): Promise<{
+  url: string;
+  count: () => number;
+  targets: () => string[];
+  close: () => Promise<void>;
+}> {
+  let connectCount = 0;
+  const targets: string[] = [];
+  const sockets = new Set<Duplex>();
+  const server = http.createServer();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  server.on("connect", (req, clientSocket, head) => {
+    connectCount++;
+    sockets.add(clientSocket);
+    clientSocket.once("close", () => sockets.delete(clientSocket));
+    clientSocket.on("error", () => undefined);
+    const target = String(req.url ?? "");
+    targets.push(target);
+    const colon = target.lastIndexOf(":");
+    const requestedHost = colon > 0 ? target.slice(0, colon).replace(/^\[|\]$/gu, "") : target;
+    const port = Number(colon > 0 ? target.slice(colon + 1) : "443");
+    const host = requestedHost === "router.example.test" || requestedHost === "localhost." ? "127.0.0.1" : requestedHost;
+    const upstream = net.connect({ host, port }, () => {
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length > 0) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    sockets.add(upstream);
+    upstream.once("close", () => sockets.delete(upstream));
+    upstream.on("error", () => clientSocket.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    count: () => connectCount,
+    targets: () => [...targets],
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function connectTestWebSocket(url: string, options: Record<string, unknown> = {}): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const ws = new TestWebSocket(url, {
+      maxPayload: 1024 * 1024,
+      handshakeTimeout: 3_000,
+      headers: { Authorization: "Bearer test" },
+      ...options,
+    });
+    ws.once("open", () => {
+      ws.terminate();
+      resolve();
+    });
+    ws.once("error", reject);
+  });
+}
+
+describe("global service proxy agents for meshcall Router WebSockets", () => {
+  it("routes ws/wss connections through the proxy, picks up proxy changes, bypasses direct/no_proxy, and restores hooks", async (t) => {
+    const wsTarget = await startWebSocketTarget(http.createServer());
+    const wsPort = wsTarget.port;
+    const wssTarget = await startWebSocketTarget(
+      https.createServer({ key: TEST_TLS_KEY, cert: TEST_TLS_CERT }),
+    );
+    const wssPort = wssTarget.port;
+    const proxy1 = await startConnectProxy();
+    const proxy2 = await startConnectProxy();
+
+    const originalHttpRequest = http.request;
+    const originalHttpsRequest = https.request;
+    const originalHttpGlobalAgent = http.globalAgent;
+    const originalHttpsGlobalAgent = https.globalAgent;
+
+    let config: ProxyConfig = { mode: "custom", url: proxy1.url, noProxy: null };
+    const release = installGlobalServiceProxyAgents(() => config, {
+      systemProxyResolver: async () => ({
+        httpUrl: null,
+        httpsUrl: null,
+        socksUrl: null,
+        noProxy: null,
+        source: "none",
+      }),
+    });
+
+    t.after(async () => {
+      release();
+      await proxy1.close();
+      await proxy2.close();
+      await wsTarget.close();
+      await wssTarget.close();
+    });
+
+    try {
+      // ws:// and wss:// Router endpoints (same shape as meshcall's createSocket).
+      await connectTestWebSocket(`ws://router.example.test:${wsPort}/router`);
+      await connectTestWebSocket(`wss://router.example.test:${wssPort}/router`, {
+        rejectUnauthorized: false,
+      });
+      assert.equal(proxy1.count(), 2);
+      assert.deepEqual(proxy1.targets(), [
+        `router.example.test:${wsPort}`,
+        `router.example.test:${wssPort}`,
+      ]);
+
+      // Service proxy changes take effect on the next connection.
+      config = { mode: "custom", url: proxy2.url, noProxy: null };
+      await connectTestWebSocket(`wss://router.example.test:${wssPort}/router`, {
+        rejectUnauthorized: false,
+      });
+      assert.equal(proxy1.count(), 2);
+      assert.equal(proxy2.count(), 1);
+
+      // `direct` mode bypasses the proxy and connects straight to the target.
+      config = { mode: "direct", url: null, noProxy: null };
+      await connectTestWebSocket(`wss://localhost.:${wssPort}/router`, {
+        rejectUnauthorized: false,
+      });
+      assert.equal(proxy2.count(), 1);
+
+      // Custom mode with matching NO_PROXY also bypasses the proxy.
+      config = { mode: "custom", url: proxy2.url, noProxy: "localhost." };
+      await connectTestWebSocket(`wss://localhost.:${wssPort}/router`, {
+        rejectUnauthorized: false,
+      });
+      assert.equal(proxy2.count(), 1);
+    } finally {
+      release();
+    }
+
+    assert.equal(http.request, originalHttpRequest);
+    assert.equal(https.request, originalHttpsRequest);
+    assert.equal(http.globalAgent, originalHttpGlobalAgent);
+    assert.equal(https.globalAgent, originalHttpsGlobalAgent);
   });
 });

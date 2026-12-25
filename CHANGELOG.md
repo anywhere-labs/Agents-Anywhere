@@ -8,6 +8,10 @@
 
 - 手机端直接连接 Tokens Anywhere（设备授权码登录）需要 Server v3 执行 `v3_16` 数据库迁移（仅在 Tokens 连接表新增可空列，不改写已有数据，兼容旧版客户端与已有连接）。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
 
+### 本机连接
+
+- 修复在仅允许经 HTTP 代理出网的企业网络中，Connector 远程上线时因实时连接未走本机服务代理而持续报「Router handshake timed out」的问题；现在实时连接会随本机服务代理设置走代理或直连（支持自定义/跟随系统/不使用与绕过列表），切换代理设置后重新连接即生效。（[#1344](https://github.com/anywhere-labs/Agents-Anywhere/issues/1344)）
+
 ### iOS
 
 - 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过系统内置浏览器打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
