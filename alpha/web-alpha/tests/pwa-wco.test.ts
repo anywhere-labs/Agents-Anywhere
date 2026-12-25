@@ -151,12 +151,15 @@ describe("Desktop PWA Window Controls Overlay (macOS + Windows)", () => {
     expect(props.size).toBe(0)
   })
 
-  it("syncs meta[name=theme-color] for dark and light themes", () => {
+  it("syncs meta[name=theme-color] for dark, light and paper themes", () => {
     const { doc, metas } = createFakeDoc()
-    syncPwaThemeColorMeta(doc, true)
+    syncPwaThemeColorMeta(doc, "dark")
     expect(metas).toEqual([{ name: "theme-color", content: "#000000" }])
 
-    syncPwaThemeColorMeta(doc, false)
+    syncPwaThemeColorMeta(doc, "light")
     expect(metas).toEqual([{ name: "theme-color", content: "#ffffff" }])
+
+    syncPwaThemeColorMeta(doc, "paper")
+    expect(metas).toEqual([{ name: "theme-color", content: "#F8F2E4" }])
   })
 })

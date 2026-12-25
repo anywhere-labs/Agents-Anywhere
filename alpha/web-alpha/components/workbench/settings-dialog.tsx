@@ -15,6 +15,7 @@ import {
   ArrowUpRightIcon,
   BellIcon,
   CloudIcon,
+  CoffeeIcon,
   ExternalLinkIcon,
   InfoIcon,
   KeyRoundIcon,
@@ -186,7 +187,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: "app",
     label: "settings.nav.general",
     Icon: SlidersHorizontalIcon,
-    keywords: "theme language appearance startup login silent tray queue steer detail privacy telemetry improvement diagnostics 主题 语言 开机 静默 展开 隐私 改进 诊断 匿名",
+    keywords: "theme language appearance paper warm cream startup login silent tray queue steer detail privacy telemetry improvement diagnostics 主题 语言 外观 纸黄 暖色 米色 开机 静默 展开 隐私 改进 诊断 匿名",
   },
   {
     id: "notifications",
@@ -643,6 +644,7 @@ function SettingsBody({
                 <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
                   {[
                     { id: "light", label: t("common.themeLight"), Icon: SunIcon },
+                    { id: "paper", label: t("common.themePaper"), Icon: CoffeeIcon },
                     { id: "dark", label: t("common.themeDark"), Icon: MoonIcon },
                     { id: "system", label: t("common.themeSystem"), Icon: MonitorIcon },
                   ].map(({ id, label, Icon }) => (

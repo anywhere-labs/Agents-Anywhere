@@ -264,6 +264,7 @@ export function WebProviders({ children }: { children: ReactNode }) {
       <ThemeProvider
         attribute="class"
         defaultTheme="dark"
+        themes={["light", "dark", "paper"]}
         enableSystem
         disableTransitionOnChange
       >
