@@ -15,7 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { listDriveEntries, moveDriveFile, moveDriveFolder } from "@/lib/api/control-http"
+import { createHostDriveClient } from "@/lib/api/host-http-client"
 import { driveRows, type DriveRow } from "@/lib/drive/entries"
 import {
   driveBasename,
@@ -24,7 +24,7 @@ import {
   isOrchesPath,
   isWithinDrivePath,
 } from "@/lib/drive/paths"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useHostHttp, useHostMirror } from "@/lib/kernel"
 import type { DriveFolderView } from "@/lib/types/v3"
 
 /** Picks the folder to move a file or folder into, browsing the drive's folders. */
@@ -67,8 +67,9 @@ function MovePicker({
   onMoved: (folder: string) => void
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const serverUrl = activeAccount?.serverUrl ?? null
+  const hostHttp = useHostHttp()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
+  const driveClient = useMemo(() => createHostDriveClient(hostHttp), [hostHttp])
   const source = driveParent(row.path)
   const [browse, setBrowse] = useState(source)
   const [listing, setListing] = useState<{ path: string; folders: DriveFolderView[] } | null>(null)
@@ -77,27 +78,26 @@ function MovePicker({
   const [pending, setPending] = useState(false)
 
   const load = useCallback(
-    async (path: string) => {
-      if (!serverUrl) return
+    async (path: string, signal?: AbortSignal) => {
+      if (!hasAccount) return
       setLoadError(null)
       try {
-        const tok = await getFreshAccessToken()
-        const res = await listDriveEntries(serverUrl, tok, path, { limit: 1 })
-        setListing({ path, folders: res.folders })
+        const res = await driveClient.listEntries(path, { limit: 1, signal })
+        if (!signal?.aborted) setListing({ path, folders: res.folders })
       } catch (err) {
-        setLoadError(driveErrorMessage(err, t))
+        if (!signal?.aborted) setLoadError(driveErrorMessage(err, t))
       }
     },
-    [getFreshAccessToken, serverUrl, t]
+    [driveClient, hasAccount, t]
   )
 
   useEffect(() => {
-    let alive = true
+    const controller = new AbortController()
     queueMicrotask(() => {
-      if (alive) void load(browse)
+      if (!controller.signal.aborted) void load(browse, controller.signal)
     })
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [browse, load])
 
@@ -112,14 +112,13 @@ function MovePicker({
   const shownName = row.kind === "file" && row.nameHidden ? t("drive.encryptedFile") : name
 
   const submit = async () => {
-    if (!serverUrl || !canMoveHere) return
+    if (!hasAccount || !canMoveHere) return
     setPending(true)
     setError(null)
     try {
-      const tok = await getFreshAccessToken()
       const target = driveJoin(browse, name)
-      if (row.kind === "folder") await moveDriveFolder(serverUrl, tok, row.id, target)
-      else await moveDriveFile(serverUrl, tok, row.id, target)
+      if (row.kind === "folder") await driveClient.moveFolder(row.id, target)
+      else await driveClient.moveFile(row.id, target)
       onMoved(browse)
     } catch (err) {
       setError(driveErrorMessage(err, t, name))

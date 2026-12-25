@@ -5,7 +5,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CheckIcon, CopyIcon, Link2Icon, LoaderCircleIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
-import { toast } from "sonner"
 
 import { driveErrorMessage } from "@/components/drive/drive-labels"
 import { RowIcon, driveRowLabel } from "@/components/drive/drive-entry-list"
@@ -18,17 +17,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  ControlApiError,
-  createDriveShareLink,
-  listDriveShareLinks,
-  revokeDriveShareLink,
-} from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostDriveClient } from "@/lib/api/host-http-client"
 import type { DriveRow } from "@/lib/drive/entries"
 import { intlLocale } from "@/lib/i18n"
-import { getMobileBridge } from "@/lib/mobile-embed/bridge"
-import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/native-ui"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 import type { DriveShareLinkView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -84,8 +77,10 @@ export function DriveShareLinkDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const serverUrl = activeAccount?.serverUrl ?? null
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
+  const driveClient = useMemo(() => createHostDriveClient(hostHttp), [hostHttp])
 
   const presets = useMemo(
     () => (row ? availableShareLinkPresets(row.expiresAt) : [...SHARE_LINK_EXPIRY_PRESETS]),
@@ -117,59 +112,61 @@ export function DriveShareLinkDialog({
 
   const copyText = useCallback(
     async (url: string, linkId: string) => {
-      if (isNativeMobileBridgeActive()) {
-        getMobileBridge().copy(url)
-      } else {
-        try {
-          await navigator.clipboard.writeText(url)
-        } catch {
-          toast.error(t("common.copyFailed"))
-          return
-        }
+      try {
+        await hostUi.copyText(url)
+      } catch {
+        hostUi.toast(t("common.copyFailed"), "danger")
+        return
       }
       setCopiedId(linkId)
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
       copiedTimerRef.current = setTimeout(() => setCopiedId((prev) => (prev === linkId ? null : prev)), 2000)
-      toast.success(t("drive.shareLinkCopied"), { description: url })
+      hostUi.toast(t("drive.shareLinkCopied"), "success", { description: url })
     },
-    [t]
+    [hostUi, t]
   )
 
-  const loadLinks = useCallback(async () => {
-    if (!open || !row || !serverUrl) return
-    setLoading(true)
-    setLoadError(null)
-    setUnsupported(false)
-    try {
-      const token = await getFreshAccessToken()
-      const res = await listDriveShareLinks(serverUrl, token, row.id)
-      setLinks(res.links)
-    } catch (err) {
-      if (isUnsupportedEndpointError(err)) {
-        setUnsupported(true)
-        setLoadError(t("drive.shareLinkUnsupported"))
-      } else {
-        setLoadError(driveErrorMessage(err, t, row.name))
+  const loadLinks = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!open || !row || !hasAccount) return
+      setLoading(true)
+      setLoadError(null)
+      setUnsupported(false)
+      try {
+        const res = await driveClient.listShareLinks(row.id, signal)
+        if (!signal?.aborted) setLinks(res.links)
+      } catch (err) {
+        if (signal?.aborted) return
+        if (isUnsupportedEndpointError(err)) {
+          setUnsupported(true)
+          setLoadError(t("drive.shareLinkUnsupported"))
+        } else {
+          setLoadError(driveErrorMessage(err, t, row.name))
+        }
+      } finally {
+        if (!signal?.aborted) setLoading(false)
       }
-    } finally {
-      setLoading(false)
-    }
-  }, [getFreshAccessToken, open, row, serverUrl, t])
+    },
+    [driveClient, hasAccount, open, row, t]
+  )
 
   useEffect(() => {
     if (!open || !row) return
+    const controller = new AbortController()
     setSelectedPresetId(defaultPresetId)
     setLinks([])
     setCopiedId(null)
-    void loadLinks()
+    void loadLinks(controller.signal)
+    return () => {
+      controller.abort()
+    }
   }, [defaultPresetId, loadLinks, open, row])
 
   const handleCreate = async () => {
-    if (!row || !serverUrl || creating || unsupported) return
+    if (!row || !hasAccount || creating || unsupported) return
     setCreating(true)
     try {
-      const token = await getFreshAccessToken()
-      const created = await createDriveShareLink(serverUrl, token, row.id, {
+      const created = await driveClient.createShareLink(row.id, {
         expiresInSeconds: effectivePreset.seconds,
       })
       setLinks((prev) => [created, ...prev.filter((item) => item.id !== created.id)])
@@ -177,9 +174,9 @@ export function DriveShareLinkDialog({
     } catch (err) {
       if (isUnsupportedEndpointError(err)) {
         setUnsupported(true)
-        toast.error(t("drive.shareLinkUnsupported"))
+        hostUi.toast(t("drive.shareLinkUnsupported"), "danger")
       } else {
-        toast.error(driveErrorMessage(err, t, row.name))
+        hostUi.toast(driveErrorMessage(err, t, row.name), "danger")
       }
     } finally {
       setCreating(false)
@@ -187,15 +184,14 @@ export function DriveShareLinkDialog({
   }
 
   const handleRevoke = async (link: DriveShareLinkView) => {
-    if (!row || !serverUrl || revokingId) return
+    if (!row || !hasAccount || revokingId) return
     setRevokingId(link.id)
     try {
-      const token = await getFreshAccessToken()
-      await revokeDriveShareLink(serverUrl, token, row.id, link.id)
+      await driveClient.revokeShareLink(row.id, link.id)
       setLinks((prev) => prev.filter((item) => item.id !== link.id))
-      toast.success(t("drive.shareLinkRevoked"))
+      hostUi.toast(t("drive.shareLinkRevoked"), "success")
     } catch (err) {
-      toast.error(driveErrorMessage(err, t, row.name))
+      hostUi.toast(driveErrorMessage(err, t, row.name), "danger")
     } finally {
       setRevokingId(null)
     }

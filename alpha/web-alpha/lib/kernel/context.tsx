@@ -32,6 +32,8 @@ import {
   type HostEnvSnapshot,
   type WebHostMode,
 } from "./host-env"
+import { HostRegistry } from "./host/registry"
+import { HostRegistryService } from "./host/services"
 import { SlotRegistry, SlotRegistryService } from "./slots/registry"
 import { SlotRegistryContext } from "./slots/react"
 import {
@@ -51,6 +53,7 @@ export interface MountedPluginHandle {
 export interface WebKernel {
   readonly ctx: Context
   readonly slots: SlotRegistry
+  readonly host: HostRegistry
   readonly hostEnvStore: ReadonlyObservableStore<HostEnvSnapshot>
   readonly ready: Promise<void>
   syncHostEnv(overrideBridge?: DesktopBridge | null): HostEnvSnapshot
@@ -68,6 +71,7 @@ export interface CreateWebKernelOptions {
 export function createWebKernel(options: CreateWebKernelOptions): WebKernel {
   const slots = new SlotRegistry()
   options.registerStaticSlots?.(slots)
+  const host = new HostRegistry(options.mode)
 
   const hostEnvStore = new ObservableStore<HostEnvSnapshot>(
     createInitialHostEnvSnapshot(options.mode, options.desktopBridge),
@@ -87,11 +91,13 @@ export function createWebKernel(options: CreateWebKernelOptions): WebKernel {
       store: hostEnvStore,
     })
     await ctx.use(SlotRegistryService, { registry: slots })
+    await ctx.use(HostRegistryService, { registry: host })
   })()
 
   return {
     ctx,
     slots,
+    host,
     hostEnvStore,
     ready,
     syncHostEnv(overrideBridge?: DesktopBridge | null): HostEnvSnapshot {
@@ -109,6 +115,7 @@ export function createWebKernel(options: CreateWebKernelOptions): WebKernel {
       }
     },
     async dispose(): Promise<void> {
+      host.dispose()
       await kernelScope.dispose().catch(() => undefined)
     },
   }
@@ -306,6 +313,19 @@ export function WebKernelProvider({
     }
   }, [kernel, plugins])
 
+  return (
+    <WebKernelInstanceProvider kernel={kernel}>{children}</WebKernelInstanceProvider>
+  )
+}
+
+/** Provides an externally constructed `WebKernel` (primarily for dual-host tests & Storybook). */
+export function WebKernelInstanceProvider({
+  kernel,
+  children,
+}: {
+  readonly kernel: WebKernel
+  readonly children: ReactNode
+}): ReactNode {
   return (
     <WebKernelContext.Provider value={kernel}>
       <SlotRegistryContext.Provider value={kernel.slots}>

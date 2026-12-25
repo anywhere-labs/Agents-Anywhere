@@ -21,7 +21,6 @@ import {
   UploadIcon,
   XIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { EmptyState, PageContainer, PageHeader } from "@/components/console/page-header"
@@ -42,16 +41,8 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import {
-  ControlApiError,
-  createDriveFolder,
-  deleteDriveFile,
-  deleteDriveFolder,
-  fetchDriveDownloadUrl,
-  listDriveEntries,
-  moveDriveFile,
-  moveDriveFolder,
-} from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostDriveClient } from "@/lib/api/host-http-client"
 import {
   appendDrivePage,
   canWriteInto,
@@ -60,10 +51,9 @@ import {
   type DriveRow,
 } from "@/lib/drive/entries"
 import { DRIVE_ROOT, driveBasename, driveJoin, driveParent, isOrchesPath } from "@/lib/drive/paths"
-import { useDriveTransfers } from "@/lib/drive/transfers-context"
+import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
+import { useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 import { getMobileBridge } from "@/lib/mobile-embed/bridge"
-import { isNativeMobileBridgeActive, nativeOpenLink } from "@/lib/mobile-embed/native-ui"
-import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DriveEntriesResponse, DriveQuotaView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -115,9 +105,21 @@ export function DriveBrowser({
   onOpenFile: (folder: string, fileId: string) => void
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const transfers = useDriveTransfers()
-  const serverUrl = activeAccount?.serverUrl ?? null
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
+  const driveClient = useMemo(() => createHostDriveClient(hostHttp), [hostHttp])
+  const optionalTransfers = useOptionalDriveTransfers()
+  const transfers = useMemo(
+    () =>
+      optionalTransfers ?? {
+        activeCount: 0,
+        completedRevision: 0,
+        enqueueBrowserFiles: (): void => undefined,
+        refreshTransfers: (): Promise<void> => Promise.resolve(),
+      },
+    [optionalTransfers],
+  )
 
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [quota, setQuota] = useState<DriveQuotaView | null>(null)
@@ -133,35 +135,45 @@ export function DriveBrowser({
   const shareLinkDialog = useDialogSubject<Extract<DriveRow, { kind: "file" }>>()
   const fileInput = useRef<HTMLInputElement>(null)
   const loadSeq = useRef(0)
+  const loadAbortRef = useRef<AbortController | null>(null)
   // How many files of the folder are shown: a reload (after an upload or a delete) fetches as many again, so "show
   // more" is not undone by the next change.
   const shown = useRef<{ path: string; count: number }>({ path: "", count: 0 })
   const [loadingMore, setLoadingMore] = useState(false)
 
   const load = useCallback(async () => {
-    if (!serverUrl) return
+    if (!hasAccount) return
+    loadAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadAbortRef.current = controller
     const seq = ++loadSeq.current
     setLoading(true)
     try {
-      const tok = await getFreshAccessToken()
       const want = shown.current.path === path ? shown.current.count : 0
-      let listing = await listDriveEntries(serverUrl, tok, path, { limit: PAGE_SIZE })
+      let listing = await driveClient.listEntries(path, {
+        limit: PAGE_SIZE,
+        signal: controller.signal,
+      })
       while (listing.files.length < Math.min(want, listing.total_files)) {
-        const next = await listDriveEntries(serverUrl, tok, path, { limit: PAGE_SIZE, offset: listing.files.length })
+        const next = await driveClient.listEntries(path, {
+          limit: PAGE_SIZE,
+          offset: listing.files.length,
+          signal: controller.signal,
+        })
         if (next.files.length === 0) break
         listing = appendDrivePage(listing, next)
       }
-      if (seq !== loadSeq.current) return
+      if (seq !== loadSeq.current || controller.signal.aborted) return
       shown.current = { path, count: listing.files.length }
       setLoaded({ path, listing, at: Date.now() })
       setQuota(listing.quota)
     } catch (error) {
-      if (seq !== loadSeq.current) return
+      if (seq !== loadSeq.current || controller.signal.aborted) return
       setLoaded({ path, error, at: Date.now() })
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-  }, [getFreshAccessToken, path, serverUrl])
+  }, [driveClient, hasAccount, path])
 
   useEffect(() => {
     let alive = true
@@ -170,6 +182,7 @@ export function DriveBrowser({
     })
     return () => {
       alive = false
+      loadAbortRef.current?.abort()
     }
   }, [load])
 
@@ -178,12 +191,14 @@ export function DriveBrowser({
   const listing = current?.listing
 
   const loadMore = async () => {
-    if (!serverUrl || !listing || loadingMore) return
+    if (!hasAccount || !listing || loadingMore) return
     const seq = loadSeq.current
     setLoadingMore(true)
     try {
-      const tok = await getFreshAccessToken()
-      const next = await listDriveEntries(serverUrl, tok, path, { limit: PAGE_SIZE, offset: listing.files.length })
+      const next = await driveClient.listEntries(path, {
+        limit: PAGE_SIZE,
+        offset: listing.files.length,
+      })
       // A reload or another folder since: its listing stands.
       if (seq !== loadSeq.current) return
       const merged = appendDrivePage(listing, next)
@@ -191,7 +206,7 @@ export function DriveBrowser({
       setLoaded({ path, listing: merged, at: Date.now() })
       setQuota(next.quota)
     } catch (error) {
-      toast.error(driveErrorMessage(error, t))
+      hostUi.toast(driveErrorMessage(error, t), "danger")
     } finally {
       setLoadingMore(false)
     }
@@ -217,20 +232,20 @@ export function DriveBrowser({
   const [fileRetryNonce, setFileRetryNonce] = useState(0)
 
   useEffect(() => {
-    if (!file || !listing || fileListed || !serverUrl) return
-    let alive = true
+    if (!file || !listing || fileListed || !hasAccount) return
+    const controller = new AbortController()
     void (async () => {
       try {
-        const res = await fetchDriveDownloadUrl(serverUrl, await getFreshAccessToken(), file)
-        if (alive) setFetched({ id: file, row: fileRow(res.file) })
+        const res = await driveClient.fetchDownloadUrl(file, controller.signal)
+        if (!controller.signal.aborted) setFetched({ id: file, row: fileRow(res.file) })
       } catch (error) {
-        if (alive) setFetched({ id: file, error })
+        if (!controller.signal.aborted) setFetched({ id: file, error })
       }
     })()
     return () => {
-      alive = false
+      controller.abort()
     }
-  }, [file, fileListed, fileRetryNonce, getFreshAccessToken, listing, serverUrl])
+  }, [driveClient, file, fileListed, fileRetryNonce, hasAccount, listing])
 
   // Refresh the folder listing whenever any background Drive upload completes.
   const prevCompletedRef = useRef(transfers.completedRevision)
@@ -245,36 +260,23 @@ export function DriveBrowser({
   }
 
   const copyRef = async (ref: string) => {
-    if (isNativeMobileBridgeActive()) {
-      getMobileBridge().copy(ref)
-      toast.success(t("drive.refCopied"), { description: ref })
-      return
-    }
     try {
-      await navigator.clipboard.writeText(ref)
-      toast.success(t("drive.refCopied"), { description: ref })
+      await hostUi.copyText(ref)
+      hostUi.toast(t("drive.refCopied"), "success", { description: ref })
     } catch {
-      toast.error(t("common.copyFailed"))
+      hostUi.toast(t("common.copyFailed"), "danger")
     }
   }
 
   const download = async (row: DriveRow) => {
-    if (row.kind !== "file" || !serverUrl) return
+    if (row.kind !== "file" || !hasAccount) return
     try {
-      const tok = await getFreshAccessToken()
-      const res = await fetchDriveDownloadUrl(serverUrl, tok, row.id)
-      if (isNativeMobileBridgeActive()) {
-        nativeOpenLink(res.download.url)
-        return
-      }
-      // The presigned link answers with "Content-Disposition: attachment", so the browser saves the file.
-      const link = document.createElement("a")
-      link.href = res.download.url
-      link.target = "_blank"
-      link.rel = "noopener noreferrer"
-      link.click()
+      const res = await driveClient.fetchDownloadUrl(row.id)
+      // On Browser/Desktop `openExternalUrl` opens the presigned attachment URL so the browser saves
+      // the file; on Mobile Bridge it routes to native `nav.open_link`.
+      hostUi.openExternalUrl(res.download.url)
     } catch (err) {
-      toast.error(driveErrorMessage(err, t, row.name))
+      hostUi.toast(driveErrorMessage(err, t, row.name), "danger")
     }
   }
 
@@ -295,18 +297,17 @@ export function DriveBrowser({
   /** New folder or rename; throws to keep the dialog open with the error. */
   const submitName = async (name: string) => {
     const request = nameDialog.subject
-    if (!serverUrl || !request) return
-    const tok = await getFreshAccessToken()
+    if (!hasAccount || !request) return
     if (request.mode === "create") {
-      await createDriveFolder(serverUrl, tok, driveJoin(path, name))
-      toast.success(t("drive.folderCreated", { name }))
+      await driveClient.createFolder(driveJoin(path, name))
+      hostUi.toast(t("drive.folderCreated", { name }), "success")
     } else {
       const { row } = request
       const target = driveJoin(driveParent(row.path), name)
       if (target !== row.path) {
-        if (row.kind === "folder") await moveDriveFolder(serverUrl, tok, row.id, target)
-        else await moveDriveFile(serverUrl, tok, row.id, target)
-        toast.success(t("drive.renamed", { name }))
+        if (row.kind === "folder") await driveClient.moveFolder(row.id, target)
+        else await driveClient.moveFile(row.id, target)
+        hostUi.toast(t("drive.renamed", { name }), "success")
       }
     }
     nameDialog.hide()
@@ -315,20 +316,20 @@ export function DriveBrowser({
 
   const toDelete = deleteDialog.subject
   const confirmDelete = async () => {
-    if (!serverUrl || !toDelete) return
+    if (!hasAccount || !toDelete) return
     setDeleting(true)
     try {
-      const tok = await getFreshAccessToken()
       if (toDelete.kind === "folder") {
-        const res = await deleteDriveFolder(serverUrl, tok, toDelete.id)
-        toast.success(
+        const res = await driveClient.deleteFolder(toDelete.id)
+        hostUi.toast(
           res.deleted_files > 0
             ? t("drive.deletedFolderFiles", { count: res.deleted_files })
-            : t("drive.deletedFolder")
+            : t("drive.deletedFolder"),
+          "success",
         )
       } else {
-        await deleteDriveFile(serverUrl, tok, toDelete.id)
-        toast.success(t("drive.deletedFile"))
+        await driveClient.deleteFile(toDelete.id)
+        hostUi.toast(t("drive.deletedFile"), "success")
       }
       deleteDialog.hide()
       if (toDelete.kind === "file" && toDelete.id === file) {
@@ -337,7 +338,7 @@ export function DriveBrowser({
       }
       await load()
     } catch (err) {
-      toast.error(driveErrorMessage(err, t))
+      hostUi.toast(driveErrorMessage(err, t), "danger")
     } finally {
       setDeleting(false)
     }
@@ -464,9 +465,9 @@ export function DriveBrowser({
               else if (entry.kind === "upload") files.push(entry.file)
             }
             if (rejectedFolders.length === 1) {
-              toast.error(t("attach.folderNotSupported", { name: rejectedFolders[0]! }))
+              hostUi.toast(t("attach.folderNotSupported", { name: rejectedFolders[0]! }), "danger")
             } else if (rejectedFolders.length > 1) {
-              toast.error(t("attach.foldersNotSupported", { count: rejectedFolders.length }))
+              hostUi.toast(t("attach.foldersNotSupported", { count: rejectedFolders.length }), "danger")
             }
             if (files.length > 0) startUploads(files)
           })
@@ -758,7 +759,10 @@ export function DriveBrowser({
           const moved = moveDialog.subject
           moveDialog.hide()
           if (moved?.kind === "file" && moved.id === file) onOpenFile(folder, moved.id)
-          toast.success(t("drive.moved", { folder: driveFolderLabel(folder, driveBasename(folder), t) }))
+          hostUi.toast(
+            t("drive.moved", { folder: driveFolderLabel(folder, driveBasename(folder), t) }),
+            "success",
+          )
           void load()
         }}
       />

@@ -3,8 +3,8 @@
 // Embedded `providers` view (`chrome.route.kind === "providers"`):
 // Fully driven by the native `NavigationStack` via `route.tab` (`providers` | `syncPin` | `new-custom` | `edit`)
 // + `route.path` (profile ID when editing). Subpage transitions (`开启同步加密 →`, `新建自定义配置`, `编辑`)
-// delegate to native `nav.open_panel` so iOS/Android owns the push animation, title, back button, edge swipe-back,
-// and native Save / Apply toolbar actions without any duplicate Web breadcrumb bar.
+// delegate to `useHostUi().navigate(...)` so iOS/Android owns the push animation, title, back button, edge
+// swipe-back, and native Save / Apply toolbar actions without any duplicate Web breadcrumb bar.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
@@ -19,12 +19,14 @@ import type {
   ModelProfileEditorBarState,
 } from "@/components/workbench/model-profile-editor"
 import { SettingsSyncPinSection } from "@/components/workbench/settings-sync-pin"
+import { useHostUi } from "@/lib/kernel"
 import type { BridgeRoute, NativeBarAction } from "@/lib/mobile-embed/protocol"
 import { MobileProvidersScope } from "@/lib/state/account-providers-context"
 
 export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge } = useMobileEmbed()
+  const hostUi = useHostUi()
   const editorActionRef = useRef<ModelProfileEditorActionHandle | null>(null)
   const [editorBarState, setEditorBarState] = useState<ModelProfileEditorBarState | null>(null)
 
@@ -75,7 +77,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
       title: t("settings.nav.providers"),
       actions: [],
     })
-  }, [bridge, controlledEditorMode, editorBarState, isSyncPin, route.user_id, t])
+  }, [bridge, controlledEditorMode, editorBarState, isSyncPin, t])
 
   // Forward native toolbar button taps (`保存` / `应用`) directly to `ModelProfileEditor`.
   useEffect(() => {
@@ -91,20 +93,21 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
   const handleEditorModeChange = useCallback(
     (next: ProviderEditorMode, meta?: { title?: string; replace?: boolean }) => {
       if (next === null) {
-        bridge.navOpenPanel({ tab: "pop" })
+        hostUi.navigate({ kind: "back" })
         return
       }
       if (next.kind === "new-custom") {
-        bridge.navOpenPanel({ tab: "new-custom" })
+        hostUi.navigate({ kind: "panel", tab: "new-custom" })
         return
       }
-      bridge.navOpenPanel({
+      hostUi.navigate({
+        kind: "panel",
         tab: meta?.replace ? "replace_edit" : "edit",
         path: next.profileId,
         slotId: meta?.title,
       })
     },
-    [bridge]
+    [hostUi]
   )
 
   return (
@@ -114,7 +117,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
         className="aa-mobile-embed-settings mx-auto min-h-full w-full max-w-2xl min-w-0 px-4 pt-[calc(var(--aa-inset-top,0px)+0.75rem)] pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]"
       >
         {isSyncPin ? (
-          <SettingsSyncPinSection onClose={() => bridge.navOpenPanel({ tab: "pop" })} />
+          <SettingsSyncPinSection onClose={() => hostUi.navigate({ kind: "back" })} />
         ) : (
           <AccountProvidersSettings
             editorMode={controlledEditorMode}
@@ -122,7 +125,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
             hideEditorHeader
             onEditorBarStateChange={setEditorBarState}
             editorActionRef={editorActionRef}
-            onOpenSyncPin={() => bridge.navOpenPanel({ tab: "syncPin" })}
+            onOpenSyncPin={() => hostUi.navigate({ kind: "panel", tab: "syncPin" })}
           />
         )}
       </main>

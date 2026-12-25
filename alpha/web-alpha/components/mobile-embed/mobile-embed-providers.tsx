@@ -23,11 +23,20 @@ import {
 } from "react"
 import { toast, useSonner } from "sonner"
 
-import { HtmlLang, setLocale } from "@/components/i18n-provider"
+import { HtmlLang, setLocale, useI18n } from "@/components/i18n-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
-import { WebKernelProvider, type WebKernelPlugin } from "@/lib/kernel"
+import {
+  useKernelPlugin,
+  useWebKernel,
+  WebKernelProvider,
+  type WebKernelPlugin,
+} from "@/lib/kernel"
 import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
+import {
+  createMobileBridgeHostServices,
+  MobileBridgeHostPlugin,
+} from "@/lib/plugins/mobile-bridge-host-plugin"
 import { MobileEmbedHostPlugin } from "@/lib/plugins/mobile-embed-host-plugin"
 import { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import {
@@ -206,6 +215,76 @@ function NativeToastBridge({ bridge }: { bridge: MobileBridge }) {
 
 function unsupportedMobileAction(name: string): Promise<never> {
   return Promise.reject(new Error(`${name} is handled by the native mobile host`))
+}
+
+/**
+ * Mounts `MobileBridgeHostPlugin` inside `WebKernelProvider` and synchronizes the mobile bridge
+ * mirror state + negotiated capabilities from frame 0.
+ */
+function MobileBridgeHostPluginMount({
+  bridge,
+  theme,
+  route,
+  activeUserId,
+  devices,
+  deviceTrusts,
+}: {
+  bridge: MobileBridge
+  theme: BridgeTheme
+  route: BridgeRoute | null
+  activeUserId: string
+  devices: readonly DeviceRecord[]
+  deviceTrusts: Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>
+}) {
+  const kernel = useWebKernel()
+  const { locale } = useI18n()
+  const [handle] = useState(() =>
+    createMobileBridgeHostServices({
+      bridge,
+      initialMirror: {
+        hostMode: "mobile-embed",
+        accountId: SYNTHETIC_MOBILE_ACCOUNT.accountId,
+        userId: activeUserId,
+        devices,
+        pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
+        theme,
+        locale,
+        route,
+      },
+    }),
+  )
+
+  const pluginConfig = useMemo(() => ({ handle, bindListeners: false }), [handle])
+  useKernelPlugin(MobileBridgeHostPlugin, true, pluginConfig)
+
+  useIsomorphicLayoutEffect(() => {
+    const unbindHost = kernel.host.bind(handle.bundle)
+    // Single-writer contract: `chrome.theme` directly owns live `theme` (including keyboard insets)
+    // and `host_capabilities`, while `MobileEmbedProviders` owns merged `devices`/`route`/`userId`/`locale`.
+    const unbindBridge = handle.bindBridgeListeners({
+      mirrorCapabilities: true,
+      mirrorTheme: true,
+      mirrorRouteAndLocale: false,
+    })
+    return () => {
+      unbindBridge()
+      unbindHost()
+    }
+  }, [handle, kernel])
+
+  useIsomorphicLayoutEffect(() => {
+    handle.patchMirror({
+      hostMode: "mobile-embed",
+      accountId: SYNTHETIC_MOBILE_ACCOUNT.accountId,
+      userId: activeUserId,
+      devices,
+      pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
+      locale,
+      route,
+    })
+  }, [activeUserId, deviceTrusts, devices, handle, locale, route])
+
+  return null
 }
 
 export function MobileEmbedProviders({ children }: { children: ReactNode }) {
@@ -749,6 +828,14 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       registerStaticSlots={registerBuiltinSidePanelSlots}
       plugins={MOBILE_EMBED_PLUGINS}
     >
+      <MobileBridgeHostPluginMount
+        bridge={bridge}
+        theme={theme}
+        route={route}
+        activeUserId={activeUserId}
+        devices={devices}
+        deviceTrusts={deviceTrusts}
+      />
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <MobileEmbedContext.Provider value={embedValue}>

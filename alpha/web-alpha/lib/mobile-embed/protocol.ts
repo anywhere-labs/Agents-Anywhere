@@ -132,6 +132,13 @@ export interface BatchMessage {
   messages: NativeToWebMessage[]
 }
 
+export interface HelloMessage {
+  v: 3
+  type: "hello"
+  /** Optional list of bridge features supported by the native host shell (e.g. `"rpc.unary.cancel"`, `"http.cancel"`). */
+  host_capabilities?: string[]
+}
+
 export interface ChromeThemeMessage extends BridgeTheme {
   v: 3
   type: "chrome.theme"
@@ -276,6 +283,7 @@ export interface UiResultMessage {
 
 export type NativeToWebMessage =
   | BatchMessage
+  | HelloMessage
   | ChromeThemeMessage
   | ChromeLocaleMessage
   | ChromePrefsMessage
@@ -527,6 +535,13 @@ export interface RpcUnaryMessage {
   payload: Record<string, unknown>
 }
 
+export interface RpcUnaryCancelMessage {
+  v: 3
+  type: "rpc.unary.cancel"
+  /** Matches the `req_id` of the in-flight `rpc.unary` request. */
+  id: string
+}
+
 export interface RpcStreamOpenMessage {
   v: 3
   type: "rpc.stream.open"
@@ -551,6 +566,13 @@ export interface HttpRequestMessage {
   path: string
   headers: Record<string, string>
   body_base64?: string
+}
+
+export interface HttpCancelMessage {
+  v: 3
+  type: "http.cancel"
+  /** Matches the `req_id` of the in-flight `http.request`. */
+  id: string
 }
 
 export interface TermOutboundMessage {
@@ -590,9 +612,11 @@ export type WebToNativeMessage =
   | UiToastMessage
   | UiImageViewerMessage
   | RpcUnaryMessage
+  | RpcUnaryCancelMessage
   | RpcStreamOpenMessage
   | RpcStreamCancelMessage
   | HttpRequestMessage
+  | HttpCancelMessage
   | TermOutboundMessage
 
 export type WebToNativePayload = WebToNativeMessage extends infer M
