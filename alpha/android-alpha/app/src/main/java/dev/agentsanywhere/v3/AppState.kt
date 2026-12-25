@@ -26,10 +26,12 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSlotSummary
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
+import dev.agentsanywhere.v3.core.generated.DeviceClient
 import dev.agentsanywhere.v3.core.generated.FsListResponse
 import dev.agentsanywhere.v3.core.generated.FsMkdirResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
@@ -85,7 +87,9 @@ import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import dev.agentsanywhere.v3.core.services.SystemClockService
+import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
+import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
@@ -167,10 +171,9 @@ class AppState(
     private val ioScope: CoroutineScope
         get() = ioScopeContainer.coroutineScope
 
-    /** Active workspace/account lifecycle scope; atomically disposed on sign-out, account switch, or LAN mode exit. */
-    @Volatile
-    var accountScope: Scope = appScope.fork("account:signed_out")
-        private set
+    /** Active workspace/account lifecycle scope, owned by [accountSessionService]. */
+    val accountScope: Scope
+        get() = accountSessionService.currentAccountScope ?: appScope
 
     /** Active conversation lifecycle scope (child of [accountScope]), owned by [conversationRuntime]. */
     val conversationScope: Scope?
@@ -187,6 +190,11 @@ class AppState(
     )
     val identityStore = ClientIdentityStore(secureStore)
     val auth = AuthSession.fromScope(appScope, fallbackSecureStore = secureStore)
+    val accountSessionService = AccountSessionService(
+        appScope = appScope,
+        auth = auth,
+        clock = peripheralServices.clock,
+    )
     val liveUpdates = LiveUpdateManager(app)
 
     internal val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
@@ -310,6 +318,16 @@ class AppState(
     @Volatile
     var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore, accountScope)
         private set
+    val deviceTopologyService: DeviceTopologyService = DeviceTopologyService(
+        appScope = appScope,
+        accountSession = accountSessionService,
+        rpcFactory = { deviceId -> tunnelPool.deviceRpc(deviceId) },
+    )
+    val coreDomains = mountCoreDomainServices(
+        appScope = appScope,
+        accountSession = accountSessionService,
+        deviceTopology = deviceTopologyService,
+    )
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         private set
     var attachmentTransfer: AttachmentTransferService = AttachmentTransferService(
@@ -528,16 +546,18 @@ class AppState(
         notificationCoordinator.onAccountScopeReset()
         settingsPreferences.onAccountScopeReset()
         keepAliveCoordinator.onAccountScopeReset()
-        val previous = accountScope
-        previous.disposeAsync()
         cacheHydrationJob = null
         isSendingMessage = false
         isUploadingAttachment = false
         isContinuingWithProvider = false
-        val next = appScope.fork("account:$scopeKey")
-        accountScope = next
-        return next
+        return accountSessionService.rotateAccountScope(scopeKey)
     }
+
+    internal fun reconcileDeviceTopologyDomain() = deviceTopology.reconcileDeviceTopologyDomain()
+
+    internal fun isShadowedByCloudDevice(peer: LanPeerRecord): Boolean = lanTopology.isShadowedByCloudDevice(peer)
+
+    internal fun scopedDeviceClient(deviceId: String): DeviceClient = deviceTopology.scopedDeviceClient(deviceId)
 
     /** Resolved current-account avatar URL (absolute http(s) or server-relative, 1:1 iOS `currentUserAvatarURL`). */
     val currentUserAvatarUrl: String?
@@ -1263,17 +1283,28 @@ class AppState(
 
     internal fun cleanupRemovedDevice(deviceId: String) = deviceTopology.cleanupRemovedDevice(deviceId)
 
-    internal fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) =
+    internal fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) {
         workspaceSync.disposeDeviceScope(deviceId, clearUnsupported = clearUnsupported)
+        deviceTopologyService.disposeDeviceScope(deviceId)
+    }
 
     internal fun clearDeviceWatchUnsupported(deviceId: String? = null) =
         workspaceSync.clearDeviceWatchUnsupported(deviceId)
 
-    internal fun cancelAllDeviceWatchers() = workspaceSync.disposeAllDeviceScopes()
+    internal fun cancelAllDeviceWatchers() {
+        workspaceSync.disposeAllDeviceScopes()
+        deviceTopologyService.disposeAllDeviceScopes()
+    }
 
-    internal fun restartWatchersForDevice(deviceId: String) = workspaceSync.restartWatchersForDevice(deviceId)
+    internal fun restartWatchersForDevice(deviceId: String) {
+        reconcileDeviceTopologyDomain()
+        workspaceSync.restartWatchersForDevice(deviceId)
+    }
 
-    internal fun syncDeviceWatchers(forceRebuild: Boolean) = workspaceSync.syncDeviceWatchers(forceRebuild)
+    internal fun syncDeviceWatchers(forceRebuild: Boolean) {
+        reconcileDeviceTopologyDomain()
+        workspaceSync.syncDeviceWatchers(forceRebuild)
+    }
 
     /**
      * Subscribes to `aa.v3.Agents/watch` for [deviceId] (used by `NewSessionScreen` for live available agents).

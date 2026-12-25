@@ -658,6 +658,7 @@ internal class LanTopologyController(
         val changed = nextUnified != host.devices
         host.devices = nextUnified
         host.updateTunnelDeviceHints(nextUnified)
+        host.reconcileDeviceTopologyDomain()
         if (host.lanOnlyMode && !host.isSignedInCloud) {
             host.devicesLoaded = true
         }

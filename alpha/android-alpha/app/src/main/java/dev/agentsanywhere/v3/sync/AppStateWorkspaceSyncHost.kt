@@ -194,8 +194,8 @@ internal class AppStateWorkspaceSyncHost(
     override suspend fun openAapSessionsWatchStream(deviceId: String): Pair<String, Flow<AapSessionsWatchEvent>> =
         state.tunnelPool.openAapSessionsWatchStream(deviceId, summaryOnly = true)
 
-    override suspend fun openDeviceWatchStream(deviceId: String): Pair<String, Flow<DeviceWatchEvent>> =
-        state.tunnelPool.openDeviceWatchStream(deviceId)
+    override suspend fun openDeviceWatchStream(deviceId: String): Pair<String?, Flow<DeviceWatchEvent>> =
+        null to state.scopedDeviceClient(deviceId).watch()
 
     override suspend fun openAgentsWatchStream(deviceId: String): Pair<String, Flow<AgentsEvent>> =
         state.tunnelPool.openAgentsWatchStream(deviceId)
@@ -210,13 +210,13 @@ internal class AppStateWorkspaceSyncHost(
     }
 
     override suspend fun fetchDeviceInfo(deviceId: String): DeviceInfo =
-        state.tunnelPool.withDeviceClient(deviceId) { it.info() }
+        state.scopedDeviceClient(deviceId).info()
 
     override suspend fun updateDeviceTelemetrySetting(deviceId: String, enabled: Boolean): DeviceSettings =
-        state.tunnelPool.withDeviceClient(deviceId) { it.updateSettings(telemetryEnabled = enabled) }
+        state.scopedDeviceClient(deviceId).updateSettings(telemetryEnabled = enabled)
 
     override suspend fun listDeviceProjects(deviceId: String): ProjectsListResponse =
-        state.tunnelPool.withDeviceClient(deviceId) { it.listProjects(includeArchived = true) }
+        state.scopedDeviceClient(deviceId).listProjects(includeArchived = true)
 
     override suspend fun refreshCloudRelayedPeers(hostDeviceId: String) =
         state.refreshCloudRelayedPeers(hostDeviceId)

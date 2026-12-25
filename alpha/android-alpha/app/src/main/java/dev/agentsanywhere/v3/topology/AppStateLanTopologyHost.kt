@@ -146,6 +146,8 @@ internal class AppStateLanTopologyHost(
         state.tunnelPool.updateDeviceHints(unifiedDevices)
     }
 
+    override fun reconcileDeviceTopologyDomain() = state.reconcileDeviceTopologyDomain()
+
     override fun pushDevicesToActiveWebViews() = state.pushDevicesToActiveWebViews()
     override fun publishPushRuntimeSnapshot() = state.publishPushRuntimeSnapshot()
     override fun refreshLiveUpdatesForDeviceChange() = state.refreshLiveUpdatesForDeviceChange()

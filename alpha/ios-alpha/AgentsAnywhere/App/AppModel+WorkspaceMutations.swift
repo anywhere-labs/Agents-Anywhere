@@ -62,9 +62,7 @@ extension AppModel {
             existingProjectID: { self.existingActiveProjectID(deviceID: deviceID, cwd: cwd) },
             lifecycle: lifecycle,
             performEnsure: {
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.ensureProject(cwd: cwd, name: name)
-                }
+                try await self.scopedDeviceClient(for: deviceID).ensureProject(cwd: cwd, name: name)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -126,16 +124,12 @@ extension AppModel {
                 }
             },
             performReorder: { targetID, prevID, nextID in
-                try await self.tunnels.withDeviceClient(for: devID) { client in
-                    try await client.reorderProject(id: targetID, prevID: prevID, nextID: nextID)
-                }
+                try await self.scopedDeviceClient(for: devID).reorderProject(id: targetID, prevID: prevID, nextID: nextID)
             },
             afterCommit: { lifecycle in
                 guard coordinator.isLifecycleCurrent(lifecycle) else { return }
                 if shouldSetManual {
-                    _ = try? await self.tunnels.withDeviceClient(for: devID) { client in
-                        try await client.updateSettings(sortMode: "manual")
-                    }
+                    _ = try? await self.scopedDeviceClient(for: devID).updateSettings(sortMode: "manual")
                     guard coordinator.isLifecycleCurrent(lifecycle) else { return }
                     self.deviceSortModes[devID] = .manual
                 }
@@ -166,14 +160,10 @@ extension AppModel {
         let lifecycle = captureProjectDeviceLifecycle(deviceID: devID)
         guard isProjectDeviceLifecycleCurrent(lifecycle) else { return }
 
-        _ = try await tunnels.withDeviceClient(for: devID) { client in
-            try await client.reorderSession(sessionID: sessID, prevID: prevID, nextID: nextID)
-        }
+        _ = try await scopedDeviceClient(for: devID).reorderSession(sessionID: sessID, prevID: prevID, nextID: nextID)
         guard isProjectDeviceLifecycleCurrent(lifecycle) else { return }
         if shouldSetManual {
-            _ = try? await tunnels.withDeviceClient(for: devID) { client in
-                try await client.updateSettings(sortMode: "manual")
-            }
+            _ = try? await scopedDeviceClient(for: devID).updateSettings(sortMode: "manual")
             guard isProjectDeviceLifecycleCurrent(lifecycle) else { return }
             deviceSortModes[devID] = .manual
         }
@@ -186,9 +176,7 @@ extension AppModel {
         deviceSortModes[deviceID] = mode
         let rawMode = mode.rawValue
         do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.updateSettings(sortMode: rawMode)
-            }
+            _ = try await scopedDeviceClient(for: deviceID).updateSettings(sortMode: rawMode)
             guard isProjectDeviceLifecycleCurrent(lifecycle) else { return }
             await refreshDeviceProjects(deviceID: deviceID)
             if mode == .manual, isProjectDeviceLifecycleCurrent(lifecycle) {
@@ -210,9 +198,7 @@ extension AppModel {
         publishMergedSessionsFromMerger()
         do {
             let sessID = item.sessionID
-            _ = try await tunnels.withDeviceClient(for: item.deviceID) { client in
-                try await client.setSessionPinned(sessionID: sessID, pinned: next)
-            }
+            _ = try await scopedDeviceClient(for: item.deviceID).setSessionPinned(sessionID: sessID, pinned: next)
             if let token {
                 merger.commitOptimisticPatch(token)
                 publishMergedSessionsFromMerger()
@@ -238,9 +224,7 @@ extension AppModel {
         ) else { return }
         publishMergedSessionsFromMerger()
         do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.markSessionRead(sessionID: sessionID, unread: false)
-            }
+            _ = try await scopedDeviceClient(for: deviceID).markSessionRead(sessionID: sessionID, unread: false)
             merger.commitOptimisticPatch(token)
             publishMergedSessionsFromMerger()
             scheduleSessionSliceCacheSave(deviceID: deviceID)
@@ -260,9 +244,7 @@ extension AppModel {
         )
         publishMergedSessionsFromMerger()
         do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.renameSession(sessionID: sessionID, title: trimmed, alsoAgent: true)
-            }
+            _ = try await scopedDeviceClient(for: deviceID).renameSession(sessionID: sessionID, title: trimmed, alsoAgent: true)
             if let token {
                 merger.commitOptimisticPatch(token)
                 publishMergedSessionsFromMerger(syncLiveActivity: true)
@@ -294,14 +276,10 @@ extension AppModel {
             archived: true,
             lifecycle: lifecycle,
             performEnsure: {
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.ensureProject(cwd: cwd, name: name)
-                }
+                try await self.scopedDeviceClient(for: deviceID).ensureProject(cwd: cwd, name: name)
             },
             performUpdate: { resolvedID in
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.updateProject(id: resolvedID, pinned: false, archived: true)
-                }
+                try await self.scopedDeviceClient(for: deviceID).updateProject(id: resolvedID, pinned: false, archived: true)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -327,14 +305,10 @@ extension AppModel {
             name: trimmed,
             lifecycle: lifecycle,
             performEnsure: {
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.ensureProject(cwd: cwd, name: currentName)
-                }
+                try await self.scopedDeviceClient(for: deviceID).ensureProject(cwd: cwd, name: currentName)
             },
             performUpdate: { resolvedID in
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.updateProject(id: resolvedID, name: trimmed)
-                }
+                try await self.scopedDeviceClient(for: deviceID).updateProject(id: resolvedID, name: trimmed)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -358,14 +332,10 @@ extension AppModel {
             pinned: pinned,
             lifecycle: lifecycle,
             performEnsure: {
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.ensureProject(cwd: cwd, name: name)
-                }
+                try await self.scopedDeviceClient(for: deviceID).ensureProject(cwd: cwd, name: name)
             },
             performUpdate: { resolvedID in
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.updateProject(id: resolvedID, pinned: pinned)
-                }
+                try await self.scopedDeviceClient(for: deviceID).updateProject(id: resolvedID, pinned: pinned)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -407,9 +377,7 @@ extension AppModel {
 
         do {
             if shouldUnpin {
-                _ = try? await tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.setSessionPinned(sessionID: sessionID, pinned: false)
-                }
+                _ = try? await scopedDeviceClient(for: deviceID).setSessionPinned(sessionID: sessionID, pinned: false)
                 guard isProjectDeviceLifecycleCurrent(lifecycle) else {
                     if let token {
                         merger.rollbackOptimisticPatch(token)
@@ -418,9 +386,7 @@ extension AppModel {
                     return nil
                 }
             }
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.setSessionArchived(sessionID: sessionID, archived: hidden, alsoAgent: false)
-            }
+            _ = try await scopedDeviceClient(for: deviceID).setSessionArchived(sessionID: sessionID, archived: hidden, alsoAgent: false)
             guard isProjectDeviceLifecycleCurrent(lifecycle) else {
                 if let token {
                     merger.rollbackOptimisticPatch(token)
@@ -495,9 +461,7 @@ extension AppModel {
             deviceID: deviceID,
             lifecycle: lifecycle,
             performEnsure: {
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.ensureProject(cwd: cwd, name: name)
-                }
+                try await self.scopedDeviceClient(for: deviceID).ensureProject(cwd: cwd, name: name)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -522,9 +486,7 @@ extension AppModel {
             archived: archived,
             lifecycle: lifecycle,
             performUpdate: {
-                try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.updateProject(id: projectID, name: name, pinned: pinned, archived: archived)
-                }
+                try await self.scopedDeviceClient(for: deviceID).updateProject(id: projectID, name: name, pinned: pinned, archived: archived)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -543,9 +505,7 @@ extension AppModel {
             projectID: projectID,
             lifecycle: lifecycle,
             performDelete: {
-                _ = try await self.tunnels.withDeviceClient(for: deviceID) { client in
-                    try await client.deleteProject(id: projectID)
-                }
+                _ = try await self.scopedDeviceClient(for: deviceID).deleteProject(id: projectID)
             },
             onCommittedRefresh: {
                 await self.refreshDeviceProjects(deviceID: deviceID)
@@ -565,9 +525,7 @@ extension AppModel {
     func refreshDeviceProjects(deviceID: String) async {
         let refreshToken = projectsStore.beginRefresh(deviceID: deviceID)
         do {
-            let resp = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.listProjects(includeArchived: true)
-            }
+            let resp = try await scopedDeviceClient(for: deviceID).listProjects(includeArchived: true)
             if projectsStore.applyRefreshSnapshot(refreshToken, projects: resp.projects) {
                 syncDeviceProjectsFromStore(deviceID: deviceID)
             }

@@ -132,6 +132,31 @@ public struct DeviceTopologyStateMachine: Equatable, Sendable {
         return recompute()
     }
 
+    /// Atomically replaces all topology inputs (cloud, direct LAN, 1-hop relayed LAN, and
+    /// anti-detour blocks) and computes the final routing transition in a single pass.
+    @discardableResult
+    public mutating func reconcileTopology(
+        cloud: [CloudDeviceInput],
+        directLan: [DirectLanDeviceInput],
+        relayedLan: [RelayedLanPeerInput],
+        antiDetourBlocked: Set<String> = []
+    ) -> TopologyTransition {
+        cloudOnline.removeAll(keepingCapacity: true)
+        for dev in cloud {
+            cloudOnline[dev.deviceID] = dev.online
+        }
+        directLanReachable.removeAll(keepingCapacity: true)
+        for dev in directLan {
+            directLanReachable[dev.deviceID] = dev.reachable
+        }
+        relayedLanPeers.removeAll(keepingCapacity: true)
+        for peer in relayedLan {
+            relayedLanPeers[peer.deviceID] = peer
+        }
+        self.antiDetourBlocked = antiDetourBlocked
+        return recompute()
+    }
+
     @discardableResult
     public mutating func resetAccount() -> TopologyTransition {
         cloudOnline.removeAll()
@@ -247,8 +272,76 @@ public final class DeviceTopologyService: @unchecked Sendable {
         deviceScopes.scope(for: deviceID)
     }
 
+    /// Returns the existing live `deviceScope` for `deviceID`, or forks & mounts `CordisRpcPlugins`
+    /// on demand when `deviceID` is currently active in the topology state machine.
+    public func ensureDeviceScope(for deviceID: String) -> Scope? {
+        if let existing = deviceScopes.scope(for: deviceID) {
+            return existing
+        }
+        guard effectiveRoute(for: deviceID).isActive,
+              let parentScope = accountSession.currentAccountScope,
+              !parentScope.isDisposed
+        else {
+            return nil
+        }
+        return forkAndMountDeviceScope(deviceID: deviceID, parentScope: parentScope)
+    }
+
+    public func deviceClient(for deviceID: String) -> DeviceClient? {
+        deviceScope(for: deviceID)?.get(RpcKeys.device)
+    }
+
+    public func agentsClient(for deviceID: String) -> AgentsClient? {
+        deviceScope(for: deviceID)?.get(RpcKeys.agents)
+    }
+
+    public func terminalsClient(for deviceID: String) -> TerminalsClient? {
+        deviceScope(for: deviceID)?.get(RpcKeys.terminals)
+    }
+
+    public func logsClient(for deviceID: String) -> LogsClient? {
+        deviceScope(for: deviceID)?.get(RpcKeys.logs)
+    }
+
+    public func previewsClient(for deviceID: String) -> PreviewsClient? {
+        deviceScope(for: deviceID)?.get(RpcKeys.previews)
+    }
+
+    public func scopedDeviceRPC(for deviceID: String) -> (any MeshCallRPC)? {
+        deviceScope(for: deviceID)?.get(RpcKeys.mesh)
+    }
+
     public var activeDeviceScopeCount: Int {
         deviceScopes.count
+    }
+
+    public func disposeDeviceScope(for deviceID: String) {
+        deviceScopes.dispose(for: deviceID)
+    }
+
+    public func disposeAllDeviceScopes() {
+        deviceScopes.disposeAll()
+    }
+
+    /// Atomically updates cloud, direct LAN, 1-hop relayed LAN, and anti-detour inputs in a single
+    /// lock acquisition and reconciles `deviceScopes` once without transiently pruning active devices.
+    @discardableResult
+    public func reconcileTopology(
+        cloud: [CloudDeviceInput],
+        directLan: [DirectLanDeviceInput],
+        relayedLan: [RelayedLanPeerInput],
+        antiDetourBlocked: Set<String> = []
+    ) -> TopologyTransition {
+        let transition = lock.withLock {
+            stateMachine.reconcileTopology(
+                cloud: cloud,
+                directLan: directLan,
+                relayedLan: relayedLan,
+                antiDetourBlocked: antiDetourBlocked
+            )
+        }
+        reconcileDeviceScopes(activeIDs: Set(transition.activeDeviceIDs))
+        return transition
     }
 
     @discardableResult
@@ -300,20 +393,26 @@ public final class DeviceTopologyService: @unchecked Sendable {
         }
         deviceScopes.prune(keeping: activeIDs)
         for deviceID in activeIDs.sorted() {
-            guard let (scope, created) = deviceScopes.getOrCreate(
-                for: deviceID,
-                under: parentScope,
-                name: "device:\(deviceID)"
-            ) else {
-                continue
-            }
-            if created {
-                do {
-                    try mountDeviceRpcPlugins(scope, rpc: rpcFactory(deviceID), deviceID: deviceID)
-                } catch {
-                    // Concurrent sign-out / account rotation disposed this device scope mid-mount.
-                }
+            _ = forkAndMountDeviceScope(deviceID: deviceID, parentScope: parentScope)
+        }
+    }
+
+    private func forkAndMountDeviceScope(deviceID: String, parentScope: Scope) -> Scope? {
+        guard let (scope, created) = deviceScopes.getOrCreate(
+            for: deviceID,
+            under: parentScope,
+            name: "device:\(deviceID)"
+        ) else {
+            return nil
+        }
+        if created {
+            do {
+                try mountDeviceRpcPlugins(scope, rpc: rpcFactory(deviceID), deviceID: deviceID)
+            } catch {
+                // Concurrent sign-out / account rotation disposed this device scope mid-mount.
+                return nil
             }
         }
+        return scope
     }
 }

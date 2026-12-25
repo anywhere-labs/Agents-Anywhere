@@ -17,6 +17,12 @@ package dev.agentsanywhere.v3.core.topology
 
 import dev.agentsanywhere.v3.core.auth.AccountScopeTransition
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
+import dev.agentsanywhere.v3.core.generated.AgentsClient
+import dev.agentsanywhere.v3.core.generated.DeviceClient
+import dev.agentsanywhere.v3.core.generated.LogsClient
+import dev.agentsanywhere.v3.core.generated.PreviewsClient
+import dev.agentsanywhere.v3.core.generated.RpcKeys
+import dev.agentsanywhere.v3.core.generated.TerminalsClient
 import dev.agentsanywhere.v3.core.generated.mountDeviceRpcPlugins
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
@@ -104,6 +110,33 @@ public class DeviceTopologyStateMachine {
         } else {
             antiDetourBlocked.remove(deviceId)
         }
+        return recompute()
+    }
+
+    /**
+     * Atomically replaces all topology inputs (cloud, direct LAN, 1-hop relayed LAN, and
+     * anti-detour blocks) and computes the final routing transition in a single pass.
+     */
+    public fun reconcileTopology(
+        cloud: List<CloudDeviceInput>,
+        directLan: List<DirectLanDeviceInput>,
+        relayedLan: List<RelayedLanPeerInput>,
+        antiDetourBlocked: Set<String> = emptySet(),
+    ): TopologyTransition {
+        cloudOnline.clear()
+        for (dev in cloud) {
+            cloudOnline[dev.deviceId] = dev.online
+        }
+        directLanReachable.clear()
+        for (dev in directLan) {
+            directLanReachable[dev.deviceId] = dev.reachable
+        }
+        relayedLanPeers.clear()
+        for (peer in relayedLan) {
+            relayedLanPeers[peer.deviceId] = peer
+        }
+        this.antiDetourBlocked.clear()
+        this.antiDetourBlocked.addAll(antiDetourBlocked)
         return recompute()
     }
 
@@ -214,8 +247,68 @@ public class DeviceTopologyService(
     public fun deviceScope(deviceId: String): Scope? =
         deviceScopes.scope(deviceId)
 
+    /**
+     * Returns the existing live `deviceScope` for [deviceId], or forks & mounts `CordisRpcPlugins`
+     * on demand when [deviceId] is currently active in the topology state machine.
+     */
+    public fun ensureDeviceScope(deviceId: String): Scope? {
+        deviceScopes.scope(deviceId)?.let { return it }
+        if (!effectiveRoute(deviceId).isActive) return null
+        val parentScope = accountSession.currentAccountScope
+        if (parentScope == null || parentScope.isDisposed) return null
+        return forkAndMountDeviceScope(deviceId, parentScope)
+    }
+
+    public fun deviceClient(deviceId: String): DeviceClient? =
+        deviceScope(deviceId)?.get(RpcKeys.device)
+
+    public fun agentsClient(deviceId: String): AgentsClient? =
+        deviceScope(deviceId)?.get(RpcKeys.agents)
+
+    public fun terminalsClient(deviceId: String): TerminalsClient? =
+        deviceScope(deviceId)?.get(RpcKeys.terminals)
+
+    public fun logsClient(deviceId: String): LogsClient? =
+        deviceScope(deviceId)?.get(RpcKeys.logs)
+
+    public fun previewsClient(deviceId: String): PreviewsClient? =
+        deviceScope(deviceId)?.get(RpcKeys.previews)
+
+    public fun scopedDeviceRpc(deviceId: String): MeshCallRpc? =
+        deviceScope(deviceId)?.get(RpcKeys.mesh)
+
     public val activeDeviceScopeCount: Int
         get() = deviceScopes.count
+
+    public fun disposeDeviceScope(deviceId: String) {
+        deviceScopes.dispose(deviceId)
+    }
+
+    public fun disposeAllDeviceScopes() {
+        deviceScopes.disposeAll()
+    }
+
+    /**
+     * Atomically updates cloud, direct LAN, 1-hop relayed LAN, and anti-detour inputs in a single
+     * lock acquisition and reconciles `deviceScopes` once without transiently pruning active devices.
+     */
+    public fun reconcileTopology(
+        cloud: List<CloudDeviceInput>,
+        directLan: List<DirectLanDeviceInput>,
+        relayedLan: List<RelayedLanPeerInput>,
+        antiDetourBlocked: Set<String> = emptySet(),
+    ): TopologyTransition {
+        val transition = synchronized(lock) {
+            stateMachine.reconcileTopology(
+                cloud = cloud,
+                directLan = directLan,
+                relayedLan = relayedLan,
+                antiDetourBlocked = antiDetourBlocked,
+            )
+        }
+        reconcileDeviceScopes(transition.activeDeviceIds)
+        return transition
+    }
 
     public fun setCloudDevices(devices: List<CloudDeviceInput>): TopologyTransition {
         val transition = synchronized(lock) { stateMachine.setCloudDevices(devices) }
@@ -262,19 +355,25 @@ public class DeviceTopologyService(
         }
         deviceScopes.prune(activeIds)
         for (deviceId in activeIds) {
-            val pair = deviceScopes.getOrCreate(
-                key = deviceId,
-                parent = parentScope,
-                name = "device:$deviceId",
-            ) ?: continue
-            val (scope, created) = pair
-            if (created) {
-                try {
-                    mountDeviceRpcPlugins(scope, rpcFactory(deviceId), deviceId)
-                } catch (_: ScopeDisposedException) {
-                    // Concurrent sign-out / account rotation disposed this device scope mid-mount.
-                }
+            forkAndMountDeviceScope(deviceId, parentScope)
+        }
+    }
+
+    private fun forkAndMountDeviceScope(deviceId: String, parentScope: Scope): Scope? {
+        val pair = deviceScopes.getOrCreate(
+            key = deviceId,
+            parent = parentScope,
+            name = "device:$deviceId",
+        ) ?: return null
+        val (scope, created) = pair
+        if (created) {
+            try {
+                mountDeviceRpcPlugins(scope, rpcFactory(deviceId), deviceId)
+            } catch (_: ScopeDisposedException) {
+                // Concurrent sign-out / account rotation disposed this device scope mid-mount.
+                return null
             }
         }
+        return scope
     }
 }

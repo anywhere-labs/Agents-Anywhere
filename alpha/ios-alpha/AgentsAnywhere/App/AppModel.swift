@@ -180,11 +180,6 @@ private nonisolated final class WeakAppModelBox: @unchecked Sendable {
     @MainActor init(_ value: AppModel) { self.value = value }
 }
 
-private struct WeakAccountScopeObserver {
-    weak var owner: AnyObject?
-    let handler: @MainActor (Scope) -> Void
-}
-
 struct RevokedRepairPrompt: Identifiable, Hashable {
     let id: String
     let deviceName: String
@@ -235,11 +230,12 @@ final class AppModel {
     var merger = SessionMerger()
     var projectsStore = DeviceProjectsStore()
     @ObservationIgnored let appScope: Scope
-    @ObservationIgnored private(set) var accountScope: Scope
-    @ObservationIgnored private var accountScopeObservers: [WeakAccountScopeObserver] = []
+    @ObservationIgnored let accountSessionService: AccountSessionService
+    @ObservationIgnored let deviceTopologyService: DeviceTopologyService
+    var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
+    @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
     @ObservationIgnored let devicesWatchSlot = ScopedTaskSlot()
     @ObservationIgnored let sessionsSlot = ScopedTaskSlot()
-    @ObservationIgnored let deviceScopes = ScopedKeyedRegistry<String>()
     @ObservationIgnored let lanPeerScopes = ScopedKeyedRegistry<String>()
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
     @ObservationIgnored private let reconnectDebounceSlot = ScopedTaskSlot()
@@ -632,11 +628,12 @@ final class AppModel {
     init(secrets: any SecretStore = KeychainStore()) {
         self.secrets = secrets
         let appScope = Scope.root("app")
+        let clock = SystemClockService()
         _ = try? mountPeripheralServices(
             appScope,
             http: URLSessionHttpService(),
             secretStore: LegacySecretStoreAdapter(store: secrets),
-            clock: SystemClockService()
+            clock: clock
         )
         let identity = ClientIdentityStore(store: secrets)
         let trust = TrustStore(store: secrets)
@@ -646,6 +643,17 @@ final class AppModel {
             ?? AuthSession(store: secrets, identity: identity)
         let control = ControlPlaneClient(auth: auth)
         let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity)
+        let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
+        let deviceTopologyService = DeviceTopologyService(
+            appScope: appScope,
+            accountSession: accountSessionService,
+            rpcFactory: { deviceID in tunnels.deviceRPC(for: deviceID) }
+        )
+        _ = try? mountCoreDomainServices(
+            appScope,
+            accountSession: accountSessionService,
+            deviceTopology: deviceTopologyService
+        )
         let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
         let push = PushCoordinator(
             registrar: AuthSessionPushRegistrar(auth: auth),
@@ -691,7 +699,8 @@ final class AppModel {
         self.telemetry = telemetry
         self.updateState = initialUpdateState
         self.appScope = appScope
-        self.accountScope = (try? appScope.fork("account:signed_out")) ?? Scope.root("account:signed_out")
+        self.accountSessionService = accountSessionService
+        self.deviceTopologyService = deviceTopologyService
         let weakBox = WeakAppModelBox(self)
         liveActivity.onActivityStarted = {
             Task { @MainActor in
@@ -736,37 +745,6 @@ final class AppModel {
 
     deinit {
         appScope.disposeAsync()
-    }
-
-    /// Atomically tears down the current `accountScope` (cascading to all device watchers, cache
-    /// saves, LAN peer scopes, and attached WebView bridge scopes) and forks a fresh `accountScope`
-    /// under `appScope`.
-    @discardableResult
-    func resetAccountScope(_ label: String) -> Scope {
-        let previous = accountScope
-        devicesWatchSlot.clear()
-        sessionsSlot.clear()
-        deviceScopes.disposeAll()
-        lanPeerScopes.disposeAll()
-        previous.disposeAsync()
-
-        let next = (try? appScope.fork("account:\(label)")) ?? Scope.root("account:\(label)")
-        accountScope = next
-        authSessionEpoch &+= 1
-        accountScopeObservers.removeAll { $0.owner == nil }
-        for observer in accountScopeObservers {
-            observer.handler(next)
-        }
-        return next
-    }
-
-    func observeAccountScopeChanges(owner: AnyObject, _ handler: @escaping @MainActor (Scope) -> Void) {
-        accountScopeObservers.removeAll { $0.owner == nil || $0.owner === owner }
-        accountScopeObservers.append(WeakAccountScopeObserver(owner: owner, handler: handler))
-    }
-
-    func removeAccountScopeObserver(owner: AnyObject) {
-        accountScopeObservers.removeAll { $0.owner == nil || $0.owner === owner }
     }
 
     static var currentAppVersion: String {
@@ -1413,6 +1391,7 @@ final class AppModel {
     func notifyTrustStateChanged() {
         merger.localE2EEDevices = trust.pinnedDeviceIDs()
         trustRevision &+= 1
+        syncDeviceTopologyDomain()
     }
 
     func lockBadge(for device: ListDevicesResponseDeviceRecord) -> LockBadge {

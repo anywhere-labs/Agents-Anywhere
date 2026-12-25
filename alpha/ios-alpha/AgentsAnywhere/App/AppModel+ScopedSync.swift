@@ -4,12 +4,40 @@
 // Scope tree owned here under `accountScope`:
 // - `devicesWatchSlot`: `ControlPlaneClient.watchDevices()` stream
 // - `sessionsSlot`: `ControlPlaneClient.listSessions()` + encrypted direct catch-up
-// - `deviceScopes[deviceID]` (`device:<id>`): owns per-device `sessionWatch`, `deviceWatch`,
-//   and debounced `cacheSave` child slots so offline/removal/account reset disposes all three atomically.
+// - `deviceTopologyService.deviceScope(for:)` (`device:<id>`): owns generated `CordisRpcPlugins`
+//   plus per-device `sessionWatch`, `deviceWatch`, and debounced `cacheSave` child slots so
+//   offline/removal/account reset disposes all of them atomically.
 
 import AAClientCore
 import Foundation
 import MeshCall
+
+final class AccountScopeObserverEntry: @unchecked Sendable {
+    let ownerID: ObjectIdentifier
+    weak var owner: AnyObject?
+    let handler: @MainActor (Scope) -> Void
+    private let lock = NSLock()
+    private var disposer: Disposable?
+
+    init(owner: AnyObject, handler: @escaping @MainActor (Scope) -> Void) {
+        self.ownerID = ObjectIdentifier(owner)
+        self.owner = owner
+        self.handler = handler
+    }
+
+    func setDisposer(_ disposer: @escaping Disposable) {
+        lock.withLock { self.disposer = disposer }
+    }
+
+    func dispose() {
+        let fn = lock.withLock { () -> Disposable? in
+            let current = disposer
+            disposer = nil
+            return current
+        }
+        fn?()
+    }
+}
 
 private final class DeviceScopeSlots: Sendable {
     let sessionWatch = ScopedTaskSlot()
@@ -21,18 +49,89 @@ private let deviceScopeSlotsKey = ServiceKey<DeviceScopeSlots>("device-slots")
 
 @MainActor
 extension AppModel {
-    private func ensureDeviceScope(_ deviceID: String, under account: Scope) -> (scope: Scope, slots: DeviceScopeSlots)? {
-        guard let (scope, created) = deviceScopes.getOrCreate(
-            for: deviceID,
-            under: account,
-            name: "device:\(deviceID)"
-        ) else {
-            return nil
+    // MARK: - Account Scope Rotation & Scoped RPC Resolution
+
+    /// Atomically tears down the current `accountScope` via `accountSessionService` (cascading to
+    /// `deviceTopologyService` device scopes, LAN peer scopes, watchers, and attached bridge scopes)
+    /// and forks a fresh `accountScope` under `appScope`.
+    @discardableResult
+    func resetAccountScope(_ label: String) -> Scope {
+        devicesWatchSlot.clear()
+        sessionsSlot.clear()
+        lanPeerScopes.disposeAll()
+        authSessionEpoch &+= 1
+        return accountSessionService.rotateAccountScope(label)
+    }
+
+    func observeAccountScopeChanges(owner: AnyObject, _ handler: @escaping @MainActor (Scope) -> Void) {
+        removeAccountScopeObserver(owner: owner)
+        let entry = AccountScopeObserverEntry(owner: owner, handler: handler)
+        let disposer = accountSessionService.onAccountScopeChanged { [weak self, weak entry] transition in
+            guard let nextAccount = transition.accountScope else { return }
+            let invoke: @MainActor () -> Void = {
+                guard let entry else { return }
+                guard entry.owner != nil else {
+                    entry.dispose()
+                    self?.accountScopeObserverEntries.removeAll { $0 === entry || $0.owner == nil }
+                    return
+                }
+                entry.handler(nextAccount)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { invoke() }
+            } else {
+                Task { @MainActor in invoke() }
+            }
         }
-        if created {
-            let slots = DeviceScopeSlots()
-            _ = try? scope.provide(deviceScopeSlotsKey, slots)
-            return (scope, slots)
+        entry.setDisposer(disposer)
+        accountScopeObserverEntries.append(entry)
+    }
+
+    func removeAccountScopeObserver(owner: AnyObject) {
+        let targetID = ObjectIdentifier(owner)
+        var remaining: [AccountScopeObserverEntry] = []
+        remaining.reserveCapacity(accountScopeObserverEntries.count)
+        for entry in accountScopeObserverEntries {
+            if entry.owner == nil || entry.ownerID == targetID {
+                entry.dispose()
+            } else {
+                remaining.append(entry)
+            }
+        }
+        accountScopeObserverEntries = remaining
+    }
+
+    /// Resolves the mounted Cordis-Lite `DeviceClient` from `deviceTopologyService`, falling back
+    /// to a `ScopedMeshCallRPC`-wrapped `TunnelDeviceRPC` bound to `accountScope` when `deviceID`
+    /// is not yet in the active topology.
+    func scopedDeviceClient(for deviceID: String) -> DeviceClient {
+        if let mounted = deviceTopologyService.deviceClient(for: deviceID) {
+            return mounted
+        }
+        return DeviceClient(
+            ScopedMeshCallRPC(tunnels.deviceRPC(for: deviceID), scope: accountScope),
+            instance: deviceID
+        )
+    }
+
+    /// Resolves the mounted Cordis-Lite `AgentsClient` from `deviceTopologyService`, falling back
+    /// to a `ScopedMeshCallRPC`-wrapped `TunnelDeviceRPC` bound to `accountScope`.
+    func scopedAgentsClient(for deviceID: String) -> AgentsClient {
+        if let mounted = deviceTopologyService.agentsClient(for: deviceID) {
+            return mounted
+        }
+        return AgentsClient(
+            ScopedMeshCallRPC(tunnels.deviceRPC(for: deviceID), scope: accountScope),
+            instance: deviceID
+        )
+    }
+
+    private func ensureDeviceScope(_ deviceID: String, under account: Scope) -> (scope: Scope, slots: DeviceScopeSlots)? {
+        guard !account.isDisposed,
+              let scope = deviceTopologyService.ensureDeviceScope(for: deviceID),
+              scope.isLive
+        else {
+            return nil
         }
         if let existing = scope.get(deviceScopeSlotsKey) {
             return (scope, existing)
@@ -410,7 +509,7 @@ extension AppModel {
                         guard !Task.isCancelled, !listScope.isDisposed else { return }
                         // Preserve richer live `watch_sessions` slices (with `sort_key` and real-time status)
                         // once a device's direct session stream is already active.
-                        let hasActiveSessionWatch = deviceScopes.scope(for: result.deviceID)?
+                        let hasActiveSessionWatch = deviceTopologyService.deviceScope(for: result.deviceID)?
                             .get(deviceScopeSlotsKey)?.sessionWatch.isActive == true
                         if result.status == "ok",
                            hasActiveSessionWatch,
@@ -468,12 +567,11 @@ extension AppModel {
             stopAllDeviceSessionWatchers()
             return
         }
+        syncDeviceTopologyDomain()
         let targetIDs = Set(devices.filter { isDeviceAccessible($0) }.map(\.id))
 
         if forceRestart {
             stopAllDeviceSessionWatchers()
-        } else {
-            deviceScopes.prune(keeping: targetIDs)
         }
 
         let boundAccount = accountScope
@@ -489,16 +587,18 @@ extension AppModel {
     }
 
     func stopDeviceSessionWatcher(deviceID: String) {
-        deviceScopes.dispose(for: deviceID)
+        deviceTopologyService.disposeDeviceScope(for: deviceID)
     }
 
     func stopAllDeviceSessionWatchers() {
-        deviceScopes.disposeAll()
+        deviceTopologyService.disposeAllDeviceScopes()
     }
 
     private func startDeviceWatcher(deviceID: String, deviceScope: Scope, slot: ScopedTaskSlot) {
         slot.replace(under: deviceScope, name: "device-watch:\(deviceID)") { @MainActor [weak self] watchScope in
             var backoffSeconds: Double = 1.0
+            let scopedClient = (try? scopeDeviceRpcPlugins(watchScope, deviceID: deviceID).device)
+                ?? deviceScope.get(RpcKeys.device)
             while !Task.isCancelled && !watchScope.isDisposed {
                 guard let self, self.hasActiveWorkspace, self.isAppInForeground, !watchScope.isDisposed else { return }
                 guard let dev = self.devices.first(where: { $0.id == deviceID }),
@@ -509,10 +609,9 @@ extension AppModel {
 
                 let streamStartedAt = Date()
                 let watchToken = self.projectsStore.beginWatchStream(deviceID: deviceID)
-                var activeTunnel: DeviceTunnelPool.PooledTunnel?
                 do {
-                    let (pooled, stream) = try await self.tunnels.openDeviceWatchStream(for: deviceID)
-                    activeTunnel = pooled
+                    let deviceClient = scopedClient ?? self.scopedDeviceClient(for: deviceID)
+                    let stream = try await deviceClient.watch()
                     for try await event in stream {
                         guard !Task.isCancelled, !watchScope.isDisposed else { return }
                         if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
@@ -524,10 +623,7 @@ extension AppModel {
                     guard !Task.isCancelled, !watchScope.isDisposed else { return }
                     let classified = await self.tunnels.classifyStreamError(
                         deviceID: deviceID,
-                        error: error,
-                        tunnelID: activeTunnel?.id,
-                        wasEncrypted: activeTunnel?.info.encrypted,
-                        pinnedPub: activeTunnel?.pinnedPub
+                        error: error
                     )
                     guard !Task.isCancelled, !watchScope.isDisposed else { return }
                     if Self.isTerminalSessionWatchError(classified) {
@@ -535,11 +631,10 @@ extension AppModel {
                         // stop cleanly without retry storms.
                         return
                     }
-                    if let failedTunnelID = activeTunnel?.id,
-                       let mc = classified as? MeshCallError,
+                    if let mc = classified as? MeshCallError,
                        mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
                     {
-                        await self.tunnels.invalidate(deviceID: deviceID, ifMatching: failedTunnelID)
+                        await self.tunnels.invalidate(deviceID: deviceID)
                     }
                 }
 
@@ -730,10 +825,19 @@ extension AppModel {
     }
 
     func scheduleSessionSliceCacheSave(deviceID: String) {
-        guard let (deviceScope, slots) = ensureDeviceScope(deviceID, under: accountScope) else { return }
-        slots.cacheSave.replace(under: deviceScope, name: "cache-save:\(deviceID)") { @MainActor [weak self] saveScope in
+        let boundAccount = accountScope
+        if let (deviceScope, slots) = ensureDeviceScope(deviceID, under: boundAccount) {
+            slots.cacheSave.replace(under: deviceScope, name: "cache-save:\(deviceID)") { @MainActor [weak self] saveScope in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, !saveScope.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
+                await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
+            }
+            return
+        }
+        guard !boundAccount.isDisposed else { return }
+        _ = try? boundAccount.launch { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, !saveScope.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
+            guard !Task.isCancelled, !boundAccount.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
             await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
         }
     }
