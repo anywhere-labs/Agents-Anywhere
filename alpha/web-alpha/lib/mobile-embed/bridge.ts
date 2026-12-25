@@ -92,8 +92,10 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "chrome.actions",
   "aap.v0.1",
   "rpc.unary",
+  "rpc.unary.cancel",
   "rpc.stream",
   "http.request",
+  "http.cancel",
   "term.duplex",
   "term.key",
   "ui.confirm",
@@ -404,9 +406,9 @@ export class MobileBridge {
       this.lastScrollSent = null
     }
 
-    // Track native host capabilities advertised via `chrome.theme` so newer Web Embed bundles
-    // can detect older mobile shells and degrade gracefully instead of dropping taps silently.
-    if (msg.type === "chrome.theme") {
+    // Track native host capabilities advertised via `hello` or `chrome.theme` so newer Web Embed
+    // bundles can detect older mobile shells and degrade gracefully instead of emitting unknown frames.
+    if (msg.type === "hello" || msg.type === "chrome.theme") {
       if (Array.isArray(msg.host_capabilities)) {
         this.hostCapabilities = new Set(
           msg.host_capabilities.filter((c): c is string => typeof c === "string")
@@ -760,6 +762,11 @@ export class MobileBridge {
     return this.hostCapabilities?.has(capability) === true
   }
 
+  /** Snapshot of host capabilities explicitly advertised by the native shell so far. */
+  getHostCapabilities(): ReadonlySet<string> {
+    return this.hostCapabilities ? new Set(this.hostCapabilities) : new Set()
+  }
+
   navOpenRoute(opts: {
     kind: "device" | "orches" | "settings" | "help"
     deviceId?: string
@@ -803,6 +810,9 @@ export class MobileBridge {
       const onAbort = () => {
         if (!this.pendingRpc.delete(reqId)) return
         if (timer) clearTimeout(timer)
+        if (this.hasHostCapability("rpc.unary.cancel")) {
+          this.post({ type: "rpc.unary.cancel", id: reqId })
+        }
         reject(new CallCancelledError("RPC cancelled by caller"))
       }
       const cleanup = () => {
@@ -966,7 +976,7 @@ export class MobileBridge {
       return Promise.reject(err)
     }
     if (params.signal?.aborted) {
-      return Promise.reject(new DOMException("The operation was aborted.", "AbortError"))
+      return Promise.reject(new CallCancelledError("HTTP request cancelled before dispatch"))
     }
 
     const sanitizedHeaders: Record<string, string> = {}
@@ -981,7 +991,10 @@ export class MobileBridge {
     return new Promise<MobileHttpResponse>((resolve, reject) => {
       const onAbort = () => {
         if (!this.pendingHttp.delete(reqId)) return
-        reject(new DOMException("The operation was aborted.", "AbortError"))
+        if (this.hasHostCapability("http.cancel")) {
+          this.post({ type: "http.cancel", id: reqId })
+        }
+        reject(new CallCancelledError("HTTP request cancelled by caller"))
       }
       const cleanup = () => {
         params.signal?.removeEventListener("abort", onAbort)

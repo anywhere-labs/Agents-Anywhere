@@ -8,6 +8,8 @@ import {
   pollAssistantTokensDevice,
   startAssistantTokensDevice,
 } from "@/lib/api/control-http"
+import { createHostProvidersClient } from "@/lib/api/host-http-client"
+import type { HostHttpService } from "@/lib/kernel"
 import {
   DEFAULT_DEVICE_CLIENT_ID,
   launchTokensAuthorize,
@@ -99,11 +101,15 @@ export type MobileTokensDeviceOutcome =
   | { kind: "aborted" }
 
 export interface RunMobileTokensDeviceFlowOptions {
-  serverUrl: string
+  /** Preferred host-agnostic control HTTP service (`useHostHttp()`). */
+  hostHttp?: HostHttpService
+  /** Legacy fallback for standalone callers/tests without a mounted `HostHttpService`. */
+  serverUrl?: string
   tokensUrl: string
   clientId?: string
   signal: AbortSignal
-  getFreshAccessToken: () => Promise<string>
+  /** Legacy fallback paired with `serverUrl` when `hostHttp` is not supplied. */
+  getFreshAccessToken?: () => Promise<string>
   onStateChange: (state: TokensDeviceFlowState | null) => void
   openAuthorizeUrl?: (url: string) => Promise<void>
   sleepFn?: (targetAtMs: number, expiresAtMs: number, signal: AbortSignal) => Promise<boolean>
@@ -114,7 +120,8 @@ export async function runMobileTokensDeviceFlow(
   opts: RunMobileTokensDeviceFlowOptions
 ): Promise<MobileTokensDeviceOutcome> {
   const {
-    serverUrl,
+    hostHttp,
+    serverUrl = "/api/control",
     signal,
     getFreshAccessToken,
     onStateChange,
@@ -122,6 +129,7 @@ export async function runMobileTokensDeviceFlow(
     sleepFn = sleepUntilPollOrWake,
     nowFn = Date.now,
   } = opts
+  const providersClient = hostHttp ? createHostProvidersClient(hostHttp) : null
   const requestedUrl = opts.tokensUrl.trim()
 
   onStateChange({
@@ -136,13 +144,20 @@ export async function runMobileTokensDeviceFlow(
 
   let session
   try {
-    const token = await getFreshAccessToken()
-    session = await startAssistantTokensDevice(
-      serverUrl,
-      token,
-      { tokens_url: requestedUrl || null },
-      signal
-    )
+    if (providersClient) {
+      session = await providersClient.startTokensDevice(
+        { tokens_url: requestedUrl || null },
+        signal
+      )
+    } else {
+      const token = await (getFreshAccessToken ? getFreshAccessToken() : Promise.resolve(""))
+      session = await startAssistantTokensDevice(
+        serverUrl,
+        token,
+        { tokens_url: requestedUrl || null },
+        signal
+      )
+    }
   } catch (err) {
     if (signal.aborted) return { kind: "aborted" }
     onStateChange(null)
@@ -187,17 +202,28 @@ export async function runMobileTokensDeviceFlow(
 
       let pollRes
       try {
-        const freshToken = await getFreshAccessToken()
-        pollRes = await pollAssistantTokensDevice(
-          serverUrl,
-          freshToken,
-          {
-            tokens_url: session.tokens_url,
-            device_code: session.device_code,
-            interval: intervalSec,
-          },
-          signal
-        )
+        if (providersClient) {
+          pollRes = await providersClient.pollTokensDevice(
+            {
+              tokens_url: session.tokens_url,
+              device_code: session.device_code,
+              interval: intervalSec,
+            },
+            signal
+          )
+        } else {
+          const freshToken = await (getFreshAccessToken ? getFreshAccessToken() : Promise.resolve(""))
+          pollRes = await pollAssistantTokensDevice(
+            serverUrl,
+            freshToken,
+            {
+              tokens_url: session.tokens_url,
+              device_code: session.device_code,
+              interval: intervalSec,
+            },
+            signal
+          )
+        }
         lastPollAt = nowFn()
       } catch (err) {
         if (signal.aborted) return { kind: "aborted" }
@@ -234,8 +260,14 @@ export async function runMobileTokensDeviceFlow(
 
       // Approved! `server-v3` has already exchanged the managed key and encrypted/persisted it.
       onStateChange({ ...waitingState, status: "exchanging" })
-      const freshToken = await getFreshAccessToken()
-      const connectedView = pollRes.tokens ?? (await loadAccountTokens(serverUrl, freshToken))
+      const connectedView =
+        pollRes.tokens ??
+        (providersClient
+          ? await providersClient.fetchTokens(signal)
+          : await loadAccountTokens(
+              serverUrl,
+              await (getFreshAccessToken ? getFreshAccessToken() : Promise.resolve(""))
+            ))
       if (signal.aborted) return { kind: "aborted" }
 
       onStateChange(null)

@@ -57,7 +57,15 @@ export const archBoundaryConfigs = [
               message: "Host plugins may only be mounted in web-providers.tsx.",
             },
             {
+              name: "@/lib/plugins/browser-host-plugin",
+              message: "Host plugins may only be mounted in web-providers.tsx.",
+            },
+            {
               name: "@/lib/plugins/mobile-embed-host-plugin",
+              message: "Mobile-embed host plugin may only be mounted in mobile-embed-providers.tsx.",
+            },
+            {
+              name: "@/lib/plugins/mobile-bridge-host-plugin",
               message: "Mobile-embed host plugin may only be mounted in mobile-embed-providers.tsx.",
             },
           ],

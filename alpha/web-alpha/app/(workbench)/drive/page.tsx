@@ -1,17 +1,17 @@
 "use client"
 
-import { Suspense, useEffect } from "react"
+import { Suspense, useEffect, useMemo } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
-import { toast } from "sonner"
 
 import { DriveBrowser, type DriveTab } from "@/components/drive/drive-browser"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
-import { ControlApiError, resolveDrivePath } from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostDriveClient } from "@/lib/api/host-http-client"
 import { driveFileHref, driveHref, driveTransfersHref, normalizeDrivePath } from "@/lib/drive/paths"
 import { driveLocationOf } from "@/lib/drive/refs"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 
 // The open folder lives in the address (`/drive?path=/报告/2026`), so it survives reloads and can be linked; the
 // query string (not a path segment) keeps the page a single static route for the Desktop export. `?file=<id>` opens
@@ -21,13 +21,13 @@ function DrivePageInner() {
   const { t } = useI18n()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { activeAccount } = useWorkbench()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
   const reference = searchParams.get("ref")
   const path = normalizeDrivePath(searchParams.get("path"))
   const file = searchParams.get("file")
   const tab: DriveTab = searchParams.get("tab") === "transfers" && !file ? "transfers" : "files"
   // The drive is on the cloud server; Desktop on its own (no account) has nothing to show.
-  if (!activeAccount) {
+  if (!hasAccount) {
     return (
       <div className="flex flex-1 items-center justify-center p-6">
         <div className="max-w-md space-y-1.5 text-center">
@@ -61,30 +61,33 @@ function DrivePageInner() {
 function OpenDriveRef({ reference }: { reference: string }) {
   const { t } = useI18n()
   const router = useRouter()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const serverUrl = activeAccount?.serverUrl ?? null
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
+  const driveClient = useMemo(() => createHostDriveClient(hostHttp), [hostHttp])
 
   useEffect(() => {
-    if (!serverUrl) return
-    let alive = true
+    if (!hasAccount) return
+    const controller = new AbortController()
     void (async () => {
       try {
-        const resolved = await resolveDrivePath(serverUrl, await getFreshAccessToken(), { ref: reference })
-        if (alive) router.replace(driveLocationOf(resolved))
+        const resolved = await driveClient.resolvePath({ ref: reference }, controller.signal)
+        if (!controller.signal.aborted) router.replace(driveLocationOf(resolved))
       } catch (error) {
-        if (!alive) return
-        toast.error(
+        if (controller.signal.aborted) return
+        hostUi.toast(
           error instanceof ControlApiError && (error.code === "drive_path_not_found" || error.code === "drive_invalid_ref")
             ? t("drive.refNotFound", { ref: reference })
-            : t("drive.refFailed", { ref: reference, error: error instanceof Error ? error.message : String(error) })
+            : t("drive.refFailed", { ref: reference, error: error instanceof Error ? error.message : String(error) }),
+          "danger",
         )
         router.replace(driveHref("/"))
       }
     })()
     return () => {
-      alive = false
+      controller.abort()
     }
-  }, [getFreshAccessToken, reference, router, serverUrl, t])
+  }, [driveClient, hasAccount, hostUi, reference, router, t])
 
   return <FullPageSpinner />
 }

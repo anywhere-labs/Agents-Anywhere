@@ -351,7 +351,7 @@ export async function pushProviderToCloud(
 }
 
 export async function decodeCloudProvider(
-  ctx: ProviderSyncContext,
+  ctx: Pick<ProviderSyncContext, "accountId" | "userId" | "getEncryption">,
   row: UserProviderRecordView
 ): Promise<LocalAccountProvider | null> {
   if (row.deleted) return null

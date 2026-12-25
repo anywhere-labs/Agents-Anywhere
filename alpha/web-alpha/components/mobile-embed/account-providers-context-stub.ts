@@ -4,8 +4,8 @@
 //   - Outside `<MobileProvidersScope>` (e.g. `AgentModels` on device pages), `useOptionalAccountProviders()` returns `null`.
 //   - Inside `<MobileProvidersScope>` (`chrome.route.kind === "providers"`), provides cloud-synced Model Gateway v2
 //     profiles (`/providers` + `/assistant/tokens` overrides) and account KEK/DEK passphrase encryption
-//     (`/assistant/encryption`) via `control-http.ts` (`http.request` through native Keychain/Keystore auth),
-//     with zero IDB vault dependency.
+//     (`/assistant/encryption`) via the host-agnostic `useHostHttp()` / `useHostUi()` / `useHostMirror()` services,
+//     with zero IDB vault dependency and zero `useWorkbench()` coupling.
 
 import {
   createContext,
@@ -18,20 +18,12 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
 import { runMobileTokensDeviceFlow } from "@/components/mobile-embed/mobile-tokens-device-flow"
-import {
-  ControlApiError,
-  deleteAssistantEncryption,
-  deleteUserProvider,
-  fetchAssistantEncryption,
-  listUserProviders,
-  putAssistantKeyEnvelope,
-  putUserProvider,
-  resetAssistantEncryption,
-} from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostProvidersClient } from "@/lib/api/host-http-client"
+import { shallowEqual, useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 import {
   computeProviderHash,
   encryptProvider,
@@ -56,11 +48,7 @@ import {
 } from "@/lib/providers/sync"
 import {
   buildTokensProfile,
-  disconnectAccountTokens,
   fetchTokensCatalog,
-  loadAccountTokens,
-  loadAccountTokensBalance,
-  saveAccountTokensOverrides,
   type TokensCatalogResult,
 } from "@/lib/providers/tokens"
 import type {
@@ -68,7 +56,6 @@ import type {
   TokensDeviceFlowState,
   TokensErrorState,
 } from "@/lib/state/account-providers-context"
-import { useWorkbench } from "@/lib/state/workbench-context"
 import type { LocalAccountProvider } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
@@ -85,6 +72,8 @@ const sessionDekByUser = new Map<string, { dekEpoch: number; dek: Uint8Array<Arr
 const activeDeviceFlows = new Map<string, AbortController>()
 
 const MOBILE_DEVICE_TAG = "mobile-embed"
+
+type DecodeProviderCtx = Pick<ProviderSyncContext, "accountId" | "userId" | "getEncryption">
 
 function toProviderPlainPayload(record: LocalAccountProvider): ProviderPlainPayload {
   const isV2 =
@@ -130,7 +119,7 @@ function toProviderPlainPayload(record: LocalAccountProvider): ProviderPlainPayl
 
 async function decodeCloudProviders(
   remote: readonly UserProviderRecordView[],
-  ctx: ProviderSyncContext,
+  ctx: DecodeProviderCtx,
   hasDek: boolean,
 ): Promise<{ providers: LocalAccountProvider[]; lockedCount: number }> {
   const providers: LocalAccountProvider[] = []
@@ -162,10 +151,17 @@ async function decodeCloudProviders(
 
 export function MobileProvidersScope({ children }: { children: ReactNode }) {
   const { t } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const serverUrl = activeAccount?.serverUrl ?? "/api/control"
-  const accountId = activeAccount?.accountId ?? "mobile::native"
-  const userId = activeAccount?.user.id ?? "mobile::native"
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const identity = useHostMirror(
+    (s) => ({
+      accountId: s.accountId ?? "mobile::native",
+      userId: s.userId ?? "mobile::native",
+    }),
+    shallowEqual,
+  )
+  const { accountId, userId } = identity
+  const providersClient = useMemo(() => createHostProvidersClient(hostHttp), [hostHttp])
 
   const [accountProviders, setAccountProviders] = useState<LocalAccountProvider[]>([])
   const [providersHydrated, setProvidersHydrated] = useState(false)
@@ -186,41 +182,44 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
   const scopeId = useId()
   const [tokensDeviceFlow, setTokensDeviceFlow] = useState<TokensDeviceFlowState | null>(null)
 
-  const loadTokensFromServer = useCallback(async () => {
-    setTokensLoading(true)
-    try {
-      const token = await getFreshAccessToken()
-      const status = await loadAccountTokens(serverUrl, token)
-      setTokensStatus(status)
-      setTokensOverrides(status.model_overrides ?? EMPTY_TOKENS_OVERRIDES)
-      if (status.connected && status.key && status.tokens_url) {
-        try {
-          const cat = await fetchTokensCatalog(status.tokens_url, status.key)
-          setTokensCatalog(cat)
-        } catch {
-          // Keep fallback Tokens endpoints functional even if direct catalog probe is blocked or offline.
+  const loadTokensFromServer = useCallback(
+    async (signal?: AbortSignal) => {
+      setTokensLoading(true)
+      try {
+        const status = await providersClient.fetchTokens(signal)
+        if (signal?.aborted) return
+        setTokensStatus(status)
+        setTokensOverrides(status.model_overrides ?? EMPTY_TOKENS_OVERRIDES)
+        if (status.connected && status.key && status.tokens_url) {
+          try {
+            const cat = await fetchTokensCatalog(status.tokens_url, status.key)
+            if (!signal?.aborted) setTokensCatalog(cat)
+          } catch {
+            // Keep fallback Tokens endpoints functional even if direct catalog probe is blocked or offline.
+          }
+        } else {
+          setTokensCatalog(null)
         }
-      } else {
-        setTokensCatalog(null)
+      } catch {
+        // Optional endpoint on older servers.
+      } finally {
+        if (!signal?.aborted) setTokensLoading(false)
       }
-    } catch {
-      // Optional endpoint on older servers.
-    } finally {
-      setTokensLoading(false)
-    }
-  }, [getFreshAccessToken, serverUrl])
+    },
+    [providersClient],
+  )
 
   const loadFromServer = useCallback(
-    async (overrideDek?: Uint8Array<ArrayBuffer> | null) => {
+    async (overrideDek?: Uint8Array<ArrayBuffer> | null, signal?: AbortSignal) => {
       setProvidersSyncing(true)
       try {
-        const token = await getFreshAccessToken()
         let activeDek =
           overrideDek !== undefined ? overrideDek : (sessionDekByUser.get(userId)?.dek ?? null)
         let activeEnv: AssistantKeyEnvelopeView | null = null
         let activeEncEnabled = false
         try {
-          const enc = await fetchAssistantEncryption(serverUrl, token)
+          const enc = await providersClient.fetchEncryption(signal)
+          if (signal?.aborted) return
           activeEncEnabled = enc.enabled
           activeEnv = enc.envelope
           setEncryptionEnabled(enc.enabled)
@@ -241,16 +240,15 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
             setDekBytes(null)
           }
         } catch {
+          if (signal?.aborted) return
           // Keep providers working if encryption status endpoint is unavailable.
         }
 
-        const remote = await listUserProviders(serverUrl, token)
-        const syncCtx: ProviderSyncContext = {
+        const remote = await providersClient.listProviders(signal)
+        if (signal?.aborted) return
+        const decodeCtx: DecodeProviderCtx = {
           accountId,
           userId,
-          serverUrl,
-          deviceTabId: MOBILE_DEVICE_TAG,
-          getAccessToken: getFreshAccessToken,
           getEncryption: () => ({
             enabled: activeEncEnabled,
             dek: activeDek,
@@ -258,27 +256,36 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
             dekEpoch: activeEnv?.dek_epoch ?? null,
           }),
         }
-        const decoded = await decodeCloudProviders(remote.providers, syncCtx, Boolean(activeDek))
+        const decoded = await decodeCloudProviders(remote.providers, decodeCtx, Boolean(activeDek))
+        if (signal?.aborted) return
         setAccountProviders(decoded.providers)
         setLockedCloudProvidersCount(decoded.lockedCount)
         setProvidersSyncError(null)
       } catch (err) {
+        if (signal?.aborted) return
         if (!(err instanceof ControlApiError && (err.status === 404 || err.status === 501))) {
           setProvidersSyncError(err instanceof Error ? err.message : String(err))
         }
       } finally {
-        setProvidersHydrated(true)
-        setProvidersSyncing(false)
+        if (!signal?.aborted) {
+          setProvidersHydrated(true)
+          setProvidersSyncing(false)
+        }
       }
     },
-    [accountId, getFreshAccessToken, serverUrl, userId],
+    [accountId, providersClient, userId],
   )
 
   useEffect(() => {
+    const controller = new AbortController()
     queueMicrotask(() => {
-      void loadFromServer()
-      void loadTokensFromServer()
+      if (controller.signal.aborted) return
+      void loadFromServer(undefined, controller.signal)
+      void loadTokensFromServer(controller.signal)
     })
+    return () => {
+      controller.abort()
+    }
   }, [loadFromServer, loadTokensFromServer])
 
   const pushOneProvider = useCallback(
@@ -288,7 +295,6 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       activeEnv: AssistantKeyEnvelopeView | null,
       isEnc: boolean,
     ): Promise<LocalAccountProvider> => {
-      const token = await getFreshAccessToken()
       const plain = toProviderPlainPayload(record)
       const hash = await computeProviderHash(plain)
       let body: Record<string, unknown>
@@ -330,7 +336,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
             : {}),
         }
       }
-      const saved = await putUserProvider(serverUrl, token, record.id, body)
+      const saved = await providersClient.putProvider(record.id, body)
       return {
         ...record,
         updatedAt: saved.updated_at,
@@ -339,7 +345,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         encrypted: isEnc,
       }
     },
-    [getFreshAccessToken, serverUrl, userId],
+    [providersClient, userId],
   )
 
   const saveAccountProvider = useCallback(
@@ -358,15 +364,14 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
 
   const deleteAccountProvider = useCallback(
     async (id: string): Promise<void> => {
-      const token = await getFreshAccessToken()
-      await deleteUserProvider(serverUrl, token, id, {
+      await providersClient.deleteProvider(id, {
         device: MOBILE_DEVICE_TAG,
         updatedAt: Date.now(),
       })
       setAccountProviders((prev) => prev.filter((p) => p.id !== id))
       setProvidersSyncError(null)
     },
-    [getFreshAccessToken, serverUrl],
+    [providersClient],
   )
 
   const syncProvidersNow = useCallback(async () => {
@@ -379,12 +384,11 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         ...overrides,
         updated_at: Date.now(),
       }
-      const token = await getFreshAccessToken()
-      const saved = await saveAccountTokensOverrides(serverUrl, token, next)
+      const saved = await providersClient.putTokensOverrides(next)
       setTokensStatus(saved)
       setTokensOverrides(saved.model_overrides ?? next)
     },
-    [getFreshAccessToken, serverUrl],
+    [providersClient],
   )
 
   const refreshTokens = useCallback(async () => {
@@ -392,13 +396,12 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
   }, [loadTokensFromServer])
 
   const disconnectTokens = useCallback(async () => {
-    const token = await getFreshAccessToken()
-    await disconnectAccountTokens(serverUrl, token)
+    await providersClient.deleteTokens()
     setTokensCatalog(null)
     setTokensBalance(null)
     setTokensError(null)
     await loadTokensFromServer()
-  }, [getFreshAccessToken, loadTokensFromServer, serverUrl])
+  }, [loadTokensFromServer, providersClient])
 
   const cancelTokensDeviceConnect = useCallback(() => {
     activeDeviceFlows.get(scopeId)?.abort()
@@ -422,28 +425,30 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setTokensError(null)
       try {
         const outcome = await runMobileTokensDeviceFlow({
-          serverUrl,
+          hostHttp,
           tokensUrl: options.tokensUrl,
           clientId: options.clientId,
           signal: ctrl.signal,
-          getFreshAccessToken,
           onStateChange: setTokensDeviceFlow,
+          openAuthorizeUrl: async (url) => {
+            hostUi.openExternalUrl(url)
+          },
         })
         if (ctrl.signal.aborted || outcome.kind === "aborted") return
         if (outcome.kind === "server_upgrade_required") {
-          toast.error(t("assistant.tokensDeviceServerUpgradeRequired"))
+          hostUi.toast(t("assistant.tokensDeviceServerUpgradeRequired"), "danger")
           return
         }
         if (outcome.kind === "denied") {
-          toast.message(t("assistant.tokensDeviceDenied"))
+          hostUi.toast(t("assistant.tokensDeviceDenied"), "info")
           return
         }
         if (outcome.kind === "expired") {
-          toast.error(t("assistant.tokensDeviceExpired"))
+          hostUi.toast(t("assistant.tokensDeviceExpired"), "danger")
           return
         }
         if (outcome.kind === "error") {
-          toast.error(outcome.message)
+          hostUi.toast(outcome.message, "danger")
           return
         }
 
@@ -451,15 +456,15 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         setTokensStatus(connectedView)
         setTokensOverrides(connectedView.model_overrides ?? EMPTY_TOKENS_OVERRIDES)
         setTokensError(null)
-        toast.success(t("assistant.tokensConnected"))
+        hostUi.toast(t("assistant.tokensConnected"), "success")
 
         if (connectedView.connected && connectedView.key && connectedView.tokens_url) {
           void fetchTokensCatalog(connectedView.tokens_url, connectedView.key)
             .then((cat) => setTokensCatalog(cat))
             .catch(() => undefined)
         }
-        void getFreshAccessToken()
-          .then((freshToken) => loadAccountTokensBalance(serverUrl, freshToken))
+        void providersClient
+          .fetchTokensBalance()
           .then((bal) => setTokensBalance(bal))
           .catch(() => undefined)
       } finally {
@@ -468,15 +473,14 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         }
       }
     },
-    [getFreshAccessToken, scopeId, serverUrl, t],
+    [hostHttp, hostUi, providersClient, scopeId, t],
   )
 
   const enableEncryption = useCallback(
     async (password: string) => {
-      const token = await getFreshAccessToken()
       const dek = generateDek()
       const wrapped = await wrapDekWithPassword(password, dek)
-      const res = await putAssistantKeyEnvelope(serverUrl, token, {
+      const res = await providersClient.putKeyEnvelope({
         ...wrapped,
         expected_version: envelope?.key_version ?? null,
         device: MOBILE_DEVICE_TAG,
@@ -501,10 +505,9 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     [
       accountProviders,
       envelope?.key_version,
-      getFreshAccessToken,
       loadFromServer,
+      providersClient,
       pushOneProvider,
-      serverUrl,
       userId,
     ],
   )
@@ -529,9 +532,8 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
   const changeEncryptionPassword = useCallback(
     async (newPassword: string) => {
       if (!dekBytes || !envelope) throw new Error("Unlock encryption first before changing password")
-      const token = await getFreshAccessToken()
       const wrapped = await wrapDekWithPassword(newPassword, dekBytes)
-      const res = await putAssistantKeyEnvelope(serverUrl, token, {
+      const res = await providersClient.putKeyEnvelope({
         ...wrapped,
         expected_version: envelope.key_version,
         device: MOBILE_DEVICE_TAG,
@@ -541,19 +543,18 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         sessionDekByUser.set(userId, { dekEpoch: res.envelope.dek_epoch, dek: dekBytes })
       }
     },
-    [dekBytes, envelope, getFreshAccessToken, serverUrl, userId],
+    [dekBytes, envelope, providersClient, userId],
   )
 
   const resetEncryption = useCallback(
     async (newPassword?: string) => {
-      const token = await getFreshAccessToken()
       let nextDek: Uint8Array<ArrayBuffer> | null = null
       let newEnvelope = null
       if (newPassword && newPassword.trim()) {
         nextDek = generateDek()
         newEnvelope = await wrapDekWithPassword(newPassword, nextDek)
       }
-      const res = await resetAssistantEncryption(serverUrl, token, {
+      const res = await providersClient.resetEncryption({
         confirm_wipe: true,
         new_envelope: newEnvelope,
         wipe_drive_vfs: true,
@@ -574,20 +575,19 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         wipedProviders: res.wiped_providers ?? 0,
       }
     },
-    [getFreshAccessToken, loadFromServer, serverUrl, userId],
+    [loadFromServer, providersClient, userId],
   )
 
   const disableEncryption = useCallback(
     async (confirmWipe: boolean) => {
-      const token = await getFreshAccessToken()
-      const res = await deleteAssistantEncryption(serverUrl, token, confirmWipe)
+      const res = await providersClient.deleteEncryption(confirmWipe)
       sessionDekByUser.delete(userId)
       setEncryptionEnabled(res.enabled)
       setEnvelope(res.envelope)
       setDekBytes(null)
       await loadFromServer(null)
     },
-    [getFreshAccessToken, loadFromServer, serverUrl, userId],
+    [loadFromServer, providersClient, userId],
   )
 
   const refreshTokensBalance = useCallback(async () => {
@@ -597,15 +597,14 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     }
     setTokensBalanceLoading(true)
     try {
-      const token = await getFreshAccessToken()
-      const res = await loadAccountTokensBalance(serverUrl, token)
+      const res = await providersClient.fetchTokensBalance()
       setTokensBalance(res)
     } catch {
       // Non-fatal
     } finally {
       setTokensBalanceLoading(false)
     }
-  }, [getFreshAccessToken, serverUrl, tokensStatus?.connected])
+  }, [providersClient, tokensStatus?.connected])
 
   const tokensProfile = useMemo<ModelProviderProfile | null>(() => {
     if (!tokensStatus?.connected || !tokensStatus.key) return null
