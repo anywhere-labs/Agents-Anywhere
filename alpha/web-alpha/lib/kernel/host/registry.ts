@@ -1,14 +1,15 @@
 /**
- * React-free `HostRegistry`: stable `ObservableStore`s and delegating facades for the 5 Host
- * Capability Services (`http`, `rpc`, `ui`, `mirror`, `capabilities`).
+ * React-free `HostRegistry`: stable `ObservableStore`s and delegating facades for the 6 Host
+ * Capability Services (`http`, `rpc`, `ui`, `mirror`, `capabilities`, `workspace`).
  *
  * Uses stacked token bindings so synchronous React layout mounts and asynchronous Cordis Fiber
  * mounts compose safely under React 19 StrictMode without ever dropping an active host binding.
  */
 
-import { CallCancelledError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
+import { CallCancelledError, MeshCallError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
 
 import type { ControlHttpResponse } from "@/lib/api/control-http"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type {
   TerminalAttachRequest,
   TerminalInputFrame,
@@ -33,6 +34,7 @@ import {
   type HostUiToastOptions,
   type HostUiToastTone,
 } from "./types"
+import { createDelegatingHostWorkspace, type HostWorkspaceService } from "./workspace"
 
 const EMPTY_CAPABILITIES: ReadonlySet<string> = new Set()
 
@@ -46,12 +48,14 @@ interface HostBindingEntry {
 export class HostRegistry {
   readonly mirrorStore: ObservableStore<HostMirrorSnapshot>
   readonly capabilitiesStore: ObservableStore<ReadonlySet<string>>
+  readonly tunnelManagerStore: ObservableStore<DeviceTunnelManager | null>
   readonly boundStore: ObservableStore<boolean>
 
   private readonly _bindings: HostBindingEntry[] = []
   private _bundle: HostCapabilitiesBundle | null = null
   private _unsubMirror: (() => void) | null = null
   private _unsubCaps: (() => void) | null = null
+  private _unsubTunnel: (() => void) | null = null
   private _disposed = false
   private readonly _defaultMode: WebHostMode
   private readonly _waiters = new Set<{
@@ -64,6 +68,7 @@ export class HostRegistry {
   readonly ui: HostUiService
   readonly mirror: HostMirrorService
   readonly capabilities: HostCapabilitiesService
+  readonly workspace: HostWorkspaceService
 
   constructor(defaultMode: WebHostMode = "web") {
     this._defaultMode = defaultMode
@@ -71,26 +76,31 @@ export class HostRegistry {
       createDefaultHostMirrorSnapshot(defaultMode),
     )
     this.capabilitiesStore = new ObservableStore<ReadonlySet<string>>(EMPTY_CAPABILITIES)
+    this.tunnelManagerStore = new ObservableStore<DeviceTunnelManager | null>(null)
     this.boundStore = new ObservableStore<boolean>(false)
 
     this.http = {
-      request: (
-        relativePath: string,
-        init?: HostHttpRequestInit,
-      ): Promise<ControlHttpResponse> => {
-        if (this._bundle) {
-          return this._bundle.http.request(relativePath, init)
-        }
+      request: (relativePath: string, init?: HostHttpRequestInit): Promise<ControlHttpResponse> => {
+        if (this._bundle) return this._bundle.http.request(relativePath, init)
         return this._requireBundle(init?.signal).then((b) => b.http.request(relativePath, init))
       },
-      requestJson: <T,>(
-        relativePath: string,
-        init?: HostHttpRequestInit,
-      ): Promise<T> => {
-        if (this._bundle) {
-          return this._bundle.http.requestJson<T>(relativePath, init)
+      requestJson: <T,>(relativePath: string, init?: HostHttpRequestInit): Promise<T> => {
+        if (this._bundle) return this._bundle.http.requestJson<T>(relativePath, init)
+        return this._requireBundle(init?.signal).then((b) =>
+          b.http.requestJson<T>(relativePath, init),
+        )
+      },
+      openEventStream: (relativePath: string, init?: HostHttpRequestInit): Promise<Response> => {
+        const invoke = (bundle: HostCapabilitiesBundle) => {
+          if (!bundle.http.openEventStream) {
+            return Promise.reject(
+              new MeshCallError("unimplemented", "openEventStream not supported by active host"),
+            )
+          }
+          return bundle.http.openEventStream(relativePath, init)
         }
-        return this._requireBundle(init?.signal).then((b) => b.http.requestJson<T>(relativePath, init))
+        if (this._bundle) return invoke(this._bundle)
+        return this._requireBundle(init?.signal).then(invoke)
       },
       resolveBinaryUrl: (relativePath: string): Promise<string> => {
         const invoke = (bundle: HostCapabilitiesBundle) => {
@@ -105,6 +115,8 @@ export class HostRegistry {
     }
 
     this.rpc = {
+      tunnelManagerStore: this.tunnelManagerStore,
+      getTunnelManager: () => this.tunnelManagerStore.getSnapshot(),
       getDeviceRpc: (deviceId: string): MeshCallRpc =>
         createDelegatingDeviceRpc(
           () => this._bundle,
@@ -116,9 +128,7 @@ export class HostRegistry {
         req: TerminalAttachRequest,
         signal?: AbortSignal,
       ): RpcDuplex<TerminalInputFrame, TerminalOutputFrame> => {
-        if (this._bundle) {
-          return this._bundle.rpc.attachTerminal(deviceId, req, signal)
-        }
+        if (this._bundle) return this._bundle.rpc.attachTerminal(deviceId, req, signal)
         return createDeferredRpcDuplex(
           this._requireBundle(signal).then((b) => b.rpc.attachTerminal(deviceId, req, signal)),
         )
@@ -160,6 +170,10 @@ export class HostRegistry {
       store: this.capabilitiesStore,
       has: (capability: string) => this.capabilitiesStore.getSnapshot().has(capability),
     }
+    this.workspace = createDelegatingHostWorkspace(
+      () => this._bundle?.workspace ?? null,
+      () => this._requireBundle().then((b) => b.workspace),
+    )
   }
 
   get currentBundle(): HostCapabilitiesBundle | null {
@@ -179,9 +193,7 @@ export class HostRegistry {
       const idx = this._bindings.findIndex((entry) => entry.token === token)
       if (idx < 0) return
       this._bindings.splice(idx, 1)
-      if (!this._disposed) {
-        this._activateTopBinding()
-      }
+      if (!this._disposed) this._activateTopBinding()
     }
   }
 
@@ -191,6 +203,7 @@ export class HostRegistry {
     this._bindings.length = 0
     this._detachListeners()
     this._bundle = null
+    this.tunnelManagerStore.setState(null)
     this.boundStore.setState(false)
     const err = new CallCancelledError("WebKernel host registry disposed")
     for (const waiter of [...this._waiters]) {
@@ -205,6 +218,7 @@ export class HostRegistry {
       if (next) {
         this.mirrorStore.setState(next.mirror.store.getSnapshot())
         this.capabilitiesStore.setState(next.capabilities.store.getSnapshot())
+        this.tunnelManagerStore.setState(next.rpc.tunnelManagerStore.getSnapshot())
       }
       return
     }
@@ -214,18 +228,23 @@ export class HostRegistry {
       this.boundStore.setState(false)
       this.mirrorStore.setState(createDefaultHostMirrorSnapshot(this._defaultMode))
       this.capabilitiesStore.setState(EMPTY_CAPABILITIES)
+      this.tunnelManagerStore.setState(null)
       return
     }
     this.mirrorStore.setState(next.mirror.store.getSnapshot())
     this.capabilitiesStore.setState(next.capabilities.store.getSnapshot())
+    this.tunnelManagerStore.setState(next.rpc.tunnelManagerStore.getSnapshot())
     this._unsubMirror = next.mirror.store.subscribe(() => {
-      if (this._bundle === next) {
-        this.mirrorStore.setState(next.mirror.store.getSnapshot())
-      }
+      if (this._bundle === next) this.mirrorStore.setState(next.mirror.store.getSnapshot())
     })
     this._unsubCaps = next.capabilities.store.subscribe(() => {
       if (this._bundle === next) {
         this.capabilitiesStore.setState(next.capabilities.store.getSnapshot())
+      }
+    })
+    this._unsubTunnel = next.rpc.tunnelManagerStore.subscribe(() => {
+      if (this._bundle === next) {
+        this.tunnelManagerStore.setState(next.rpc.tunnelManagerStore.getSnapshot())
       }
     })
     this.boundStore.setState(true)
@@ -240,6 +259,8 @@ export class HostRegistry {
     this._unsubMirror = null
     this._unsubCaps?.()
     this._unsubCaps = null
+    this._unsubTunnel?.()
+    this._unsubTunnel = null
   }
 
   private _requireBundle(signal?: AbortSignal): Promise<HostCapabilitiesBundle> {

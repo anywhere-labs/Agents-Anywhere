@@ -1,23 +1,27 @@
 /**
  * Host-agnostic capability service contracts for the Cordis v4 Web Kernel.
  *
- * Business components depend ONLY on these 5 uniform services (`ctx.hostHttp`, `ctx.hostRpc`,
- * `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`) and never inspect `window.aaDesktop`,
- * `isNativeMobileBridgeActive()`, or pull raw Bearer tokens / server origins from `useWorkbench()`.
+ * Business components depend ONLY on these 6 uniform services (`ctx.hostHttp`, `ctx.hostRpc`,
+ * `ctx.hostUi`, `ctx.hostMirror`, `ctx.hostCapabilities`, `ctx.hostWorkspace`) and never inspect
+ * `window.aaDesktop`, `isNativeMobileBridgeActive()`, or pull raw Bearer tokens / server origins
+ * from `useWorkbench()`.
  */
 
 import type { MeshCallRpc, RpcDuplex } from "meshcall/web"
 
 import { ControlApiError, type ControlHttpResponse } from "@/lib/api/control-http"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { BridgeRoute, BridgeTheme } from "@/lib/mobile-embed/protocol"
 import type {
   DeviceRecord,
+  ProjectRecordView,
   TerminalAttachRequest,
   TerminalInputFrame,
   TerminalOutputFrame,
 } from "@/lib/types/v3"
 import type { WebHostMode } from "../host-env"
 import type { ReadonlyObservableStore } from "../store"
+import type { HostWorkspaceService } from "./workspace"
 
 // ── 1. Control-Plane HTTP (relative paths only; host handles origin/auth/cookies/tokens) ───────
 
@@ -25,19 +29,24 @@ export interface HostHttpRequestInit {
   readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD"
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: BodyInit | null
+  readonly cache?: RequestCache
   readonly signal?: AbortSignal
 }
 
 export interface HostHttpService {
   request(relativePath: string, init?: HostHttpRequestInit): Promise<ControlHttpResponse>
   requestJson<T>(relativePath: string, init?: HostHttpRequestInit): Promise<T>
+  /** Opens a streaming `text/event-stream` response (available when host advertises `"http.sse"`). */
+  openEventStream?(relativePath: string, init?: HostHttpRequestInit): Promise<Response>
   /** Resolves a zero-Base64 preview/download URL (direct origin URL on Web/Desktop, blob URL on Mobile). */
   resolveBinaryUrl?(relativePath: string): Promise<string>
 }
 
-// ── 2. Device Business RPC & Terminal Duplex (narrow interface, zero pairing/key leakage) ──────
+// ── 2. Device Business RPC & Terminal Duplex (narrow interface + reactive tunnel manager) ──────
 
 export interface HostRpcService {
+  readonly tunnelManagerStore: ReadonlyObservableStore<DeviceTunnelManager | null>
+  getTunnelManager(): DeviceTunnelManager | null
   getDeviceRpc(deviceId: string): MeshCallRpc
   attachTerminal(
     deviceId: string,
@@ -50,8 +59,14 @@ export interface HostRpcService {
 
 export type HostUiToastTone = "info" | "success" | "warning" | "danger"
 
+export interface HostUiToastAction {
+  readonly label: string
+  readonly onClick: () => void
+}
+
 export interface HostUiToastOptions {
   readonly description?: string
+  readonly action?: HostUiToastAction
 }
 
 export interface HostUiConfirmOptions {
@@ -128,7 +143,9 @@ export interface HostMirrorSnapshot {
   readonly hostMode: WebHostMode
   readonly accountId: string | null
   readonly userId: string | null
+  readonly localDeviceId: string | null
   readonly devices: readonly DeviceRecord[]
+  readonly deviceProjectsMap: Readonly<Record<string, readonly ProjectRecordView[]>>
   readonly pairedDeviceIds: ReadonlySet<string>
   readonly theme: BridgeTheme
   readonly locale: string
@@ -152,6 +169,7 @@ export interface HostCapabilitiesBundle {
   readonly ui: HostUiService
   readonly mirror: HostMirrorService
   readonly capabilities: HostCapabilitiesService
+  readonly workspace: HostWorkspaceService
 }
 
 export const DEFAULT_HOST_BRIDGE_THEME: BridgeTheme = {
@@ -162,12 +180,16 @@ export const DEFAULT_HOST_BRIDGE_THEME: BridgeTheme = {
   high_contrast: false,
 }
 
+const EMPTY_DEVICE_PROJECTS_MAP: Readonly<Record<string, readonly ProjectRecordView[]>> = {}
+
 export function createDefaultHostMirrorSnapshot(mode: WebHostMode = "web"): HostMirrorSnapshot {
   return {
     hostMode: mode,
     accountId: null,
     userId: null,
+    localDeviceId: null,
     devices: [],
+    deviceProjectsMap: EMPTY_DEVICE_PROJECTS_MAP,
     pairedDeviceIds: new Set<string>(),
     theme: DEFAULT_HOST_BRIDGE_THEME,
     locale: "zh-CN",

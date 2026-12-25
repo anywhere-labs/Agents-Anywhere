@@ -6,24 +6,40 @@
  * process-global `setControlHttpTransport(...)` overrides.
  */
 
+import { ControlApiError, type PreviewAuthCodeResponse } from "@/lib/api/control-http"
 import type { HostHttpService } from "@/lib/kernel"
 import type {
+  AcceptShareInviteResponse,
   AssistantEncryptionStatusResponse,
   AssistantKeyEnvelopeView,
   AssistantTokensBalanceView,
   AssistantTokensDevicePollView,
   AssistantTokensDeviceStartView,
   AssistantTokensView,
+  CreateShareInviteRequest,
+  CreateShareInviteResponse,
+  DeviceSharesListResponse,
+  DriveConflictPolicy,
+  DriveEncryptionMode,
   DriveEntriesResponse,
   DriveFileView,
   DriveFolderDeleteResponse,
   DriveFolderMoveResponse,
   DriveFolderView,
+  DrivePurpose,
+  DriveQuotaView,
   DriveResolveResponse,
   DriveShareLinkView,
+  DriveTransferProgressPhase,
+  DriveTransferSourceKind,
+  DriveTransferSseEvent,
+  DriveTransferTaskView,
   ListDriveShareLinksResponse,
+  ListDriveTransfersResponse,
   ListUserProvidersResponse,
   PresignedHttpTarget,
+  RevokeShareResponse,
+  ShareInvitePreviewResponse,
   TokensModelOverrides,
   UserProviderRecordView,
 } from "@/lib/types/v3"
@@ -328,6 +344,338 @@ export function createHostProvidersClient(http: HostHttpService): HostProvidersC
         body: JSON.stringify(payload),
         signal,
       })
+    },
+  }
+}
+
+// ── Drive Quota, Uploads & Transfer Ledger (including optional SSE event stream) ───────────────
+
+export interface HostDriveUploadCreatePayload {
+  purpose: DrivePurpose
+  size_bytes: number
+  sha256: string
+  filename?: string | null
+  mime_type?: string | null
+  vfs_path?: string | null
+  path?: string | null
+  folder?: string | null
+  on_conflict?: DriveConflictPolicy | null
+  ttl_seconds?: number | null
+  encryption_mode?: DriveEncryptionMode
+  encryption_nonce?: string | null
+  encryption_key_version?: number | null
+  encrypted_meta?: string | null
+  source_kind?: DriveTransferSourceKind | null
+  source_device_id?: string | null
+  source_device_name?: string | null
+  source_path?: string | null
+}
+
+export interface HostDriveUploadProgressPayload {
+  phase?: DriveTransferProgressPhase
+  transferred_bytes: number
+  total_bytes?: number
+  bytes_per_second?: number | null
+}
+
+export interface HostDriveTransfersClient {
+  fetchDriveQuota(signal?: AbortSignal): Promise<DriveQuotaView>
+  createDriveUpload(
+    payload: HostDriveUploadCreatePayload,
+    signal?: AbortSignal,
+  ): Promise<{ file: DriveFileView; upload: PresignedHttpTarget }>
+  completeDriveUpload(
+    fileId: string,
+    etag?: string | null,
+    onConflict?: DriveConflictPolicy | null,
+    signal?: AbortSignal,
+  ): Promise<DriveFileView>
+  reportDriveUploadProgress(
+    fileId: string,
+    payload: HostDriveUploadProgressPayload,
+    signal?: AbortSignal,
+  ): Promise<DriveTransferTaskView>
+  listDriveTransfers(signal?: AbortSignal): Promise<ListDriveTransfersResponse>
+  cancelDriveTransfer(
+    fileId: string,
+    opts?: { reason?: "cancelled" | "failed"; error?: string; signal?: AbortSignal },
+  ): Promise<{ ok: boolean }>
+  deleteDriveTransfer(fileId: string, signal?: AbortSignal): Promise<{ ok: boolean }>
+  dismissDriveTransfer(fileId: string, signal?: AbortSignal): Promise<{ ok: boolean }>
+  clearDriveTransfers(signal?: AbortSignal): Promise<{ ok: boolean }>
+  streamDriveTransferEvents(
+    onEvent: (ev: DriveTransferSseEvent) => void,
+    signal: AbortSignal,
+  ): Promise<void>
+}
+
+export function createHostDriveTransfersClient(http: HostHttpService): HostDriveTransfersClient {
+  const deleteTransfer = (fileId: string, signal?: AbortSignal) =>
+    http.requestJson<{ ok: boolean }>(`/drive/transfers/${encodeURIComponent(fileId)}`, {
+      method: "DELETE",
+      signal,
+    })
+
+  return {
+    fetchDriveQuota(signal) {
+      return http.requestJson<DriveQuotaView>("/drive/quota", { cache: "no-store", signal })
+    },
+    createDriveUpload(payload, signal) {
+      return http.requestJson<{ file: DriveFileView; upload: PresignedHttpTarget }>(
+        "/drive/uploads",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+          signal,
+        },
+      )
+    },
+    completeDriveUpload(fileId, etag, onConflict, signal) {
+      return http.requestJson<DriveFileView>(
+        `/drive/files/${encodeURIComponent(fileId)}/complete`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...(etag ? { etag } : {}),
+            ...(onConflict ? { on_conflict: onConflict } : {}),
+          }),
+          signal,
+        },
+      )
+    },
+    reportDriveUploadProgress(fileId, payload, signal) {
+      return http.requestJson<DriveTransferTaskView>(
+        `/drive/uploads/${encodeURIComponent(fileId)}/progress`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            phase: payload.phase ?? "uploading",
+            transferred_bytes: Math.max(0, Math.floor(payload.transferred_bytes)),
+            ...(payload.total_bytes !== undefined
+              ? { total_bytes: Math.max(0, Math.floor(payload.total_bytes)) }
+              : {}),
+            ...(payload.bytes_per_second !== undefined && payload.bytes_per_second !== null
+              ? { bytes_per_second: Math.max(0, Math.floor(payload.bytes_per_second)) }
+              : {}),
+          }),
+          signal,
+        },
+      )
+    },
+    listDriveTransfers(signal) {
+      return http.requestJson<ListDriveTransfersResponse>("/drive/transfers", { signal })
+    },
+    cancelDriveTransfer(fileId, opts) {
+      const qs = new URLSearchParams()
+      qs.set("reason", opts?.reason ?? "cancelled")
+      if (opts?.error) qs.set("error", opts.error.slice(0, 500))
+      return http.requestJson<{ ok: boolean }>(
+        `/drive/files/${encodeURIComponent(fileId)}?${qs.toString()}`,
+        {
+          method: "DELETE",
+          signal: opts?.signal,
+        },
+      )
+    },
+    deleteDriveTransfer: deleteTransfer,
+    dismissDriveTransfer: deleteTransfer,
+    clearDriveTransfers(signal) {
+      return http.requestJson<{ ok: boolean }>("/drive/transfers", {
+        method: "DELETE",
+        signal,
+      })
+    },
+    async streamDriveTransferEvents(onEvent, signal) {
+      if (!http.openEventStream) {
+        throw new ControlApiError(
+          405,
+          "sse_unsupported",
+          "Host does not support SSE event streams",
+        )
+      }
+      const res = await http.openEventStream("/drive/transfers/events", { signal })
+      if (!res.ok || !res.body) {
+        throw new ControlApiError(
+          res.status,
+          "sse_failed",
+          `Drive transfer SSE stream failed (${res.status})`,
+        )
+      }
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+      let currentEvent = "message"
+      let dataLines: string[] = []
+
+      const onAbort = () => {
+        void reader.cancel().catch(() => undefined)
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+
+      const flush = () => {
+        if (!dataLines.length) {
+          currentEvent = "message"
+          return
+        }
+        const raw = dataLines.join("\n")
+        const ev = currentEvent
+        currentEvent = "message"
+        dataLines = []
+        try {
+          const parsed = JSON.parse(raw)
+          if (!parsed || typeof parsed !== "object") return
+          if (ev === "upsert" || ev === "remove" || ev === "cleared") {
+            onEvent({ event: ev, data: parsed } as DriveTransferSseEvent)
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      }
+
+      try {
+        while (!signal.aborted) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split(/\r?\n/)
+          buffer = lines.pop() ?? ""
+          for (const line of lines) {
+            if (line === "") {
+              flush()
+            } else if (line.startsWith(":")) {
+              // comment / heartbeat
+            } else if (line.startsWith("event:")) {
+              currentEvent = line.slice(6).trim()
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim())
+            }
+          }
+        }
+      } finally {
+        signal.removeEventListener("abort", onAbort)
+        await reader.cancel().catch(() => undefined)
+      }
+    },
+  }
+}
+
+// ── Port Previews (`/previews/*`) ──────────────────────────────────────────────────────────────
+
+export interface HostPreviewsClient {
+  createPreviewAuthCode(
+    previewId: string,
+    nextPath?: string,
+    signal?: AbortSignal,
+  ): Promise<PreviewAuthCodeResponse>
+}
+
+export function createHostPreviewsClient(http: HostHttpService): HostPreviewsClient {
+  return {
+    createPreviewAuthCode(previewId, nextPath = "/", signal) {
+      return http.requestJson<PreviewAuthCodeResponse>(
+        `/previews/${encodeURIComponent(previewId)}/auth-code`,
+        {
+          method: "POST",
+          body: JSON.stringify({ next_path: nextPath }),
+          signal,
+        },
+      )
+    },
+  }
+}
+
+// ── Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`) ──────────────────────────────
+
+export interface HostDeviceSharesClient {
+  listDeviceShares(deviceId: string, signal?: AbortSignal): Promise<DeviceSharesListResponse>
+  createDeviceShareInvite(
+    deviceId: string,
+    req: CreateShareInviteRequest,
+    signal?: AbortSignal,
+  ): Promise<CreateShareInviteResponse>
+  revokeDeviceShareInvite(
+    deviceId: string,
+    inviteId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean }>
+  removeDeviceShareMember(
+    deviceId: string,
+    shareId: string,
+    signal?: AbortSignal,
+  ): Promise<RevokeShareResponse>
+  revokeAllDeviceShares(
+    deviceId: string,
+    targets?: { shareIds?: readonly string[]; inviteIds?: readonly string[] },
+    signal?: AbortSignal,
+  ): Promise<{ revokedShares: number; revokedInvites: number }>
+  leaveSharedDevice(deviceId: string, signal?: AbortSignal): Promise<RevokeShareResponse>
+  previewShareInvite(inviteToken: string, signal?: AbortSignal): Promise<ShareInvitePreviewResponse>
+  acceptShareInvite(inviteToken: string, signal?: AbortSignal): Promise<AcceptShareInviteResponse>
+}
+
+export function createHostDeviceSharesClient(http: HostHttpService): HostDeviceSharesClient {
+  const listDeviceShares = (deviceId: string, signal?: AbortSignal) =>
+    http.requestJson<DeviceSharesListResponse>(
+      `/devices/${encodeURIComponent(deviceId)}/shares`,
+      { method: "GET", signal },
+    )
+  const revokeDeviceShareInvite = (deviceId: string, inviteId: string, signal?: AbortSignal) =>
+    http.requestJson<{ ok: boolean }>(
+      `/devices/${encodeURIComponent(deviceId)}/shares/invites/${encodeURIComponent(inviteId)}`,
+      { method: "DELETE", signal },
+    )
+  const removeDeviceShareMember = (deviceId: string, shareId: string, signal?: AbortSignal) =>
+    http.requestJson<RevokeShareResponse>(
+      `/devices/${encodeURIComponent(deviceId)}/shares/${encodeURIComponent(shareId)}`,
+      { method: "DELETE", signal },
+    )
+
+  return {
+    listDeviceShares,
+    createDeviceShareInvite(deviceId, req, signal) {
+      return http.requestJson<CreateShareInviteResponse>(
+        `/devices/${encodeURIComponent(deviceId)}/shares/invites`,
+        { method: "POST", body: JSON.stringify(req), signal },
+      )
+    },
+    revokeDeviceShareInvite,
+    removeDeviceShareMember,
+    async revokeAllDeviceShares(deviceId, targets, signal) {
+      let shareIds = targets?.shareIds
+      let inviteIds = targets?.inviteIds
+      if (shareIds === undefined || inviteIds === undefined) {
+        const snapshot = await listDeviceShares(deviceId, signal)
+        shareIds ??= snapshot.shares.map((s) => s.share_id)
+        inviteIds ??= snapshot.invites.map((inv) => inv.invite_id)
+      }
+      const ops: Promise<unknown>[] = [
+        ...shareIds.map((id) => removeDeviceShareMember(deviceId, id, signal)),
+        ...inviteIds.map((id) => revokeDeviceShareInvite(deviceId, id, signal)),
+      ]
+      const results = await Promise.allSettled(ops)
+      const rejected = results.find(
+        (r): r is PromiseRejectedResult => r.status === "rejected",
+      )
+      if (rejected) throw rejected.reason
+      return { revokedShares: shareIds.length, revokedInvites: inviteIds.length }
+    },
+    leaveSharedDevice(deviceId, signal) {
+      return http.requestJson<RevokeShareResponse>(
+        `/devices/${encodeURIComponent(deviceId)}/shares/me`,
+        { method: "DELETE", signal },
+      )
+    },
+    previewShareInvite(inviteToken, signal) {
+      return http.requestJson<ShareInvitePreviewResponse>(
+        `/shares/invites/${encodeURIComponent(inviteToken)}`,
+        { method: "GET", signal },
+      )
+    },
+    acceptShareInvite(inviteToken, signal) {
+      return http.requestJson<AcceptShareInviteResponse>(
+        `/shares/invites/${encodeURIComponent(inviteToken)}/accept`,
+        { method: "POST", signal },
+      )
     },
   }
 }

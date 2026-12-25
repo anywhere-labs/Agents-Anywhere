@@ -13,27 +13,24 @@
 // Older Connectors without `push_drive_file` fall back to chunked tunnel reads (4 MiB slices, up to 256 MiB).
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { useRouter } from "next/navigation"
-import { toast } from "sonner"
 
 import { driveErrorMessage, driveUploadRejection } from "@/components/drive/drive-labels"
 import { useI18n } from "@/components/i18n-provider"
-import {
-  clearFinishedDriveTransfers,
-  completeDriveUpload,
-  ControlApiError,
-  createDriveUpload,
-  deleteDriveFile,
-  dismissDriveTransfer,
-  listDriveTransfers,
-  streamDriveTransferEvents,
-} from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostDriveTransfersClient } from "@/lib/api/host-http-client"
 import { computeDeviceDriveTimeoutMs, TransferError } from "@/lib/attachments/transfer"
 import { planDriveUpload } from "@/lib/drive/entries"
-import { DRIVE_ROOT, driveFileHref, driveTransfersHref } from "@/lib/drive/paths"
+import { DRIVE_ROOT } from "@/lib/drive/paths"
 import { uploadBytesToDrive, uploadToDrive } from "@/lib/drive/upload"
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import {
+  useHostBound,
+  useHostCapability,
+  useHostHttp,
+  useHostMirror,
+  useHostTunnelManager,
+  useHostUi,
+} from "@/lib/kernel"
 import type {
   DeviceRecord,
   DriveFileView,
@@ -96,8 +93,6 @@ type TransferJob =
       size: number
       folder: string
     }
-
-const IS_MOBILE_EMBED = process.env.NEXT_PUBLIC_AA_MOBILE_EMBED === "1"
 
 const LEGACY_DEVICE_SLICE_BYTES = 4 * 1024 * 1024
 /** Fallback cap only used when an older Connector lacks `Device/push_drive_file` direct streaming. */
@@ -330,12 +325,16 @@ function createLocalSpeedTracker() {
 
 export function DriveTransfersProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n()
-  const router = useRouter()
-  const { activeAccount, devices, getFreshAccessToken, tunnelManager } = useWorkbench()
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const tunnelManager = useHostTunnelManager()
+  const hostBound = useHostBound()
+  const supportsSse = useHostCapability("http.sse")
+  const accountId = useHostMirror((s) => s.accountId)
+  const devices = useHostMirror((s) => s.devices)
   const quota = useDriveQuota()
-  const serverUrl = activeAccount?.serverUrl ?? null
-  const accountId = activeAccount?.accountId ?? null
-  const driveEnabled = Boolean(activeAccount && quota?.enabled)
+  const driveEnabled = Boolean(accountId && quota?.enabled)
+  const transfersClient = useMemo(() => createHostDriveTransfersClient(hostHttp), [hostHttp])
 
   const [localTasks, setLocalTasks] = useState<DriveTransferTask[]>([])
   const [remoteByFileId, setRemoteByFileId] = useState<Map<string, DriveTransferTaskView>>(() => new Map())
@@ -352,15 +351,26 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
   const remoteDoneFileIdsRef = useRef(new Set<string>())
   const remoteUnsupportedRef = useRef(false)
   const latestRef = useRef({
-    serverUrl,
-    getFreshAccessToken,
+    accountId,
+    hostBound,
+    hostHttp,
+    hostUi,
+    transfersClient,
     tunnelManager,
     t,
     quota,
-    router,
   })
   useEffect(() => {
-    latestRef.current = { serverUrl, getFreshAccessToken, tunnelManager, t, quota, router }
+    latestRef.current = {
+      accountId,
+      hostBound,
+      hostHttp,
+      hostUi,
+      transfersClient,
+      tunnelManager,
+      t,
+      quota,
+    }
   })
 
   // Cancel & clear queued + remote tasks if the signed-in account switches or signs out.
@@ -438,15 +448,14 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
 
   const fetchRemoteTransfers = useCallback(
     async (opts?: { initial?: boolean; announceNewDone?: boolean }) => {
-      const { serverUrl: url, getFreshAccessToken: getToken } = latestRef.current
-      if (!url || remoteUnsupportedRef.current) return
+      const { accountId: activeAccountId, hostBound: bound, transfersClient: client } = latestRef.current
+      if (!activeAccountId || !bound || remoteUnsupportedRef.current) return
       if (opts?.initial) {
         setRemoteLoading(true)
         setRemoteError(null)
       }
       try {
-        const token = await getToken()
-        const res = await listDriveTransfers(url, token)
+        const res = await client.listDriveTransfers()
         setRemoteError(null)
         applyRemoteSnapshot(res.transfers, Boolean(opts?.announceNewDone))
       } catch (err) {
@@ -470,14 +479,14 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
 
   // Initial hydration + live SSE subscription for cross-tab / cross-device / Orches / attachment transfers.
   useEffect(() => {
-    if (!accountId || !serverUrl) return
+    if (!accountId || !hostBound) return
     let disposed = false
     const abort = new AbortController()
 
     void fetchRemoteTransfers({ initial: true, announceNewDone: false })
 
-    // Mobile-embed uses short-lived WebViews; rely on polling when active instead of holding background SSE sockets.
-    if (IS_MOBILE_EMBED) {
+    // Hosts without `"http.sse"` (e.g. short-lived Mobile WebViews) rely on active polling instead of background SSE.
+    if (!supportsSse) {
       return () => {
         disposed = true
         abort.abort()
@@ -489,18 +498,15 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
       let hasConnectedOnce = false
       while (!disposed && !abort.signal.aborted && !remoteUnsupportedRef.current) {
         try {
-          const token = await latestRef.current.getFreshAccessToken()
-          if (disposed || abort.signal.aborted) break
           if (hasConnectedOnce) {
             // Re-sync after a reconnect gap so no completions or removals were missed.
             await fetchRemoteTransfers({ initial: false, announceNewDone: true })
           }
+          if (disposed || abort.signal.aborted) break
           setSseConnected(true)
           hasConnectedOnce = true
           retryMs = SSE_INITIAL_RETRY_MS
-          await streamDriveTransferEvents(
-            serverUrl,
-            token,
+          await latestRef.current.transfersClient.streamDriveTransferEvents(
             (ev) => {
               if (disposed) return
               if (ev.event === "upsert") {
@@ -570,7 +576,7 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
         document.removeEventListener("visibilitychange", onVisibility)
       }
     }
-  }, [accountId, applyRemoteUpsert, fetchRemoteTransfers, serverUrl])
+  }, [accountId, applyRemoteUpsert, fetchRemoteTransfers, hostBound, supportsSse])
 
   const tasks = useMemo(
     () => mergeDriveTransferTasks(localTasks, remoteByFileId),
@@ -590,16 +596,16 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
     [tasks]
   )
 
-  // 1-second polling fallback whenever SSE is disconnected (or in mobile-embed) while transfers are active.
+  // 1-second polling fallback whenever SSE is disconnected (or unsupported) while transfers are active.
   useEffect(() => {
-    if (!accountId || !serverUrl || remoteUnsupportedRef.current) return
-    if (sseConnected && !IS_MOBILE_EMBED) return
+    if (!accountId || !hostBound || remoteUnsupportedRef.current) return
+    if (sseConnected && supportsSse) return
     if (activeCount <= 0) return
     const timer = setInterval(() => {
       void fetchRemoteTransfers({ initial: false, announceNewDone: true })
     }, FALLBACK_POLL_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [accountId, activeCount, fetchRemoteTransfers, serverUrl, sseConnected])
+  }, [accountId, activeCount, fetchRemoteTransfers, hostBound, sseConnected, supportsSse])
 
   const updateTask = useCallback((id: string, patch: Partial<DriveTransferTask>) => {
     setLocalTasks((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)))
@@ -611,14 +617,16 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
     try {
       for (let job = queueRef.current.shift(); job; job = queueRef.current.shift()) {
         const {
-          serverUrl: url,
-          getFreshAccessToken: getToken,
+          accountId: activeAccountId,
+          hostBound: bound,
+          hostHttp: http,
+          transfersClient: client,
           tunnelManager: tm,
           t: translate,
           quota: latestQuota,
         } = latestRef.current
 
-        if (!url) {
+        if (!activeAccountId || !bound) {
           updateTask(job.id, {
             status: "failed",
             error: driveErrorMessage(new Error("not signed in"), translate),
@@ -638,8 +646,7 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
             const speedOf = createLocalSpeedTracker()
             updateTask(id, { status: "uploading", transferred: 0, bytesPerSecond: undefined, error: undefined })
             done = await uploadToDrive(job.file, {
-              serverUrl: url,
-              getToken,
+              hostHttp: http,
               folder: job.folder,
               sourceKind: "browser",
               signal: controller.signal,
@@ -720,8 +727,7 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
                 directStream: false,
               })
               return await uploadBytesToDrive(payload, {
-                serverUrl: url,
-                getToken,
+                hostHttp: http,
                 folder: job.folder,
                 filename: job.name,
                 mimeType: guessMime(job.name),
@@ -768,21 +774,23 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
               if (sha256.length !== 64) {
                 useLegacyFallback = true
               } else {
-                const token = await getToken()
                 checkAbort()
-                const created = await createDriveUpload(url, token, {
-                  purpose: "transfer",
-                  size_bytes: stat.size,
-                  sha256,
-                  filename: job.name,
-                  mime_type: guessMime(job.name),
-                  folder: job.folder,
-                  on_conflict: "rename",
-                  source_kind: "device",
-                  source_device_id: job.device.id,
-                  source_device_name: job.deviceName,
-                  source_path: stat.path,
-                })
+                const created = await client.createDriveUpload(
+                  {
+                    purpose: "transfer",
+                    size_bytes: stat.size,
+                    sha256,
+                    filename: job.name,
+                    mime_type: guessMime(job.name),
+                    folder: job.folder,
+                    on_conflict: "rename",
+                    source_kind: "device",
+                    source_device_id: job.device.id,
+                    source_device_name: job.deviceName,
+                    source_path: stat.path,
+                  },
+                  controller.signal,
+                )
                 try {
                   updateTask(id, {
                     status: "uploading",
@@ -808,21 +816,24 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
                     }
                   )
                   checkAbort()
-                  directDone = await completeDriveUpload(url, await getToken(), created.file.id, pushed.etag)
+                  directDone = await client.completeDriveUpload(
+                    created.file.id,
+                    pushed.etag,
+                    undefined,
+                    controller.signal,
+                  )
                 } catch (pushErr) {
                   const aborted =
                     controller.signal.aborted ||
                     (pushErr instanceof TransferError && pushErr.code === "aborted")
                   const fallbackLegacy = isMethodNotFound(pushErr)
-                  void getToken()
-                    .then((tok) =>
-                      deleteDriveFile(url, tok, created.file.id, {
-                        reason: aborted || fallbackLegacy ? "cancelled" : "failed",
-                        ...(!aborted && !fallbackLegacy
-                          ? { error: pushErr instanceof Error ? pushErr.message : String(pushErr) }
-                          : {}),
-                      })
-                    )
+                  void client
+                    .cancelDriveTransfer(created.file.id, {
+                      reason: aborted || fallbackLegacy ? "cancelled" : "failed",
+                      ...(!aborted && !fallbackLegacy
+                        ? { error: pushErr instanceof Error ? pushErr.message : String(pushErr) }
+                        : {}),
+                    })
                     .catch(() => undefined)
                   if (fallbackLegacy) {
                     updateTask(id, { fileId: undefined })
@@ -867,12 +878,21 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
           if (job.kind === "device") {
             const targetFolder = job.folder
             const targetFileId = done.id
-            toast.success(translate("drive.savedToDriveDone", { name: done.name }), {
-              action: {
-                label: translate("drive.openInDrive"),
-                onClick: () => latestRef.current.router.push(driveFileHref(targetFolder, targetFileId)),
+            latestRef.current.hostUi.toast(
+              translate("drive.savedToDriveDone", { name: done.name }),
+              "success",
+              {
+                action: {
+                  label: translate("drive.openInDrive"),
+                  onClick: () =>
+                    latestRef.current.hostUi.navigate({
+                      kind: "drive",
+                      path: targetFolder,
+                      fileId: targetFileId,
+                    }),
+                },
               },
-            })
+            )
           }
         } catch (err) {
           const aborted =
@@ -914,7 +934,7 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
       for (const file of files) {
         const plan = planDriveUpload(file.size, effectiveQuota, reserved)
         if (!plan.ok) {
-          toast.error(driveUploadRejection(plan, file.name, t))
+          hostUi.toast(driveUploadRejection(plan, file.name, t), "danger")
           continue
         }
         reserved += file.size
@@ -953,36 +973,36 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
           createdTasks.length === 1
             ? t("drive.uploadStartedOne", { name: createdTasks[0]!.name })
             : t("drive.uploadStartedMany", { count: createdTasks.length })
-        toast.success(label, {
+        hostUi.toast(label, "success", {
           action: {
             label: t("drive.viewTransfers"),
-            onClick: () => router.push(driveTransfersHref(folder)),
+            onClick: () => hostUi.navigate({ kind: "drive", path: folder, tab: "transfers" }),
           },
         })
       }
 
       return createdTasks
     },
-    [pendingBytes, pump, router, t]
+    [hostUi, pendingBytes, pump, t]
   )
 
   const enqueueDeviceFile = useCallback(
     (input: EnqueueDeviceFileInput): DriveTransferTask | null => {
       const name = input.name || input.path.split(/[\\/]/).pop() || "file"
       const folder = input.folder || DRIVE_ROOT
-      if (!activeAccount || !quota?.enabled) {
-        toast.error(t("drive.disabledTitle"))
+      if (!accountId || !quota?.enabled) {
+        hostUi.toast(t("drive.disabledTitle"), "danger")
         return null
       }
       if (input.device.presence !== "online") {
-        toast.error(t("panel.offline"))
+        hostUi.toast(t("panel.offline"), "danger")
         return null
       }
       const knownSize = typeof input.size === "number" && Number.isFinite(input.size) ? input.size : null
       if (knownSize !== null) {
         const plan = planDriveUpload(knownSize, quota, pendingBytes)
         if (!plan.ok) {
-          toast.error(driveUploadRejection(plan, name, t))
+          hostUi.toast(driveUploadRejection(plan, name, t), "danger")
           return null
         }
       }
@@ -1025,16 +1045,16 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
       setLocalTasks((prev) => [task, ...prev])
       void pump()
 
-      toast.success(t("drive.uploadStartedOne", { name }), {
+      hostUi.toast(t("drive.uploadStartedOne", { name }), "success", {
         action: {
           label: t("drive.viewTransfers"),
-          onClick: () => router.push(driveTransfersHref()),
+          onClick: () => hostUi.navigate({ kind: "drive", tab: "transfers" }),
         },
       })
 
       return task
     },
-    [activeAccount, devices, pendingBytes, pump, quota, router, t]
+    [accountId, devices, hostUi, pendingBytes, pump, quota, t]
   )
 
   const cancel = useCallback(
@@ -1083,11 +1103,9 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
           next.delete(fileId)
           return next
         })
-        const { serverUrl: url, getFreshAccessToken: getToken } = latestRef.current
-        if (url && !remoteUnsupportedRef.current) {
-          void getToken()
-            .then((tok) => dismissDriveTransfer(url, tok, fileId))
-            .catch(() => undefined)
+        const { accountId: activeAccountId, hostBound: bound, transfersClient: client } = latestRef.current
+        if (activeAccountId && bound && !remoteUnsupportedRef.current) {
+          void client.deleteDriveTransfer(fileId).catch(() => undefined)
         }
       }
       if (!controllersRef.current.has(id) && !queueRef.current.some((job) => job.id === id)) {
@@ -1115,11 +1133,9 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
       }
       return next
     })
-    const { serverUrl: url, getFreshAccessToken: getToken } = latestRef.current
-    if (url && !remoteUnsupportedRef.current) {
-      void getToken()
-        .then((tok) => clearFinishedDriveTransfers(url, tok))
-        .catch(() => undefined)
+    const { accountId: activeAccountId, hostBound: bound, transfersClient: client } = latestRef.current
+    if (activeAccountId && bound && !remoteUnsupportedRef.current) {
+      void client.clearDriveTransfers().catch(() => undefined)
     }
   }, [])
 

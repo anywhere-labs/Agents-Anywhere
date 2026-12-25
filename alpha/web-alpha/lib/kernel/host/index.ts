@@ -13,9 +13,18 @@ export {
   type HostUiConfirmOptions,
   type HostUiPromptOptions,
   type HostUiService,
+  type HostUiToastAction,
   type HostUiToastOptions,
   type HostUiToastTone,
 } from "./types"
+
+export {
+  createDelegatingHostWorkspace,
+  createUnsupportedHostWorkspace,
+  normalizeWorkspaceProjectPatch,
+  type HostWorkspaceProjectPatch,
+  type HostWorkspaceService,
+} from "./workspace"
 
 export { HostRegistry, createDeferredRpcDuplex } from "./registry"
 
@@ -26,6 +35,7 @@ export {
   HostRegistryService,
   HostRpcCordisService,
   HostUiCordisService,
+  HostWorkspaceCordisService,
   mountHostCapabilities,
 } from "./services"
 
@@ -35,9 +45,12 @@ export {
   useHostHttp,
   useHostMirror,
   useHostRpc,
+  useHostTunnelManager,
   useHostUi,
+  useHostWorkspace,
   useOptionalHostCapabilities,
   useOptionalHostHttp,
   useOptionalHostRpc,
   useOptionalHostUi,
+  useOptionalHostWorkspace,
 } from "./react"

@@ -15,6 +15,7 @@ import { driveFileHref, driveHref, driveTransfersHref } from "@/lib/drive/paths"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import {
   DEFAULT_HOST_BRIDGE_THEME,
+  normalizeWorkspaceProjectPatch,
   useHostEnv,
   useKernelPlugin,
   useWebKernel,
@@ -88,8 +89,8 @@ function resolveBrowserHref(target: HostNavigationTarget): { href: string; repla
 
 /**
  * Mounts `BrowserHostPlugin` inside `WorkbenchProvider` so Browser & Electron Desktop hosts
- * expose the 5 uniform Host Capability Services (`ctx.hostHttp`, `ctx.hostRpc`, `ctx.hostUi`,
- * `ctx.hostMirror`, `ctx.hostCapabilities`) from frame 0.
+ * expose the 6 uniform Host Capability Services (`ctx.hostHttp`, `ctx.hostRpc`, `ctx.hostUi`,
+ * `ctx.hostMirror`, `ctx.hostCapabilities`, `ctx.hostWorkspace`) from frame 0.
  */
 function BrowserHostPluginMount() {
   const kernel = useWebKernel()
@@ -97,7 +98,23 @@ function BrowserHostPluginMount() {
   const router = useRouter()
   const { resolvedTheme } = useTheme()
   const { locale } = useI18n()
-  const { activeAccount, devices, deviceTrusts, tunnelManager, getFreshAccessToken } = useWorkbench()
+  const {
+    activeAccount,
+    desktopState,
+    devices,
+    deviceProjectsMap,
+    deviceTrusts,
+    tunnelManager,
+    getFreshAccessToken,
+    refreshDeviceProjects,
+    ensureDeviceProject,
+    updateDeviceProject,
+    reorderDeviceProject,
+    deleteDeviceProject,
+    reorderDeviceSession,
+    setDeviceSessionHidden,
+    updateDeviceAppearance,
+  } = useWorkbench()
 
   const liveRef = useRef({
     activeAccount,
@@ -105,8 +122,30 @@ function BrowserHostPluginMount() {
     tunnelManager,
     getFreshAccessToken,
     router,
+    refreshDeviceProjects,
+    ensureDeviceProject,
+    updateDeviceProject,
+    reorderDeviceProject,
+    deleteDeviceProject,
+    reorderDeviceSession,
+    setDeviceSessionHidden,
+    updateDeviceAppearance,
   })
-  liveRef.current = { activeAccount, devices, tunnelManager, getFreshAccessToken, router }
+  liveRef.current = {
+    activeAccount,
+    devices,
+    tunnelManager,
+    getFreshAccessToken,
+    router,
+    refreshDeviceProjects,
+    ensureDeviceProject,
+    updateDeviceProject,
+    reorderDeviceProject,
+    deleteDeviceProject,
+    reorderDeviceSession,
+    setDeviceSessionHidden,
+    updateDeviceAppearance,
+  }
 
   const [handle] = useState(() =>
     createBrowserHostServices({
@@ -118,6 +157,27 @@ function BrowserHostPluginMount() {
         const dev = liveRef.current.devices.find((d) => d.id === deviceId)
         if (!dev) return null
         return { id: dev.id, mode_hint: dev.mode_hint, presence: dev.presence }
+      },
+      workspace: {
+        refreshDeviceProjects: (deviceId) => liveRef.current.refreshDeviceProjects(deviceId),
+        ensureDeviceProject: (deviceId, cwd, name) =>
+          liveRef.current.ensureDeviceProject(deviceId, cwd, name),
+        updateDeviceProject: (deviceId, projectId, patch) =>
+          liveRef.current.updateDeviceProject(
+            deviceId,
+            projectId,
+            normalizeWorkspaceProjectPatch(patch),
+          ),
+        reorderDeviceProject: (deviceId, projectId, prevId, nextId) =>
+          liveRef.current.reorderDeviceProject(deviceId, projectId, prevId, nextId),
+        deleteDeviceProject: (deviceId, projectId) =>
+          liveRef.current.deleteDeviceProject(deviceId, projectId),
+        reorderDeviceSession: (deviceId, sessionId, prevId, nextId) =>
+          liveRef.current.reorderDeviceSession(deviceId, sessionId, prevId, nextId),
+        setDeviceSessionHidden: (deviceId, sessionId, hidden, opts) =>
+          liveRef.current.setDeviceSessionHidden(deviceId, sessionId, hidden, opts),
+        updateDeviceAppearance: (deviceId, patch) =>
+          liveRef.current.updateDeviceAppearance(deviceId, patch),
       },
       navigate: (target) => {
         if (target.kind === "back") {
@@ -140,12 +200,20 @@ function BrowserHostPluginMount() {
   }, [handle, kernel])
 
   useIsomorphicLayoutEffect(() => {
+    handle.setTunnelManager(tunnelManager)
+  }, [handle, tunnelManager])
+
+  useIsomorphicLayoutEffect(() => {
     const pairedDeviceIds = new Set(Object.keys(deviceTrusts))
+    const localDeviceId =
+      desktopState?.status?.device_id ?? desktopState?.localConnection?.deviceId ?? null
     handle.patchMirror({
       hostMode: mode,
       accountId: activeAccount?.accountId ?? null,
       userId: activeAccount?.user.id ?? null,
+      localDeviceId,
       devices,
+      deviceProjectsMap,
       pairedDeviceIds,
       theme: {
         ...DEFAULT_HOST_BRIDGE_THEME,
@@ -154,7 +222,18 @@ function BrowserHostPluginMount() {
       locale,
     })
     handle.setCapabilities(isDesktop ? DEFAULT_DESKTOP_CAPABILITIES : DEFAULT_BROWSER_CAPABILITIES)
-  }, [activeAccount, deviceTrusts, devices, handle, isDesktop, locale, mode, resolvedTheme])
+  }, [
+    activeAccount,
+    desktopState,
+    deviceProjectsMap,
+    deviceTrusts,
+    devices,
+    handle,
+    isDesktop,
+    locale,
+    mode,
+    resolvedTheme,
+  ])
 
   return null
 }
