@@ -6,7 +6,7 @@ import type { SessionLayout, SessionLayoutTab } from "@/lib/generated/device"
 import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import { canonicalFileTabPathKey, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
 
-export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser"
+export type PanelViewKind = "blank" | "files" | "diff" | "terminal" | "file" | "subagent" | "browser" | "btw"
 
 /** What a blank tab's new-tab page offers, in the order it lists them (plus the terminal). */
 export const PANEL_VIEW_KINDS: readonly PanelViewKind[] = ["files", "diff", "terminal"]
@@ -31,7 +31,67 @@ export interface PanelTabSpec {
 }
 
 /** Kinds that are open at most once; blank, terminal, and browser tabs may be opened again and again. */
-const SINGLETON_KINDS: ReadonlySet<PanelViewKind> = new Set(["files", "diff"])
+const SINGLETON_KINDS: ReadonlySet<PanelViewKind> = new Set(["files", "diff", "btw"])
+
+/**
+ * Kinds kept only in this client, never in the layout saved with the conversation on the device: side questions
+ * (`/btw`), whose answers live only as long as the page. Older Connectors would also reject the kind.
+ */
+const LOCAL_ONLY_KINDS: ReadonlySet<PanelViewKind> = new Set(["btw"])
+
+export function isLocalOnlyPanelKind(kind: PanelViewKind): boolean {
+  return LOCAL_ONLY_KINDS.has(kind)
+}
+
+/**
+ * Open a local-only view: its open tab gets the focus, else it takes the place of the active new-tab page (the device
+ * then forgets that blank tab: `closedBlankId`), else it is added. The new tab gets a fresh id, so a layout still
+ * carrying the blank tab cannot collide with it.
+ */
+export function openLocalOnlyTab(
+  tabs: readonly PanelTabSpec[],
+  active: string | null,
+  kind: PanelViewKind,
+  newId: () => string
+): { tabs: PanelTabSpec[]; active: string | null; closedBlankId: string | null } {
+  const open = tabs.find((tab) => tab.kind === kind)
+  if (open) return { tabs: [...tabs], active: open.id, closedBlankId: null }
+  const blank = tabs.find((tab) => tab.id === active && tab.kind === "blank")
+  if (!blank) return { ...addPanelTab(tabs, active, kind, newId), closedBlankId: null }
+  const created: PanelTabSpec = { id: kind, kind }
+  return { tabs: tabs.map((tab) => (tab.id === blank.id ? created : tab)), active: created.id, closedBlankId: blank.id }
+}
+
+/** The tabs of `tabs` that the device keeps (everything but the local-only ones). */
+export function syncedPanelTabs(tabs: readonly PanelTabSpec[]): PanelTabSpec[] {
+  return tabs.filter((tab) => !isLocalOnlyPanelKind(tab.kind))
+}
+
+/**
+ * The device's tabs with this client's local-only tabs (from `localTabs`) put back where they were: right after the
+ * tab they followed, or first when that tab is gone. A remote tab of the same id wins.
+ */
+export function withLocalOnlyTabs(
+  localTabs: readonly PanelTabSpec[],
+  remoteTabs: readonly PanelTabSpec[]
+): PanelTabSpec[] {
+  const merged = [...remoteTabs]
+  for (let i = 0; i < localTabs.length; i++) {
+    const tab = localTabs[i]!
+    if (!isLocalOnlyPanelKind(tab.kind) || merged.some((t) => t.id === tab.id)) continue
+    if (SINGLETON_KINDS.has(tab.kind) && merged.some((t) => t.kind === tab.kind)) continue
+    let at = 0
+    for (let j = i - 1; j >= 0; j--) {
+      const idx = merged.findIndex((t) => t.id === localTabs[j]!.id)
+      if (idx >= 0) {
+        at = idx + 1
+        break
+      }
+    }
+    merged.splice(at, 0, tab)
+  }
+  return merged
+}
 
 export const DEFAULT_PANEL_TABS: readonly PanelTabSpec[] = [{ id: "blank:home", kind: "blank" }]
 
@@ -52,6 +112,7 @@ export function isPanelViewKind(value: unknown): value is PanelViewKind {
       value === "file" ||
       value === "subagent" ||
       value === "browser" ||
+      value === "btw" ||
       (PANEL_VIEW_KINDS as readonly string[]).includes(value))
   )
 }
@@ -464,17 +525,18 @@ export function toSessionLayoutTab(tab: PanelTabSpec): SessionLayoutTab {
   if (tab.kind === "terminal" && tab.terminalId) {
     return { id: tab.id, kind: "terminal", terminal_id: tab.terminalId }
   }
-  return { id: tab.id, kind: tab.kind }
+  // Local-only kinds never reach the device (`syncedPanelTabs`); should one slip through, the device gets a blank tab.
+  return { id: tab.id, kind: tab.kind === "btw" ? "blank" : tab.kind }
 }
 
 /**
  * A panel tab set as the cross-device synced layout saved on the device.
- * Only tab reconstruction data and order are synced — active tab focus, panel open/closed state,
- * and panel width remain strictly client-local.
+ * Only tab reconstruction data and order are synced (local-only `btw` tabs are left out) — active tab focus,
+ * panel open/closed state, and panel width remain strictly client-local.
  */
 export function toSessionLayout(tabs: readonly PanelTabSpec[]): SessionLayout {
   return {
-    tabs: tabs.map(toSessionLayoutTab),
+    tabs: syncedPanelTabs(tabs).map(toSessionLayoutTab),
   }
 }
 
@@ -510,8 +572,8 @@ export function writeCachedSessionPanel(sessionKey: string, panel: CachedSession
 }
 
 /**
- * Combines the authoritative synced device `SessionLayout` (all tab kinds, including browser)
- * with client-local focus (`localCached.active`) and transient local file jump lines.
+ * Combines the authoritative synced device `SessionLayout` (all synced tab kinds, including browser)
+ * with client-local tabs (side questions' `btw`), client-local focus (`localCached.active`) and transient local file jump lines.
  * Focus never follows `remoteLayout.active` across devices.
  */
 export function mergeSessionPanelTabs(
@@ -519,7 +581,7 @@ export function mergeSessionPanelTabs(
   localCached: CachedSessionPanel | null
 ): { tabs: PanelTabSpec[]; active: string | null } {
   if (remoteLayout) {
-    const remoteTabs = fromSessionLayout(remoteLayout)
+    const remoteTabs = withLocalOnlyTabs(localCached?.tabs ?? [], fromSessionLayout(remoteLayout))
     const tabs = remoteTabs.map((tab) => {
       if (tab.kind !== "file") return tab
       const prev = localCached?.tabs.find((t) => t.id === tab.id && t.kind === "file")

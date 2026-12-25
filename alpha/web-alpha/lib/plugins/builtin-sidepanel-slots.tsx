@@ -16,6 +16,7 @@ import {
   FileTextIcon,
   GlobeIcon,
   LayoutListIcon,
+  MessageCircleQuestionMarkIcon,
   PlusIcon,
   SquareTerminalIcon,
   XIcon,
@@ -29,6 +30,7 @@ import {
   ConversationTerminal,
   terminalStorageKey,
 } from "@/components/conversation/side-panel-terminal"
+import { SideQuestionPanel } from "@/components/conversation/side-question-panel"
 import { SubagentPanelView } from "@/components/conversation/subagent-view"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -62,6 +64,7 @@ function BlankPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
       onOpenPath={s.onOpenPath}
       onOpenSubagent={s.onOpenSubagent}
       onOpenBrowserUrl={s.onOpenBrowserUrl}
+      sideQuestions={Boolean(s.sideQuestions?.available)}
     />
   )
 }
@@ -185,6 +188,11 @@ function BrowserPanelSlotView({ tab, active, browserReloadNonce }: SidePanelView
   )
 }
 
+function SideQuestionsPanelSlotView() {
+  const { sideQuestions } = useSidePanelSession()
+  return sideQuestions ? <SideQuestionPanel {...sideQuestions} className="min-h-0 flex-1" /> : null
+}
+
 export function DefaultSidePanelToolbarActions({
   onNewTab,
   onClose,
@@ -294,6 +302,21 @@ export function registerBuiltinSidePanelSlots(registry: SlotRegistry): void {
       },
     },
     BrowserPanelSlotView,
+  )
+  registry.register(
+    {
+      name: "sidepanel.view",
+      key: "btw",
+      order: 45,
+      meta: {
+        icon: MessageCircleQuestionMarkIcon,
+        labelKey: "panel.btw",
+        capsuleTopClass: "top-2",
+        useContentVisibilityWhenHidden: true,
+        showInNewTab: true,
+      },
+    },
+    SideQuestionsPanelSlotView,
   )
   registry.register(
     {

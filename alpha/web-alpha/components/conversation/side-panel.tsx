@@ -116,6 +116,7 @@ export const SidePanel = memo(function SidePanel({
   activeFileEditVersion = 0,
   clearWinTitlebar = true,
   hideTopControls = false,
+  sideQuestions,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -159,6 +160,8 @@ export const SidePanel = memo(function SidePanel({
   clearWinTitlebar?: boolean
   /** Omit Web's `<GlassPillGroup>` (`[+ ×]`) when native hosts its own Liquid Glass button group aligned to `--aa-panel-tabbar-height`. */
   hideTopControls?: boolean
+  /** The conversation's side questions (`/btw`), shown in the `btw` tab; omit where the host has none. */
+  sideQuestions?: SidePanelSessionContextValue["sideQuestions"]
   className?: string
 }) {
   const { t } = useI18n()
@@ -290,11 +293,12 @@ export const SidePanel = memo(function SidePanel({
       tunnelManager, device, resolvedDeviceName, sessionId, cwd, cwdPending, messages, control,
       edits, threadEnv, detail, tabs, activeTabId: activeId, onActivateTab: onActivate, onCloseTab,
       onOpenView, onOpenPath, onOpenSubagent, onOpenBrowserUrl, onBrowserMeta, onTerminal, onMissingCwd,
+      sideQuestions,
     }),
     [
       activeId, control, cwd, cwdPending, detail, device, edits, messages, onActivate, onBrowserMeta,
       onCloseTab, onMissingCwd, onOpenBrowserUrl, onOpenPath, onOpenSubagent, onOpenView, onTerminal,
-      resolvedDeviceName, sessionId, tabs, threadEnv, tunnelManager,
+      resolvedDeviceName, sessionId, sideQuestions, tabs, threadEnv, tunnelManager,
     ],
   )
 

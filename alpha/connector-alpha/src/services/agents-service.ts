@@ -67,6 +67,7 @@ import {
   probeAgentVersion,
   verifyInstalledAgentBinary,
   type AgentInstallMethod,
+  type AgentLaunchSpec,
   type AgentPlatform,
   type AgentScanEntry,
   type CatalogAgent,
@@ -121,6 +122,7 @@ import {
 } from "../runtime/agents/cc-switch.js";
 import { isValidApiFormat, isValidReasoningEffort } from "../runtime/agents/provider-formats.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
+import type { answerOnFork } from "../runtime/agents/side-question-fork.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 import {
   AGENT_CONFIG_MODES,
@@ -133,6 +135,8 @@ import {
   type ModelVendorId,
   type ProfileEndpointInput,
 } from "../runtime/agent-config/index.js";
+import type { SideQuestionRunner } from "../runtime/agents/side-question.js";
+import { SIDE_QUESTION_MAX_CHARS, SideQuestionAsker, SideQuestionResponseSchema } from "./side-question-asker.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -343,6 +347,11 @@ export const AgentInfoSchema = z
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
     cc_switch_supported: z.boolean(),
+    /**
+     * Its sessions take side questions (`side_question`, the `/btw` command). Always sent; optional so clients still
+     * read the list of a Connector from before it existed (absent: no).
+     */
+    side_question: z.boolean().optional(),
   })
   .meta({ id: "AgentInfo" });
 
@@ -943,6 +952,11 @@ export interface AgentsServiceOptions {
   authStatusReader?: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   /** On-demand sign-out runner (injectable for tests). */
   signOutRunner?: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
+  /** Answers side questions (default: a one-off headless run of the agent's own program). */
+  sideQuestionRunner?: SideQuestionRunner;
+  /** Asks on a hidden fork (`aap-fork` agents); tests replace it. */
+  forkSideQuestionRunner?: typeof answerOnFork;
+  sideQuestionTimeoutMs?: number;
   platform?: AgentPlatform;
   /** Optional base process environment override (injectable for tests). */
   env?: NodeJS.ProcessEnv;
@@ -1065,6 +1079,7 @@ export class AgentsService {
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   private readonly authStatusReader: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
+  private readonly sideQuestions: SideQuestionAsker;
   private readonly platform: AgentPlatform;
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly now: () => number;
@@ -1134,6 +1149,16 @@ export class AgentsService {
         const codexHome = this.stateDb.getAgentConfig("codex")?.env?.CODEX_HOME?.trim();
         return readSubscriptionUsage(agent, { ...(codexHome ? { codexHome } : {}), fetch: proxyFetch });
       });
+    this.sideQuestions = new SideQuestionAsker({
+      hub: this.hub,
+      stateDb: this.stateDb,
+      catalog: this.catalog,
+      detectSystemProxy: () => this.detectSystemProxyFn(),
+      toMeshError,
+      ...(options.sideQuestionRunner ? { runner: options.sideQuestionRunner } : {}),
+      ...(options.forkSideQuestionRunner ? { forkRunner: options.forkSideQuestionRunner } : {}),
+      ...(options.sideQuestionTimeoutMs !== undefined ? { timeoutMs: options.sideQuestionTimeoutMs } : {}),
+    });
     this.platform = options.platform ?? platformOf();
     this.env = options.env;
     this.now = options.now ?? Date.now;
@@ -1236,6 +1261,7 @@ export class AgentsService {
       auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: this.providerCapabilitiesFor(agentId) !== null,
+      side_question: (entry?.installed ?? false) && this.sideQuestions.kindOf(agentId) !== undefined,
     };
   }
 
@@ -3561,5 +3587,18 @@ export class AgentsService {
       enabled,
       env: this.hub.effectiveAgentEnv("codex"),
     });
+  }
+
+  // ── Side questions ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Ask a side question (`/btw`) about a session: the agent answers from the conversation so far, in a single reply and without changing anything. Claude Code and Codex answer in a one-off run of their own program (Claude Code uses no tools; Codex may only read the workspace), and MiniMax Code and Qwen Code with their own side question, also while a turn runs; other agents answer on a hidden copy of the session that is deleted afterwards, in their most restrictive mode and with every approval turned down, between turns only (`side_question_busy` otherwise). Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs at least one model request and may take up to 120s.",
+    input: { session_id: z.string().min(1), question: z.string().min(1).max(SIDE_QUESTION_MAX_CHARS) },
+    output: SideQuestionResponseSchema,
+  })
+  async side_question(session_id: string, question: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    return this.sideQuestions.ask(session_id, question, ctx.signal);
   }
 }

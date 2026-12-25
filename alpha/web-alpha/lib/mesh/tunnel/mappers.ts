@@ -156,6 +156,7 @@ export function mapGeneratedAgentToEntry(
         }
       : {}),
     ...(supportsUsage ? { usage: true } : {}),
+    ...(info.side_question ? { side_question: true } : {}),
     can_sign_out: info.can_sign_out,
     status: info.status,
     sleeping: info.sleeping,

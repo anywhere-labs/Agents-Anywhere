@@ -34,6 +34,7 @@ import {
   managedToolsCatalogFolders,
 } from "./managed-npm.js";
 import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
+import type { SideQuestionStrategy } from "./side-question.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
@@ -87,6 +88,11 @@ export interface CatalogAgent {
    * rather than Projects unless explicitly added as a project.
    */
   scratchDirs?: readonly string[];
+  /**
+   * How it answers side questions (`/btw`) about a session: its own program's way, or a hidden fork its adapter makes
+   * (`aap-fork`, between turns only); absent: it cannot.
+   */
+  sideQuestion?: SideQuestionStrategy;
   install: readonly AgentInstallMethod[];
 }
 
@@ -130,6 +136,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     login: ["auth", "login"],
     logout: ["auth", "logout"],
     scratchDirs: ["~/Documents/Claude", "~/.claude"],
+    sideQuestion: "claude-code",
     install: [
       script("curl -fsSL https://claude.ai/install.sh | bash"),
       powershell("irm https://claude.ai/install.ps1 | iex"),
@@ -147,6 +154,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     args: ["app-server"],
     programEnv: "CODEX_PATH",
     native: "codex",
+    sideQuestion: "codex",
     login: ["login"],
     logout: ["logout"],
     scratchDirs: ["~/Documents/Codex", "~/.codex"],
@@ -163,6 +171,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     native: "agy",
     login: ["login"],
     scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
+    sideQuestion: "aap-fork",
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
       powershell("irm https://antigravity.google/cli/install.ps1 | iex"),
@@ -206,6 +215,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     native: "pi",
     login: [],
     scratchDirs: ["~/.pi"],
+    sideQuestion: "aap-fork",
     install: [
       script("curl -fsSL https://pi.dev/install.sh | sh"),
       powershell("irm https://pi.dev/install.ps1 | iex"),
@@ -303,6 +313,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     args: ["acp"],
     login: ["auth", "login"],
     scratchDirs: ["~/.opencode"],
+    sideQuestion: "aap-fork",
     install: [
       script("curl -fsSL https://opencode.ai/v2/install | bash"),
       npm("@opencode/cli"),
@@ -318,6 +329,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     args: ["--acp"],
     login: [],
     scratchDirs: ["~/.qwen"],
+    sideQuestion: { acpMethod: "qwen/control/session/btw" },
     install: [
       script("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash"),
       powershell("irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex"),
@@ -335,6 +347,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     args: ["acp"],
     login: ["login"],
     scratchDirs: ["~/.kimi-code"],
+    sideQuestion: "aap-fork",
     install: [
       script("curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"),
       powershell("irm https://code.kimi.com/kimi-code/install.ps1 | iex"),
@@ -352,6 +365,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     login: ["login"],
     logout: ["logout"],
     scratchDirs: ["~/.minimax"],
+    sideQuestion: { acpMethod: "mcode/session/btw" },
     install: [
       script("curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash"),
       powershell("irm https://filecdn.minimax.chat/public/install.ps1 | iex"),

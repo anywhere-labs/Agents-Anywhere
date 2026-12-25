@@ -21,6 +21,7 @@ import {
 } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { SideQuestionError, type SideQuestionLaunch } from "../src/runtime/agents/side-question.js";
 import type { SubscriptionUsage } from "../src/runtime/agents/subscription-usage.js";
 import { AgentsService } from "../src/services/agents-service.js";
 import { CacheDb } from "../src/storage/cache-db.js";
@@ -82,6 +83,9 @@ class AgentStore {
   startDelayMs = 0;
   supportsDelete = true;
   supportsClose = true;
+  /** A `mode` config option with these values (none by default). */
+  modes: string[] | null = null;
+  mode = "";
   nextId = 1;
   constructor(
     readonly version: 1 | 2,
@@ -133,7 +137,19 @@ class MockAcpAgent {
   }
 
   private configOptions() {
+    const modes = this.store.modes
+      ? [
+          {
+            id: "mode",
+            name: "Mode",
+            category: "mode",
+            currentValue: this.store.mode,
+            options: this.store.modes.map((value) => ({ value, name: value })),
+          },
+        ]
+      : [];
     return [
+      ...modes,
       {
         id: "model",
         name: "Model",
@@ -237,6 +253,10 @@ class MockAcpAgent {
         return { configOptions: this.configOptions() };
       }
       case "session/set_config_option": {
+        if (params.configId === "mode") {
+          store.mode = String(params.value);
+          return { configOptions: this.configOptions() };
+        }
         store.config = { ...store.config, [String(params.configId)]: String(params.value) };
         return { configOptions: this.configOptions() };
       }
@@ -273,6 +293,10 @@ class MockAcpAgent {
         await this.runTurn(sid, text);
         return { stopReason: "end_turn" };
       }
+      case "test/session/btw":
+        return { sessionId: params.sessionId, answer: `SIDE:${String(params.question)}` };
+      case "absent/session/btw":
+        throw new JsonRpcRemoteError({ code: -32601, message: "Method not found" });
       default:
         return {};
     }
@@ -348,6 +372,7 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
     return {
       handler: adapter,
       protocolVersion: adapter.negotiatedProtocolVersion,
+      extRequest: (method, params, signal) => adapterConn.request(method, params, signal),
       close: async () => {
         mock.closed = true;
         await adapter.close();
@@ -2590,4 +2615,238 @@ test("createSessionWithDedup reuses already-created session when initial_send fa
   );
   assert.equal(createdAfterFail.deduplicated, false);
   assert.equal(h.stores.claude!.sessions.size, initialCount + 2);
+});
+
+test("aa.v3.Agents/side_question: runs the agent's own program on the session's cwd and native id, never touching the session", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const callerRef = { current: DESKTOP as CallerIdentity };
+  const launches: Array<{ launch: SideQuestionLaunch; question: string; timeoutMs: number }> = [];
+  let next: (() => Promise<{ answer: string | null }>) | null = null;
+  const svc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => callerRef.current,
+    platform: "macos",
+    now: () => h.clock.now,
+    sideQuestionTimeoutMs: 5_000,
+    sideQuestionRunner: async (launch, question, { timeoutMs }) => {
+      launches.push({ launch, question, timeoutMs });
+      return next ? next() : { answer: "PINEAPPLE-42" };
+    },
+  });
+  assert.equal(contractWarnings(AgentsService).length, 0);
+  assert.ok(renderContract([svc]).includes('"side_question"'));
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
+  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
+
+  // capability: the catalog's Claude Code and Codex take side questions; agents with no way at all, or not installed, do not
+  const listed = await unary<{ agents: Array<{ agent_id: string; side_question: boolean }> }>(clientMesh, "list");
+  assert.equal(listed.agents.find((a) => a.agent_id === "claude")!.side_question, true);
+  assert.equal(listed.agents.find((a) => a.agent_id === "codex")!.side_question, true);
+  assert.equal(listed.agents.find((a) => a.agent_id === "amp")!.side_question, false);
+
+  await h.hub.enableAgent("claude");
+  await h.hub.enableAgent("codex");
+  await h.hub.refreshSessions({ force: true });
+  const promptsBefore = h.instances.claude!.flatMap((m) => m.callsOf("session/prompt")).length;
+
+  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", {
+    session_id: "claude:hist_1",
+    question: "  what was the code word?  ",
+  });
+  assert.deepEqual(res, { session_id: "claude:hist_1", answer: "PINEAPPLE-42" });
+  const first = launches.at(-1)!;
+  assert.equal(first.question, "what was the code word?");
+  assert.equal(first.timeoutMs, 5_000);
+  assert.equal(first.launch.kind, "claude-code");
+  assert.equal(first.launch.program, "/usr/local/bin/claude", "the program the adapter runs, not npx");
+  assert.equal(first.launch.cwd, "/work/alpha");
+  assert.equal(first.launch.nativeSessionId, "hist_1");
+  assert.equal(first.launch.model, undefined);
+  assert.equal(first.launch.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude", "the agent's launch env");
+  assert.equal(h.instances.claude!.flatMap((m) => m.callsOf("session/prompt")).length, promptsBefore, "nothing sent to the agent process");
+
+  // the session's model goes along, the agent's default does not
+  h.stateDb.updateSessionMeta("claude:hist_1", { selections: { model: "opus" } });
+  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" });
+  assert.equal(launches.at(-1)!.launch.model, "opus");
+  h.stateDb.updateSessionMeta("claude:hist_1", { selections: { model: "default" } });
+  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" });
+  assert.equal(launches.at(-1)!.launch.model, undefined);
+
+  // Codex: its own program, its thread id; the fork keeps the thread's model, so the session's is not passed on
+  h.stateDb.updateSessionMeta("codex:ext:42", { selections: { model: "gpt-5.5" } });
+  await unary(clientMesh, "side_question", { session_id: "codex:ext:42", question: "q" });
+  const codex = launches.at(-1)!.launch;
+  assert.equal(codex.kind, "codex");
+  assert.equal(codex.nativeSessionId, "ext:42");
+  assert.equal(codex.model, undefined);
+
+  // nothing to say is not an error
+  next = async () => ({ answer: null });
+  assert.equal((await unary<{ answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" })).answer, null);
+
+  // refusals say why, before anything runs
+  const launchesBefore = launches.length;
+  await expectCode(unary(clientMesh, "side_question", { session_id: "amp:anything", question: "q" }), "failed_precondition", "side_question_unsupported");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:missing", question: "q" }), "not_found", "session_not_found");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "nobody:x", question: "q" }), "not_found");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "   " }), "invalid_argument", "question_empty");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "" }), "invalid_argument");
+  assert.equal(launches.length, launchesBefore);
+
+  // the runner's failures map to codes callers can act on
+  for (const [reason, code] of [
+    ["timeout", "deadline_exceeded"],
+    ["exited", "unavailable"],
+    ["spawn_failed", "unavailable"],
+    ["agent_error", "internal"],
+  ] as const) {
+    next = async () => {
+      throw new SideQuestionError(reason, `failed: ${reason}`);
+    };
+    await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), code, `side_question_${reason}`);
+  }
+  next = null;
+
+  // a disabled agent's sessions are gone
+  await h.hub.disableAgent("claude");
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "not_found", "session_not_found");
+
+  // MCP and the control plane never reach it
+  for (const who of [MCP, CONTROL_PLANE]) {
+    callerRef.current = who;
+    await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "permission_denied", "mcp_forbidden");
+  }
+});
+
+test("aa.v3.Agents/side_question (aap-fork): asks a hidden fork made by the adapter, which nobody sees and which is deleted", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const store = h.stores.claude!;
+  store.modes = ["bypassPermissions", "default", "plan"];
+  store.mode = "bypassPermissions";
+  const callerRef = { current: DESKTOP as CallerIdentity };
+  const catalog = AGENT_CATALOG.map((a) => (a.id === "claude" ? { ...a, sideQuestion: "aap-fork" as const } : a));
+  const svc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => callerRef.current,
+    platform: "macos",
+    now: () => h.clock.now,
+    sideQuestionTimeoutMs: 2_000,
+    sideQuestionRunner: async () => {
+      throw new Error("the agent's own program must not run for aap-fork");
+    },
+  });
+  const aap = withCaller(h.hub, callerRef);
+  const [aaAgents, aaSessions] = createAapMeshServices(aap);
+  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
+  await h.hub.enableAgent("claude");
+  await h.hub.refreshSessions({ force: true });
+  const listed = await unary<{ agents: Array<{ agent_id: string; side_question: boolean }> }>(clientMesh, "list");
+  assert.equal(listed.agents.find((a) => a.agent_id === "claude")!.side_question, true);
+
+  const seen: string[] = [];
+  const watchAbort = new AbortController();
+  t.after(() => watchAbort.abort());
+  void (async () => {
+    for await (const e of aap.watchSessions({}, { signal: watchAbort.signal })) {
+      if (e.type === "sessions_snapshot") seen.push(...e.sessions.map((s) => s.id));
+      else if (e.type === "session_upsert") seen.push(e.session.id);
+    }
+  })();
+
+  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", {
+    session_id: "claude:hist_1",
+    question: "what was the code word?",
+  });
+  assert.deepEqual(res, { session_id: "claude:hist_1", answer: AGENT_REPLY });
+  const mock = h.instances.claude!.at(-1)!;
+  assert.deepEqual(mock.callsOf("session/fork").map((p) => p.sessionId), ["hist_1"]);
+  const prompts = mock.callsOf("session/prompt");
+  assert.deepEqual(prompts.map((p) => p.sessionId), ["hist_1_fork"], "only the fork is asked");
+  const promptText = (prompts[0]!.prompt as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
+  assert.match(promptText, /\[Side question\][\s\S]*do not modify anything[\s\S]*what was the code word\?/);
+  assert.ok(
+    mock.callsOf("session/set_config_option").some((p) => p.sessionId === "hist_1_fork" && p.configId === "mode" && p.value === "plan"),
+    "the fork is put in its most restrictive mode",
+  );
+  assert.deepEqual(mock.callsOf("session/delete").map((p) => p.sessionId), ["hist_1_fork"]);
+  assert.equal(store.sessions.has("hist_1_fork"), false, "deleted from the agent");
+  assert.equal(h.stateDb.getSessionMeta("claude:hist_1_fork"), null);
+  await h.hub.refreshSessions({ force: true });
+  await sleep(50);
+  assert.ok(!seen.some((id) => id.includes("_fork")), `the fork was never listed: ${seen.join(", ")}`);
+
+  // approvals are turned down, never given
+  await unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "NEEDS_PERMISSION check it" });
+  assert.deepEqual(h.instances.claude!.at(-1)!.permissionOutcome, { outcome: { outcome: "selected", optionId: "deny" } });
+  assert.equal(store.sessions.has("hist_1_fork"), false);
+
+  // an agent with no mode that asks first is refused, before anything is asked
+  store.modes = ["auto", "bypassPermissions"];
+  store.mode = "auto";
+  const promptsBefore = mock.callsOf("session/prompt").length;
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "failed_precondition", "side_question_unsafe");
+  assert.equal(mock.callsOf("session/prompt").length, promptsBefore);
+  assert.equal(store.sessions.has("hist_1_fork"), false, "the fork is deleted all the same");
+  store.modes = null;
+
+  // an answer that does not come in time: the fork's turn is interrupted and the fork deleted all the same
+  mock.holdTurns();
+  await expectCode(unary(clientMesh, "side_question", { session_id: "claude:hist_1", question: "q" }), "deadline_exceeded", "side_question_timeout");
+  await waitFor(() => !store.sessions.has("hist_1_fork"), "fork deleted after a timeout");
+  mock.release();
+
+  watchAbort.abort();
+});
+
+test("aa.v3.Agents/side_question (ACP method): the agent's own side question, else a hidden fork on an agent without it", { timeout: 60_000 }, async (t) => {
+  enableStrictMode(t);
+  const h = makeHarness(t);
+  const callerRef = { current: DESKTOP as CallerIdentity };
+  let method = "test/session/btw";
+  const catalog = AGENT_CATALOG.map((a) => (a.id === "claude" ? { ...a, sideQuestion: { acpMethod: "PLACEHOLDER" } } : a));
+  const claudeEntry = catalog.find((a) => a.id === "claude")!;
+  Object.defineProperty(claudeEntry, "sideQuestion", { get: () => ({ acpMethod: method }) });
+  const svc = new AgentsService({
+    hub: h.hub,
+    stateDb: h.stateDb,
+    cacheDb: h.cacheDb,
+    catalog,
+    ccSwitch: h.ccSwitch,
+    resolveCaller: () => callerRef.current,
+    platform: "macos",
+    now: () => h.clock.now,
+    sideQuestionTimeoutMs: 5_000,
+    sideQuestionRunner: async () => {
+      throw new Error("the agent's own program must not run");
+    },
+  });
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
+  const { clientMesh } = await mountMesh(t, [svc, aaAgents, aaSessions]);
+  await h.hub.enableAgent("claude");
+  await h.hub.refreshSessions({ force: true });
+
+  const res = await unary<{ session_id: string; answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "why?" });
+  assert.deepEqual(res, { session_id: "claude:hist_1", answer: "SIDE:why?" });
+  const mock = h.instances.claude!.at(-1)!;
+  assert.deepEqual(mock.callsOf("test/session/btw"), [{ sessionId: "hist_1", question: "why?" }], "the agent's own session id");
+  assert.equal(mock.callsOf("session/prompt").length, 0, "nothing sent to the session");
+  assert.equal(mock.callsOf("session/fork").length, 0);
+
+  // an agent too old to have the method: a hidden fork answers, and is deleted
+  method = "absent/session/btw";
+  const fallback = await unary<{ answer: string | null }>(clientMesh, "side_question", { session_id: "claude:hist_1", question: "why?" });
+  assert.equal(fallback.answer, AGENT_REPLY);
+  assert.deepEqual(mock.callsOf("session/prompt").map((p) => p.sessionId), ["hist_1_fork"]);
+  assert.equal(h.stores.claude!.sessions.has("hist_1_fork"), false);
 });

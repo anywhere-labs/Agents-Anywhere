@@ -75,6 +75,7 @@ import {
 } from "../../common/paths.js";
 import type { SortMode } from "../../contracts/timeline-types.js";
 import { compactToolDiffs } from "./compact-diff.js";
+import { HiddenForks, type HiddenFork, type HiddenForkOptions } from "./hidden-forks.js";
 import {
   filterCompatibleRememberedDraft,
   filterRememberedSelections,
@@ -419,6 +420,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
   private readonly recentlyInterrupted = new Map<string, number>();
+  private readonly hiddenForks: HiddenForks<AgentRuntime>;
   private readonly lastInterruptedAtBySession = new Map<string, string>();
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
   /** Per-session ISO timestamp floor for live created/forked/sent/restored sessions so stale adapter upserts never move them backwards. */
@@ -458,6 +460,14 @@ export class MultiAgentAapHub implements AapHandler {
         stateDb: options.stateDb,
         log: (level, message, fields) => this.log(level, message, fields),
       });
+    this.hiddenForks = new HiddenForks({
+      stateDb: options.stateDb,
+      composite: (agentId, childId) => this.composite(agentId, childId),
+      agentName: (agentId) => this.agentName(agentId),
+      takeIn: (rt, s) => this.applyChildSession(rt, s, { fromSnapshot: false }),
+      takeOut: (agentId, childId) => this.removeSessionLocal(agentId, childId),
+      log: (level, message, fields) => this.log(level, message, fields),
+    });
     this.hostCordis = options.cordis;
     this.hubCtx = new Context();
     if (options.cordis && !options.cordis.fiber.isDisposed) {
@@ -1351,14 +1361,15 @@ export class MultiAgentAapHub implements AapHandler {
 
   private onChildSessionsEvent(rt: AgentRuntime, ev: SessionsWatchEvent): void {
     if (ev.type === "sessions_snapshot") {
-      const visible = ev.sessions.filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)));
+      const visible = ev.sessions.filter((s) => !this.hiddenForks.hides(rt, s));
       const next = new Map(visible.map((s) => [s.id, s] as const));
       for (const id of [...rt.childSessions.keys()]) if (!next.has(id)) rt.childSessions.delete(id);
       for (const s of visible) this.applyChildSession(rt, s, { fromSnapshot: true });
     } else if (ev.type === "session_upsert") {
-      if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;
+      if (this.hiddenForks.hides(rt, ev.session)) return;
       this.applyChildSession(rt, ev.session, { fromSnapshot: false });
     } else if (ev.type === "session_deleted") {
+      if (this.hiddenForks.ignoresDeletion(rt, ev.session_id)) return;
       const composite = this.composite(rt.id, ev.session_id);
       this.progressWatcher.untrack(composite);
       this.interactionWatcher.removeSession(composite);
@@ -2049,6 +2060,35 @@ export class MultiAgentAapHub implements AapHandler {
     };
   }
 
+  /**
+   * The agent's own id of the transcript a session goes on in now. Usually the id it was listed under, but an agent
+   * may carry a conversation on in another transcript (Claude Code after compacting) and say so in
+   * `native_session_id`; without the agent's word (not running, not seen yet), the id it was listed under.
+   */
+  currentNativeSessionId(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): string {
+    const live = this.runtimes.get(meta.agent_id)?.childSessions.get(meta.native_session_id);
+    return live?.native_session_id || meta.native_session_id;
+  }
+
+  /**
+   * Sends a request the agent's adapter does not model straight to the agent, about one of its sessions (`params` is
+   * given the agent's own session id): an ACP extension method, such as an agent's own side question. The session is
+   * loaded in the agent first. Throws `unsupported_capability` when the agent is not spoken to over ACP.
+   */
+  async sessionExtRequest(composite: string, method: string, params: (nativeSessionId: string) => unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.scoped(composite, async (handler, childId, rt) => {
+      const ext = rt.process.extRequest;
+      if (!ext) throw new AapError("unsupported_capability", `${this.agentName(rt.id)} takes no requests beyond its adapter's`);
+      await handler.getSnapshot({ session_id: childId }, signal ? { signal } : {});
+      return ext(method, params(childId), signal);
+    });
+  }
+
+  /** Runs `fn` on a hidden fork of a session that nobody sees and that is deleted afterwards (see `HiddenForks`). */
+  async withHiddenFork<T>(composite: string, fn: (fork: HiddenFork) => Promise<T>, options: HiddenForkOptions = {}): Promise<T> {
+    return this.scoped(composite, (handler, childId, rt) => this.hiddenForks.run(rt, handler, childId, fn, options));
+  }
+
   private viewOfMeta(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): Session {
     const rt = this.runtimes.get(meta.agent_id);
     const live = rt?.childSessions.get(meta.native_session_id);
@@ -2203,7 +2243,7 @@ export class MultiAgentAapHub implements AapHandler {
     // sessions the child's engine holds (created here, or listed earlier) count as present too
     const present = new Map(
       listed
-        .filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)))
+        .filter((s) => !this.hiddenForks.hides(rt, s))
         .map((s) => [s.id, s] as const),
     );
     const previousIds = new Set(this.stateDb.listSessionsMeta({ agentId: rt.id }).map((m) => m.native_session_id));

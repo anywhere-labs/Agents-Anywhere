@@ -61,6 +61,7 @@ export const AcpDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:acp",
     return {
       handler: adapter,
       protocolVersion: adapter.negotiatedProtocolVersion,
+      extRequest: (method, params, requestSignal) => rpc.request(method, params, requestSignal),
       close: () => adapter.close(),
       onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),
     };

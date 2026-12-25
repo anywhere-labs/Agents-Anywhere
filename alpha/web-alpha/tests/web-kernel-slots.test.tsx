@@ -197,6 +197,7 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
       "diff",
       "terminal",
       "browser",
+      "btw",
       "file",
       "subagent",
     ])
@@ -205,6 +206,7 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
       "diff",
       "terminal",
       "browser",
+      "btw",
     ])
     expect(webKernel.slots.getKeyed("sidepanel.view", "file")?.meta.capsuleTopClass).toBe("top-[3.25rem]")
     expect(webKernel.slots.getSingle("sidepanel.toolbar.actions")?.id).toBe("default-web")

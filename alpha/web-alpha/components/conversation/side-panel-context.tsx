@@ -10,6 +10,7 @@
 import { createContext, useContext, type ReactNode } from "react"
 
 import type { ThreadEnv } from "@/components/conversation/env"
+import type { SideQuestionPanelProps } from "@/components/conversation/side-question-panel"
 import type { DetailMode } from "@/components/conversation/steps"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { SidePanelTunnelDevice } from "@/lib/plugins/slot-contracts"
@@ -40,6 +41,8 @@ export interface SidePanelSessionContextValue {
   readonly onBrowserMeta?: (tabId: string, patch: { url?: string; title?: string }) => void
   readonly onTerminal: (tabId: string, terminalId: string | null) => void
   readonly onMissingCwd?: (cwd: string) => void
+  /** The conversation's side questions (`/btw`), shown in the `btw` tab. */
+  readonly sideQuestions?: SideQuestionPanelProps
 }
 
 const SidePanelSessionContext = createContext<SidePanelSessionContextValue | null>(null)

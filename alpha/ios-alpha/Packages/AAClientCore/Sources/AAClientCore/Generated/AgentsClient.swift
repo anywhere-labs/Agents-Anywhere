@@ -37,8 +37,9 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
     public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
+    public var sideQuestion: Bool?
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool, sideQuestion: Bool? = nil) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -70,6 +71,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
+        self.sideQuestion = sideQuestion
     }
 
     enum CodingKeys: String, CodingKey {
@@ -104,6 +106,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
+        case sideQuestion = "side_question"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -139,6 +142,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
+        try container.encodeIfPresent(sideQuestion, forKey: .sideQuestion)
     }
 }
 
@@ -619,8 +623,9 @@ public struct AgentInfo: Codable, Sendable, Hashable {
     public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
+    public var sideQuestion: Bool?
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool, sideQuestion: Bool? = nil) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -652,6 +657,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
+        self.sideQuestion = sideQuestion
     }
 
     enum CodingKeys: String, CodingKey {
@@ -686,6 +692,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
+        case sideQuestion = "side_question"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -721,6 +728,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
+        try container.encodeIfPresent(sideQuestion, forKey: .sideQuestion)
     }
 }
 
@@ -2749,6 +2757,42 @@ public struct RestoreCodexDesktopConfigResult: Codable, Sendable, Hashable {
     }
 }
 
+public struct AgentsServiceSideQuestionRequest: Codable, Sendable, Hashable {
+    public var sessionID: String
+    public var question: String
+
+    public init(sessionID: String, question: String) {
+        self.sessionID = sessionID
+        self.question = question
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case question
+    }
+}
+
+public struct SideQuestionResponse: Codable, Sendable, Hashable {
+    public var sessionID: String
+    public var answer: String?
+
+    public init(sessionID: String, answer: String? = nil) {
+        self.sessionID = sessionID
+        self.answer = answer
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case answer
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sessionID, forKey: .sessionID)
+        try container.encode(answer, forKey: .answer)
+    }
+}
+
 /// Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.
 public struct AgentsClient: Sendable {
     /// The service these calls address.
@@ -3025,5 +3069,12 @@ public struct AgentsClient: Sendable {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "restore_codex_desktop_config", AgentsServiceRestoreCodexDesktopConfigRequest(), as: RestoreCodexDesktopConfigResult.self, options: options)
+    }
+
+    /// Ask a side question (`/btw`) about a session: the agent answers from the conversation so far, in a single reply and without changing anything. Claude Code and Codex answer in a one-off run of their own program (Claude Code uses no tools; Codex may only read the workspace), and MiniMax Code and Qwen Code with their own side question, also while a turn runs; other agents answer on a hidden copy of the session that is deleted afterwards, in their most restrictive mode and with every approval turned down, between turns only (`side_question_busy` otherwise). Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs at least one model request and may take up to 120s.
+    public func sideQuestion(sessionID: String, question: String, options: CallOptions = CallOptions()) async throws -> SideQuestionResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "side_question", AgentsServiceSideQuestionRequest(sessionID: sessionID, question: question), as: SideQuestionResponse.self, options: options)
     }
 }

@@ -54,6 +54,7 @@ public data class AgentsListResponseAgentInfo(
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
+    @SerialName("side_question") val sideQuestion: Boolean? = null,
 )
 
 @Serializable
@@ -240,6 +241,7 @@ public data class AgentInfo(
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
+    @SerialName("side_question") val sideQuestion: Boolean? = null,
 )
 
 @Serializable
@@ -912,6 +914,18 @@ public data class RestoreCodexDesktopConfigResult(
     val status: CodexDesktopBridgeStatus,
 )
 
+@Serializable
+public data class AgentsServiceSideQuestionRequest(
+    @SerialName("session_id") val sessionId: String,
+    val question: String,
+)
+
+@Serializable
+public data class SideQuestionResponse(
+    @SerialName("session_id") val sessionId: String,
+    val answer: String?,
+)
+
 /** Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys. */
 public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstance: String) {
     /** A view of this client with [options] applied to every call. */
@@ -1249,6 +1263,15 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun restoreCodexDesktopConfigAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RestoreCodexDesktopConfigResult> =
         rpc.future { restoreCodexDesktopConfig(options) }
+
+    /** Ask a side question (`/btw`) about a session: the agent answers from the conversation so far, in a single reply and without changing anything. Claude Code and Codex answer in a one-off run of their own program (Claude Code uses no tools; Codex may only read the workspace), and MiniMax Code and Qwen Code with their own side question, also while a turn runs; other agents answer on a hidden copy of the session that is deleted afterwards, in their most restrictive mode and with every approval turned down, between turns only (`side_question_busy` otherwise). Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs at least one model request and may take up to 120s. */
+    public suspend fun sideQuestion(sessionId: String, question: String, options: CallOptions = CallOptions.DEFAULT): SideQuestionResponse =
+        rpc.unary(SERVICE_NAME, "side_question", AgentsServiceSideQuestionRequest(sessionId = sessionId, question = question), serializer<AgentsServiceSideQuestionRequest>(), serializer<SideQuestionResponse>(), options.withInstance(boundInstance))
+
+    /** [sideQuestion] for Java. */
+    @JvmOverloads
+    public fun sideQuestionAsync(sessionId: String, question: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<SideQuestionResponse> =
+        rpc.future { sideQuestion(sessionId, question, options) }
 
     public companion object {
         /** The service these calls address. */

@@ -1690,6 +1690,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Steer**: Sends your guidance straight into the running turn so the agent adjusts course without canceling everything (`⌘Enter` / `Ctrl+Enter`).",
               "**Approvals & questions**: Sensitive commands or clarifying questions appear as inline cards that you can approve or answer from desktop or phone.",
               "**Slash commands**: Type `/` in the message box to see built-in commands supported by the active agent.",
+              "**Side questions (`/btw`)**: In Claude Code, Codex, Qwen Code, MiniMax Code, Pi, OpenCode, Kimi Code and Antigravity chats, type `/btw <question>` and the agent answers from the conversation in the side panel's Side questions tab, without adding it to the chat or changing anything. Claude Code, Codex, Qwen Code and MiniMax Code answer even while a turn is in progress; other agents answer once the current reply ends.",
             ],
           },
         ],

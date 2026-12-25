@@ -320,7 +320,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(collisions).toEqual([])
     expect(seenIds.size).toBeGreaterThanOrEqual(20)
     const viewKeys = desktopKernel.slots.getEntries("sidepanel.view").map((e) => e.key).sort()
-    expect(viewKeys).toEqual(["blank", "browser", "diff", "file", "files", "subagent", "terminal"])
+    expect(viewKeys).toEqual(["blank", "browser", "btw", "diff", "file", "files", "subagent", "terminal"])
     const drillEntries = desktopKernel.slots.getEntries("sidebar.drill.pane")
     expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device", "orches"])
     for (const entry of drillEntries) {

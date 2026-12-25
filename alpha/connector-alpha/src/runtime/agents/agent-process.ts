@@ -19,6 +19,7 @@ import {
   AgentInstance,
   AgentSupervisorService,
   BuiltinAgentDriversPlugin,
+  type AgentHandle,
   type AgentHandlerFactory,
   type AgentInstanceConfig,
   type AgentProcessStatus,
@@ -146,6 +147,11 @@ export class AgentProcess {
     return this.status === "running" && this.activeInstance?.handle
       ? this.activeInstance.handle.handler
       : null;
+  }
+
+  /** Sends a request the adapter does not model straight to the running agent (`AgentHandle.extRequest`), if it can. */
+  get extRequest(): AgentHandle["extRequest"] | null {
+    return this.status === "running" ? (this.activeInstance?.handle?.extRequest ?? null) : null;
   }
 
   /** Active Cordis child Fiber backing this running/starting agent process, if any. */
