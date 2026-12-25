@@ -18,6 +18,7 @@
 import os from "node:os";
 import path from "node:path";
 
+import { Context, type Fiber } from "cordis";
 import {
   AapError,
   CoalescingWatchQueue,
@@ -118,6 +119,17 @@ import {
   type ProbeTool,
 } from "./agent-catalog.js";
 import { AgentProcess, createDefaultAgentHandlerFactory, resolveAgyTransport, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import {
+  AgentDriverRegistryService,
+  AgentSupervisorService,
+  BuiltinAgentDriversPlugin,
+} from "./drivers/index.js";
+import {
+  AgentWatchHandle,
+  DshReconnectHandle,
+  HubEventBus,
+  HubSchedulerPlugin,
+} from "./hub-cordis.js";
 import { CodexBridgeManager } from "./codex-bridge-manager.js";
 import { DSH_RECONNECT_BACKOFF_MS, probeDshBridgeInstallation } from "./dsh-bridge.js";
 import type { AgentConfigEngine } from "../agent-config/index.js";
@@ -145,25 +157,6 @@ import {
 } from "../telemetry/telemetry-reporter.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
-
-class Bus<T> {
-  private readonly subs = new Set<(event: T) => void>();
-
-  emit(event: T): void {
-    for (const sub of [...this.subs]) {
-      try {
-        sub(event);
-      } catch {
-        // one subscriber's trouble must not reach the others
-      }
-    }
-  }
-
-  subscribe(fn: (event: T) => void): () => void {
-    this.subs.add(fn);
-    return () => this.subs.delete(fn);
-  }
-}
 
 const noop = (): void => undefined;
 
@@ -329,6 +322,8 @@ export interface MultiAgentAapHubOptions {
   dshReconnectBackoffMs?: readonly number[];
   /** Optional injected Codex desktop bridge manager (tests inject mocks). */
   codexBridgeManager?: CodexBridgeManager;
+  /** Optional host Cordis `Context` providing `"agentDrivers"` and `"agentSupervisor"` services. */
+  cordis?: Context;
 }
 
 interface AgentRuntime {
@@ -344,29 +339,12 @@ interface AgentRuntime {
   aligned: Set<string>;
   /** In-flight alignment promises by child session id so concurrent cold-open calls do not race past alignment. */
   aligning: Map<string, Promise<void>>;
-  watchAbort: AbortController | null;
+  /** Cordis child Fiber owning `watchSessions`, `watchAgents`, and `turnEndTimer` while running. */
+  watchHandle: AgentWatchHandle | null;
   lastRefreshAt: number;
   refreshing: Promise<void> | null;
-  turnEndTimer: NodeJS.Timeout | null;
-  reconnectTimer: NodeJS.Timeout | null;
-  reconnectGeneration: number;
-}
-
-interface SessionsBusEvent {
-  event: SessionsWatchEvent;
-  agentId: string;
-  cwd: string | undefined;
-}
-
-interface MetaBusEvent {
-  composite: string;
-  /** `null`: the session is gone. */
-  session: Session | null;
-}
-
-interface LegacySlotBusEvent {
-  composite: string;
-  event: Extract<SlotsWatchEvent, { type: "slot_summary_upsert" | "slot_deleted" }>;
+  /** Cordis child Fiber owning DSH exponential-backoff auto-reconnect attempts. */
+  reconnectHandle: DshReconnectHandle | null;
 }
 
 interface SidecarOverlay {
@@ -408,6 +386,11 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly agentConfig: AgentConfigEngine | undefined;
   private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly factory: AgentHandlerFactory;
+  private readonly hostCordis: Context | undefined;
+  private readonly hubCtx: Context;
+  private readonly detachFromHostCordis: (() => void) | undefined;
+  private readonly builtinDriversFiber: Fiber | null = null;
+  private readonly hubBus: HubEventBus;
   private readonly codexBridgeManager: CodexBridgeManager;
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
@@ -428,12 +411,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly dshReconnectBackoffMs: readonly number[];
 
   private readonly runtimes = new Map<string, AgentRuntime>();
-  private readonly agentsBus = new Bus<AgentsWatchEvent>();
-  private readonly sessionsBus = new Bus<SessionsBusEvent>();
-  private readonly metaBus = new Bus<MetaBusEvent>();
-  private readonly legacySlotBus = new Bus<LegacySlotBusEvent>();
   private readonly legacyForwardedSlotIds = new Map<string, Set<string>>();
-  private readonly runtimeBus = new Bus<string>();
   private readonly overlays = new Map<string, SidecarOverlay>();
   private readonly interactionIndex = new Map<string, Map<string, { item_id?: string }>>();
   private readonly lastViewJson = new Map<string, string>();
@@ -463,8 +441,6 @@ export class MultiAgentAapHub implements AapHandler {
   private activeWatchers = 0;
   private lastScan: AgentScanEntry[] | null = null;
   private scanInFlight: Promise<AgentScanEntry[]> | null = null;
-  private timer: NodeJS.Timeout | null = null;
-  private lastTickAt = 0;
   private started = false;
   private disposed = false;
 
@@ -482,14 +458,46 @@ export class MultiAgentAapHub implements AapHandler {
         stateDb: options.stateDb,
         log: (level, message, fields) => this.log(level, message, fields),
       });
-    this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
-      forkParent: (agentId, childId) => this.stateDb.getNativeForkParent(agentId, childId),
-      hasInteractionReceipt: (agentId, childId, id) =>
+    this.hostCordis = options.cordis;
+    this.hubCtx = new Context();
+    if (options.cordis && !options.cordis.fiber.isDisposed) {
+      this.detachFromHostCordis = options.cordis.fiber.effect(
+        () => () => this.hubCtx.fiber.dispose(),
+        "multi-agent-aap-hub",
+      );
+    }
+    this.hubBus = new HubEventBus(this.hubCtx);
+    const driverDeps = {
+      forkParent: (agentId: string, childId: string) => this.stateDb.getNativeForkParent(agentId, childId),
+      hasInteractionReceipt: (agentId: string, childId: string, id: string) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
-      shouldAutoTitle: (agentId, childId) =>
+      shouldAutoTitle: (agentId: string, childId: string) =>
         this.effectiveAutoTitle(agentId) === true && this.stateDb.canAutoTitleSession(this.composite(agentId, childId)),
       codexBridgeManager: this.codexBridgeManager,
-    });
+    };
+    const hostRegistry = this.hostCordis?.get("agentDrivers");
+    if (this.hostCordis && hostRegistry) {
+      this.builtinDriversFiber = this.hostCordis.use(BuiltinAgentDriversPlugin, driverDeps);
+    }
+    if (options.handlerFactory) {
+      this.factory = options.handlerFactory;
+    } else if (hostRegistry && this.builtinDriversFiber) {
+      const innerFactory = hostRegistry.createHandlerFactory();
+      const driversReady = this.builtinDriversFiber;
+      const factory: AgentHandlerFactory = async (input) => {
+        await driversReady;
+        return innerFactory(input);
+      };
+      factory.resolveStartupTimeoutMs = async (spec, defaultMs) => {
+        await driversReady;
+        return innerFactory.resolveStartupTimeoutMs
+          ? innerFactory.resolveStartupTimeoutMs(spec, defaultMs)
+          : defaultMs;
+      };
+      this.factory = factory;
+    } else {
+      this.factory = createDefaultAgentHandlerFactory(driverDeps);
+    }
     this.probeBinary = options.probeBinary;
     this.probeTool = options.probeTool;
     this.env = options.env;
@@ -523,12 +531,14 @@ export class MultiAgentAapHub implements AapHandler {
       now: this.now,
     });
     this.progressWatcher = new SessionProgressWatcher({
+      cordis: this.hubCtx,
       ...(options.progressPushThrottleMs !== undefined ? { throttleMs: options.progressPushThrottleMs } : {}),
       now: this.now,
       onProgress: (composite, progress) => this.handleChecklistProgress(composite, progress),
       log: (level, message, fields) => this.log(level, message, fields),
     });
     this.interactionWatcher = new SessionInteractionWatcher({
+      cordis: this.hubCtx,
       isResolved: (composite, interactionId) => this.overlayOf(composite).resolvedInteractions.has(interactionId),
       onInteraction: (composite, notif) => this.handleLiveInteraction(composite, notif),
       onPendingChanged: (composite) => this.handlePendingInteractionsChanged(composite),
@@ -536,6 +546,27 @@ export class MultiAgentAapHub implements AapHandler {
       log: (level, message, fields) => this.log(level, message, fields),
     });
     this.lastActivityAt = this.now();
+  }
+
+  /** Hub's internal Cordis `Context` owning background scheduler, agent watch Fibers, and event bus. */
+  get cordisContext(): Context {
+    return this.hubCtx;
+  }
+
+  /** Host Cordis driver registry (when mounted on a `ConnectorHost` Cordis `Context`). */
+  get driverRegistry(): AgentDriverRegistryService | undefined {
+    return this.hostCordis?.get("agentDrivers");
+  }
+
+  /** Host Cordis agent process supervisor (when mounted on a `ConnectorHost` Cordis `Context`). */
+  get supervisor(): AgentSupervisorService | undefined {
+    return this.hostCordis?.get("agentSupervisor");
+  }
+
+  /** Resolves once the built-in Cordis Agent Driver Plugins are active (immediate if standalone). */
+  get builtinDriversReady(): Promise<void> {
+    if (!this.builtinDriversFiber) return Promise.resolve();
+    return Promise.resolve(this.builtinDriversFiber).then(() => undefined);
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -549,21 +580,17 @@ export class MultiAgentAapHub implements AapHandler {
     this.pruneAutoScratchProjects();
     void this.startEnabledOnBoot().catch(noop);
     if (this.tickIntervalMs > 0) {
-      this.lastTickAt = this.now();
-      this.timer = setInterval(() => {
-        const current = this.now();
-        const elapsed = current - this.lastTickAt;
-        this.lastTickAt = current;
-        // If wall-clock jumped far beyond the tick cadence (e.g. laptop lid closed / OS suspend),
-        // exclude the suspended duration from awake idle time so agents are not killed immediately on wake.
-        const sleepThreshold = Math.max(this.tickIntervalMs * 6, 60_000);
-        if (elapsed > sleepThreshold) {
-          this.lastActivityAt += elapsed - this.tickIntervalMs;
-        }
-        this.idleTick();
-        this.refreshTick();
-      }, this.tickIntervalMs);
-      this.timer.unref?.();
+      this.hubCtx.use(HubSchedulerPlugin, {
+        tickIntervalMs: this.tickIntervalMs,
+        now: this.now,
+        onClockSuspendJump: (suspendedMs) => {
+          this.lastActivityAt += suspendedMs;
+        },
+        onTick: () => {
+          this.idleTick();
+          this.refreshTick();
+        },
+      });
     }
   }
 
@@ -592,18 +619,18 @@ export class MultiAgentAapHub implements AapHandler {
     this.disposed = true;
     this.progressWatcher.dispose();
     this.interactionWatcher.dispose();
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
     await Promise.all(
       [...this.runtimes.values()].map(async (rt) => {
         this.cancelDshReconnect(rt);
         this.invalidateInFlightStart(rt);
-        if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
-        rt.turnEndTimer = null;
-        rt.watchAbort?.abort();
+        rt.watchHandle?.dispose();
+        rt.watchHandle = null;
         await rt.process.stop().catch(noop);
       }),
     );
+    this.detachFromHostCordis?.();
+    await this.hubCtx.fiber.dispose().catch(noop);
+    await this.builtinDriversFiber?.dispose().catch(noop);
     // Note: Codex Desktop Bridge runs as an independent persistent background service
     // (installed/uninstalled explicitly by the user), so Connector shutdown never stops it
     // or modifies ~/.codex/config.toml.
@@ -661,6 +688,7 @@ export class MultiAgentAapHub implements AapHandler {
       factory: this.factory,
       defaultCwd: this.defaultCwd(),
       logStore: this.logStore,
+      ...(this.supervisor ? { supervisor: this.supervisor } : {}),
       ...(this.startupTimeoutMs !== undefined ? { startupTimeoutMs: this.startupTimeoutMs } : {}),
     });
     rt = {
@@ -673,12 +701,10 @@ export class MultiAgentAapHub implements AapHandler {
       childSessions: new Map(),
       aligned: new Set(),
       aligning: new Map(),
-      watchAbort: null,
+      watchHandle: null,
       lastRefreshAt: 0,
       refreshing: null,
-      turnEndTimer: null,
-      reconnectTimer: null,
-      reconnectGeneration: 0,
+      reconnectHandle: null,
     };
     const created = rt;
     process.onChange((p, prev) => this.onProcessChange(created, p, prev));
@@ -805,7 +831,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   /** Emit a runtime update on `aa.v3.Agents/watch` when non-process settings (such as `scratch_dirs`) change. */
   notifyAgentChanged(agentId: string): void {
-    this.runtimeBus.emit(agentId);
+    this.hubBus.emit("runtime", agentId);
   }
 
   private resolveExplicitCwd(raw?: string): string | undefined {
@@ -910,11 +936,8 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   private cancelDshReconnect(rt: AgentRuntime): void {
-    rt.reconnectGeneration += 1;
-    if (rt.reconnectTimer) {
-      clearTimeout(rt.reconnectTimer);
-      rt.reconnectTimer = null;
-    }
+    rt.reconnectHandle?.dispose();
+    rt.reconnectHandle = null;
   }
 
   private invalidateInFlightStart(rt: AgentRuntime): void {
@@ -925,51 +948,27 @@ export class MultiAgentAapHub implements AapHandler {
 
   private scheduleDshAutoReconnect(rt: AgentRuntime): void {
     this.cancelDshReconnect(rt);
-    if (this.dshReconnectBackoffMs.length === 0) return;
-    const gen = rt.reconnectGeneration;
-    const scheduleAttempt = (attemptIdx: number) => {
-      if (attemptIdx >= this.dshReconnectBackoffMs.length) return;
-      const delayMs = this.dshReconnectBackoffMs[attemptIdx]!;
-      rt.reconnectTimer = setTimeout(() => {
-        rt.reconnectTimer = null;
-        if (
-          this.disposed ||
-          this.sleeping ||
-          rt.reconnectGeneration !== gen ||
-          this.runtimes.get(rt.id) !== rt ||
-          !this.isEnabled(rt.id) ||
-          rt.process.status === "running" ||
-          rt.startPromise !== null
-        ) {
-          return;
+    if (this.dshReconnectBackoffMs.length === 0 || this.disposed) return;
+    rt.reconnectHandle = new DshReconnectHandle(this.hubCtx, {
+      agentId: rt.id,
+      backoffMs: this.dshReconnectBackoffMs,
+      canAttempt: () =>
+        !this.disposed &&
+        !this.sleeping &&
+        this.runtimes.get(rt.id) === rt &&
+        this.isEnabled(rt.id) &&
+        rt.process.status !== "running" &&
+        rt.startPromise === null,
+      attemptReconnect: () => this.startAgent(rt, { dshAutoStart: false }),
+      onReconnected: (attempt) => {
+        if (!this.disposed && this.runtimes.get(rt.id) === rt) {
+          this.log("info", "DSH auto-reconnected after transient disconnect", {
+            agent_id: rt.id,
+            attempt,
+          });
         }
-        void this.startAgent(rt, { dshAutoStart: false }).then(
-          () => {
-            if (!this.disposed && rt.reconnectGeneration === gen && this.runtimes.get(rt.id) === rt) {
-              this.log("info", "DSH auto-reconnected after transient disconnect", {
-                agent_id: rt.id,
-                attempt: attemptIdx + 1,
-              });
-            }
-          },
-          () => {
-            if (
-              !this.disposed &&
-              !this.sleeping &&
-              rt.reconnectGeneration === gen &&
-              this.runtimes.get(rt.id) === rt &&
-              this.isEnabled(rt.id) &&
-              rt.process.status !== "running" &&
-              rt.startPromise === null
-            ) {
-              scheduleAttempt(attemptIdx + 1);
-            }
-          },
-        );
-      }, delayMs);
-      rt.reconnectTimer.unref?.();
-    };
-    scheduleAttempt(0);
+      },
+    });
   }
 
   async resolveSpec(agentId: string): Promise<AgentLaunchResolution> {
@@ -1184,7 +1183,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   /** Whoever changed something about an agent (status, settings, enabled): `listener(agentId)`. */
   subscribeRuntime(listener: (agentId: string) => void): () => void {
-    return this.runtimeBus.subscribe(listener);
+    return this.hubBus.on("runtime", listener);
   }
 
   /** The last scan, without scanning. */
@@ -1293,13 +1292,11 @@ export class MultiAgentAapHub implements AapHandler {
   private onProcessDown(rt: AgentRuntime): void {
     this.progressWatcher.untrackAgent(rt.id);
     this.interactionWatcher.untrackAgent(rt.id);
-    rt.watchAbort?.abort();
-    rt.watchAbort = null;
+    rt.watchHandle?.dispose();
+    rt.watchHandle = null;
     rt.childSessions.clear();
     rt.aligned.clear();
     rt.aligning.clear();
-    if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
-    rt.turnEndTimer = null;
   }
 
   private onProcessReady(rt: AgentRuntime): void {
@@ -1329,37 +1326,27 @@ export class MultiAgentAapHub implements AapHandler {
     })();
   }
 
-  /** The hub's own long-lived subscriptions to a child (not clients: they never count as activity). */
+  /** The hub's own long-lived subscriptions to a child (Cordis child Fiber; never counts as activity). */
   private attachChild(rt: AgentRuntime): void {
-    rt.watchAbort?.abort();
+    rt.watchHandle?.dispose();
+    rt.watchHandle = null;
     const handler = rt.process.handler;
-    if (!handler) return;
-    const ac = new AbortController();
-    rt.watchAbort = ac;
-    void (async () => {
-      try {
-        for await (const ev of handler.watchSessions({}, { signal: ac.signal })) {
-          if (ac.signal.aborted) return;
-          this.onChildSessionsEvent(rt, ev);
-        }
-      } catch (err) {
-        if (!ac.signal.aborted) this.log("debug", "child session watch ended", { agent_id: rt.id, error: errMessage(err) });
-      }
-    })();
-    void (async () => {
-      try {
-        for await (const ev of handler.watchAgents({}, { signal: ac.signal })) {
-          if (ac.signal.aborted) return;
-          const d = ev.type === "agents_snapshot" ? (ev.agents.find((a) => a.id === rt.id) ?? ev.agents[0]) : ev.type === "agent_upsert" ? ev.agent : undefined;
-          if (d) {
-            rt.lastDescriptor = { ...d, id: rt.id };
-            this.broadcastAgent(rt);
-          }
-        }
-      } catch (err) {
-        if (!ac.signal.aborted) this.log("debug", "child agent watch ended", { agent_id: rt.id, error: errMessage(err) });
-      }
-    })();
+    if (!handler || this.disposed) return;
+    rt.watchHandle = new AgentWatchHandle(this.hubCtx, {
+      agentId: rt.id,
+      handler,
+      turnEndRefreshDelayMs: this.turnEndRefreshDelayMs,
+      onSessionsEvent: (ev) => this.onChildSessionsEvent(rt, ev),
+      onAgentDescriptor: (d) => {
+        rt.lastDescriptor = { ...d, id: rt.id };
+        this.broadcastAgent(rt);
+      },
+      onTurnEndRefresh: () => {
+        if (rt.process.status !== "running") return;
+        void this.refreshRuntime(rt, { force: true }).catch(noop);
+      },
+      onLog: (level, message, fields) => this.log(level, message, fields),
+    });
   }
 
   private onChildSessionsEvent(rt: AgentRuntime, ev: SessionsWatchEvent): void {
@@ -1599,13 +1586,8 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   private scheduleTurnEndRefresh(rt: AgentRuntime): void {
-    if (rt.turnEndTimer || this.disposed) return;
-    rt.turnEndTimer = setTimeout(() => {
-      rt.turnEndTimer = null;
-      if (rt.process.status !== "running") return;
-      void this.refreshRuntime(rt, { force: true }).catch(noop);
-    }, this.turnEndRefreshDelayMs);
-    rt.turnEndTimer.unref?.();
+    if (this.disposed) return;
+    rt.watchHandle?.scheduleTurnEndRefresh();
   }
 
   // ── Ids ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1770,7 +1752,12 @@ export class MultiAgentAapHub implements AapHandler {
     if (!rt || rt.process.status !== "running") return { restart_required: false, restarted: false };
     const resolved = await this.resolveSpec(agentId);
     const changed = options.force === true || !resolved.ok || resolved.spec.fingerprint !== rt.process.fingerprint;
-    if (!changed) return { restart_required: false, restarted: false };
+    if (!changed) {
+      if (resolved.ok) {
+        await rt.process.updateSpec(resolved.spec).catch(noop);
+      }
+      return { restart_required: false, restarted: false };
+    }
     if (options.restartIfRunning) {
       await this.restartAgent(agentId);
       return { restart_required: false, restarted: true };
@@ -1865,10 +1852,10 @@ export class MultiAgentAapHub implements AapHandler {
     for (const meta of known) {
       this.lastViewJson.delete(meta.id);
       this.lastSummaryViewJson.delete(meta.id);
-      this.sessionsBus.emit({ event: { type: "session_deleted", session_id: meta.id }, agentId, cwd: meta.cwd });
+      this.hubBus.emit("sessions", { event: { type: "session_deleted", session_id: meta.id }, agentId, cwd: meta.cwd });
     }
-    this.agentsBus.emit({ type: "agent_deleted", agent_id: agentId });
-    this.runtimeBus.emit(agentId);
+    this.hubBus.emit("agents", { type: "agent_deleted", agent_id: agentId });
+    this.hubBus.emit("runtime", agentId);
   }
 
   /** Remove sessions of an agent for good (the custom agent was removed). */
@@ -1946,9 +1933,9 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   private broadcastAgent(rt: AgentRuntime): void {
-    this.runtimeBus.emit(rt.id);
+    this.hubBus.emit("runtime", rt.id);
     if (!this.isEnabled(rt.id)) return;
-    this.agentsBus.emit({ type: "agent_upsert", agent: this.descriptorOf(rt) });
+    this.hubBus.emit("agents", { type: "agent_upsert", agent: this.descriptorOf(rt) });
   }
 
   private allDescriptors(): AgentDescriptor[] {
@@ -2084,13 +2071,13 @@ export class MultiAgentAapHub implements AapHandler {
     const json = JSON.stringify(view);
     if (this.lastViewJson.get(view.id) !== json) {
       this.lastViewJson.set(view.id, json);
-      this.metaBus.emit({ composite: view.id, session: view });
+      this.hubBus.emit("meta", { composite: view.id, session: view });
     }
     const summary = projectSessionSummary(view);
     const summaryJson = this.summaryDiffKey(summary);
     if (this.lastSummaryViewJson.get(view.id) !== summaryJson) {
       this.lastSummaryViewJson.set(view.id, summaryJson);
-      this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId, cwd: view.cwd });
+      this.hubBus.emit("sessions", { event: { type: "session_upsert", session: summary }, agentId, cwd: view.cwd });
     }
   }
 
@@ -2107,8 +2094,8 @@ export class MultiAgentAapHub implements AapHandler {
     this.lastActorBySession.delete(composite);
     this.sessionFreshnessFloor.delete(composite);
     this.legacyForwardedSlotIds.delete(composite);
-    this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
-    this.metaBus.emit({ composite, session: null });
+    this.hubBus.emit("sessions", { event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
+    this.hubBus.emit("meta", { composite, session: null });
   }
 
   /** `aa.v3.Device` changed pinned / order / unread / layout: push the new overlay to watchers. */
@@ -2121,9 +2108,9 @@ export class MultiAgentAapHub implements AapHandler {
     const summaryJson = this.summaryDiffKey(summary);
     if (this.lastSummaryViewJson.get(view.id) !== summaryJson) {
       this.lastSummaryViewJson.set(view.id, summaryJson);
-      this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId: meta.agent_id, cwd: view.cwd });
+      this.hubBus.emit("sessions", { event: { type: "session_upsert", session: summary }, agentId: meta.agent_id, cwd: view.cwd });
     }
-    this.metaBus.emit({ composite: view.id, session: view });
+    this.hubBus.emit("meta", { composite: view.id, session: view });
   }
 
   private listViews(filter: { agent?: string | undefined; cwd?: string | undefined }): Session[] {
@@ -2562,7 +2549,7 @@ export class MultiAgentAapHub implements AapHandler {
       maxBufferedBytes: this.watchMaxBufferedBytes,
       buildSnapshot: () => ({ type: "agents_snapshot", agents: this.allDescriptors() }),
     });
-    const unsubscribe = this.agentsBus.subscribe((e) => queue.push(e));
+    const unsubscribe = this.hubBus.on("agents", (e) => queue.push(e));
     queue.observeAbort(ctx.signal);
     if (!passive) this.activeWatchers++;
     try {
@@ -2698,7 +2685,7 @@ export class MultiAgentAapHub implements AapHandler {
         sessions: this.listViews({ agent: params.agent, cwd: params.cwd }),
       }),
     });
-    const unsubscribe = this.sessionsBus.subscribe(({ event, agentId, cwd: eventCwd }) => {
+    const unsubscribe = this.hubBus.on("sessions", ({ event, agentId, cwd: eventCwd }) => {
       if (params.agent && agentId !== params.agent) return;
       if (cwd && event.type === "session_upsert" && (eventCwd ? canonicalizePath(eventCwd) : undefined) !== cwd) return;
       queue.push(event);
@@ -3273,7 +3260,7 @@ export class MultiAgentAapHub implements AapHandler {
     ctx.signal?.addEventListener("abort", onAbort, { once: true });
     if (ctx.signal?.aborted) inner.abort();
 
-    const unsubscribe = this.metaBus.subscribe((e) => {
+    const unsubscribe = this.hubBus.on("meta", (e) => {
       if (e.composite !== composite) return;
       const ev: WatchEvent = e.session
         ? { type: "session_upsert", session: projectSessionForWatch(e.session, includeCommands) }
@@ -3373,9 +3360,9 @@ export class MultiAgentAapHub implements AapHandler {
                 this.legacyForwardedSlotIds.set(composite, set);
               }
               set.add(ev.slot.id);
-              this.legacySlotBus.emit({ composite, event: { type: "slot_summary_upsert", slot: ev.slot } });
+              this.hubBus.emit("legacySlot", { composite, event: { type: "slot_summary_upsert", slot: ev.slot } });
             } else if (ev.type === "slot_deleted" && this.legacyForwardedSlotIds.get(composite)?.delete(ev.slot_id)) {
-              this.legacySlotBus.emit({ composite, event: { type: "slot_deleted", slot_id: ev.slot_id } });
+              this.hubBus.emit("legacySlot", { composite, event: { type: "slot_deleted", slot_id: ev.slot_id } });
             }
           }
           const mapped = this.mapWatchEvent(agentId, composite, ev, projection);
@@ -3692,7 +3679,7 @@ export class MultiAgentAapHub implements AapHandler {
     ctx.signal?.addEventListener("abort", onAbort, { once: true });
     if (ctx.signal?.aborted) inner.abort();
 
-    const unsubscribeLegacy = this.legacySlotBus.subscribe((e) => {
+    const unsubscribeLegacy = this.hubBus.on("legacySlot", (e) => {
       if (e.composite !== composite) return;
       if (e.event.type === "slot_summary_upsert" && kindSet && !kindSet.has(e.event.slot.kind)) return;
       legacyQueue.push(e.event);

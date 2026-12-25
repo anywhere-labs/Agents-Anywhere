@@ -78,17 +78,14 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
+import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedSection
-import dev.anywherelabs.uikit.GlassMode
-import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.glass
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.ContinuousCapsule
@@ -455,8 +452,6 @@ fun NewSessionScreen(
         )
     }
 
-    val newSessionBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
-
     @Composable
     fun renderHeroBody() {
         Column(
@@ -737,18 +732,13 @@ fun NewSessionScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(c.background)) {
+    Box(Modifier.fillMaxSize()) {
         if (useCenteredComposer) {
-            // Centered tablet/desktop layout: record the clean canvas behind the foreground so TopBar `[≡]`,
-            // `[+]`, and `Composer` render through the unified AGSL Liquid Glass shader + calibrated outer shadow
-            // without any self-sampling RenderNode cycle.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .let { if (newSessionBackdrop != null) it.layerBackdrop(newSessionBackdrop) else it }
-                    .background(c.background),
-            )
-            CompositionLocalProvider(LocalWebBackdrop provides newSessionBackdrop) {
+            // Centered tablet/desktop layout: static canvas -> 0 backdrop FBOs (`BackdropPolicy.Static`).
+            GlassStage(
+                backdrop = BackdropPolicy.Static,
+                background = c.background,
+            ) {
                 Column(
                     Modifier
                         .fillMaxSize()
@@ -768,38 +758,37 @@ fun NewSessionScreen(
                 }
             }
         } else {
-            // Bottom-docked phone layout: record the scrollable hero canvas (contains zero `.glass()` nodes)
-            // into `newSessionBackdrop` so scrolling the hero text under TopBar `[≡]` or bottom `Composer`
-            // refracts live at 120Hz!
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .let { if (newSessionBackdrop != null) it.layerBackdrop(newSessionBackdrop) else it }
-                    .background(c.background)
-                    .windowInsetsPadding(WindowInsets.statusBars),
+            // Bottom-docked phone layout: scrollable hero canvas inside Live `GlassStage` so scrolling
+            // under TopBar `[≡]` and bottom `Composer` refracts smoothly through the shared pyramid.
+            GlassStage(
+                backdrop = BackdropPolicy.Live,
+                background = c.background,
+                topBar = {
+                    NewSessionTopBar(
+                        state = state,
+                        isSplitLayout = isSplitLayout,
+                        onOpenDrawer = onOpenDrawer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp),
+                    )
+                },
+                floatingOverlay = {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .imeAwareBottomPadding()
+                            .claimTouches(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        renderComposer()
+                    }
+                },
             ) {
-                renderHeroBody()
-            }
-            CompositionLocalProvider(LocalWebBackdrop provides newSessionBackdrop) {
-                NewSessionTopBar(
-                    state = state,
-                    isSplitLayout = isSplitLayout,
-                    onOpenDrawer = onOpenDrawer,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .imeAwareBottomPadding()
-                        .claimTouches(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    renderComposer()
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                    renderHeroBody()
                 }
             }
         }

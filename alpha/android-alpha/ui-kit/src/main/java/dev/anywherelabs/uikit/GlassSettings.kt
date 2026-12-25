@@ -32,7 +32,7 @@ data class GlassConfig(
     val enabled: Boolean = true,
     val ignorePowerSaver: Boolean = false,
     val frost: Float = DEFAULT_FROST,
-    val sheetGlass: Boolean = true,
+    val sheetGlass: Boolean = false,
     val softEdge: Boolean = true,
     val overscrollBounce: Boolean = true,
 ) {

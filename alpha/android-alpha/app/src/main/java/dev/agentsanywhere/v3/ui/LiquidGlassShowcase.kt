@@ -28,40 +28,42 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.anywherelabs.uikit.BottomEdge
+import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassCircleButton
 import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassSlider
+import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalGlassSoftEdge
-import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.LocalGlassStageBarInsets
 import dev.anywherelabs.uikit.Press
-import dev.anywherelabs.uikit.TopEdge
+import dev.anywherelabs.uikit.SoftEdgeConfig
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitSymbol
@@ -70,8 +72,41 @@ import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.isolatedRubberBandOverscroll
 import dev.anywherelabs.uikit.pressable
-import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+/**
+ * Process-wide cache for the two procedural 720×428 showcase bitmaps so entering/re-entering
+ * `设置 › 通用 › 液态玻璃` or Onboarding never paints CPU gradients on the UI thread.
+ */
+internal object LiquidGlassArtworkCache {
+    @Volatile
+    var dusk: ImageBitmap? = null
+        private set
+
+    @Volatile
+    var morning: ImageBitmap? = null
+        private set
+
+    private val lock = Any()
+
+    fun getOrRenderDusk(): ImageBitmap = dusk ?: synchronized(lock) {
+        dusk ?: renderDuskCoastBitmap().also { dusk = it }
+    }
+
+    fun getOrRenderMorning(): ImageBitmap = morning ?: synchronized(lock) {
+        morning ?: renderMorningMistBitmap().also { morning = it }
+    }
+
+    suspend fun warmUp() {
+        if (dusk != null && morning != null) return
+        withContext(Dispatchers.Default) {
+            getOrRenderDusk()
+            getOrRenderMorning()
+        }
+    }
+}
 
 /**
  * Full-bleed Liquid Glass showcase stage shared by Onboarding and `设置 › 通用 › 液态玻璃`:
@@ -92,60 +127,120 @@ fun LiquidGlassShowcaseStage(
     bottomChrome: @Composable BoxScope.() -> Unit,
 ) {
     val c = UIKit.colors
-    val density = LocalDensity.current
+    val dark = LocalDark.current
     val effectiveOn = glass.supported && glass.enabled && (!glass.powerSave || glass.ignorePowerSaver)
     val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
-    val duskImage = remember { renderDuskCoastBitmap() }
-    val morningImage = remember { renderMorningMistBitmap() }
+    var duskImage by remember { mutableStateOf(LiquidGlassArtworkCache.dusk) }
+    var morningImage by remember { mutableStateOf(LiquidGlassArtworkCache.morning) }
+    LaunchedEffect(Unit) {
+        if (duskImage == null || morningImage == null) {
+            LiquidGlassArtworkCache.warmUp()
+            duskImage = LiquidGlassArtworkCache.dusk
+            morningImage = LiquidGlassArtworkCache.morning
+        }
+    }
     val listState = rememberLazyListState()
-    val previewBackdrop = rememberLayerBackdrop()
-    val activeBackdrop = if (effectiveOn) previewBackdrop else null
-    val topBarBackdrop = rememberSoftEdgeBackdrop(activeBackdrop)
-    val bottomBarBackdrop = rememberSoftEdgeBackdrop(activeBackdrop)
-
-    var topChromeHeightPx by remember { mutableIntStateOf(0) }
-    var bottomPanelHeightPx by remember { mutableIntStateOf(0) }
-    var bottomStackHeightPx by remember { mutableIntStateOf(0) }
-
-    val topChromeHeightDp = with(density) {
-        if (topChromeHeightPx > 0) topChromeHeightPx.toDp() else 120.dp
-    }
-    val bottomPanelHeightDp = with(density) {
-        if (bottomPanelHeightPx > 0) bottomPanelHeightPx.toDp() else 180.dp
-    }
-    val bottomStackHeightDp = with(density) {
-        if (bottomStackHeightPx > 0) bottomStackHeightPx.toDp() else 244.dp
-    }
 
     CompositionLocalProvider(
         LocalGlassMode provides previewMode,
         LocalGlassFrost provides glass.frost,
         LocalGlassSoftEdge provides glass.softEdge,
     ) {
-        Box(modifier.fillMaxSize().background(c.background).clipToBounds()) {
-            // Layer 0: Stationary backdrop stage recording the rubber-band scrolling text & images live.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .then(if (effectiveOn) Modifier.layerBackdrop(previewBackdrop) else Modifier)
-                    .background(c.background)
-                    .clipToBounds(),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    overscrollEffect = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .isolatedRubberBandOverscroll(enabled = true),
-                    contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = 20.dp,
-                        top = topChromeHeightDp + 16.dp,
-                        bottom = bottomStackHeightDp + 20.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+        GlassStage(
+            modifier = modifier,
+            backdrop = if (effectiveOn) BackdropPolicy.Live else BackdropPolicy.Static,
+            background = c.background,
+            topEdge = SoftEdgeConfig(
+                safeInset = topEdgeSafeInset,
+                skirtDp = 34.dp,
+                tintColor = c.background,
+            ),
+            bottomEdge = SoftEdgeConfig(
+                safeInset = bottomEdgeSafeInset,
+                skirtDp = 44.dp,
+                tintColor = c.background,
+            ),
+            topBar = {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            val gradH = size.height + 18.dp.toPx()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to c.background.copy(alpha = if (dark) 0.42f else 0.62f),
+                                    0.72f to c.background.copy(alpha = if (dark) 0.24f else 0.44f),
+                                    1.0f to Color.Transparent,
+                                    startY = 0f,
+                                    endY = gradH,
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, gradH),
+                            )
+                        },
                 ) {
+                    topChrome()
+                }
+            },
+            bottomBar = {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            val extra = 22.dp.toPx()
+                            val gradH = size.height + extra
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.26f to c.background.copy(alpha = 0.74f),
+                                    1.0f to c.background.copy(alpha = 0.94f),
+                                    startY = -extra,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(0f, -extra),
+                                size = Size(size.width, gradH),
+                            )
+                        },
+                ) {
+                    bottomChrome()
+                }
+            },
+            floatingOverlay = {
+                val bottomH = LocalGlassStageBarInsets.current.calculateBottomPadding()
+                // Floating Liquid Glass Composer input row refracting raw scrolling text & images directly
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = bottomH + 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LiquidGlassComposerRow(
+                        modifier = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    )
+                }
+            },
+        ) { innerPadding ->
+            val topPad = innerPadding.calculateTopPadding().takeIf { it > 0.dp } ?: 62.dp
+            val bottomPad = (innerPadding.calculateBottomPadding().takeIf { it > 0.dp } ?: 220.dp) + 60.dp
+            LazyColumn(
+                state = listState,
+                overscrollEffect = null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .isolatedRubberBandOverscroll(enabled = true),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = topPad + 16.dp,
+                    bottom = bottomPad + 20.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                     item(key = "intro") {
                         Column(
                             Modifier.widthIn(max = 460.dp).fillMaxWidth(),
@@ -166,16 +261,28 @@ fun LiquidGlassShowcaseStage(
                     }
 
                     item(key = "dusk_image") {
-                        Image(
-                            bitmap = duskImage,
-                            contentDescription = "暮色海岸光影预览图",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .widthIn(max = 460.dp)
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9.5f)
-                                .clip(continuousRect(20.dp)),
-                        )
+                        val bmp = duskImage
+                        val frameMod = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9.5f)
+                            .clip(continuousRect(20.dp))
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "暮色海岸光影预览图",
+                                contentScale = ContentScale.Crop,
+                                modifier = frameMod,
+                            )
+                        } else {
+                            Box(
+                                frameMod.background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF0E1D3B), Color(0xFF5A5284), Color(0xFF1B2848)),
+                                    ),
+                                ),
+                            )
+                        }
                     }
 
                     item(key = "middle_text") {
@@ -197,16 +304,28 @@ fun LiquidGlassShowcaseStage(
                     }
 
                     item(key = "morning_image") {
-                        Image(
-                            bitmap = morningImage,
-                            contentDescription = "晨雾海湾光影预览图",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .widthIn(max = 460.dp)
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9.5f)
-                                .clip(continuousRect(20.dp)),
-                        )
+                        val bmp = morningImage
+                        val frameMod = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9.5f)
+                            .clip(continuousRect(20.dp))
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "晨雾海湾光影预览图",
+                                contentScale = ContentScale.Crop,
+                                modifier = frameMod,
+                            )
+                        } else {
+                            Box(
+                                frameMod.background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF6BA6D6), Color(0xFFCDE7F0), Color(0xFF396C82)),
+                                    ),
+                                ),
+                            )
+                        }
                     }
 
                     item(key = "closing_text") {
@@ -218,98 +337,6 @@ fun LiquidGlassShowcaseStage(
                         )
                     }
                 }
-            }
-
-            // Layer 1: Top SoftEdge + Top Chrome (top bar / title floating seamlessly over scrolling content)
-            CompositionLocalProvider(LocalWebBackdrop provides activeBackdrop) {
-                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    val dark = LocalDark.current
-                    TopEdge(
-                        start = topChromeHeightDp + 34.dp,
-                        safeInset = topEdgeSafeInset,
-                        compositeBackdrop = topBarBackdrop,
-                        tintColor = c.background,
-                    )
-                    // Gentle readability gradient behind multi-line top headers so light/dark subtitles stay legible over any photo
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(topChromeHeightDp + 18.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to c.background.copy(alpha = if (dark) 0.42f else 0.62f),
-                                    0.72f to c.background.copy(alpha = if (dark) 0.24f else 0.44f),
-                                    1.0f to Color.Transparent,
-                                ),
-                            ),
-                    )
-                    CompositionLocalProvider(LocalWebBackdrop provides (topBarBackdrop ?: activeBackdrop)) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .onSizeChanged { topChromeHeightPx = it.height },
-                        ) {
-                            topChrome()
-                        }
-                    }
-                }
-            }
-
-            // Layer 2: Bottom SoftEdge + Floating Composer row + Bottom Controls
-            CompositionLocalProvider(LocalWebBackdrop provides activeBackdrop) {
-                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                    // Progressive soft edge strictly under the bottom controls (below the floating composer row)
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                        BottomEdge(
-                            height = bottomPanelHeightDp + 44.dp,
-                            safeInset = bottomEdgeSafeInset,
-                            compositeBackdrop = bottomBarBackdrop,
-                            tintColor = c.background,
-                        )
-                        // Gentle legibility fade strictly across the bottom control zone so slider labels stay crisp
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(bottomPanelHeightDp + 22.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.26f to c.background.copy(alpha = 0.74f),
-                                        1.0f to c.background.copy(alpha = 0.94f),
-                                    ),
-                                ),
-                        )
-                    }
-
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { bottomStackHeightPx = it.height },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        // Floating Liquid Glass Composer input row refracting raw scrolling text & images directly
-                        LiquidGlassComposerRow(
-                            modifier = Modifier
-                                .widthIn(max = 460.dp)
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                        )
-
-                        Spacer(Modifier.height(14.dp))
-
-                        CompositionLocalProvider(LocalWebBackdrop provides (bottomBarBackdrop ?: activeBackdrop)) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .onSizeChanged { bottomPanelHeightPx = it.height },
-                            ) {
-                                bottomChrome()
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }

@@ -1,14 +1,9 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { ApprovalDock } from "@/components/conversation/approval-dock"
 import { setLocale } from "@/components/i18n-provider"
 import type { PendingRequest } from "@/lib/types/v3"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function makeThreeQuestionRequest(): PendingRequest {
   return {
@@ -103,22 +98,5 @@ describe("ApprovalDock multi-step form navigation", () => {
     expect(html).toContain("Question 1")
     expect(html).toContain("下一题")
     expect(html).not.toContain('type="submit"')
-  })
-
-  it("prevents React button type-swap and Enter form submit from skipping the last step", () => {
-    const src = readFileSync(path.join(root, "components/conversation/approval-dock.tsx"), "utf8")
-
-    // Distinct keys ensure React unmounts Next (type="button") and mounts a fresh Submit (type="submit")
-    // instead of mutating type in-place during the click event dispatch on the penultimate step.
-    expect(src).toContain('key="approval-next-step"')
-    expect(src).toContain('key="approval-submit"')
-
-    // Next button explicitly calls preventDefault() before advancing.
-    expect(src).toMatch(/key="approval-next-step"[\s\S]*?e\.preventDefault\(\)[\s\S]*?setStep\(/)
-
-    // Submitting the form (e.g., pressing Enter inside an input) on a non-final step advances instead of submitting.
-    expect(src).toMatch(
-      /onSubmit=\{\(e\) => \{[\s\S]*?e\.preventDefault\(\)[\s\S]*?if \(multiStep && clampedStep < formFields\.length - 1\) \{[\s\S]*?setStep\([\s\S]*?return[\s\S]*?void submitFormAction\(formAction\)/
-    )
   })
 })

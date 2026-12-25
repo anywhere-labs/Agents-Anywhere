@@ -41,7 +41,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.core.aap.AapFormField
 import dev.agentsanywhere.v3.core.aap.AapInteraction
 import dev.agentsanywhere.v3.core.aap.AapInteractionAction
@@ -59,8 +58,8 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.OnGlass
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.continuousRect
@@ -100,7 +99,6 @@ fun ApprovalDock(
         val c = UIKit.colors
         val dark = LocalDark.current
         val haptics = LocalHapticFeedback.current
-        val cardBackdrop = rememberLayerBackdrop()
 
         val partition = remember(interaction.actions) {
             InteractionPlanAPartition.partition(interaction.actions)
@@ -184,7 +182,7 @@ fun ApprovalDock(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .glass(continuousRect(cornerRadius), exportTo = cardBackdrop)
+                    .glass(continuousRect(cornerRadius))
                     .clip(continuousRect(cornerRadius))
                     .animateContentSize(iosSpring(response = 0.24f, dampingRatio = 0.94f)),
             ) {
@@ -230,7 +228,6 @@ fun ApprovalDock(
                         validationWarning = validationWarning,
                         softFill = softFill,
                         hairline = hairline,
-                        cardBackdrop = cardBackdrop,
                         onStateChange = { formState = it; validationWarning = null },
                         onSecondaryClick = { act ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -368,21 +365,19 @@ fun ApprovalDock(
                                 Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                OnGlass(cardBackdrop) {
-                                    GlassButton(
-                                        title = urlAct.label.ifBlank { "打开授权页面" },
-                                        symbol = "ExternalLink",
-                                        prominent = true,
-                                        enabled = enabled,
-                                        height = 44.dp,
-                                        font = UIKitFonts.subheadline,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onOpenUrl(targetUrl)
-                                        },
-                                    )
-                                }
+                                GlassButton(
+                                    title = urlAct.label.ifBlank { "打开授权页面" },
+                                    symbol = "ExternalLink",
+                                    prominent = true,
+                                    enabled = enabled,
+                                    height = 44.dp,
+                                    font = UIKitFonts.subheadline,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenUrl(targetUrl)
+                                    },
+                                )
                                 if (hostSubtitle.isNotBlank()) {
                                     UIKitText(
                                         hostSubtitle,
@@ -392,37 +387,37 @@ fun ApprovalDock(
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     )
                                 }
-                                OnGlass(cardBackdrop) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        partition.bottomLeadingButton?.let { decline ->
-                                            GlassButton(
-                                                title = localizeInteractionActionLabel(decline.label),
-                                                destructive = decline.tone == "danger",
-                                                enabled = enabled,
-                                                height = 44.dp,
-                                                font = UIKitFonts.subheadline,
-                                                modifier = Modifier.weight(1f),
-                                                onClick = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    onInteract(interaction.id, decline.id, null)
-                                                },
-                                            )
-                                        }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    partition.bottomLeadingButton?.let { decline ->
                                         GlassButton(
-                                            title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: "我已完成授权",
+                                            title = localizeInteractionActionLabel(decline.label),
+                                            destructive = decline.tone == "danger",
                                             enabled = enabled,
                                             height = 44.dp,
                                             font = UIKitFonts.subheadline,
+                                            style = GlassStyle.Subtle,
                                             modifier = Modifier.weight(1f),
                                             onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onInteract(interaction.id, urlAct.id, buildJsonObject {})
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onInteract(interaction.id, decline.id, null)
                                             },
                                         )
                                     }
+                                    GlassButton(
+                                        title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: "我已完成授权",
+                                        enabled = enabled,
+                                        height = 44.dp,
+                                        font = UIKitFonts.subheadline,
+                                        style = GlassStyle.Subtle,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onInteract(interaction.id, urlAct.id, buildJsonObject {})
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -541,42 +536,43 @@ fun ApprovalDock(
                     // Plan A: Concentric bottom thumb-arc button pair (skip when `open_url` already renders its own decline + confirm row)
                     val openUrlHandledBottom = partition.openUrlActions.any { it.url != null }
                     if (!openUrlHandledBottom && (partition.bottomLeadingButton != null || partition.bottomTrailingPrimary != null)) {
-                        OnGlass(cardBackdrop) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                partition.bottomLeadingButton?.let { leading ->
-                                    GlassButton(
-                                        title = localizeInteractionActionLabel(leading.label),
-                                        destructive = leading.tone == "danger",
-                                        enabled = enabled,
-                                        height = 44.dp,
-                                        font = UIKitFonts.subheadline,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onInteract(interaction.id, leading.id, null)
-                                        },
-                                    )
-                                }
-                                partition.bottomTrailingPrimary?.let { trailing ->
-                                    GlassButton(
-                                        title = localizeInteractionActionLabel(trailing.label),
-                                        prominent = trailing.tone != "danger",
-                                        destructive = trailing.tone == "danger",
-                                        enabled = enabled,
-                                        height = 44.dp,
-                                        font = UIKitFonts.subheadline,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onInteract(interaction.id, trailing.id, null)
-                                        },
-                                    )
-                                }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            partition.bottomLeadingButton?.let { leading ->
+                                GlassButton(
+                                    title = localizeInteractionActionLabel(leading.label),
+                                    destructive = leading.tone == "danger",
+                                    enabled = enabled,
+                                    height = 44.dp,
+                                    font = UIKitFonts.subheadline,
+                                    style = GlassStyle.Subtle,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onInteract(interaction.id, leading.id, null)
+                                    },
+                                )
+                            }
+                            partition.bottomTrailingPrimary?.let { trailing ->
+                                val isDanger = trailing.tone == "danger"
+                                GlassButton(
+                                    title = localizeInteractionActionLabel(trailing.label),
+                                    prominent = !isDanger,
+                                    destructive = isDanger,
+                                    enabled = enabled,
+                                    height = 44.dp,
+                                    font = UIKitFonts.subheadline,
+                                    style = if (!isDanger) GlassStyle.Prominent else GlassStyle.Subtle,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onInteract(interaction.id, trailing.id, null)
+                                    },
+                                )
                             }
                         }
                     }
@@ -595,7 +591,6 @@ private fun ApprovalFormBody(
     validationWarning: String?,
     softFill: Color,
     hairline: Color,
-    cardBackdrop: com.kyant.backdrop.backdrops.LayerBackdrop,
     onStateChange: (InteractionFormState) -> Unit,
     onSecondaryClick: (AapInteractionAction) -> Unit,
     onSubmit: (expectedStep: Int) -> Unit,
@@ -649,59 +644,59 @@ private fun ApprovalFormBody(
     }
 
     // Distinct Next vs Submit step button identities preventing penultimate-step premature submission!
-    OnGlass(cardBackdrop) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (!formState.isFirstStep) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!formState.isFirstStep) {
+            GlassButton(
+                title = "上一步",
+                enabled = enabled,
+                height = 44.dp,
+                font = UIKitFonts.subheadline,
+                style = GlassStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                onClick = { onStateChange(formState.previousStep(formState.currentStep)) },
+            )
+        } else if (secondaryButtons.isNotEmpty()) {
+            val sec = secondaryButtons.first()
+            GlassButton(
+                title = localizeInteractionActionLabel(sec.label),
+                destructive = sec.tone == "danger",
+                enabled = enabled,
+                height = 44.dp,
+                font = UIKitFonts.subheadline,
+                style = GlassStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                onClick = { onSecondaryClick(sec) },
+            )
+        }
+
+        if (formState.isLastStep) {
+            key("form_submit_${formState.currentStep}") {
                 GlassButton(
-                    title = "上一步",
+                    title = formAction.label.ifBlank { "发送回答" },
+                    prominent = true,
                     enabled = enabled,
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.weight(1f),
-                    onClick = { onStateChange(formState.previousStep(formState.currentStep)) },
-                )
-            } else if (secondaryButtons.isNotEmpty()) {
-                val sec = secondaryButtons.first()
-                GlassButton(
-                    title = localizeInteractionActionLabel(sec.label),
-                    destructive = sec.tone == "danger",
-                    enabled = enabled,
-                    height = 44.dp,
-                    font = UIKitFonts.subheadline,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSecondaryClick(sec) },
+                    onClick = { onSubmit(formState.currentStep) },
                 )
             }
-
-            if (formState.isLastStep) {
-                key("form_submit_${formState.currentStep}") {
-                    GlassButton(
-                        title = formAction.label.ifBlank { "发送回答" },
-                        prominent = true,
-                        enabled = enabled,
-                        height = 44.dp,
-                        font = UIKitFonts.subheadline,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onSubmit(formState.currentStep) },
-                    )
-                }
-            } else {
-                key("form_next_${formState.currentStep}") {
-                    GlassButton(
-                        title = "下一步 (${formState.currentStep + 1}/${formState.fields.size})",
-                        prominent = true,
-                        enabled = enabled,
-                        height = 44.dp,
-                        font = UIKitFonts.subheadline,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onStateChange(formState.advanceStep(formState.currentStep)) },
-                    )
-                }
+        } else {
+            key("form_next_${formState.currentStep}") {
+                GlassButton(
+                    title = "下一步 (${formState.currentStep + 1}/${formState.fields.size})",
+                    prominent = true,
+                    enabled = enabled,
+                    height = 44.dp,
+                    font = UIKitFonts.subheadline,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onStateChange(formState.advanceStep(formState.currentStep)) },
+                )
             }
         }
     }

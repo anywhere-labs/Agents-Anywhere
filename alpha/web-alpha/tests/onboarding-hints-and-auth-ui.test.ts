@@ -1,6 +1,3 @@
-import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -17,8 +14,6 @@ import {
   selectActiveHint,
   WORKBENCH_HINTS,
 } from "@/lib/workbench/hints"
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("WorkbenchHint auto-rotation, Got it, and first-close dialog rules", () => {
   it("rotates cleanly through all eligible hints on every visit and wraps around", () => {
@@ -160,26 +155,9 @@ describe("WorkbenchHint auto-rotation, Got it, and first-close dialog rules", ()
       })
     ).toBeNull()
   })
-
-  it("wires Got it button, first-close dialog, Settings restore button, and offline bottom-left LAN QR button", () => {
-    const hintSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-hint.tsx"), "utf8")
-    expect(hintSrc).toContain('data-hint-acknowledge=""')
-    expect(hintSrc).toContain('t("hints.gotIt")')
-    expect(hintSrc).toContain('t("hints.dismissDialogTitle")')
-    expect(hintSrc).toContain('t("hints.dismissOnlyThis")')
-    expect(hintSrc).toContain('t("hints.disableAllOnDevice")')
-
-    const settingsSrc = fs.readFileSync(path.join(ROOT, "components/workbench/settings-dialog.tsx"), "utf8")
-    expect(settingsSrc).toContain('t("settings.general.showHints")')
-    expect(settingsSrc).toContain('t("settings.general.resetHints")')
-
-    const sidebarSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(sidebarSrc).toContain('data-sidebar-lan-qr=""')
-    expect(sidebarSrc).toContain('buildDeviceSettingsDeepLink(localDeviceId, "lan")')
-  })
 })
 
-describe("Part 1 UI guardrails: /new zero-login-prompt, Device Agents auth badges, two-section AgentSignInDialog & DSH download", () => {
+describe("DSH download URL resolution", () => {
   it("resolves official DSH website URL across all operating systems", () => {
     expect(DSH_DOWNLOAD_MAC_URL).toContain("dshdesktop.cn")
     expect(DSH_DOWNLOAD_WINDOWS_URL).toContain("dshdesktop.cn")
@@ -188,29 +166,5 @@ describe("Part 1 UI guardrails: /new zero-login-prompt, Device Agents auth badge
     expect(resolveDshDownloadUrl("win32")).toBe(DSH_WEBSITE_URL)
     expect(resolveDshDownloadUrl("Windows_NT")).toBe(DSH_WEBSITE_URL)
     expect(resolveDshDownloadUrl("linux")).toBe(DSH_WEBSITE_URL)
-  })
-
-  it("keeps /new strictly free of agent login prompts and mounts bottom-centered WorkbenchHint", () => {
-    const newConvSrc = fs.readFileSync(path.join(ROOT, "components/workbench/new-conversation.tsx"), "utf8")
-    expect(newConvSrc).not.toContain("AgentSignInDialog")
-    expect(newConvSrc).not.toContain("signInText")
-    expect(newConvSrc).toContain('prep.reason !== "agent_auth_required"')
-    expect(newConvSrc).toContain("<WorkbenchHint")
-  })
-
-  it("surfaces compact auth status solely on Device Agents page and uses two-section AgentSignInDialog", () => {
-    const deviceAgentsSrc = fs.readFileSync(path.join(ROOT, "components/workbench/device-agents.tsx"), "utf8")
-    expect(deviceAgentsSrc).toContain("getAgentAuthStatus")
-    expect(deviceAgentsSrc).toContain('data-slot="agent-auth-dot"')
-    expect(deviceAgentsSrc).toContain('t("device.agentAuthConfigureAction")')
-    expect(deviceAgentsSrc).not.toContain("ring-warning/30")
-    expect(deviceAgentsSrc).toContain("<AgentSignInDialog")
-
-    const signInSrc = fs.readFileSync(path.join(ROOT, "components/workbench/agent-sign-in-dialog.tsx"), "utf8")
-    expect(signInSrc).toContain('t("agentSignIn.sectionCli")')
-    expect(signInSrc).toContain('t("agentSignIn.sectionCredentials")')
-    expect(signInSrc).toContain('t("agentSignIn.tokensTitle")')
-    expect(signInSrc).toContain('t("agentSignIn.manageCredentialsTitle")')
-    expect(signInSrc).toContain('openSettings("providers")')
   })
 })

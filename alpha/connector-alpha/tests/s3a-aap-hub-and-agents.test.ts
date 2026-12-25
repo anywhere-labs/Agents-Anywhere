@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { enableStrictMode, makeTempDir } from "./_helpers/test-helpers.js";
 
 import { AapError, connectStdio, serveStdio, type AapHandler, type CallOptions, type Snapshot, type WatchEvent } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection, JsonRpcRemoteError } from "@anywhere-labs/aap-adapter-acp";
@@ -39,21 +40,6 @@ const ENV_SECRET = "sk-env-secret-value";
 const PROVIDER_KEY = "sk-provider-key-777";
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
-
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-function enableStrictMode(t: test.TestContext): void {
-  const prev = process.env.MESHCALL_STRICT;
-  process.env.MESHCALL_STRICT = "1";
-  t.after(() => {
-    if (prev === undefined) delete process.env.MESHCALL_STRICT;
-    else process.env.MESHCALL_STRICT = prev;
-  });
-}
 
 async function waitFor<T>(fn: () => T | Promise<T>, what: string, timeoutMs = 4000): Promise<NonNullable<T>> {
   const deadline = Date.now() + timeoutMs;
@@ -1027,10 +1013,18 @@ function ccSnapshot(dbPath: string) {
   }
 }
 
-test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, install, sign-in, usage, scan cache, access control", { timeout: 60_000 }, async (t) => {
+type AgentsListResponse = { agents: Array<Record<string, unknown>> };
+type AgentsProvidersResponse = {
+  supported: boolean;
+  available: boolean;
+  selected_provider_id: string | null;
+  providers: Array<Record<string, unknown>>;
+};
+
+async function setupAgentsRpc(t: test.TestContext, opts?: { seedCcSwitch?: boolean }) {
   enableStrictMode(t);
   const h = makeHarness(t);
-  seedCcSwitchDb(h.ccDir);
+  if (opts?.seedCcSwitch) seedCcSwitchDb(h.ccDir);
   const callerRef = { current: DESKTOP };
   const usageCalls: string[] = [];
   const installs: string[] = [];
@@ -1049,26 +1043,34 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
     },
     usageReader: async (agent): Promise<SubscriptionUsage> => {
       usageCalls.push(agent);
-      return { agent, status: "ok", plan: "Max 5x", windows: [{ name: "five_hour", usedPercent: 12.5, resetsAt: "2026-12-01T12:00:00Z" }], queriedAt: h.clock.now };
+      return {
+        agent,
+        status: "ok",
+        plan: "Max 5x",
+        windows: [{ name: "five_hour", usedPercent: 12.5, resetsAt: "2026-12-01T12:00:00Z" }],
+        queriedAt: h.clock.now,
+      };
     },
   });
+  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
+  const { clientMesh, aap } = await mountMesh(t, [svc, aaAgents, aaSessions]);
+  return { h, svc, callerRef, usageCalls, installs, clientMesh, aap };
+}
 
-  // strict contract: described, typed, unique schema ids
+test("aa.v3.Agents strict contract, targeted instance validation, list capabilities, and 30s scan cache", { timeout: 30_000 }, async (t) => {
+  const { h, svc, clientMesh } = await setupAgentsRpc(t);
+
   assert.equal(contractWarnings(AgentsService).length, 0);
   const contract = renderContract([svc]);
   for (const method of ["list", "watch", "refresh_scan", "refresh_sessions", "get_settings", "update_settings", "add_custom", "remove_custom", "enable", "disable", "restart", "install", "sign_in", "auth_status", "sign_out", "list_providers", "list_provider_bindings", "switch_provider", "save_provider", "remove_provider", "subscription_usage"]) {
     assert.ok(contract.includes(`"${method}"`), `contract lacks ${method}`);
   }
 
-  const [aaAgents, aaSessions] = createAapMeshServices(withCaller(h.hub, callerRef));
-  const { clientMesh, aap } = await mountMesh(t, [svc, aaAgents, aaSessions]);
-
   // targeted: the instance is mandatory
   await expectCode(clientMesh.unary("aa.v3.Agents", "list", {}), "invalid_argument");
 
   // list + scan cache (30s) + refresh_scan
-  type ListResponse = { agents: Array<Record<string, unknown>> };
-  const first = await unary<ListResponse>(clientMesh, "list");
+  const first = await unary<AgentsListResponse>(clientMesh, "list");
   const claudeInfo = first.agents.find((a) => a.agent_id === "claude")!;
   assert.equal(first.agents.find((a) => a.agent_id === "codex")!.auto_title, true);
   assert.equal(claudeInfo.auto_title, undefined);
@@ -1091,15 +1093,18 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(piInfo.installed, false);
   const probesAfterFirst = h.probeCalls.n;
   assert.ok(probesAfterFirst > 0);
-  await unary<ListResponse>(clientMesh, "list");
+  await unary<AgentsListResponse>(clientMesh, "list");
   assert.equal(h.probeCalls.n, probesAfterFirst, "served from the 30s cache");
   h.clock.now += 31_000;
-  await unary<ListResponse>(clientMesh, "list");
-  // (cache.db stamps real time; a fake clock only moves forward past it)
+  await unary<AgentsListResponse>(clientMesh, "list");
   assert.ok(h.probeCalls.n > probesAfterFirst, "stale after 30s");
   const probesBeforeForce = h.probeCalls.n;
-  await unary<ListResponse>(clientMesh, "refresh_scan");
+  await unary<AgentsListResponse>(clientMesh, "refresh_scan");
   assert.ok(h.probeCalls.n > probesBeforeForce, "refresh_scan always scans");
+});
+
+test("aa.v3.Agents write-only env settings, enable/restart lifecycle, watch stream, and debounced refresh_sessions", { timeout: 30_000 }, async (t) => {
+  const { h, clientMesh } = await setupAgentsRpc(t);
 
   // settings: env values are write-only; claude rejects CLI args (`supports_args: false`), codex appends extra args
   await expectCode(
@@ -1119,11 +1124,10 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   const settings = await unary<Record<string, unknown>>(clientMesh, "get_settings", { agent_id: "claude" });
   assert.equal(settings.command, "/opt/custom/claude");
   assert.equal(settings.args, null);
-  assert.equal((await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.customized, true);
+  assert.equal((await unary<AgentsListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.customized, true);
   assert.ok(!JSON.stringify([updated, settings, await unary(clientMesh, "list")]).includes(ENV_SECRET));
   const edited = await unary<{ settings: Record<string, unknown> }>(clientMesh, "update_settings", { agent_id: "claude", env_remove: ["OTHER"] });
   assert.deepEqual(edited.settings.env_keys, ["SECRET_TOKEN"]);
-  // the value is what the process gets, and command override reaches CLAUDE_CODE_EXECUTABLE
   const resolved = await h.hub.resolveSpec("claude");
   assert.ok(resolved.ok);
   if (resolved.ok) {
@@ -1138,19 +1142,20 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   if (resolvedDefault.ok) {
     assert.equal(resolvedDefault.spec.env.CLAUDE_CODE_EXECUTABLE, "/usr/local/bin/claude");
   }
+  assert.ok(h.logStore.list({ limit: 1000 }).entries.every((e) => !JSON.stringify(e).includes(ENV_SECRET)), "no env value in logs");
 
   // enable answers at once (`starting`) and starts in the background; list / watch show when it runs
   const enabled = await unary<Record<string, unknown>>(clientMesh, "enable", { agent_id: "claude" });
   assert.equal(enabled.status, "starting");
   assert.equal(enabled.enabled, true);
   await waitFor(async () => {
-    const info = (await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!;
+    const info = (await unary<AgentsListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!;
     return info.status === "running" ? info : null;
   }, "claude running after enable");
   assert.equal(h.instances.claude!.length, 1, "one process, not one per call");
   const needs = await unary<{ restart_required: boolean; restarted: boolean }>(clientMesh, "update_settings", { agent_id: "claude", env_set: { EXTRA: "1" } });
   assert.equal(needs.restart_required, true);
-  assert.equal((await unary<ListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.restart_required, true);
+  assert.equal((await unary<AgentsListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!.restart_required, true);
   const startsBefore = h.instances.claude!.length;
   const restarted = await unary<Record<string, unknown>>(clientMesh, "restart", { agent_id: "claude" });
   assert.equal(restarted.status, "running");
@@ -1181,6 +1186,10 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   const debounced = await unary<{ refreshed: string[]; skipped: Record<string, string> }>(clientMesh, "refresh_sessions", { agent_id: "claude" });
   assert.deepEqual(debounced.skipped, { claude: "debounced" });
   await expectCode(unary(clientMesh, "refresh_sessions", { agent_id: "nope" }), "not_found");
+});
+
+test("aa.v3.Agents custom agents, catalog install, sign-in methods, and cached subscription usage", { timeout: 30_000 }, async (t) => {
+  const { h, usageCalls, installs, clientMesh, aap } = await setupAgentsRpc(t);
 
   // custom agents
   await expectCode(unary(clientMesh, "add_custom", { agent_id: "bad:id", name: "X", protocol: "acp", command: "x" }), "invalid_argument", "invalid_agent_id");
@@ -1226,6 +1235,11 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   await expectCode(unary(clientMesh, "install", { agent_id: "pi", method: "winget" }), "invalid_argument", "no_install_method");
 
   // sign-in
+  await unary(clientMesh, "enable", { agent_id: "claude" });
+  await waitFor(async () => {
+    const info = (await unary<AgentsListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!;
+    return info.status === "running" ? info : null;
+  }, "claude running before sign_in");
   const terminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "codex" });
   assert.deepEqual(terminal, { status: "terminal", terminal: { command: "/usr/local/bin/codex", args: ["login"] } });
   const claudeTerminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "claude" });
@@ -1251,12 +1265,22 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   await unary(clientMesh, "subscription_usage", { agent_id: "claude", refresh: true });
   assert.deepEqual(usageCalls, ["claude", "claude"]);
   assert.deepEqual(await unary(clientMesh, "subscription_usage", { agent_id: "pi" }), { agent_id: "pi", supported: false, cached: false, usage: null });
+});
+
+test("aa.v3.Agents CC Switch providers and Model Gateway bindings never leak API keys into state.db or logs", { timeout: 30_000 }, async (t) => {
+  const { h, clientMesh } = await setupAgentsRpc(t, { seedCcSwitch: true });
+
+  // Enable claude so switch_provider flags restart_required on a running runtime.
+  await unary(clientMesh, "enable", { agent_id: "claude" });
+  await waitFor(async () => {
+    const info = (await unary<AgentsListResponse>(clientMesh, "list")).agents.find((a) => a.agent_id === "claude")!;
+    return info.status === "running" ? info : null;
+  }, "claude running before provider tests");
 
   // ── CC Switch providers ──
   const dbPath = path.join(h.ccDir, "cc-switch.db");
   const before = ccSnapshot(dbPath);
-  type ProvidersResponse = { supported: boolean; available: boolean; selected_provider_id: string | null; providers: Array<Record<string, unknown>> };
-  const providers = await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" });
+  const providers = await unary<AgentsProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" });
   assert.equal(providers.supported, true);
   assert.equal(providers.available, true);
   assert.equal(providers.selected_provider_id, "official-claude");
@@ -1268,10 +1292,10 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(providers.providers.find((p) => p.id === "official-claude")!.official, true);
   assert.equal(providers.providers.find((p) => p.id === "official-claude")!.current, true);
   assert.ok(!JSON.stringify(providers).includes(PROVIDER_KEY));
-  const piProviders = await unary<ProvidersResponse & { capabilities: Record<string, unknown> | null }>(clientMesh, "list_providers", { agent_id: "pi" });
+  const piProviders = await unary<AgentsProvidersResponse & { capabilities: Record<string, unknown> | null }>(clientMesh, "list_providers", { agent_id: "pi" });
   assert.equal(piProviders.supported, true);
   assert.equal(piProviders.capabilities?.requires_model, true);
-  const cursorProviders = await unary<ProvidersResponse & { capabilities: Record<string, unknown> | null }>(clientMesh, "list_providers", { agent_id: "cursor" });
+  const cursorProviders = await unary<AgentsProvidersResponse & { capabilities: Record<string, unknown> | null }>(clientMesh, "list_providers", { agent_id: "cursor" });
   assert.equal(cursorProviders.supported, false);
   assert.equal(cursorProviders.capabilities, null);
 
@@ -1310,7 +1334,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(switchedToGw.restart_required, true);
   assert.equal(h.cacheDb.getSubscriptionUsage("claude"), null);
   assert.equal(h.stateDb.getAgentConfig("claude")!.providerId, null);
-  assert.equal((await unary<ProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" })).selected_provider_id, "gw-1");
+  assert.equal((await unary<AgentsProvidersResponse>(clientMesh, "list_providers", { agent_id: "claude" })).selected_provider_id, "gw-1");
   const switchedBack = await unary<{ provider_id: string | null }>(clientMesh, "switch_provider", {
     agent_id: "claude",
     provider_id: "official-claude",
@@ -1364,7 +1388,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.equal(claudeAgentBindingState.proxy_active, false);
   assert.equal(claudeAgentBindingState.current_provider_id, "official-claude");
 
-  const listedWithBinding = await unary<ProvidersResponse & { proxy_active?: boolean }>(clientMesh, "list_providers", { agent_id: "claude" });
+  const listedWithBinding = await unary<AgentsProvidersResponse & { proxy_active?: boolean }>(clientMesh, "list_providers", { agent_id: "claude" });
   assert.equal(listedWithBinding.proxy_active, false);
   const boundListed = listedWithBinding.providers.find((p) => p.id === boundProvider.id)!;
   assert.equal(boundListed.source_provider_id, "prof-cloud-a");
@@ -1408,8 +1432,11 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   assert.deepEqual(after.tables, before.tables);
   assert.deepEqual(after.settings, before.settings);
   assert.deepEqual(after.current.map((r) => [r.id, r.is_current]), [["official-claude", 1]]);
+});
 
-  // ── access control: MCP and control plane are refused, clients are not ──
+test("aa.v3.Agents refuses MCP and control-plane callers while permitting remote paired clients", { timeout: 20_000 }, async (t) => {
+  const { callerRef, clientMesh } = await setupAgentsRpc(t);
+
   for (const who of [MCP, CONTROL_PLANE]) {
     callerRef.current = who;
     for (const [method, args] of [
@@ -1426,7 +1453,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
     }
   }
   callerRef.current = PHONE;
-  assert.ok((await unary<ListResponse>(clientMesh, "list")).agents.length > 0);
+  assert.ok((await unary<AgentsListResponse>(clientMesh, "list")).agents.length > 0);
 });
 
 test("hub: enabling answers `starting` at once and a failed background start is visible as `error`", async (t) => {

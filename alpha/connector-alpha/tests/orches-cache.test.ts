@@ -497,8 +497,11 @@ test("TS multi-process concurrent stress test allocates 0 duplicate handles with
 });
 
 test("Go orches-cli and TS connector-v3 share lock & composite cache cleanly under concurrent cross-runtime contention", async (t) => {
-  const orchesGoDir = path.join(REPO_ROOT, "orches-cli");
-  if (!existsSync(path.join(orchesGoDir, "go.mod"))) {
+  const orchesGoDir = [
+    path.join(REPO_ROOT, "orches-cli-alpha"),
+    path.join(REPO_ROOT, "orches-cli"),
+  ].find((dir) => existsSync(path.join(dir, "go.mod")));
+  if (!orchesGoDir) {
     t.skip("orches-cli directory not present");
     return;
   }
