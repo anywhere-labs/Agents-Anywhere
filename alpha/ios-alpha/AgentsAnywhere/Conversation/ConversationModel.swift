@@ -558,6 +558,9 @@ final class ConversationModel {
         }
 
         todoWatchSlot.replace(under: conversationScope, name: "todo-watch:\(slotID)") { @MainActor [weak self] slotScope in
+            defer {
+                self?.todoWatchSlot.finish(slotScope)
+            }
             guard let self else { return }
             var backoffSeconds = 1.0
             while !Task.isCancelled && !slotScope.isDisposed {
@@ -657,6 +660,9 @@ final class ConversationModel {
             return
         }
         commandsFetchSlot.replace(under: conversationScope, name: "commands-fetch") { @MainActor [weak self] slotScope in
+            defer {
+                self?.commandsFetchSlot.finish(slotScope)
+            }
             guard let self else { return }
             do {
                 let raw = try await self.withFreshTunnelRetry { sessions in

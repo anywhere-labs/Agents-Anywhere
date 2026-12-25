@@ -329,12 +329,12 @@ final class LiveActivityCoordinator {
         }
     }
 
-    private func releaseBackgroundFlushIfIdle(excluding exitingSlot: ScopedTaskSlot? = nil) {
+    private func releaseBackgroundFlushIfIdle() {
         guard backgroundFlushTaskID != .invalid else { return }
         let stillBusy = (activeActivityID != nil && registeredActivityID != activeActivityID)
-            || (exitingSlot !== transitionSlot && transitionSlot.isActive)
-            || (exitingSlot !== deferredEndSlot && deferredEndSlot.isActive)
-            || (exitingSlot !== pendingThrottledUpdateSlot && pendingThrottledUpdateSlot.isActive)
+            || transitionSlot.isActive
+            || deferredEndSlot.isActive
+            || pendingThrottledUpdateSlot.isActive
         if !stillBusy {
             endBackgroundFlushAssertion()
         }
@@ -1489,7 +1489,8 @@ final class LiveActivityCoordinator {
         guard !transitionSlot.isActive else { return }
         transitionSlot.replace(under: coordinatorScope, name: "lifecycle-transitions") { @MainActor [weak self] slotScope in
             defer {
-                self?.releaseBackgroundFlushIfIdle(excluding: self?.transitionSlot)
+                self?.transitionSlot.finish(slotScope)
+                self?.releaseBackgroundFlushIfIdle()
             }
             while let self, !Task.isCancelled, !slotScope.isDisposed {
                 if !self.pendingEndingIDs.isEmpty {
@@ -1595,6 +1596,9 @@ final class LiveActivityCoordinator {
         } else if !pendingThrottledUpdateSlot.isActive {
             let remaining = max(0.2, 1.5 - elapsed)
             pendingThrottledUpdateSlot.replace(under: coordinatorScope, name: "throttled-update") { @MainActor [weak self] slotScope in
+                defer {
+                    self?.pendingThrottledUpdateSlot.finish(slotScope)
+                }
                 try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
                 guard !Task.isCancelled, !slotScope.isDisposed, let self,
                       self.activeActivityID == activityID,
@@ -1602,6 +1606,7 @@ final class LiveActivityCoordinator {
                       let latestContext = self.activeContext,
                       let latestState = self.activeState
                 else { return }
+                self.pendingThrottledUpdateSlot.finish(slotScope)
                 self.lastUpdateSentAt = Date()
                 _ = try? self.coordinatorScope.launch { @MainActor [weak self] in
                     await Self.updateActivity(id: activityID, state: latestState, staleDate: Date().addingTimeInterval(3600), alert: nil)
@@ -1636,7 +1641,8 @@ final class LiveActivityCoordinator {
                 if self?.deferredEndActivityID == activityID {
                     self?.deferredEndActivityID = nil
                 }
-                self?.releaseBackgroundFlushIfIdle(excluding: self?.deferredEndSlot)
+                self?.deferredEndSlot.finish(slotScope)
+                self?.releaseBackgroundFlushIfIdle()
                 if bgID != .invalid {
                     UIApplication.shared.endBackgroundTask(bgID)
                 }

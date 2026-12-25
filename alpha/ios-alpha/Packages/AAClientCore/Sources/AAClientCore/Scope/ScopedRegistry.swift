@@ -95,6 +95,13 @@ public final class ScopedTaskSlot: @unchecked Sendable {
         return next
     }
 
+    /// Synchronously marks `scope` finished if it is still the active scope in this slot
+    /// (flipping `isActive` to `false` immediately on the caller's actor before outer task exit)
+    /// without affecting any newer replacement scope.
+    public func finish(_ scope: Scope) {
+        finishIfMatching(scope)
+    }
+
     /// Synchronously cancels and disposes the currently installed child scope (if any).
     public func clear() {
         let previous = lock.withLock { () -> Scope? in

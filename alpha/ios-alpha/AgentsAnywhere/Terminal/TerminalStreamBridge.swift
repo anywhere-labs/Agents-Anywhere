@@ -28,6 +28,7 @@ final class TerminalStreamBridge {
     }
 
     private var bridgeScope: Scope
+    private nonisolated(unsafe) var bridgeAbortDisposable: Disposable?
     private let terminalScopes = ScopedKeyedRegistry<String>()
     private var sessions: [String: Session] = [:]
     var onActiveTerminalsChanged: ((Bool) -> Void)?
@@ -43,6 +44,7 @@ final class TerminalStreamBridge {
     }
 
     deinit {
+        bridgeAbortDisposable?()
         terminalScopes.disposeAll()
     }
 
@@ -137,7 +139,8 @@ final class TerminalStreamBridge {
     }
 
     private func observeBridgeScopeAbort(_ scope: Scope) {
-        scope.onAbort { [weak self] in
+        bridgeAbortDisposable?()
+        bridgeAbortDisposable = scope.onAbort { [weak self] in
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
                     self?.handleBridgeScopeAborted(scope)

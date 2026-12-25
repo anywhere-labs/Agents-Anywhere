@@ -446,4 +446,60 @@ struct ScopedRegistryTests {
         #expect(liveActivityScope.isDisposed)
         #expect(!transitionSlot.isActive)
     }
+
+    @Test("8. ScopedTaskSlot.finish(scope) flips isActive synchronously inside operation so same-actor replacement succeeds without old task exit clobbering new scope")
+    func synchronousFinishAllowsImmediateReplacementWithoutClobber() async {
+        let parent = Scope.root("coordinator")
+        let slot = ScopedTaskSlot()
+
+        let firstFinishedSync = RegistrySignal()
+        let allowOldTaskToReturn = RegistrySignal()
+        let oldTaskExited = RegistrySignal()
+        let secondStarted = RegistrySignal()
+        let secondRelease = RegistrySignal()
+        let secondDone = RegistrySignal()
+
+        let firstScope = slot.replace(under: parent, name: "transition-1") { slotScope in
+            // Synchronously release the slot BEFORE the outer nonisolated Task exits.
+            slot.finish(slotScope)
+            #expect(!slot.isActive)
+            firstFinishedSync.signal()
+            // Keep the old operation parked until AFTER the replacement has started,
+            // proving that the old outer task's trailing `finishIfMatching(firstScope)`
+            // does NOT touch the newly installed replacement scope.
+            await allowOldTaskToReturn.wait()
+            oldTaskExited.signal()
+        }
+
+        await firstFinishedSync.wait()
+        #expect(!slot.isActive)
+        #expect(firstScope?.isDisposed == true)
+
+        // Immediately start replacement while old task has not yet exited.
+        let secondScope = slot.replace(under: parent, name: "transition-2") { slotScope in
+            defer { slot.finish(slotScope) }
+            secondStarted.signal()
+            await secondRelease.wait()
+            secondDone.signal()
+        }
+        await secondStarted.wait()
+        #expect(slot.isActive)
+        #expect(slot.currentScope === secondScope)
+
+        // Now let the old task return and execute its outer `finishIfMatching(firstScope)`.
+        allowOldTaskToReturn.signal()
+        await oldTaskExited.wait()
+        await firstScope?.dispose()
+
+        // Replacement scope must remain completely live and active in the slot!
+        #expect(slot.isActive)
+        #expect(slot.currentScope === secondScope)
+        #expect(secondScope?.isLive == true)
+
+        secondRelease.signal()
+        await secondDone.wait()
+        #expect(!slot.isActive)
+
+        await parent.dispose()
+    }
 }
