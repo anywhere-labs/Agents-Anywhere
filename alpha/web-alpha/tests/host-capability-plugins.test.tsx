@@ -26,6 +26,13 @@ import {
   useAccountProviders,
 } from "@/components/mobile-embed/account-providers-context-stub"
 import { MobileEmbedProviders } from "@/components/mobile-embed/mobile-embed-providers"
+import {
+  RemoteOrchesDevicesSection,
+  useRemoteOrchesDevices,
+} from "@/components/orches/remote-orches-devices"
+import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
+import { DeviceSettingsDialog } from "@/components/workbench/device-settings-dialog"
+import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { ControlApiError } from "@/lib/api/control-http"
 import {
   createHostDeviceSharesClient,
@@ -37,12 +44,14 @@ import {
   createWebKernel,
   useHostCapability,
   useHostMirror,
+  useHostTunnelManager,
   useHostWorkspace,
   WebKernelInstanceProvider,
   type HostNavigationTarget,
   type WebKernel,
 } from "@/lib/kernel"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import type { DeviceTunnelManager, PreviewEvent, PreviewInfo } from "@/lib/mesh/device-tunnel"
+import type { OrchesSetupStatus } from "@/lib/mesh/tunnel/device-api"
 import { MobileBridge, setMobileBridgeForTests } from "@/lib/mobile-embed/bridge"
 import { base64ToUtf8, utf8ToBase64 } from "@/lib/mobile-embed/http-adapter"
 import type { WebToNativeMessage } from "@/lib/mobile-embed/protocol"
@@ -1133,6 +1142,112 @@ async function createExtendedDualHostHarness(
       },
     ],
   ])
+  const shares = new Map<
+    string,
+    {
+      share_id: string
+      device_id: string
+      guest_user_id: string
+      guest_email: string
+      guest_display_name: string
+      role: "collaborator"
+      status: "active"
+      created_at: string
+      connected: boolean
+    }
+  >([
+    [
+      "shr_1",
+      {
+        share_id: "shr_1",
+        device_id: "dev_1",
+        guest_user_id: "usr_alice",
+        guest_email: "alice@example.com",
+        guest_display_name: "Alice",
+        role: "collaborator",
+        status: "active",
+        created_at: nowIso,
+        connected: true,
+      },
+    ],
+  ])
+  const shareInvites = new Map<
+    string,
+    {
+      invite_id: string
+      device_id: string
+      role: "collaborator"
+      max_uses: number
+      use_count: number
+      expires_at: string
+      created_at: string
+    }
+  >([
+    [
+      "inv_existing",
+      {
+        invite_id: "inv_existing",
+        device_id: "dev_1",
+        role: "collaborator",
+        max_uses: 20,
+        use_count: 1,
+        expires_at: expiresIso,
+        created_at: nowIso,
+      },
+    ],
+  ])
+  let inviteSeq = 0
+  const samplePreview: PreviewInfo = {
+    preview_id: "prv_1",
+    subdomain: "prv-1",
+    local_host: "127.0.0.1",
+    local_port: 3000,
+    url: "https://prv-1.example.com",
+    visibility: "private",
+    title: "Web App",
+    status: "active",
+    created_at: nowIso,
+    expires_at: expiresIso,
+  }
+  const sampleOrchesStatus: OrchesSetupStatus = {
+    platform: "macos",
+    host_kind: "cli",
+    can_install_cli: true,
+    bin_dir: "/Users/test/.local/bin",
+    in_path: true,
+    cli_installed: true,
+    cli_managed: true,
+    cli_up_to_date: true,
+    needs_shell_restart: false,
+    path_export_line: "",
+    orches_command: {
+      command: "orches",
+      installed: true,
+      managed: true,
+      up_to_date: true,
+      path: "/Users/test/.local/bin/orches",
+      conflict: false,
+    },
+    anywhere_cli_command: {
+      command: "anywhere-cli",
+      installed: true,
+      managed: true,
+      up_to_date: true,
+      path: "/Users/test/.local/bin/anywhere-cli",
+      conflict: false,
+    },
+    skill_targets: [
+      {
+        id: "claude",
+        label: "Claude Code",
+        dir: "/Users/test/.claude/skills",
+        detected: true,
+        installed: true,
+        up_to_date: true,
+      },
+    ],
+  }
+
   let uploadSeq = 0
 
   const handleHttp = (method: string, relativePath: string, bodyText?: string) => {
@@ -1274,6 +1389,59 @@ async function createExtendedDualHostHarness(
     if (method === "DELETE" && pathname.startsWith("/drive/files/")) {
       return { status: 200, json: { ok: true } }
     }
+    if (method === "GET" && /^\/devices\/[^/]+\/shares$/.test(pathname)) {
+      const targetDeviceId = decodeURIComponent(pathname.split("/")[2]!)
+      return {
+        status: 200,
+        json: {
+          device_id: targetDeviceId,
+          shares: [...shares.values()],
+          invites: [...shareInvites.values()],
+        },
+      }
+    }
+    if (method === "POST" && /^\/devices\/[^/]+\/shares\/invites$/.test(pathname)) {
+      const targetDeviceId = decodeURIComponent(pathname.split("/")[2]!)
+      const inviteId = `inv_new_${++inviteSeq}`
+      const invite = {
+        invite_id: inviteId,
+        device_id: targetDeviceId,
+        role: "collaborator" as const,
+        max_uses: 20,
+        use_count: 0,
+        expires_at: expiresIso,
+        created_at: nowIso,
+      }
+      shareInvites.set(inviteId, invite)
+      return {
+        status: 200,
+        json: { invite, share_url: `https://share.test/${inviteId}` },
+      }
+    }
+    if (method === "DELETE" && /^\/devices\/[^/]+\/shares\/invites\/[^/]+$/.test(pathname)) {
+      const inviteId = decodeURIComponent(pathname.split("/")[5]!)
+      shareInvites.delete(inviteId)
+      return { status: 200, json: { ok: true } }
+    }
+    if (method === "DELETE" && /^\/devices\/[^/]+\/shares\/me$/.test(pathname)) {
+      return { status: 200, json: { ok: true, device_notified: true } }
+    }
+    if (method === "DELETE" && /^\/devices\/[^/]+\/shares\/[^/]+$/.test(pathname)) {
+      const shareId = decodeURIComponent(pathname.split("/")[4]!)
+      shares.delete(shareId)
+      return { status: 200, json: { ok: true, device_notified: true } }
+    }
+    if (method === "POST" && /^\/previews\/[^/]+\/auth-code$/.test(pathname)) {
+      const previewId = decodeURIComponent(pathname.split("/")[2]!)
+      return {
+        status: 200,
+        json: {
+          code: "auth_code_1",
+          redirect_url: `https://${previewId}.example.com/__aa/auth?code=auth_code_1`,
+          expires_in: 60,
+        },
+      }
+    }
     return { status: 404, json: { code: "not_found", detail: `${method} ${relativePath}` } }
   }
 
@@ -1336,6 +1504,22 @@ async function createExtendedDualHostHarness(
         if (patch.device_name) deviceName = patch.device_name
         if (patch.device_color !== undefined) deviceColor = patch.device_color
         return buildSettings()
+      },
+      getDeviceUpdateState: async () => null,
+      getOrchesSetupStatus: async () => sampleOrchesStatus,
+      listListeningPorts: async () => ({
+        ports: [{ port: 3000, host: "127.0.0.1", process_name: "next-server" }],
+      }),
+      listPreviews: async () => ({ previews: [samplePreview] }),
+      watchPreviews: async function* (_dev: unknown, signal?: AbortSignal): AsyncGenerator<PreviewEvent> {
+        yield { type: "snapshot", previews: [samplePreview] }
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) {
+            resolve()
+            return
+          }
+          signal?.addEventListener("abort", () => resolve(), { once: true })
+        })
       },
     } as unknown as DeviceTunnelManager
 
@@ -1535,6 +1719,12 @@ async function createExtendedDualHostHarness(
             deviceColor = typeof req.device_color === "string" ? req.device_color : null
           }
           data = { ok: true }
+        } else if (msg.service === "aa.v3.Device" && msg.method === "get_orches_setup_status") {
+          data = sampleOrchesStatus as unknown as Record<string, unknown>
+        } else if (msg.service === "aa.v3.Previews" && msg.method === "list_ports") {
+          data = { ports: [{ port: 3000, host: "127.0.0.1", process_name: "next-server" }] }
+        } else if (msg.service === "aa.v3.Previews" && msg.method === "list") {
+          data = { previews: [samplePreview] }
         }
         queueMicrotask(() => {
           bridge.receive({
@@ -1543,6 +1733,17 @@ async function createExtendedDualHostHarness(
             req_id: msg.req_id,
             ok: true,
             data,
+          })
+        })
+        return
+      }
+      if (msg.type === "rpc.stream.open" && msg.service === "aa.v3.Previews" && msg.method === "watch") {
+        queueMicrotask(() => {
+          bridge.receive({
+            v: 3,
+            type: "rpc.stream.frame",
+            stream_id: msg.stream_id,
+            item: { type: "snapshot", previews: [samplePreview] },
           })
         })
       }
@@ -1856,3 +2057,220 @@ describe("Host HTTP typed helpers (resolvePreviewOpenUrl & createHostDeviceShare
     }
   })
 })
+
+// ── Suite 5: PR B dual-host parity (`DeviceSharePanel`, `DeviceSettingsDialog`, `RemoteOrches`, `DevicePreviewsPanel`)
+
+function RemoteOrchesProbe() {
+  const remote = useRemoteOrchesDevices({ enabled: true })
+  return (
+    <RemoteOrchesDevicesSection
+      title="Connected Computers"
+      description="Manage Orches CLI remotely"
+      remote={remote}
+    />
+  )
+}
+
+function DevicePreviewsProbe() {
+  const device = useHostMirror((s) => s.devices[0] ?? null)
+  const tunnelManager = useHostTunnelManager()
+  return (
+    <DevicePreviewsPanel
+      tunnelManager={tunnelManager}
+      device={device}
+      online={Boolean(device && device.presence === "online")}
+      encrypted={device?.mode_hint === "encrypted"}
+    />
+  )
+}
+
+function InlineDeviceSettingsProbe({
+  shared,
+  onLeftShare,
+}: {
+  shared?: boolean
+  onLeftShare?: () => void
+}) {
+  const devices = useHostMirror((s) => s.devices)
+  const tunnelManager = useHostTunnelManager()
+  const device: DeviceRecord = shared
+    ? {
+        id: "dev_shared",
+        name: "Bob Shared Mac",
+        color: "#10b981",
+        mode_hint: "normal",
+        presence: "online",
+        platform: "macos",
+        connector_version: "3.9.0",
+        ownership: "shared",
+        owner_display_name: "Bob",
+        last_seen_at: "2026-12-25T10:00:00Z",
+        created_at: "2026-12-25T10:00:00Z",
+      }
+    : (devices[0] as DeviceRecord)
+
+  return (
+    <div>
+      <span data-testid="mirrored-device-name">{devices[0]?.name ?? ""}</span>
+      <DeviceSettingsDialog
+        open
+        inline
+        onOpenChange={() => undefined}
+        section="general"
+        onSection={() => undefined}
+        tunnelManager={tunnelManager}
+        device={device}
+        name={device.name}
+        encrypted={device.mode_hint === "encrypted"}
+        trust={null}
+        fingerprint={null}
+        settings={null}
+        details={[{ key: "id", label: "ID", value: device.id }]}
+        onSettings={() => undefined}
+        onPair={() => undefined}
+        onUnpin={async () => undefined}
+        onLeftShare={onLeftShare}
+      />
+    </div>
+  )
+}
+
+describe.each(["browser", "mobile-bridge"] as const)(
+  "PR B dual-host parity (DeviceSharePanel / DeviceSettingsDialog / RemoteOrches / DevicePreviewsPanel) [%s]",
+  (hostKind) => {
+    it("runs DeviceSharePanel load, create-invite, and remove-member with ZERO WorkbenchProvider", async () => {
+      const harness = await createExtendedDualHostHarness(hostKind)
+      try {
+        render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <DeviceSharePanel deviceId="dev_1" encrypted={false} />
+          </WebKernelInstanceProvider>,
+        )
+
+        // 1. Loads GET /devices/dev_1/shares and shows existing collaborator Alice
+        expect(await screen.findByText("Alice")).toBeTruthy()
+
+        // 2. Opens Create Share Link dialog & creates a new invite (POST /devices/dev_1/shares/invites)
+        const openModalBtn = screen.getByRole("button", { name: /Create share link|生成分享链接/i })
+        fireEvent.click(openModalBtn)
+        const createBtn = await screen.findByRole("button", { name: /^Create link$|^生成链接$/i })
+        fireEvent.click(createBtn)
+        expect(await screen.findByText("https://share.test/inv_new_1")).toBeTruthy()
+        expect(
+          harness.requests.some(
+            (r) => r.method === "POST" && r.path === "/devices/dev_1/shares/invites",
+          ),
+        ).toBe(true)
+
+        // Close the create modal before interacting with background rows
+        fireEvent.click(screen.getByRole("button", { name: /^Done$|^完成$/i }))
+
+        // 3. Removes Alice (DELETE /devices/dev_1/shares/shr_1) & emits toast via HostUiService
+        const removeBtn = await screen.findByRole("button", { name: /^Remove$|^移除$/i })
+        fireEvent.click(removeBtn)
+        const confirmBtn = await screen.findByRole("button", {
+          name: /Remove Collaborator|移除协作者/i,
+        })
+        fireEvent.click(confirmBtn)
+        await waitFor(() => {
+          expect(screen.queryByText("Alice")).toBeNull()
+        })
+        expect(
+          harness.requests.some(
+            (r) => r.method === "DELETE" && r.path === "/devices/dev_1/shares/shr_1",
+          ),
+        ).toBe(true)
+        expect(harness.toasts.length).toBeGreaterThanOrEqual(2)
+      } finally {
+        cleanup()
+        await harness.dispose()
+      }
+    })
+
+    it("runs DeviceSettingsDialog inline rename (HostWorkspace) and leave-shared (HostHttp) with ZERO WorkbenchProvider", async () => {
+      const harness = await createExtendedDualHostHarness(hostKind)
+      try {
+        // 1. Owned device inline rename -> delegates to HostWorkspaceService.updateDeviceAppearance
+        const { unmount } = render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <InlineDeviceSettingsProbe />
+          </WebKernelInstanceProvider>,
+        )
+        const nameInput = await screen.findByDisplayValue("Alpha Studio")
+        fireEvent.change(nameInput, { target: { value: "Renamed Alpha" } })
+        fireEvent.blur(nameInput)
+        await waitFor(() => {
+          expect(screen.getByTestId("mirrored-device-name").textContent).toBe("Renamed Alpha")
+        })
+        unmount()
+
+        // 2. Shared device inline leave -> hits DELETE /devices/dev_shared/shares/me via HostHttpService
+        const onLeftShare = vi.fn()
+        render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <InlineDeviceSettingsProbe shared onLeftShare={onLeftShare} />
+          </WebKernelInstanceProvider>,
+        )
+        const leaveTrigger = await screen.findByRole("button", {
+          name: /Leave Share|退出共享/i,
+        })
+        fireEvent.click(leaveTrigger)
+        const leaveButtons = await screen.findAllByRole("button", {
+          name: /Leave Share|退出共享/i,
+        })
+        fireEvent.click(leaveButtons[leaveButtons.length - 1]!)
+        await waitFor(() => {
+          expect(onLeftShare).toHaveBeenCalledTimes(1)
+        })
+        expect(
+          harness.requests.some(
+            (r) => r.method === "DELETE" && r.path === "/devices/dev_shared/shares/me",
+          ),
+        ).toBe(true)
+        expect(harness.toasts.length).toBeGreaterThanOrEqual(1)
+      } finally {
+        cleanup()
+        await harness.dispose()
+      }
+    })
+
+    it("runs RemoteOrchesDevicesSection & DevicePreviewsPanel with ZERO WorkbenchProvider", async () => {
+      const harness = await createExtendedDualHostHarness(hostKind)
+      const openSpy = vi.spyOn(window, "open").mockImplementation(() => null)
+      try {
+        // 1. RemoteOrchesDevicesSection probes paired encrypted dev_1 over HostRpc TunnelManager
+        const { unmount } = render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <RemoteOrchesProbe />
+          </WebKernelInstanceProvider>,
+        )
+        expect(await screen.findByText("Alpha Studio")).toBeTruthy()
+        await waitFor(() => {
+          expect(screen.queryByText(/Checking|正在检查/i)).toBeNull()
+        })
+        unmount()
+
+        // 2. DevicePreviewsPanel watches previews & exchanges private preview auth code via HostHttpService
+        render(
+          <WebKernelInstanceProvider kernel={harness.kernel}>
+            <DevicePreviewsProbe />
+          </WebKernelInstanceProvider>,
+        )
+        expect(await screen.findByText(":3000")).toBeTruthy()
+        const visitBtn = screen.getByRole("button", { name: /Open|打开|访问/i })
+        fireEvent.click(visitBtn)
+        await waitFor(() => {
+          expect(
+            harness.requests.some(
+              (r) => r.method === "POST" && r.path === "/previews/prv_1/auth-code",
+            ),
+          ).toBe(true)
+        })
+      } finally {
+        openSpy.mockRestore()
+        cleanup()
+        await harness.dispose()
+      }
+    })
+  },
+)

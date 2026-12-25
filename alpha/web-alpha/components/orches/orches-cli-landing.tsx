@@ -43,7 +43,8 @@ import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
 import { DESKTOP_DOWNLOAD_URL } from "@/lib/platform/download-url"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { shallowEqual, useHostMirror } from "@/lib/kernel"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
 type StageTabId = "handoff" | "dispatch" | "review" | "files"
@@ -174,12 +175,22 @@ export function OrchesCliLanding({
 }) {
   const { t } = useI18n()
   const { openSettings, openSignIn } = useWorkbenchUi()
-  const { activeAccount, desktopState, devices, deviceTrusts } = useWorkbench()
+  const { hasAccount, devices, pairedDeviceIds } = useHostMirror(
+    (s) => ({
+      hasAccount: s.accountId !== null,
+      devices: s.devices,
+      pairedDeviceIds: s.pairedDeviceIds,
+    }),
+    shallowEqual
+  )
+  const optionalWorkbench = useOptionalWorkbench()
+  const desktopState = optionalWorkbench?.desktopState ?? null
+  const deviceTrusts = optionalWorkbench?.deviceTrusts
 
   const desktopBridge = getDesktopBridge()
   const hasDesktopCli = Boolean(!embedMode && desktopBridge?.cli)
   const desktopStatus = desktopState?.status ?? null
-  const isSignedIn = Boolean(activeAccount || desktopStatus?.logged_in)
+  const isSignedIn = Boolean(hasAccount || desktopStatus?.logged_in)
   const localMcpReady = Boolean(
     !isSignedIn && desktopBridge && isLocalMcpAvailable(desktopStatus)
   )
@@ -192,9 +203,12 @@ export function OrchesCliLanding({
   const onlineNormalDevices = useMemo(
     () =>
       devices.filter(
-        (d) => d.presence === "online" && !isDeviceEncrypted(d, deviceTrusts[d.id])
+        (d) =>
+          d.presence === "online" &&
+          !isDeviceEncrypted(d, deviceTrusts?.[d.id]) &&
+          !pairedDeviceIds.has(d.id)
       ),
-    [devices, deviceTrusts]
+    [deviceTrusts, devices, pairedDeviceIds]
   )
   const primaryDevice = onlineNormalDevices[0] ?? null
   const sampleDevice = primaryDevice?.name?.trim()
@@ -368,8 +382,9 @@ export function OrchesCliLanding({
     }
   }
 
-  const serverOrigin = activeAccount?.serverUrl
-    ? activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
+  const activeServerUrl = optionalWorkbench?.activeAccount?.serverUrl ?? null
+  const serverOrigin = activeServerUrl
+    ? activeServerUrl.replace(/\/api\/control\/?$/, "")
     : typeof window !== "undefined" && window.location.origin.startsWith("http")
       ? window.location.origin
       : APP_CONFIG.cloudServerUrl.replace(/\/api\/control\/?$/, "")

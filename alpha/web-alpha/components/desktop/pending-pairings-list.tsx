@@ -11,7 +11,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { getDesktopBridge, type LocalAdminPairing } from "@/lib/platform/desktop"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 
 function formatPlatformName(platform: string | null | undefined): string {
   switch ((platform ?? "").toLowerCase()) {
@@ -40,7 +40,9 @@ export function isActionablePairingStatus(status: LocalAdminPairing["status"]): 
 
 export function PendingPairingsList({ onResolved }: { onResolved?: () => void }) {
   const { t, locale } = useI18n()
-  const { desktopState, refreshDesktopState } = useWorkbench()
+  const optionalWorkbench = useOptionalWorkbench()
+  const desktopState = optionalWorkbench?.desktopState ?? null
+  const refreshDesktopState = optionalWorkbench?.refreshDesktopState
   const [resolvingId, setResolvingId] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -67,7 +69,7 @@ export function PendingPairingsList({ onResolved }: { onResolved?: () => void })
       if (decision === "allow") toast.message(t("desktop.sasAllowed"))
       else if (decision === "approve") toast.success(t("desktop.sasApproved"))
       else toast.success(t("desktop.sasRejected"))
-      await refreshDesktopState()
+      await refreshDesktopState?.()
       onResolved?.()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))

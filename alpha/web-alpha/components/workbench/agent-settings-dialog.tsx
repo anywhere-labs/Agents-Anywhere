@@ -47,7 +47,7 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useHostWorkspace } from "@/lib/kernel"
 import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
 import {
@@ -164,7 +164,7 @@ function AgentSettingsBody({
   onRemoved: () => void
 }) {
   const { t } = useI18n()
-  const { refreshDeviceProjects } = useWorkbench()
+  const { refreshDeviceProjects } = useHostWorkspace()
   const online = device?.presence === "online"
   const name = entry?.name ?? agent.name
 

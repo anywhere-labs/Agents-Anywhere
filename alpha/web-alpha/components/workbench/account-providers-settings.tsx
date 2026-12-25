@@ -67,8 +67,9 @@ import {
   TOKENS_PROFILE_ID,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
+import { shallowEqual, useHostMirror, useHostTunnelManager } from "@/lib/kernel"
 import { useAccountProviders } from "@/lib/state/account-providers-context"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -93,7 +94,16 @@ export function AccountProvidersSettings({
   editorActionRef?: MutableRefObject<ModelProfileEditorActionHandle | null>
 } = {}) {
   const { t } = useI18n()
-  const { activeAccount, devices, desktopState, tunnelManager } = useWorkbench()
+  const { hasAccount, devices, localDeviceId } = useHostMirror(
+    (s) => ({
+      hasAccount: s.accountId !== null,
+      devices: s.devices,
+      localDeviceId: s.localDeviceId,
+    }),
+    shallowEqual
+  )
+  const tunnelManager = useHostTunnelManager()
+  const desktopState = useOptionalWorkbench()?.desktopState ?? null
   const {
     accountProviders,
     modelProfiles,
@@ -139,7 +149,7 @@ export function AccountProvidersSettings({
   const balanceFetchedKeyRef = useRef<string | null>(null)
 
   const localMachineId =
-    desktopState?.status?.device_id ?? desktopState?.localConnection?.deviceId ?? null
+    localDeviceId ?? desktopState?.status?.device_id ?? desktopState?.localConnection?.deviceId ?? null
 
   const deviceConfigs = useDeviceAgentConfigs({
     devices,
@@ -463,7 +473,7 @@ export function AccountProvidersSettings({
           <HelpLearnMoreLink href="/help/credentials" onNavigate={onNavigateHelp} />
         </p>
         <div className="flex shrink-0 items-center gap-1.5">
-          {activeAccount && (
+          {hasAccount && (
             <Button
               type="button"
               variant="ghost"
@@ -525,7 +535,7 @@ export function AccountProvidersSettings({
       </div>
 
       {/* Urgent banners only (locked cloud PIN, sync error, leftover local proxy) */}
-      {activeAccount && encryptionEnabled && !encryptionUnlocked && (
+      {hasAccount && encryptionEnabled && !encryptionUnlocked && (
         <div
           role="status"
           className="flex flex-col gap-2 rounded-2xl bg-warning/10 px-4 py-3 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-2.5"
@@ -714,7 +724,7 @@ export function AccountProvidersSettings({
               : (legacyOverview?.boundAgentsCount ?? 0)
             const rawLocal = accountProviderById.get(profile.id)
             const pendingSync = Boolean(
-              activeAccount &&
+              hasAccount &&
                 profile.kind === "custom" &&
                 rawLocal &&
                 rawLocal.syncedHash !== rawLocal.hash
@@ -882,7 +892,7 @@ export function AccountProvidersSettings({
       >
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
           <span className="flex min-w-0 items-center gap-2">
-            {!activeAccount ? (
+            {!hasAccount ? (
               <CloudOffIcon className="size-3.5 shrink-0" aria-hidden="true" />
             ) : encryptionEnabled && !encryptionUnlocked ? (
               <LockIcon className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
@@ -892,14 +902,14 @@ export function AccountProvidersSettings({
               <CloudIcon className="size-3.5 shrink-0" aria-hidden="true" />
             )}
             <span className="min-w-0 leading-relaxed">
-              {!activeAccount
+              {!hasAccount
                 ? t("providers.syncStripLocal")
                 : encryptionEnabled
                   ? t("providers.syncStripEncrypted")
                   : t("providers.syncStripStandard")}
             </span>
           </span>
-          {activeAccount && onOpenSyncPin && (
+          {hasAccount && onOpenSyncPin && (
             <Button
               type="button"
               variant="ghost"
