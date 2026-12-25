@@ -2235,18 +2235,41 @@ export class MultiAgentAapHub implements AapHandler {
   // ── Routing helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Align the stored cwd of a session the child has not seen in this process (cold open). */
-  private alignSession(rt: AgentRuntime, composite: string, childId: string): Promise<void> {
+  private alignSession(
+    rt: AgentRuntime,
+    composite: string,
+    childId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (rt.aligned.has(childId)) return Promise.resolve();
+    if (signal?.aborted) return Promise.resolve();
+    const waitAbortable = (promise: Promise<void>): Promise<void> => {
+      if (!signal) return promise;
+      return new Promise<void>((resolve, reject) => {
+        const onAbort = () => resolve();
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    };
     const inflight = rt.aligning.get(childId);
-    if (inflight) return inflight;
+    if (inflight) return waitAbortable(inflight);
     const run = (async () => {
       const handler = this.handlerOf(rt);
       try {
-        await handler.getSession({ session_id: childId }, {});
+        await handler.getSession({ session_id: childId }, signal ? { signal } : {});
         rt.aligned.add(childId);
         return;
       } catch (err) {
-        if (!isNotFound(err)) return;
+        if (signal?.aborted || !isNotFound(err)) return;
       }
       const metaCwd =
         this.stateDb.getSessionMeta(composite)?.cwd ??
@@ -2255,7 +2278,11 @@ export class MultiAgentAapHub implements AapHandler {
       try {
         let cursor: string | undefined;
         for (let page = 0; page < SLOW_REFRESH_PAGE_LIMIT; page++) {
-          const res = await handler.getSessions({ cwd: metaCwd, ...(cursor ? { cursor } : {}) }, {});
+          if (signal?.aborted) return;
+          const res = await handler.getSessions(
+            { cwd: metaCwd, ...(cursor ? { cursor } : {}) },
+            signal ? { signal } : {},
+          );
           let found = false;
           for (const s of res.sessions) {
             rt.childSessions.set(s.id, s);
@@ -2269,13 +2296,15 @@ export class MultiAgentAapHub implements AapHandler {
           cursor = res.next_cursor;
         }
       } catch (err) {
-        this.log("debug", "cwd alignment failed", { agent_id: rt.id, error: errMessage(err) });
+        if (!signal?.aborted) {
+          this.log("debug", "cwd alignment failed", { agent_id: rt.id, error: errMessage(err) });
+        }
       }
     })().finally(() => {
       if (rt.aligning.get(childId) === run) rt.aligning.delete(childId);
     });
     rt.aligning.set(childId, run);
-    return run;
+    return waitAbortable(run);
   }
 
   private async scoped<T>(
@@ -3197,7 +3226,7 @@ export class MultiAgentAapHub implements AapHandler {
     const { agentId, childId } = this.parseSessionId(composite);
     const rt = await this.ensureRunning(agentId);
     if (ctx.signal?.aborted) return;
-    await this.alignSession(rt, composite, childId);
+    await this.alignSession(rt, composite, childId, ctx.signal);
     if (ctx.signal?.aborted) return;
     const handler = this.handlerOf(rt);
     const includeCommands = params.include_commands !== false;
@@ -3643,7 +3672,7 @@ export class MultiAgentAapHub implements AapHandler {
     const { agentId, childId } = this.parseSessionId(composite);
     const rt = await this.ensureRunning(agentId);
     if (ctx.signal?.aborted) return;
-    await this.alignSession(rt, composite, childId);
+    await this.alignSession(rt, composite, childId, ctx.signal);
     if (ctx.signal?.aborted) return;
     const handler = this.handlerOf(rt);
     const kindSet = params.kinds ? new Set(params.kinds) : null;

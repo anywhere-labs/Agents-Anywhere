@@ -114,6 +114,7 @@ export interface SessionRuntimePorts {
   /** Overridable timings for deterministic unit testing. */
   readonly timings?: {
     readonly healthyWatchResetMs?: number
+    readonly firstEventTimeoutMs?: number
     readonly watchBackoffMs?: (attempt: number) => number
     readonly summaryFallbackMs?: number
     readonly lockedPollMs?: number

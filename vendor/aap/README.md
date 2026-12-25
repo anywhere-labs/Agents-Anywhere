@@ -11,12 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `02f50c95c9c9e2b59c30afadd4ee5866a4fd6435` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `02f50c95c9c9e2b59c30afadd4ee5866a4fd6435` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `02f50c95c9c9e2b59c30afadd4ee5866a4fd6435` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `02f50c95c9c9e2b59c30afadd4ee5866a4fd6435` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `02f50c95c9c9e2b59c30afadd4ee5866a4fd6435` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `02f50c95c9c9e2b59c30afadd4ee5866a4fd6435` | `adapters/pi` |
+
+`02f50c9` ([#45](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/45)) hardens `aap-adapter-codex` and `adapters/codex/bridge` (`v0.2.1`): persists `installation` + SHA-256 `accountHash` in `config.json` so `/refresh` succeeds across restarts and returns `404` on stale `server_id` to trigger Codex Desktop auto-re-enrollment, atomically replaces stale `b.host` on authenticated reconnects (eliminating 45s half-open `409`/`403` windows), decouples adapter writes into a non-blocking bounded outbox so slow adapters never stall host heartbeats, supports multiple concurrent authenticated adapters (`X-AA-Client-Instance` same-instance replacement, max 16), adds client WebSocket ping/pong liveness checks and immediate wedged-desktop eviction with automatic read-only failover to `managed`, bounds `followDesktop`/`readGoal`/`syncFeatures` and propagates `AbortSignal` across hydration/resolution, and adds proactive `watchDesktop` reconnect + unowned desktop metadata pass-through + `$CODEX_HOME` external file-change discovery for real-time bidirectional conversation sync.
 
 `ddfd305` ([#37](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/37)) caches native `aap-adapter-agy` load metadata (`GetCascadeModelConfigData`, `FetchAdminControls`, `GetSlashCommands`) and summary-known permission presets per backend (eliminating full `GetAllCascadeTrajectories` scans on every conversation open), decouples concurrent `Handoff` reads and unrelated session `acquire()` calls from the global lifecycle barrier while pinning idle retirement, adds a 1.5s TTL cache on OS `desktopRunning()` probes, and adds bounded LRU disk eviction (`512` entries / `256 MiB`) to `MediaCache`.
 
@@ -63,12 +65,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-222fbf84b6935411dfb737608e51ef0b8740f562daca57941e83db2a4c7cd9aa  anywhere-labs-aap-0.1.0.tgz
-1080806f03f16a5ba9058f99ad1f49647a342a7d0b06f76bcbde8d078974c1c2  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-87cd0c2f3dd2fbf2634131cc6ffb76234b6aa354c20544cc7a42f4dcd575206d  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-ef1a93bd2391bef0846e586bac32870e7b99138059400520ba420850e73a412c  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-011fcbbf77184c8fc746e3d2d587fd8cdce1142ea1422c9053af58b702b0713f  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-d48801b465ff8c3583b1dc529248141470c6288460e3d3e5c6abb7c0fcebdaf6  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+3a6464d281bd10855f962a3c320954e94ae1627306e08c43653103ce8038a3ec  anywhere-labs-aap-0.1.0.tgz
+7221134390c193748977e21406f1ced9311bedf41cd0c865533781751dadcca2  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+60b4fe01063b9510419ba9ac649ea583e12fe28448f65a0cf5504693f7011b67  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+777c2230c5736c517985b1fbb2330f832e1d7a9aa65437a823e66df19de5c262  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+d00a5ac340e9f02e7181666481108947c8d2b194b02d0bb07d8904741a308179  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+5b92d838681324007868c783a15e3e8537feb3465eacc1a56e119b21ba1767ff  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
