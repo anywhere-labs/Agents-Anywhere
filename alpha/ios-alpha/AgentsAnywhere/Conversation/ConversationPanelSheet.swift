@@ -80,29 +80,8 @@ final class ConversationPanelViewController: UIViewController {
     private var activeTerminalID: String?
     private var extraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var ctrlLatched = false
-    private let panelBridgeScope = Scope.root("bridge-panel")
-    private lazy var bridgeDispatcher: BridgeTransportDispatcher = BridgeTransportDispatcher(
-        bridgeScope: panelBridgeScope,
-        tunnels: model.tunnels,
-        auth: model.auth,
-        sendToWeb: { [weak auxHost] msg in
-            auxHost?.enqueueTransportMessage(msg)
-        },
-        registerHTTPBlob: { data, mimeType in
-            NativeBlobStore.shared.store(data: data, mimeType: mimeType)
-        },
-        onDisposeTerminals: { [weak self] in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self?.terminalBridge.detachAll()
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.terminalBridge.detachAll()
-                }
-            }
-        }
-    )
+    private let panelBridgeSlot = ScopedTaskSlot()
+    private var bridgeDispatcher: BridgeTransportDispatcher!
     private let inertTopScrollView = UIScrollView(frame: .zero)
     private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private var panelContentMounted = false
@@ -152,6 +131,41 @@ final class ConversationPanelViewController: UIViewController {
             tunnels: model.tunnels,
             cwdProvider: { [weak self] in self?.sessionCwd() }
         )
+        rebindBridgeScope(under: model.accountScope)
+        model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
+            guard let self, !self.isBeingDismissed else { return }
+            self.rebindBridgeScope(under: nextAccount)
+        }
+    }
+
+    private func rebindBridgeScope(under accountScope: Scope) {
+        let nextScope = panelBridgeSlot.replaceScope(
+            under: accountScope,
+            name: "bridge-panel",
+            fallbackToRoot: true
+        ) ?? Scope.root("bridge-panel")
+        bridgeDispatcher = BridgeTransportDispatcher(
+            bridgeScope: nextScope,
+            tunnels: model.tunnels,
+            auth: model.auth,
+            sendToWeb: { [weak auxHost] msg in
+                auxHost?.enqueueTransportMessage(msg)
+            },
+            registerHTTPBlob: { data, mimeType in
+                NativeBlobStore.shared.store(data: data, mimeType: mimeType)
+            },
+            onDisposeTerminals: { [weak self] in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.terminalBridge.detachAll()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.terminalBridge.detachAll()
+                    }
+                }
+            }
+        )
     }
 
     private func sessionCwd() -> String? {
@@ -174,7 +188,7 @@ final class ConversationPanelViewController: UIViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        panelBridgeScope.disposeAsync()
+        panelBridgeSlot.clear()
     }
 
     override func viewDidLoad() {
@@ -266,7 +280,8 @@ final class ConversationPanelViewController: UIViewController {
             fallbackRevealWorkItem?.cancel()
             fallbackRevealWorkItem = nil
             loadingSpinner.stopAnimating()
-            panelBridgeScope.disposeAsync()
+            model.removeAccountScopeObserver(owner: self)
+            panelBridgeSlot.clear()
             auxHost.onMessage = nil
             auxHost.onReady = nil
             auxHost.onProcessTerminated = nil
