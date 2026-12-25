@@ -1,15 +1,15 @@
 "use client"
 
 /**
- * Built-in Left Sidebar collapsible project row (`sidebar.item` key `"project"`).
+ * Left Sidebar collapsible project row.
  * Renders folder header, drag/drop reorder, context/dropdown actions, and virtualized child
- * sessions dispatched through `<KeyedSlotList name="sidebar.item" ... />`.
+ * `<SidebarSessionRow />` entries directly (no per-row Slot indirection).
  *
  * Performance invariants:
  * - Zero `useWorkbench()` subscription (only fine-grained `useSidebarStore` / `useTopologySlice` /
  *   `useAuthSlice` scalars + ref-backed `useSidebarActions()`).
+ * - Flat, referentially-stable props + standard React `memo` (no custom comparator).
  * - Memoized reorder pools, session index map, and lazy session partitioning (skipped when collapsed).
- * - Single `useKeyedSlotMap("sidebar.item")` subscription per expanded project instead of per row.
  */
 
 import { memo, useCallback, useMemo } from "react"
@@ -43,10 +43,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { LocalPathDropdownActions } from "@/components/workbench/local-file-actions"
 import { useSidebarActions, useSidebarStore } from "@/components/workbench/sidebar-context"
+import { SidebarSessionRow } from "@/components/workbench/sidebar-session-row"
 import { PROJECT_SESSION_PREVIEW, SessionStatus } from "@/components/workbench/sidebar-shared"
-import { KeyedSlotList, SlotErrorBoundary, useKeyedSlotMap } from "@/lib/kernel"
 import { openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
-import type { SidebarItemSlotProps } from "@/lib/plugins/slot-contracts"
 import { useAuthSlice, useTopologySlice } from "@/lib/state/workbench-context"
 import { isSharedDevice, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -55,54 +54,53 @@ import {
   isLeavingDragContainer,
   resolveDropTargetIndex,
 } from "@/lib/workbench/drag-reorder"
-import { partitionSidebarSessions, sessionKey, tildePath } from "@/lib/workbench/tree"
+import {
+  partitionSidebarSessions,
+  sessionKey,
+  tildePath,
+  type CrossDeviceProjectGroup,
+} from "@/lib/workbench/tree"
 
-function areProjectItemPropsEqual(
-  prev: SidebarItemSlotProps,
-  next: SidebarItemSlotProps,
-): boolean {
-  if (prev.item === next.item) return true
-  if (prev.item.kind !== "project" || next.item.kind !== "project") return false
-  return (
-    prev.item.project === next.item.project &&
-    prev.item.sectionList === next.item.sectionList &&
-    Boolean(prev.item.hideDeviceName) === Boolean(next.item.hideDeviceName)
-  )
+export interface SidebarProjectRowProps {
+  readonly project: CrossDeviceProjectGroup
+  readonly sectionList: readonly CrossDeviceProjectGroup[]
+  readonly hideDeviceName?: boolean
 }
 
-function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
+export const SidebarProjectRow = memo(function SidebarProjectRow({
+  project,
+  sectionList,
+  hideDeviceName = false,
+}: SidebarProjectRowProps) {
   const { t } = useI18n()
   const actions = useSidebarActions()
-  const { entriesByKey, maxSeq } = useKeyedSlotMap("sidebar.item")
 
-  const isProject = item.kind === "project"
-  const project = isProject ? item.project : null
-  const sectionList = isProject ? item.sectionList : []
-  const hideDeviceName = isProject ? Boolean(item.hideDeviceName) : false
-
-  const projectKey = project?.key ?? ""
-  const projectDeviceId = project?.deviceId ?? ""
-  const projectCwd = project?.cwd ?? ""
-  const projectName = project?.name ?? ""
-  const projectPinned = Boolean(project?.pinned)
-  const projectOnline = Boolean(project?.deviceOnline)
-  const projectSessions = project?.sessions ?? []
+  const projectKey = project.key
+  const projectDeviceId = project.deviceId
+  const projectCwd = project.cwd
+  const projectName = project.name
+  const projectPinned = Boolean(project.pinned)
+  const projectOnline = Boolean(project.deviceOnline)
+  const projectSessions = project.sessions
 
   const displayName =
     tildePath(projectCwd) === "~" && projectName === "~"
       ? t("newConv.homeDirectory")
       : projectName
-  const projDropKey = projectKey ? `proj:${projectKey}` : null
+  const projDropKey = `proj:${projectKey}`
 
-  const { sessionKeySet, overflowSessionKeySet } = useMemo(() => {
+  const { sessionKeySet, overflowSessionKeySet, sessionIndexById } = useMemo(() => {
     const all = new Set<string>()
     const overflow = new Set<string>()
+    const indexById = new Map<string, number>()
     for (let i = 0; i < projectSessions.length; i++) {
-      const k = sessionKey(projectSessions[i]!)
+      const s = projectSessions[i]!
+      const k = sessionKey(s)
       all.add(k)
+      indexById.set(s.id, i)
       if (i >= PROJECT_SESSION_PREVIEW) overflow.add(k)
     }
-    return { sessionKeySet: all, overflowSessionKeySet: overflow }
+    return { sessionKeySet: all, overflowSessionKeySet: overflow, sessionIndexById: indexById }
   }, [projectSessions])
 
   const rowUi = useSidebarStore((st) => {
@@ -144,14 +142,6 @@ function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
   const prefDeviceColor = useAuthSlice((st) => st.preferences.deviceColors?.[projectDeviceId] ?? null)
 
   const reorderMeta = useMemo(() => {
-    if (!project) {
-      return {
-        isCrossDeviceSection: false,
-        reorderPool: sectionList,
-        reorderIndex: -1,
-        canReorderProject: false,
-      }
-    }
     const sectionPartition = sectionList.filter((g) => Boolean(g.pinned) === projectPinned)
     const sectionPartitionIndex = sectionPartition.findIndex((g) => g.key === projectKey)
     const samePartitionProjects = sectionPartition.filter((g) => g.deviceId === projectDeviceId)
@@ -168,35 +158,12 @@ function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
   }, [
     devSlice.shared,
     hideDeviceName,
-    project,
     projectDeviceId,
     projectKey,
     projectOnline,
     projectPinned,
     sectionList,
   ])
-
-  const sessionPropsById = useMemo(() => {
-    const map = new Map<string, SidebarItemSlotProps>()
-    for (let i = 0; i < projectSessions.length; i++) {
-      const s = projectSessions[i]!
-      map.set(s.id, {
-        item: {
-          kind: "session",
-          session: s,
-          showAge: true,
-          orderCtx: {
-            projectKey,
-            list: projectSessions,
-            index: i,
-            online: projectOnline,
-          },
-          hideDeviceDot: hideDeviceName,
-        },
-      })
-    }
-    return map
-  }, [hideDeviceName, projectKey, projectOnline, projectSessions])
 
   const sessionPartition = useMemo(() => {
     if (!rowUi.isExpanded) return null
@@ -206,30 +173,25 @@ function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
     })
   }, [projectSessions, rowUi.isExpanded, rowUi.overflowActiveSessionKey])
 
-  const getSessionEntryKey = useCallback(() => "session" as const, [])
-  const getSessionItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
-  const getSessionProps = useCallback(
-    (s: SessionSummary): SidebarItemSlotProps =>
-      sessionPropsById.get(s.id) ?? {
-        item: {
-          kind: "session",
-          session: s,
-          showAge: true,
-          hideDeviceDot: hideDeviceName,
-        },
-      },
-    [hideDeviceName, sessionPropsById],
+  const renderSessionRow = useCallback(
+    (s: SessionSummary) => (
+      <SidebarSessionRow
+        key={sessionKey(s)}
+        session={s}
+        showAge
+        orderProjectKey={projectKey}
+        orderList={projectSessions}
+        orderIndex={sessionIndexById.get(s.id)}
+        orderOnline={projectOnline}
+        hideDeviceDot={hideDeviceName}
+      />
+    ),
+    [hideDeviceName, projectKey, projectOnline, projectSessions, sessionIndexById],
   )
 
-  const sessionEntry = entriesByKey.get("session")
-  const SessionComponent = sessionEntry?.component
-
   const renderChunk = useCallback(
-    (chunk: readonly SessionSummary[]) => {
-      if (!SessionComponent) return null
-      return chunk.map((s) => <SessionComponent key={sessionKey(s)} {...getSessionProps(s)} />)
-    },
-    [SessionComponent, getSessionProps],
+    (chunk: readonly SessionSummary[]) => chunk.map(renderSessionRow),
+    [renderSessionRow],
   )
 
   const isSessionItemPinned = useCallback(
@@ -240,8 +202,6 @@ function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
       rowUi.draggingSessionId === s.id,
     [rowUi.draggingSessionId, rowUi.overflowActiveSessionKey],
   )
-
-  if (!project) return null
 
   const showCollapsedRunningSpinner =
     !rowUi.isExpanded && project.sessions.some((s) => s.state === "running")
@@ -613,71 +573,45 @@ function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
                 </SidebarMenu>
               ) : (
                 <>
-                  <SidebarMenu>
-                    <KeyedSlotList
-                      name="sidebar.item"
-                      items={sessionPartition.head}
-                      getEntryKey={getSessionEntryKey}
-                      getItemKey={getSessionItemKey}
-                      getProps={getSessionProps}
-                    />
-                  </SidebarMenu>
+                  <SidebarMenu>{sessionPartition.head.map(renderSessionRow)}</SidebarMenu>
                   {sessionPartition.beforeActive.length > 0 && (
                     <Collapsible open={rowUi.showAllSessions}>
                       <CollapsibleContent className="-mx-1 px-1">
-                        <SlotErrorBoundary
-                          slotName="sidebar.item"
-                          entryId={`project-before:${project.key}`}
-                          entrySeq={maxSeq}
-                        >
-                          <VirtualChunkList
-                            items={sessionPartition.beforeActive}
-                            scopeKey={`sidebar-proj-before:${project.key}`}
-                            chunkSize={16}
-                            threshold={20}
-                            itemEstimatePx={36}
-                            listElement="ul"
-                            className="flex w-full min-w-0 flex-col gap-1 pt-1"
-                            chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                            isItemPinned={isSessionItemPinned}
-                            renderChunk={renderChunk}
-                          />
-                        </SlotErrorBoundary>
+                        <VirtualChunkList
+                          items={sessionPartition.beforeActive}
+                          scopeKey={`sidebar-proj-before:${project.key}`}
+                          chunkSize={16}
+                          threshold={20}
+                          itemEstimatePx={36}
+                          listElement="ul"
+                          className="flex w-full min-w-0 flex-col gap-1 pt-1"
+                          chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                          isItemPinned={isSessionItemPinned}
+                          renderChunk={renderChunk}
+                        />
                       </CollapsibleContent>
                     </Collapsible>
                   )}
-                  {sessionPartition.activeOverflow && SessionComponent && (
+                  {sessionPartition.activeOverflow && (
                     <SidebarMenu className="pt-1">
-                      <SlotErrorBoundary
-                        slotName="sidebar.item"
-                        entryId={`project-active:${project.key}`}
-                        entrySeq={maxSeq}
-                      >
-                        <SessionComponent {...getSessionProps(sessionPartition.activeOverflow)} />
-                      </SlotErrorBoundary>
+                      {renderSessionRow(sessionPartition.activeOverflow)}
                     </SidebarMenu>
                   )}
                   {sessionPartition.afterActive.length > 0 && (
                     <Collapsible open={rowUi.showAllSessions}>
                       <CollapsibleContent className="-mx-1 px-1">
-                        <SlotErrorBoundary
-                          slotName="sidebar.item"
-                          entryId={`project-after:${project.key}`}
-                          entrySeq={maxSeq}
-                        >
-                          <VirtualChunkList
-                            items={sessionPartition.afterActive}
-                            scopeKey={`sidebar-proj-after:${project.key}`}
-                            chunkSize={16}
-                            threshold={20}
-                            itemEstimatePx={36}
-                            listElement="ul"
-                            className="flex w-full min-w-0 flex-col gap-1 pt-1"
-                            chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                            isItemPinned={isSessionItemPinned}
-                            renderChunk={renderChunk}
-                          />
-                        </SlotErrorBoundary>
+                        <VirtualChunkList
+                          items={sessionPartition.afterActive}
+                          scopeKey={`sidebar-proj-after:${project.key}`}
+                          chunkSize={16}
+                          threshold={20}
+                          itemEstimatePx={36}
+                          listElement="ul"
+                          className="flex w-full min-w-0 flex-col gap-1 pt-1"
+                          chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                          isItemPinned={isSessionItemPinned}
+                          renderChunk={renderChunk}
+                        />
                       </CollapsibleContent>
                     </Collapsible>
                   )}
@@ -700,6 +634,4 @@ function SidebarProjectItemSlotInner({ item }: SidebarItemSlotProps) {
       </Collapsible>
     </li>
   )
-}
-
-export const SidebarProjectItemSlot = memo(SidebarProjectItemSlotInner, areProjectItemPropsEqual)
+})

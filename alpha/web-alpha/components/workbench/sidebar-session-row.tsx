@@ -1,13 +1,13 @@
 "use client"
 
 /**
- * Built-in Left Sidebar session row (`sidebar.item` key `"session"`).
+ * Left Sidebar session row.
  * Self-contained drag/drop reorder, context menu, and action dropdown shared across Pinned,
  * Projects, Recent, and Device Drill panes.
  *
- * Subscribes strictly to its own scalar slices (`useSidebarStore`, `useTopologySlice`,
- * `useAuthSlice`, `useConnectionSlice`) and ref-backed `useSidebarActions()` so sibling row
- * toggles, session switches, and sidebar animations incur 0 wasted renders.
+ * Flat, referentially-stable props + standard React `memo` + fine-grained scalar slices
+ * (`useSidebarStore`, `useTopologySlice`, `useAuthSlice`, `useConnectionSlice`) ensure sibling
+ * row toggles, session switches, and sidebar animations incur 0 wasted renders.
  */
 
 import Link from "next/link"
@@ -41,7 +41,6 @@ import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { useSidebarActions, useSidebarStore } from "@/components/workbench/sidebar-context"
 import { SessionStatus } from "@/components/workbench/sidebar-shared"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type { SidebarItemSlotProps } from "@/lib/plugins/slot-contracts"
 import {
   useAuthSlice,
   useConnectionSlice,
@@ -61,51 +60,39 @@ function hasIndicator(s: SessionSummary): boolean {
   return s.state === "running" || s.state === "waiting" || s.state === "error" || s.unread
 }
 
-function areSessionItemPropsEqual(
-  prev: SidebarItemSlotProps,
-  next: SidebarItemSlotProps,
-): boolean {
-  if (prev.item === next.item) return true
-  if (prev.item.kind !== "session" || next.item.kind !== "session") return false
-  const a = prev.item
-  const b = next.item
-  if (
-    a.session !== b.session ||
-    Boolean(a.showAge) !== Boolean(b.showAge) ||
-    Boolean(a.hideDeviceDot) !== Boolean(b.hideDeviceDot)
-  ) {
-    return false
-  }
-  if (a.orderCtx === b.orderCtx) return true
-  if (!a.orderCtx || !b.orderCtx) return false
-  return (
-    a.orderCtx.projectKey === b.orderCtx.projectKey &&
-    a.orderCtx.list === b.orderCtx.list &&
-    a.orderCtx.index === b.orderCtx.index &&
-    a.orderCtx.online === b.orderCtx.online
-  )
+export interface SidebarSessionRowProps {
+  readonly session: SessionSummary
+  readonly showAge?: boolean
+  readonly hideDeviceDot?: boolean
+  readonly orderProjectKey?: string
+  readonly orderList?: SessionSummary[]
+  readonly orderIndex?: number
+  readonly orderOnline?: boolean
 }
 
-function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
+export const SidebarSessionRow = memo(function SidebarSessionRow({
+  session: s,
+  showAge = false,
+  hideDeviceDot = false,
+  orderProjectKey,
+  orderList,
+  orderIndex,
+  orderOnline = false,
+}: SidebarSessionRowProps) {
   const { t, locale } = useI18n()
   const actions = useSidebarActions()
 
-  const isSession = item.kind === "session"
-  const s = isSession ? item.session : null
-  const orderCtx = isSession ? item.orderCtx : undefined
-  const showAge = isSession ? Boolean(item.showAge) : false
-  const showDeviceDot = isSession ? !item.hideDeviceDot : false
-
-  const deviceId = s?.device_id ?? ""
-  const sessId = s?.id ?? ""
-  const sessKey = s ? sessionKey(s) : ""
-  const href = s ? sessionHref(deviceId, sessId) : ""
-  const rowDropKey = orderCtx && s ? `sess:${orderCtx.projectKey}:${sessId}` : null
-  const orderProjectKey = orderCtx?.projectKey ?? null
+  const showDeviceDot = !hideDeviceDot
+  const hasOrder = Boolean(orderProjectKey && orderList && orderIndex !== undefined)
+  const deviceId = s.device_id
+  const sessId = s.id
+  const sessKey = sessionKey(s)
+  const href = sessionHref(deviceId, sessId)
+  const rowDropKey = orderProjectKey ? `sess:${orderProjectKey}:${sessId}` : null
 
   const rowUi = useSidebarStore((st) => ({
-    isActive: Boolean(href) && st.pathname === href,
-    isPinnedLocal: Boolean(sessKey) && st.pins.has(sessKey),
+    isActive: st.pathname === href,
+    isPinnedLocal: st.pins.has(sessKey),
     dropEdge: rowDropKey && st.dropTarget?.key === rowDropKey ? st.dropTarget.edge : null,
     isDraggingRow:
       Boolean(orderProjectKey) &&
@@ -129,12 +116,10 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
   const prefDeviceColor = useAuthSlice((st) => st.preferences.deviceColors?.[deviceId] ?? null)
   const hasTrust = useConnectionSlice((st) => Boolean(st.deviceTrusts[deviceId]))
 
-  if (!s) return null
-
   const pinned = s.pinned || rowUi.isPinnedLocal
   const encrypted = hasTrust || devSlice.encHint
   const canReorder = Boolean(
-    orderCtx && orderCtx.online && !devSlice.shared && orderCtx.list.length > 1,
+    hasOrder && orderOnline && !devSlice.shared && orderList && orderList.length > 1,
   )
 
   return (
@@ -147,33 +132,23 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
             icon: pinned ? "pin-off" : "pin",
             onSelect: () => actions.togglePin(s),
           },
-          ...(canReorder && orderCtx
+          ...(canReorder && orderList && orderIndex !== undefined
             ? [
                 {
                   id: "move-up",
                   label: t("projects.moveUp"),
                   icon: "arrow-up" as const,
-                  disabled: orderCtx.index === 0,
+                  disabled: orderIndex === 0,
                   onSelect: () =>
-                    void actions.moveSession(
-                      s.device_id,
-                      orderCtx.list,
-                      orderCtx.index,
-                      orderCtx.index - 1,
-                    ),
+                    void actions.moveSession(s.device_id, orderList, orderIndex, orderIndex - 1),
                 },
                 {
                   id: "move-down",
                   label: t("projects.moveDown"),
                   icon: "arrow-down" as const,
-                  disabled: orderCtx.index === orderCtx.list.length - 1,
+                  disabled: orderIndex === orderList.length - 1,
                   onSelect: () =>
-                    void actions.moveSession(
-                      s.device_id,
-                      orderCtx.list,
-                      orderCtx.index,
-                      orderCtx.index + 1,
-                    ),
+                    void actions.moveSession(s.device_id, orderList, orderIndex, orderIndex + 1),
                 },
               ]
             : []),
@@ -206,14 +181,14 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
           },
         ])
       }
-      draggable={!rowUi.isMobile && Boolean(orderCtx?.online) && !devSlice.shared}
+      draggable={!rowUi.isMobile && Boolean(orderProjectKey && orderOnline) && !devSlice.shared}
       onDragStart={(e) => {
-        if (!orderCtx?.online) return
+        if (!orderProjectKey || !orderOnline) return
         e.stopPropagation()
         actions.setDragState({
           kind: "session",
           deviceId: s.device_id,
-          projectKey: orderCtx.projectKey,
+          projectKey: orderProjectKey,
           sessionId: s.id,
         })
         e.dataTransfer.effectAllowed = "move"
@@ -221,15 +196,16 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
       onDragOver={(e) => {
         const drag = actions.getDragState()
         if (
-          !orderCtx ||
+          !orderProjectKey ||
+          !orderList ||
           !rowDropKey ||
           drag?.kind !== "session" ||
-          drag.projectKey !== orderCtx.projectKey
+          drag.projectKey !== orderProjectKey
         ) {
           return
         }
         const targetPinned = actions.isPinned(s)
-        const samePartition = orderCtx.list.filter((entry) => actions.isPinned(entry) === targetPinned)
+        const samePartition = orderList.filter((entry) => actions.isPinned(entry) === targetPinned)
         const fromIdx = samePartition.findIndex((entry) => entry.id === drag.sessionId)
         const hoverIdx = samePartition.findIndex((entry) => entry.id === s.id)
         if (fromIdx < 0 || hoverIdx < 0) {
@@ -254,11 +230,16 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
       }}
       onDrop={(e) => {
         const drag = actions.getDragState()
-        if (!orderCtx || drag?.kind !== "session" || drag.projectKey !== orderCtx.projectKey) {
+        if (
+          !orderProjectKey ||
+          !orderList ||
+          drag?.kind !== "session" ||
+          drag.projectKey !== orderProjectKey
+        ) {
           return
         }
         const targetPinned = actions.isPinned(s)
-        const samePartition = orderCtx.list.filter((entry) => actions.isPinned(entry) === targetPinned)
+        const samePartition = orderList.filter((entry) => actions.isPinned(entry) === targetPinned)
         const fromIdx = samePartition.findIndex((entry) => entry.id === drag.sessionId)
         const hoverIdx = samePartition.findIndex((entry) => entry.id === s.id)
         const edge = computeDropEdge(e.clientY, e.currentTarget.getBoundingClientRect())
@@ -331,31 +312,21 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
             {pinned ? <PinOffIcon /> : <PinIcon />}
             {pinned ? t("wb.unpin") : t("wb.pin")}
           </DropdownMenuItem>
-          {canReorder && orderCtx && (
+          {canReorder && orderList && orderIndex !== undefined && (
             <>
               <DropdownMenuItem
-                disabled={orderCtx.index === 0}
+                disabled={orderIndex === 0}
                 onClick={() =>
-                  void actions.moveSession(
-                    s.device_id,
-                    orderCtx.list,
-                    orderCtx.index,
-                    orderCtx.index - 1,
-                  )
+                  void actions.moveSession(s.device_id, orderList, orderIndex, orderIndex - 1)
                 }
               >
                 <ArrowUpIcon />
                 {t("projects.moveUp")}
               </DropdownMenuItem>
               <DropdownMenuItem
-                disabled={orderCtx.index === orderCtx.list.length - 1}
+                disabled={orderIndex === orderList.length - 1}
                 onClick={() =>
-                  void actions.moveSession(
-                    s.device_id,
-                    orderCtx.list,
-                    orderCtx.index,
-                    orderCtx.index + 1,
-                  )
+                  void actions.moveSession(s.device_id, orderList, orderIndex, orderIndex + 1)
                 }
               >
                 <ArrowDownIcon />
@@ -391,6 +362,4 @@ function SidebarSessionItemSlotInner({ item }: SidebarItemSlotProps) {
       </DropdownMenu>
     </SidebarMenuItem>
   )
-}
-
-export const SidebarSessionItemSlot = memo(SidebarSessionItemSlotInner, areSessionItemPropsEqual)
+})

@@ -1,16 +1,13 @@
 /**
- * Per-device session watch micro-batcher + debounced offline cache writer.
+ * Typed adapter around `createStreamCoalescer` for per-device `aap.v1.Sessions/watch` streams.
  *
- * Prevents two startup/burst main-thread stalls:
- * 1. Coalesces rapid bursts of `session_upsert` / `session_deleted` events into a single immutable
- *    projection update per short trailing window (`batchMs`, default 32ms), while committing
- *    `sessions_snapshot` immediately with zero added latency.
- * 2. Skips IndexedDB `session_cache` persistence completely for local devices (`isLocal: true`)
- *    and coalesces non-local device cache writes with a trailing debounce (`cacheDebounceMs`,
- *    default 750ms) so bursts never saturate the main thread with redundant full-list IDB puts.
+ * Commits `sessions_snapshot` synchronously, micro-batches incremental deltas (`batchMs`, default
+ * 32ms), skips IndexedDB persistence for local devices (`isLocal: true`), and throttles remote
+ * cache writes (`cacheDebounceMs`, default 750ms).
  */
 
 import type { SessionsWatchEvent } from "@/lib/aap/web-client"
+import { createStreamCoalescer } from "@/lib/kernel"
 import type { SessionListPayload } from "@/lib/types/v3"
 
 export interface SessionWatchBatcherOptions {
@@ -33,74 +30,26 @@ export interface SessionWatchBatcher {
 export function createSessionWatchBatcher(
   options: SessionWatchBatcherOptions,
 ): SessionWatchBatcher {
-  const batchMs = options.batchMs ?? 32
-  const cacheDebounceMs = options.cacheDebounceMs ?? 750
+  const coalescer = createStreamCoalescer<
+    SessionsWatchEvent,
+    { readonly accountId: string; readonly payload: SessionListPayload }
+  >({
+    batchMs: options.batchMs,
+    persistDebounceMs: options.cacheDebounceMs,
+    skipPersist: options.isLocal,
+    isSnapshot: (event) => event.type === "sessions_snapshot",
+    onFlush: (batch) => {
+      const result = options.onFlushEvents(batch)
+      return result?.cachePayload
+        ? { accountId: result.accountId, payload: result.cachePayload }
+        : null
+    },
+    onPersist: (next) => options.onPersistCache(next.accountId, next.payload),
+  })
 
-  let disposed = false
-  let pendingEvents: SessionsWatchEvent[] = []
-  let batchTimer: ReturnType<typeof setTimeout> | null = null
-  let cacheTimer: ReturnType<typeof setTimeout> | null = null
-  let pendingCache: { readonly accountId: string; readonly payload: SessionListPayload } | null = null
-
-  const clearBatchTimer = () => {
-    if (batchTimer !== null) {
-      clearTimeout(batchTimer)
-      batchTimer = null
-    }
+  return {
+    push: coalescer.push,
+    flushEvents: coalescer.flush,
+    dispose: coalescer.dispose,
   }
-
-  const clearCacheTimer = () => {
-    if (cacheTimer !== null) {
-      clearTimeout(cacheTimer)
-      cacheTimer = null
-    }
-  }
-
-  const scheduleCachePersist = (accountId: string, payload: SessionListPayload) => {
-    if (disposed || options.isLocal) return
-    pendingCache = { accountId, payload }
-    if (cacheTimer !== null) return
-    cacheTimer = setTimeout(() => {
-      cacheTimer = null
-      if (disposed || !pendingCache) return
-      const next = pendingCache
-      pendingCache = null
-      options.onPersistCache(next.accountId, next.payload)
-    }, cacheDebounceMs)
-  }
-
-  const flushEvents = () => {
-    clearBatchTimer()
-    if (disposed || pendingEvents.length === 0) return
-    const batch = pendingEvents
-    pendingEvents = []
-    const result = options.onFlushEvents(batch)
-    if (!disposed && result?.cachePayload && !options.isLocal) {
-      scheduleCachePersist(result.accountId, result.cachePayload)
-    }
-  }
-
-  const push = (event: SessionsWatchEvent) => {
-    if (disposed) return
-    if (event.type === "sessions_snapshot") {
-      // Snapshot replaces the full device slice — supersede any queued deltas and commit immediately.
-      pendingEvents = [event]
-      flushEvents()
-      return
-    }
-    pendingEvents.push(event)
-    if (batchTimer === null) {
-      batchTimer = setTimeout(flushEvents, batchMs)
-    }
-  }
-
-  const dispose = () => {
-    disposed = true
-    clearBatchTimer()
-    clearCacheTimer()
-    pendingEvents = []
-    pendingCache = null
-  }
-
-  return { push, flushEvents, dispose }
 }

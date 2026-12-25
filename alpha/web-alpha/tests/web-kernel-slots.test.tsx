@@ -235,17 +235,12 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
     expect(matchDrill({ pathname: "/sessions/dev-enc/s1" })).toEqual({ kind: "device", id: "dev-enc" })
     expect(matchDrill({ pathname: "/" })).toBeNull()
 
-    // Built-in left sidebar top-nav and list item open slots
+    // Built-in left sidebar top-nav open slot (list rows render directly without row-level slots)
     expect(webKernel.slots.getEntries("sidebar.nav.top").map((e) => e.id)).toEqual([
       "new-conversation",
       "orches",
       "drive",
       "mobile-connect",
-    ])
-    expect(webKernel.slots.getEntries("sidebar.item").map((e) => e.key)).toEqual([
-      "session",
-      "project",
-      "device",
     ])
 
     // DesktopHostPlugin mounts all Desktop overlays, settings groups/rows, and sidebar footer items

@@ -4,13 +4,12 @@
  * Built-in full-workbench static slot registrations (shared across Web & Desktop builds;
  * excluded from `AA_MOBILE_EMBED=1`).
  *
- * Every registered drill pane, top-nav item, and sidebar list item is completely self-contained
- * with declarative routing metadata (`matchRoute` / `isAvailable`) and zero render-callback adapters.
+ * Every registered drill pane and top-nav item is completely self-contained with declarative
+ * routing metadata (`matchRoute` / `isAvailable`) and zero render-callback adapters.
  */
 
 import { SidebarAdminDrillPane } from "@/components/workbench/sidebar-admin-pane"
 import { SidebarDeviceDrillPane } from "@/components/workbench/sidebar-device-pane"
-import { SidebarDeviceItemSlot } from "@/components/workbench/sidebar-device-row"
 import {
   SidebarDriveTopItem,
   SidebarMobileConnectTopItem,
@@ -18,8 +17,6 @@ import {
   SidebarOrchesTopItem,
 } from "@/components/workbench/sidebar-nav-top-items"
 import { SidebarOrchesDrillPane } from "@/components/workbench/sidebar-orches-pane"
-import { SidebarProjectItemSlot } from "@/components/workbench/sidebar-project-row"
-import { SidebarSessionItemSlot } from "@/components/workbench/sidebar-session-row"
 import { getDefaultSlotRegistry, type SlotRegistry } from "@/lib/kernel"
 import { registerBuiltinSidePanelSlots } from "./builtin-sidepanel-slots"
 
@@ -104,11 +101,6 @@ export function registerBuiltinWebSlots(registry: SlotRegistry): void {
     { name: "sidebar.nav.top", id: "mobile-connect", order: 40 },
     SidebarMobileConnectTopItem,
   )
-
-  // 3. Left Sidebar list item renderers (open keyed set dispatched by `item.kind`)
-  registry.register({ name: "sidebar.item", key: "session", order: 10 }, SidebarSessionItemSlot)
-  registry.register({ name: "sidebar.item", key: "project", order: 20 }, SidebarProjectItemSlot)
-  registry.register({ name: "sidebar.item", key: "device", order: 30 }, SidebarDeviceItemSlot)
 }
 
 let defaultWebSlotsRegistered = false

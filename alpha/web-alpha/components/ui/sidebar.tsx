@@ -33,23 +33,39 @@ const SIDEBAR_WIDTH = "16rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "3rem"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect
 
-type SidebarContextProps = {
-  state: "expanded" | "collapsed"
-  open: boolean
-  setOpen: (open: boolean) => void
-  openMobile: boolean
-  setOpenMobile: (open: boolean) => void
-  isMobile: boolean
+type SidebarActionsProps = {
+  setOpen: (open: boolean | ((open: boolean) => boolean)) => void
+  setOpenMobile: (open: boolean | ((open: boolean) => boolean)) => void
   toggleSidebar: () => void
 }
 
+type SidebarContextProps = SidebarActionsProps & {
+  state: "expanded" | "collapsed"
+  open: boolean
+  openMobile: boolean
+  isMobile: boolean
+}
+
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
+const SidebarActionsContext = React.createContext<SidebarActionsProps | null>(null)
 
 function useSidebar() {
   const context = React.useContext(SidebarContext)
   if (!context) {
     throw new Error("useSidebar must be used within a SidebarProvider.")
+  }
+
+  return context
+}
+
+/** Stable sidebar controls (`setOpen`, `setOpenMobile`, `toggleSidebar`) that never trigger rerenders on state toggles. */
+function useSidebarActions() {
+  const context = React.useContext(SidebarActionsContext)
+  if (!context) {
+    throw new Error("useSidebarActions must be used within a SidebarProvider.")
   }
 
   return context
@@ -90,11 +106,22 @@ function SidebarProvider({
   // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(defaultOpen)
   const open = openProp ?? _open
+  const openRef = React.useRef(open)
+  const setOpenPropRef = React.useRef(setOpenProp)
+  const isMobileRef = React.useRef(isMobile)
+
+  useIsomorphicLayoutEffect(() => {
+    openRef.current = open
+    setOpenPropRef.current = setOpenProp
+    isMobileRef.current = isMobile
+  })
+
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
-      const openState = typeof value === "function" ? value(open) : value
-      if (setOpenProp) {
-        setOpenProp(openState)
+      const openState = typeof value === "function" ? value(openRef.current) : value
+      openRef.current = openState
+      if (setOpenPropRef.current) {
+        setOpenPropRef.current(openState)
       } else {
         _setOpen(openState)
       }
@@ -102,13 +129,15 @@ function SidebarProvider({
       // This sets the cookie to keep the sidebar state.
       document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
     },
-    [setOpenProp, open]
+    []
   )
 
   // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
-    return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
-  }, [isMobile, setOpen, setOpenMobile])
+    return isMobileRef.current
+      ? setOpenMobile((open) => !open)
+      : setOpen((open) => !open)
+  }, [setOpen])
 
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
@@ -130,6 +159,15 @@ function SidebarProvider({
   // This makes it easier to style the sidebar with Tailwind classes.
   const state = open ? "expanded" : "collapsed"
 
+  const actionsValue = React.useMemo<SidebarActionsProps>(
+    () => ({
+      setOpen,
+      setOpenMobile,
+      toggleSidebar,
+    }),
+    [setOpen, toggleSidebar]
+  )
+
   const contextValue = React.useMemo<SidebarContextProps>(
     () => ({
       state,
@@ -140,29 +178,31 @@ function SidebarProvider({
       setOpenMobile,
       toggleSidebar,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [state, open, setOpen, isMobile, openMobile, toggleSidebar]
   )
 
   return (
-    <SidebarContext.Provider value={contextValue}>
-      <div
-        data-slot="sidebar-wrapper"
-        style={
-          {
-            "--sidebar-width": SIDEBAR_WIDTH,
-            "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
-            ...style,
-          } as React.CSSProperties
-        }
-        className={cn(
-          "group/sidebar-wrapper flex min-h-[calc(100svh-var(--site-banner-height,0px))] w-full has-data-[variant=inset]:bg-sidebar",
-          className
-        )}
-        {...props}
-      >
-        {children}
-      </div>
-    </SidebarContext.Provider>
+    <SidebarActionsContext.Provider value={actionsValue}>
+      <SidebarContext.Provider value={contextValue}>
+        <div
+          data-slot="sidebar-wrapper"
+          style={
+            {
+              "--sidebar-width": SIDEBAR_WIDTH,
+              "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
+              ...style,
+            } as React.CSSProperties
+          }
+          className={cn(
+            "group/sidebar-wrapper flex min-h-[calc(100svh-var(--site-banner-height,0px))] w-full has-data-[variant=inset]:bg-sidebar",
+            className
+          )}
+          {...props}
+        >
+          {children}
+        </div>
+      </SidebarContext.Provider>
+    </SidebarActionsContext.Provider>
   )
 }
 
@@ -758,4 +798,5 @@ export {
   SidebarSeparator,
   SidebarTrigger,
   useSidebar,
+  useSidebarActions,
 }
