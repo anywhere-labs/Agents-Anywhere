@@ -42,6 +42,12 @@ import kotlinx.serialization.json.put
 object NativeBridgeProtocol {
     const val VERSION = 3
     const val IDENTIFIER = "aa.native/3"
+    val DEFAULT_HOST_CAPABILITIES: List<String> = listOf(
+        "nav.open_route",
+        "nav.export_context",
+        "rpc.unary.cancel",
+        "http.cancel",
+    )
 }
 
 @Serializable
@@ -113,7 +119,20 @@ data class NativeMenuOption(
 sealed interface NativeToWebMessage {
     fun toJsonObject(): JsonObject
 
-    data class ChromeTheme(val theme: BridgeTheme) : NativeToWebMessage {
+    data class Hello(
+        val hostCapabilities: List<String> = NativeBridgeProtocol.DEFAULT_HOST_CAPABILITIES,
+    ) : NativeToWebMessage {
+        override fun toJsonObject(): JsonObject = buildJsonObject {
+            put("v", NativeBridgeProtocol.VERSION)
+            put("type", "hello")
+            put("host_capabilities", JsonArray(hostCapabilities.map { JsonPrimitive(it) }))
+        }
+    }
+
+    data class ChromeTheme(
+        val theme: BridgeTheme,
+        val hostCapabilities: List<String> = NativeBridgeProtocol.DEFAULT_HOST_CAPABILITIES,
+    ) : NativeToWebMessage {
         override fun toJsonObject(): JsonObject = buildJsonObject {
             put("v", NativeBridgeProtocol.VERSION)
             put("type", "chrome.theme")
@@ -130,7 +149,7 @@ sealed interface NativeToWebMessage {
             put("font_scale", theme.fontScale)
             put("reduce_motion", theme.reduceMotion)
             put("high_contrast", theme.highContrast)
-            put("host_capabilities", JsonArray(listOf(JsonPrimitive("nav.open_route"), JsonPrimitive("nav.export_context"))))
+            put("host_capabilities", JsonArray(hostCapabilities.map { JsonPrimitive(it) }))
         }
     }
 
@@ -452,6 +471,8 @@ sealed interface WebToNativeMessage {
         val payload: JsonElement,
     ) : WebToNativeMessage
 
+    data class RpcUnaryCancel(val id: String) : WebToNativeMessage
+
     data class RpcStreamOpen(
         val streamId: String,
         val deviceId: String,
@@ -469,6 +490,8 @@ sealed interface WebToNativeMessage {
         val headers: Map<String, String> = emptyMap(),
         val bodyBase64: String? = null,
     ) : WebToNativeMessage
+
+    data class HttpCancel(val id: String) : WebToNativeMessage
 
     data class TermRaw(val type: String, val raw: JsonObject) : WebToNativeMessage
     data class Unknown(val type: String, val raw: JsonObject) : WebToNativeMessage
@@ -660,6 +683,10 @@ sealed interface WebToNativeMessage {
                     val method = raw["method"].str ?: return null
                     RpcUnary(reqId, deviceId, service, method, raw["payload"] ?: JsonObject(emptyMap()))
                 }
+                "rpc.unary.cancel" -> {
+                    val id = (raw["id"].str ?: raw["req_id"].str)?.takeIf { it.isNotBlank() } ?: return null
+                    RpcUnaryCancel(id)
+                }
                 "rpc.stream.open" -> {
                     val streamId = raw["stream_id"].str ?: return null
                     val deviceId = raw["device_id"].str ?: return null
@@ -679,6 +706,10 @@ sealed interface WebToNativeMessage {
                         v.str?.let { k to it }
                     }?.toMap().orEmpty()
                     HttpRequest(reqId, method, path, headers, raw["body_base64"].str)
+                }
+                "http.cancel" -> {
+                    val id = (raw["id"].str ?: raw["req_id"].str)?.takeIf { it.isNotBlank() } ?: return null
+                    HttpCancel(id)
                 }
                 else -> if (type.startsWith("term.")) TermRaw(type, raw) else Unknown(type, raw)
             }

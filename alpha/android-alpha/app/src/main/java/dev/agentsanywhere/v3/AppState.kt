@@ -162,9 +162,6 @@ class AppState(
     private val ioScopeContainer: Scope = appScope.fork("io", dispatcher = ioDispatcher)
     private val ioScope: CoroutineScope
         get() = ioScopeContainer.coroutineScope
-    private val bridgeScopeContainer: Scope = appScope.fork("bridge", dispatcher = defaultDispatcher)
-    internal val bridgeScope: CoroutineScope
-        get() = bridgeScopeContainer.coroutineScope
 
     /** Active workspace/account lifecycle scope; atomically disposed on sign-out, account switch, or LAN mode exit. */
     @Volatile
@@ -223,7 +220,11 @@ class AppState(
     )
     private val sidebarProjection: SidebarProjectionController = SidebarProjectionController(this)
     private val deviceRpcActions: DeviceRpcActions = DeviceRpcActions(this)
-    private val bridgeCoordinator: AppBridgeCoordinator = AppBridgeCoordinator(this, ioDispatcher)
+    private val bridgeCoordinator: AppBridgeCoordinator = AppBridgeCoordinator(
+        state = this,
+        ioDispatcher = ioDispatcher,
+        bridgeDispatcher = defaultDispatcher,
+    )
     private val notificationCoordinator: NotificationAndLiveUpdateCoordinator = NotificationAndLiveUpdateCoordinator(
         host = AppStateNotificationHost(this),
     )

@@ -20,7 +20,6 @@ import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
-import dev.agentsanywhere.v3.core.scope.Disposable
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.sync.DevicePathResolver
@@ -42,21 +41,26 @@ import kotlinx.serialization.json.put
 
 /**
  * Coordinates the `aa.native/3` bidirectional WebView bridge lifecycle (main + modal sheet
- * `BridgeTransportDispatcher` instances anchored to `accountScope.effect`), route projection,
- * native overlay resolution, and device file preview/download actions.
+ * `BridgeTransportDispatcher` instances backed by `bridgeMainScope` / `bridgeSheetScope` forked
+ * under `accountScope`), route projection, native overlay resolution, and device file actions.
  */
 internal class AppBridgeCoordinator(
     private val state: AppState,
     private val ioDispatcher: CoroutineDispatcher,
+    private val bridgeDispatcher: CoroutineDispatcher,
 ) {
     private var mainBridgeDispatcher: BridgeTransportDispatcher? = null
     private var sheetDispatcher: BridgeTransportDispatcher? = null
-    private var mainBridgeEffectDispose: Disposable? = null
-    private var sheetBridgeEffectDispose: Disposable? = null
+    private var bridgeMainScope: Scope? = null
+    private var bridgeSheetScope: Scope? = null
+    private var lastMainRouteKey: String? = null
 
     fun onAccountScopeReset() {
-        mainBridgeEffectDispose = null
-        sheetBridgeEffectDispose = null
+        bridgeMainScope = null
+        bridgeSheetScope = null
+        mainBridgeDispatcher = null
+        sheetDispatcher = null
+        lastMainRouteKey = null
     }
 
     fun cancelAllActiveStreams() {
@@ -79,11 +83,20 @@ internal class AppBridgeCoordinator(
     }
 
     fun wireMainBridge() {
-        mainBridgeEffectDispose?.invoke()
         mainBridgeDispatcher?.cancelAllStreams()
+        bridgeMainScope?.disposeAsync()
+        bridgeMainScope = null
+        mainBridgeDispatcher = null
+        lastMainRouteKey = null
         val boundScope = state.accountScope
+        val mainScope = try {
+            boundScope.fork("bridge-main", dispatcher = bridgeDispatcher)
+        } catch (_: ScopeDisposedException) {
+            return
+        }
+        bridgeMainScope = mainScope
         val dispatcher = BridgeTransportDispatcher(
-            scope = state.bridgeScope,
+            bridgeScope = mainScope,
             sendToWeb = { state.webPool.main.send(it) },
             tunnelPool = state.tunnelPool,
             authSession = state.auth,
@@ -104,19 +117,27 @@ internal class AppBridgeCoordinator(
         )
         state.mainHasActiveTerminals = false
         mainBridgeDispatcher = dispatcher
-        mainBridgeEffectDispose = boundScope.effect { dispatcher.cancelAllStreams() }
         state.webPool.main.onMessage = { msg -> handleBridgeMessage(state.webPool.main, dispatcher, msg) }
         state.webPool.main.onReady = { replayCurrentRouteToMain() }
     }
 
     fun acquireSheetBridge(): NativeWebViewBridge {
         val bridge = state.webPool.acquireSheet()
-        sheetBridgeEffectDispose?.invoke()
         sheetDispatcher?.cancelAllStreams()
+        bridgeSheetScope?.disposeAsync()
+        bridgeSheetScope = null
+        sheetDispatcher = null
         state.sheetHasActiveTerminals = false
         val boundScope = state.accountScope
+        val sheetScope = try {
+            boundScope.fork("bridge-sheet", dispatcher = bridgeDispatcher)
+        } catch (_: ScopeDisposedException) {
+            bridge.onMessage = {}
+            return bridge
+        }
+        bridgeSheetScope = sheetScope
         val dispatcher = BridgeTransportDispatcher(
-            scope = state.bridgeScope,
+            bridgeScope = sheetScope,
             sendToWeb = { bridge.send(it) },
             tunnelPool = state.tunnelPool,
             authSession = state.auth,
@@ -135,7 +156,6 @@ internal class AppBridgeCoordinator(
             },
         )
         sheetDispatcher = dispatcher
-        sheetBridgeEffectDispose = boundScope.effect { dispatcher.cancelAllStreams() }
         bridge.onMessage = { msg -> handleBridgeMessage(bridge, dispatcher, msg) }
         return bridge
     }
@@ -161,9 +181,9 @@ internal class AppBridgeCoordinator(
 
     fun releaseSettingsSheetBridgeIfIdle() {
         if (state.panelSheet == null && state.complexWebSheet == null && state.deviceSettingsRequest == null && !state.settingsOpen) {
-            sheetBridgeEffectDispose?.invoke()
-            sheetBridgeEffectDispose = null
             sheetDispatcher?.cancelAllStreams()
+            bridgeSheetScope?.disposeAsync()
+            bridgeSheetScope = null
             sheetDispatcher = null
             state.sheetHasActiveTerminals = false
             state.webPool.releaseSheet(hasActiveTerminal = false)
@@ -302,12 +322,27 @@ internal class AppBridgeCoordinator(
         )
     }
 
+    private fun mainRouteKeyFor(dest: PrimaryDestination): String? = when (dest) {
+        is PrimaryDestination.NewSession -> null
+        is PrimaryDestination.Conversation -> "chat:${dest.deviceId}:${dest.sessionId}"
+        is PrimaryDestination.Device -> "device:${dest.deviceId}"
+        is PrimaryDestination.Drive -> "drive"
+        PrimaryDestination.Orches -> "orches"
+    }
+
     fun navigateMainForDestination(
         dest: PrimaryDestination,
         replayActiveSnapshot: Boolean = false,
         overrideEncrypted: Boolean? = null,
         overridePaired: Boolean? = null,
     ) {
+        val nextRouteKey = mainRouteKeyFor(dest)
+        if (nextRouteKey != null) {
+            if (lastMainRouteKey != null && lastMainRouteKey != nextRouteKey) {
+                mainBridgeDispatcher?.resetRouteScope()
+            }
+            lastMainRouteKey = nextRouteKey
+        }
         when (dest) {
             is PrimaryDestination.NewSession -> Unit
             is PrimaryDestination.Conversation -> {
