@@ -17,6 +17,7 @@ import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/
 import {
   createDefaultAgentHandlerFactory,
   resolveClaudeExecutableForSpec,
+  withClaudeEntrypoint,
   type AgentHandlerFactory,
 } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
@@ -2404,6 +2405,56 @@ test("hub & AgentsService: agy_app_data_dir persists, live-updates without resta
   watchAbort.abort();
   await watchDone;
 });
+
+test("withClaudeEntrypoint replaces an inherited origin but keeps one configured on the agent", () => {
+  const inherited = { PATH: "/usr/bin", CLAUDE_CODE_ENTRYPOINT: "cli" };
+  assert.deepEqual(withClaudeEntrypoint({ env: {} }, inherited), {
+    PATH: "/usr/bin",
+    CLAUDE_CODE_ENTRYPOINT: "agents-anywhere",
+  });
+  assert.equal(inherited.CLAUDE_CODE_ENTRYPOINT, "cli");
+  assert.equal(
+    withClaudeEntrypoint({ env: { CLAUDE_CODE_ENTRYPOINT: " " } }, {}).CLAUDE_CODE_ENTRYPOINT,
+    "agents-anywhere",
+  );
+  assert.equal(
+    withClaudeEntrypoint({ env: { CLAUDE_CODE_ENTRYPOINT: "custom" } }, inherited).CLAUDE_CODE_ENTRYPOINT,
+    "custom",
+  );
+});
+
+test(
+  "Claude Code processes start with an entrypoint the terminal /resume picker does not hide",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = makeTempDir(t, "aa-claude-entrypoint-");
+    const recorded = path.join(dir, "entrypoint.txt");
+    const fakeClaude = path.join(dir, "claude");
+    writeFileSync(fakeClaude, `#!/bin/sh\nprintf '%s' "$CLAUDE_CODE_ENTRYPOINT" > "$AA_TEST_RECORD"\nexit 1\n`, { mode: 0o755 });
+
+    const started = createDefaultAgentHandlerFactory()({
+      spec: {
+        agentId: "claude",
+        name: "Claude Code",
+        protocol: "aap",
+        native: "claude",
+        command: fakeClaude,
+        args: [],
+        env: { AA_TEST_RECORD: recorded, CLAUDE_CONFIG_DIR: dir },
+        fingerprint: "fake-claude",
+      },
+      title: "Claude Code",
+      defaultCwd: dir,
+      onStderr: () => undefined,
+    }).catch(() => undefined);
+    const entrypoint = await waitFor(
+      () => (existsSync(recorded) ? readFileSync(recorded, "utf8") : ""),
+      "the Claude Code process to record its entrypoint",
+    );
+    await (await started)?.close();
+    assert.equal(entrypoint, "agents-anywhere");
+  },
+);
 
 test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI and rejects missing binary cleanly", async () => {
   // 1. Explicit CLAUDE_CODE_EXECUTABLE path wins.

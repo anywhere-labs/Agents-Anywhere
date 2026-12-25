@@ -72,6 +72,19 @@ export function resolveClaudeExecutableForSpec(
   return undefined;
 }
 
+const CLAUDE_ENTRYPOINT = "agents-anywhere";
+
+/**
+ * Names Agents Anywhere as the origin Claude Code records in each transcript (`entrypoint`).
+ *
+ * Left unset, the Agent SDK records `sdk-ts`, and the terminal's `/resume` picker hides every `sdk-*` session, so
+ * conversations started here could only be reopened by id. An inherited value describes whatever launched the
+ * Connector (for example a Claude Code terminal), so only one configured on the agent itself takes precedence.
+ */
+export function withClaudeEntrypoint(spec: Pick<AgentLaunchSpec, "env">, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...env, CLAUDE_CODE_ENTRYPOINT: spec.env.CLAUDE_CODE_ENTRYPOINT?.trim() || CLAUDE_ENTRYPOINT };
+}
+
 /**
  * Antigravity defaults to ACP transport (`transport: "acp"`). Explicit persisted `configured`
  * (`"native"` | `"acp"`) takes precedence; otherwise setting `AA_AGY_TRANSPORT=native`
