@@ -352,7 +352,7 @@ fun QrCodeLoginSheet(
                                 )
                                 when (status.status.lowercase()) {
                                     "approved" -> {
-                                        state.auth.exchangeMobileQrLogin(
+                                        state.exchangeMobileQrLogin(
                                             payload = payload,
                                             requestSecret = cur.requestSecret,
                                             activateImmediately = false,

@@ -54,17 +54,7 @@ private final class LockedProjectWatchToken: @unchecked Sendable {
 
 @MainActor
 extension AppModel {
-    // MARK: - Account Scope Rotation & Scoped RPC Resolution
-
-    /// Atomically tears down the current `accountScope` via `accountSessionService` (cascading to
-    /// `workspaceSyncService`, `conversationSyncService`, `deviceTopologyService`, LAN peer scopes,
-    /// watchers, and attached bridge scopes) and forks a fresh `accountScope` under `appScope`.
-    @discardableResult
-    func resetAccountScope(_ label: String) -> Scope {
-        lanPeerScopes.disposeAll()
-        authSessionEpoch &+= 1
-        return accountSessionService.rotateAccountScope(label)
-    }
+    // MARK: - Scoped RPC Resolution & Account Scope Observation
 
     func observeAccountScopeChanges(owner: AnyObject, _ handler: @escaping @MainActor (Scope) -> Void) {
         removeAccountScopeObserver(owner: owner)
@@ -132,8 +122,8 @@ extension AppModel {
     // MARK: - Live Streams & Offline Hydration
 
     func startConnectedSession(boundAccount: Scope? = nil) async {
-        let activeAccount = boundAccount ?? resetAccountScope("cloud:\(currentUser?.id ?? "unknown")")
-        guard !activeAccount.isDisposed else { return }
+        let activeAccount = boundAccount ?? accountScope
+        guard isSignedIn, !activeAccount.isDisposed else { return }
         self.projectsStore.resetAll()
         self.deviceProjects = [:]
         await tunnels.setClientUserName(currentUser?.displayName)

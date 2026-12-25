@@ -13,7 +13,7 @@ struct ArchitectureRatchetTests {
 
     private static let legacyCeilings: [String: Int] = [
         "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2820,
-        "AgentsAnywhere/App/AppModel.swift": 2000,
+        "AgentsAnywhere/App/AppModel.swift": 1850,
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": 2300,
         "Packages/AAClientCore/Sources/AAClientCore/Push/LiveActivityModels.swift": 2280,
         "AgentsAnywhere/Web/WebViewPool.swift": 2250,

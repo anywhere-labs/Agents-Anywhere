@@ -199,7 +199,7 @@ class NativeStateMachineContractTest {
     fun `account_session_lifecycle golden vectors match AccountSessionStateMachine 1 to 1`() {
         val root = loadContractRoot()
         val scenarios = root.getValue("account_session_lifecycle").jsonArray
-        assertTrue(scenarios.size >= 2, "Expected >= 2 account_session_lifecycle scenarios, got ${scenarios.size}")
+        assertTrue(scenarios.size >= 5, "Expected >= 5 account_session_lifecycle scenarios, got ${scenarios.size}")
 
         for (scenarioEl in scenarios) {
             val scenario = scenarioEl.jsonObject
@@ -217,12 +217,21 @@ class NativeStateMachineContractTest {
                         nowMs = step.getValue("now_ms").jsonPrimitive.long,
                         forceRefresh = step.getValue("force_refresh").jsonPrimitive.boolean,
                     )
-                    "sign_in_succeeded" -> sm.signInSucceeded(
-                        serverUrl = step.getValue("server_url").jsonPrimitive.content,
-                        userId = step.getValue("user_id").jsonPrimitive.content,
-                        ttlMs = step.getValue("ttl_ms").jsonPrimitive.long,
-                        nowMs = step.getValue("now_ms").jsonPrimitive.long,
-                    )
+                    "sign_in_succeeded" -> {
+                        val actEl = step["activate_immediately"]
+                        val activateImmediately = if (actEl == null || actEl is JsonNull) true else actEl.jsonPrimitive.boolean
+                        sm.signInSucceeded(
+                            serverUrl = step.getValue("server_url").jsonPrimitive.content,
+                            userId = step.getValue("user_id").jsonPrimitive.content,
+                            ttlMs = step.getValue("ttl_ms").jsonPrimitive.long,
+                            nowMs = step.getValue("now_ms").jsonPrimitive.long,
+                            activateImmediately = activateImmediately,
+                        )
+                    }
+                    "enter_signed_in_workspace" -> sm.enterSignedInWorkspace()
+                    "enter_lan_mode" -> sm.enterLanMode()
+                    "exit_lan_mode" -> sm.exitLanMode()
+                    "rotate_scope" -> sm.rotateScope(step.getValue("label").jsonPrimitive.content)
                     "refresh_succeeded" -> sm.refreshSucceeded(
                         ttlMs = step.getValue("ttl_ms").jsonPrimitive.long,
                         nowMs = step.getValue("now_ms").jsonPrimitive.long,

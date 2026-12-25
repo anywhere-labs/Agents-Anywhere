@@ -114,9 +114,7 @@ internal class LanTopologyController(
         if (host.isSignedInCloud) return
         val alreadyEmpty = host.allStoredLanPeers().isEmpty()
         if (!host.lanOnlyMode) {
-            host.lanOnlyMode = true
-            host.persistLanOnlyMode(true)
-            host.activateLanOnlyWorkspaceScope()
+            host.enterLanMode()
         }
         if (openAddIfEmpty && alreadyEmpty) {
             openAddLanDeviceSheet(fromSignIn = true)
@@ -128,9 +126,7 @@ internal class LanTopologyController(
         if (host.isSignedInCloud) return
         val previousHostIds = host.lanDirectPeers.map { it.peerDeviceId }
         val previousRelayedIds = host.lanRelayedPeers.map { it.peerDeviceId }
-        host.lanOnlyMode = false
         host.completeOnboarding()
-        host.persistLanOnlyMode(false)
         host.settingsOpen = false
         host.deviceSettingsRequest = null
         host.panelSheet = null
@@ -139,10 +135,9 @@ internal class LanTopologyController(
         host.addLanDeviceSheetOpen = false
         host.addLanFromSignIn = false
         host.pendingLanPairingUri = null
-        // Disposes LAN conversationScope, device watchers, per-peer LAN scopes, bridge streams, and closes LAN tunnelPool.
-        host.activeAccountScopeKey = null
-        host.resetAccountScope("signed_out")
         host.clearStoredLanPeers()
+        // Disposes LAN conversationScope, device watchers, per-peer LAN scopes, bridge streams, and closes LAN tunnelPool.
+        host.exitLanMode()
         host.lanDirectPeers = emptyList()
         host.lanRelayedByHost = emptyMap()
         host.lanRelayedPeers = emptyList()
@@ -201,9 +196,7 @@ internal class LanTopologyController(
 
         if (activateImmediately) {
             if (!host.lanOnlyMode) {
-                host.lanOnlyMode = true
-                host.persistLanOnlyMode(true)
-                host.activateLanOnlyWorkspaceScope()
+                host.enterLanMode()
             }
             closeAddLanDeviceSheet()
             host.showToast("已连接「${saved.name}」", "success")
@@ -249,14 +242,10 @@ internal class LanTopologyController(
     fun enterPairedLanWorkspace(deviceId: String? = null) {
         if (host.isSignedInCloud) return
         val targetId = deviceId ?: primaryLanHost?.peerDeviceId
-        val alreadyLanOnly = host.lanOnlyMode && host.activeAccountScopeKey == host.lanOnlyCacheScopeKey
-        if (!host.lanOnlyMode) {
-            host.lanOnlyMode = true
-            host.persistLanOnlyMode(true)
-        }
+        val alreadyLanOnly = host.lanOnlyMode
         closeAddLanDeviceSheet()
         if (!alreadyLanOnly) {
-            host.activateLanOnlyWorkspaceScope()
+            host.enterLanMode()
         } else {
             recomputeUnifiedDevices(notifyWebViews = true)
             if (targetId != null) {

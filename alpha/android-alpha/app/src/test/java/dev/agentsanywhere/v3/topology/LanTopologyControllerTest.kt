@@ -57,7 +57,7 @@ class LanTopologyControllerTest {
         override var isSignedInCloud: Boolean = false
         override var canEnterWorkspace: Boolean = true
         override val lanOnlyCacheScopeKey: String = "__lan__"
-        override var activeAccountScopeKey: String? = "__lan__"
+        override var activeAccountScopeKey: String? = "lan"
 
         override var lanOnlyMode: Boolean = true
         override var cloudDevices: List<ListDevicesResponseDeviceRecord> = emptyList()
@@ -93,16 +93,28 @@ class LanTopologyControllerTest {
         var onFetchLanJumpPeers: suspend (String) -> LanListPeersResponse = { LanListPeersResponse(emptyList()) }
         var onResetAccountScope: ((String) -> Unit)? = null
 
-        override fun persistLanOnlyMode(enabled: Boolean) = Unit
         override fun completeOnboarding() = Unit
-        override fun activateLanOnlyWorkspaceScope() = Unit
 
-        override fun resetAccountScope(scopeKey: String): Scope {
-            onResetAccountScope?.invoke(scopeKey)
+        override fun enterLanMode(): Boolean {
+            if (isSignedInCloud) return false
+            if (!lanOnlyMode) {
+                lanOnlyMode = true
+                activeAccountScopeKey = "lan"
+                onResetAccountScope?.invoke("lan")
+                currentAccountScope.disposeAsync()
+                currentAccountScope = rootScope.fork("account:lan")
+            }
+            return true
+        }
+
+        override fun exitLanMode(): Boolean {
+            if (!lanOnlyMode) return false
+            lanOnlyMode = false
+            activeAccountScopeKey = null
+            onResetAccountScope?.invoke("signed_out")
             currentAccountScope.disposeAsync()
-            val next = rootScope.fork("account:$scopeKey")
-            currentAccountScope = next
-            return next
+            currentAccountScope = rootScope.fork("account:signed_out")
+            return true
         }
 
         override fun allStoredLanPeers(): List<LanPeerRecord> = storedPeers.values.toList()

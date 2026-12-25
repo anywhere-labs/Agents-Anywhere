@@ -22,12 +22,17 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     }
 
     private let auth: AuthSession
+    private let accessTokenProvider: (@Sendable (Bool) async throws -> String)?
     private var active: ActiveConnection?
     private var opening: (id: UUID, task: Task<ActiveConnection, Error>)?
     private var lifecycleGeneration: UInt64 = 0
 
-    public init(auth: AuthSession) {
+    public init(
+        auth: AuthSession,
+        accessTokenProvider: (@Sendable (Bool) async throws -> String)? = nil
+    ) {
         self.auth = auth
+        self.accessTokenProvider = accessTokenProvider
     }
 
     private static let isoLock = NSLock()
@@ -50,9 +55,18 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
 
     private func openConnection() async throws -> ActiveConnection {
         let http = try await auth.httpClient()
-        let accessToken = try await auth.validAccessToken()
+        let fetchToken: @Sendable (Bool) async throws -> String = accessTokenProvider ?? { [auth] force in
+            try await auth.validAccessToken(forceRefresh: force)
+        }
+        let accessToken = try await fetchToken(false)
         let clientID = try await auth.clientID()
-        let tokenResponse = try await http.issueRouterToken(accessToken: accessToken, clientID: clientID, platform: "ios")
+        let tokenResponse: ClientRouterTokenResponse
+        do {
+            tokenResponse = try await http.issueRouterToken(accessToken: accessToken, clientID: clientID, platform: "ios")
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let refreshed = try await fetchToken(true)
+            tokenResponse = try await http.issueRouterToken(accessToken: refreshed, clientID: clientID, platform: "ios")
+        }
         guard let first = tokenResponse.tokens.first else {
             throw ControlHTTPError.serverError(status: 503, code: "no_router_token", message: "服务器暂未返回可用连接节点，请稍后重试。")
         }

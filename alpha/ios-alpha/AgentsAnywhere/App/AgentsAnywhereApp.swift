@@ -30,8 +30,6 @@ struct AgentsAnywhereApp: App {
                         model.handleDeepLinkURL(url)
                     } else if let lanPreview = ProcessInfo.processInfo.environment["AA_DEBUG_LAN_PREVIEW"],
                               !lanPreview.isEmpty {
-                        model.isLanWorkbenchActive = true
-                        model.devicesLoaded = true
                         model.seedDebugLanPreviewData(mode: lanPreview)
                     }
                     #endif

@@ -98,16 +98,19 @@ extension AppModel {
 
     /// Enters the local/LAN workbench without requiring cloud sign-in.
     func enterLanWorkbench() async {
-        guard !isSignedIn else { return }
-        let boundAccount = resetAccountScope("lan")
-        isLanWorkbenchActive = true
-        await startLanOnlySession(boundAccount: boundAccount)
+        isDebugLifecyclePreview = false
+        let decision = accountSessionService.enterLanMode()
+        applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
+        guard decision.snapshot.status == .lan else { return }
+        await startLanOnlySession(boundAccount: accountSessionService.currentAccountScope)
     }
 
     /// Disconnects the current primary LAN host, clears local LAN connection state & tunnels,
     /// and immediately returns to the sign-in welcome screen.
     func disconnectLanPrimaryHost() async {
-        resetAccountScope("signed_out")
+        isDebugLifecyclePreview = false
+        let decision = accountSessionService.exitLanMode()
+        applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
         for dev in devices {
             clearCachedDeviceState(deviceID: dev.id)
             await cache?.deleteSessionSlice(deviceID: dev.id)
@@ -142,7 +145,6 @@ extension AppModel {
         deviceSettingsTarget = nil
         showingLanConnectSheet = false
         destination = .newSession()
-        isLanWorkbenchActive = false
         lanRevision &+= 1
         notifyTrustStateChanged()
         rebuildUnifiedDevicesList()
@@ -150,8 +152,8 @@ extension AppModel {
     }
 
     func startLanOnlySession(boundAccount: Scope? = nil) async {
-        let activeAccount = boundAccount ?? resetAccountScope("lan")
-        guard !activeAccount.isDisposed else { return }
+        let activeAccount = boundAccount ?? accountScope
+        guard isLanOnlyMode, !activeAccount.isDisposed else { return }
         await hydratePersistedLanDevices()
         guard !activeAccount.isDisposed else { return }
         let localCache = LocalCache.forAccount("lan-local")
@@ -480,13 +482,15 @@ extension AppModel {
         }
 
         if activateImmediately {
-            isLanWorkbenchActive = true
+            isDebugLifecyclePreview = false
+            let decision = accountSessionService.enterLanMode()
+            applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
             lanDirectPresence[record.deviceID] = "online"
             reconcileRelayedPeersAgainstFirstLevel()
             rebuildUnifiedDevicesList()
 
             if cache == nil {
-                await startLanOnlySession()
+                await startLanOnlySession(boundAccount: accountSessionService.currentAccountScope)
             } else {
                 await refreshLanDirectDevice(deviceID: record.deviceID)
             }
@@ -778,8 +782,7 @@ extension AppModel {
             || mode == "cloud_relay_device"
             || mode == "cloud_relay_settings"
             || mode == "cloud_relay_host_lan_settings" {
-            isSignedIn = true
-            isLanWorkbenchActive = false
+            applyDebugLifecyclePreview(scopeLabel: "cloud:debug-preview")
             devicesLoaded = true
             devicesError = nil
             let nowISO = ISO8601DateFormatter().string(from: Date())
@@ -846,6 +849,8 @@ extension AppModel {
             return
         }
 
+        applyDebugLifecyclePreview(scopeLabel: "lan")
+        devicesLoaded = true
         let directHost = LanDirectDeviceRecord(
             deviceID: "lan-debug-mac-studio",
             name: "Mac Studio（机房）",

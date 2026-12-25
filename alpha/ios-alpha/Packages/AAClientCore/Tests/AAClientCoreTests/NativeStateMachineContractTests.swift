@@ -169,7 +169,7 @@ struct NativeStateMachineContractTests {
     func accountSessionLifecycleVectors() throws {
         let root = try Self.loadContractRoot()
         let scenarios = try #require(root["account_session_lifecycle"] as? [[String: Any]])
-        #expect(scenarios.count >= 2)
+        #expect(scenarios.count >= 5)
 
         for scenario in scenarios {
             let name = try #require(scenario["name"] as? String)
@@ -188,12 +188,22 @@ struct NativeStateMachineContractTests {
                         forceRefresh: try #require(step["force_refresh"] as? Bool)
                     )
                 case "sign_in_succeeded":
+                    let activateImmediately = (step["activate_immediately"] as? Bool) ?? true
                     decision = sm.signInSucceeded(
                         serverURL: try #require(step["server_url"] as? String),
                         userID: try #require(step["user_id"] as? String),
                         ttlMs: try #require(step["ttl_ms"] as? NSNumber).int64Value,
-                        nowMs: try #require(step["now_ms"] as? NSNumber).int64Value
+                        nowMs: try #require(step["now_ms"] as? NSNumber).int64Value,
+                        activateImmediately: activateImmediately
                     )
+                case "enter_signed_in_workspace":
+                    decision = sm.enterSignedInWorkspace()
+                case "enter_lan_mode":
+                    decision = sm.enterLanMode()
+                case "exit_lan_mode":
+                    decision = sm.exitLanMode()
+                case "rotate_scope":
+                    decision = sm.rotateScope(try #require(step["label"] as? String))
                 case "refresh_succeeded":
                     decision = sm.refreshSucceeded(
                         ttlMs: try #require(step["ttl_ms"] as? NSNumber).int64Value,
