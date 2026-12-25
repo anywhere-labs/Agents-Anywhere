@@ -292,13 +292,19 @@ struct AccountSessionServiceTests {
         // Sequential account switch: Alice -> Bob directly without explicit signOut.
         _ = try await svc.signInLocal(serverURL: "https://control.example", email: "alice@example.com", password: "pw")
         let aliceScope2 = try #require(svc.currentAccountScope)
+        let bgStarted = AccountTestSignal()
         let bgCancelled = AccountTestSignal()
         workspaceSync.controlWatchSlot.replace(under: aliceScope2, name: "control-watch") { scope in
+            bgStarted.signal()
             do {
                 try await fakeClock.sleep(ms: 60_000, scope: scope)
             } catch {
                 bgCancelled.signal()
             }
+        }
+        await bgStarted.wait()
+        while fakeClock.pendingSleepCount < 1 {
+            await Task.yield()
         }
         topology.setCloudDevices([CloudDeviceInput(deviceID: "alice-dev", online: true)])
         let aliceDevScope = try #require(topology.deviceScope(for: "alice-dev"))

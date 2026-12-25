@@ -226,13 +226,21 @@ class AccountSessionServiceTest {
         // Sequential account switch: Alice -> Bob directly without explicit signOut.
         svc.signInLocal("https://control.example", "alice@example.com", "pw")
         val aliceScope2 = assertNotNull(svc.currentAccountScope)
+        val bgStarted = CompletableDeferred<Unit>()
         val bgCancelled = CompletableDeferred<Unit>()
         workspaceSync.controlWatchSlot.replace(aliceScope2, "control-watch") { scope ->
+            bgStarted.complete(Unit)
             try {
                 fakeClock.sleep(60_000L, scope = scope)
             } catch (e: CancellationException) {
                 bgCancelled.complete(Unit)
                 throw e
+            }
+        }
+        withTimeout(3_000L) {
+            bgStarted.await()
+            while (fakeClock.pendingSleepCount < 1) {
+                kotlinx.coroutines.yield()
             }
         }
         topology.setCloudDevices(listOf(CloudDeviceInput("alice-dev", online = true)))
