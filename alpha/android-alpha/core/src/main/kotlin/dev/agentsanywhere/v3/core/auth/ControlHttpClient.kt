@@ -19,31 +19,24 @@ import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.asObj
 import dev.agentsanywhere.v3.core.int
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.HttpRequest
+import dev.agentsanywhere.v3.core.services.HttpService
+import dev.agentsanywhere.v3.core.services.OkHttpService
+import dev.agentsanywhere.v3.core.services.PeripheralKeys
 import dev.agentsanywhere.v3.core.str
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Validates relative paths supplied by WebView `http.request` so Access Tokens can NEVER be
@@ -82,13 +75,19 @@ object RelativePathValidator {
  */
 class ControlHttpClient(
     rawServerUrl: String,
-    private val httpClient: OkHttpClient = defaultOkHttpClient(),
+    private val httpService: HttpService,
     private val json: Json = AAJson,
 ) {
+    constructor(
+        rawServerUrl: String,
+        httpClient: OkHttpClient = defaultOkHttpClient(),
+        json: Json = AAJson,
+    ) : this(rawServerUrl, OkHttpService(httpClient), json)
+
     val baseUrl: String = normalizeServerUrl(rawServerUrl)
 
-    suspend fun authConfig(): AuthConfigResponse =
-        requestJson("GET", "/auth/config", null, null, serializer())
+    suspend fun authConfig(scope: Scope? = null): AuthConfigResponse =
+        requestJson("GET", "/auth/config", null, null, serializer(), scope = scope)
 
     suspend fun login(
         email: String,
@@ -547,6 +546,7 @@ class ControlHttpClient(
         headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
         accessToken: String?,
+        scope: Scope? = null,
     ): ProxiedHttpResponse {
         val safeMethod = RelativePathValidator.validateMethod(method)
         val safePath = RelativePathValidator.validateRelativePath(relativePath)
@@ -561,6 +561,7 @@ class ControlHttpClient(
             body = body,
             accessToken = accessToken,
             throwOnHttpError = false,
+            scope = scope,
         )
     }
 
@@ -570,6 +571,7 @@ class ControlHttpClient(
         bodyJson: String?,
         accessToken: String?,
         responseSerializer: KSerializer<T>,
+        scope: Scope? = null,
     ): T {
         val raw = executeRaw(
             method = method,
@@ -578,6 +580,7 @@ class ControlHttpClient(
             body = bodyJson?.toByteArray(Charsets.UTF_8),
             accessToken = accessToken,
             throwOnHttpError = true,
+            scope = scope,
         )
         val text = raw.body.toString(Charsets.UTF_8)
         return try {
@@ -600,28 +603,29 @@ class ControlHttpClient(
         body: ByteArray?,
         accessToken: String?,
         throwOnHttpError: Boolean = true,
-    ): ProxiedHttpResponse = withContext(Dispatchers.IO) {
+        scope: Scope? = null,
+    ): ProxiedHttpResponse {
         val url = "$baseUrl$path"
-        val parsed = url.toHttpUrlOrNull()
-            ?: throw ControlHttpException(0, "invalid_url", "Invalid control server URL: $url", retryable = false)
-
-        val requestBuilder = Request.Builder().url(parsed).header("Accept", "application/json")
-        headers.forEach { (k, v) -> requestBuilder.header(k, v) }
-        if (!accessToken.isNullOrBlank()) {
-            requestBuilder.header("Authorization", "Bearer $accessToken")
+        val mergedHeaders = LinkedHashMap<String, String>(headers.size + 2).apply {
+            put("Accept", "application/json")
+            putAll(headers)
+            if (!accessToken.isNullOrBlank()) {
+                put("Authorization", "Bearer $accessToken")
+            }
         }
+        val req = HttpRequest(
+            method = method,
+            url = url,
+            headers = mergedHeaders,
+            body = body,
+        )
 
-        val mediaType = headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
-            ?.value?.toMediaType() ?: JSON_MEDIA_TYPE
-        val requestBody: RequestBody? = when (method) {
-            "GET", "HEAD" -> null
-            "DELETE" -> body?.toRequestBody(mediaType)
-            else -> (body ?: ByteArray(0)).toRequestBody(mediaType)
-        }
-        requestBuilder.method(method, requestBody)
-
-        val response = try {
-            httpClient.newCall(requestBuilder.build()).awaitResponse()
+        val resp = try {
+            httpService.request(req, scope = scope)
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: IllegalArgumentException) {
+            throw ControlHttpException(0, "invalid_url", err.message ?: "Invalid control server URL: $url", retryable = false, cause = err)
         } catch (err: IOException) {
             throw ControlHttpException(
                 statusCode = 0,
@@ -632,18 +636,10 @@ class ControlHttpClient(
             )
         }
 
-        response.use { resp ->
-            val respBytes = resp.body.bytes()
-            val respHeaders = buildMap {
-                for (i in 0 until resp.headers.size) {
-                    put(resp.headers.name(i).lowercase(), resp.headers.value(i))
-                }
-            }
-            if (throwOnHttpError && !resp.isSuccessful) {
-                throw parseError(resp.code, respBytes)
-            }
-            ProxiedHttpResponse(status = resp.code, headers = respHeaders, body = respBytes)
+        if (throwOnHttpError && !resp.isSuccessful) {
+            throw parseError(resp.status, resp.body)
         }
+        return ProxiedHttpResponse(status = resp.status, headers = resp.headers, body = resp.body)
     }
 
     private fun parseError(status: Int, body: ByteArray): ControlHttpException {
@@ -660,28 +656,8 @@ class ControlHttpClient(
         return ControlHttpException(statusCode = status, errorCode = code, message = detail)
     }
 
-    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { cancel() }
-        enqueue(
-            object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    if (cont.isActive) {
-                        cont.resume(response)
-                    } else {
-                        response.close()
-                    }
-                }
-            },
-        )
-    }
-
     companion object {
         private const val JSON_MEDIA_TYPE_STR = "application/json; charset=utf-8"
-        private val JSON_MEDIA_TYPE = JSON_MEDIA_TYPE_STR.toMediaType()
         private val STRIPPED_CALLER_HEADERS = setOf(
             "authorization",
             "host",
@@ -690,6 +666,13 @@ class ControlHttpClient(
             "content-length",
             "transfer-encoding",
         )
+
+        fun fromScope(scope: Scope, rawServerUrl: String, json: Json = AAJson): ControlHttpClient =
+            ControlHttpClient(
+                rawServerUrl = rawServerUrl,
+                httpService = scope.require(PeripheralKeys.http),
+                json = json,
+            )
 
         fun normalizeServerUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')

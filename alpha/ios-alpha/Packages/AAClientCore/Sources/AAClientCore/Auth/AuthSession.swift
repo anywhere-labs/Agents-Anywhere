@@ -33,19 +33,29 @@ public actor AuthSession {
 
     private let store: any SecretStore
     private let identity: ClientIdentityStore
-    private let urlSession: URLSession
+    private let httpService: any HttpService
+    private let clock: any ClockService
+    private let secretStoreService: (any SecretStoreService)?
 
     public private(set) var serverURL: URL?
     public private(set) var user: UserView?
     private var accessToken: String?
-    private var accessTokenExpiresAt: Date?
+    private var accessTokenExpiresAtMs: Int64?
     private var refreshToken: String?
     private var refreshInFlight: Task<String, Error>?
 
-    public init(store: any SecretStore, identity: ClientIdentityStore, urlSession: URLSession = .shared) {
+    public init(
+        store: any SecretStore,
+        identity: ClientIdentityStore,
+        httpService: any HttpService,
+        clock: any ClockService = SystemClockService(),
+        secretStoreService: (any SecretStoreService)? = nil
+    ) {
         self.store = store
         self.identity = identity
-        self.urlSession = urlSession
+        self.httpService = httpService
+        self.clock = clock
+        self.secretStoreService = secretStoreService
         if let saved = try? store.value(PersistedAccountSession.self, for: Self.persistedKey),
            let url = URL(string: saved.serverURL)
         {
@@ -53,6 +63,35 @@ public actor AuthSession {
             self.user = saved.user
             self.refreshToken = saved.refreshToken
         }
+    }
+
+    public init(store: any SecretStore, identity: ClientIdentityStore, urlSession: URLSession = .shared) {
+        self.init(
+            store: store,
+            identity: identity,
+            httpService: URLSessionHttpService(session: urlSession),
+            clock: SystemClockService(),
+            secretStoreService: LegacySecretStoreAdapter(store: store)
+        )
+    }
+
+    /// Resolves peripheral services (`PeripheralKeys.http`, `PeripheralKeys.clock`, optional
+    /// `PeripheralKeys.secretStore`) lexically from `scope` and creates an `AuthSession`.
+    public static func fromScope(
+        _ scope: Scope,
+        identity: ClientIdentityStore,
+        fallbackStore: any SecretStore
+    ) throws -> AuthSession {
+        let http = try scope.require(PeripheralKeys.http)
+        let clock = try scope.require(PeripheralKeys.clock)
+        let secretService = scope.get(PeripheralKeys.secretStore)
+        return AuthSession(
+            store: fallbackStore,
+            identity: identity,
+            httpService: http,
+            clock: clock,
+            secretStoreService: secretService
+        )
     }
 
     public var isSignedIn: Bool {
@@ -67,22 +106,22 @@ public actor AuthSession {
         guard let serverURL else {
             throw ControlHTTPError.unauthorized("尚未登录服务器")
         }
-        return try ControlHTTPClient(baseURL: serverURL, session: urlSession)
+        return try ControlHTTPClient(baseURL: serverURL, httpService: httpService)
     }
 
     public func signInLocal(serverURL: String, email: String, password: String) async throws -> UserView {
-        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let http = try ControlHTTPClient(serverURLString: serverURL, httpService: httpService)
         let cid = try identity.clientID()
         let response = try await http.login(email: email, password: password, clientID: cid)
-        try applyTokenResponse(response, serverURL: http.baseURL)
+        try await applyTokenResponse(response, serverURL: http.baseURL)
         return response.user
     }
 
     public func completeOAuth(serverURL: String, code: String, redirectURI: String, state: String) async throws -> UserView {
-        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let http = try ControlHTTPClient(serverURLString: serverURL, httpService: httpService)
         let cid = try identity.clientID()
         let response = try await http.oauthCallback(code: code, redirectURI: redirectURI, state: state, clientID: cid)
-        try applyTokenResponse(response, serverURL: http.baseURL)
+        try await applyTokenResponse(response, serverURL: http.baseURL)
         return response.user
     }
 
@@ -93,7 +132,7 @@ public actor AuthSession {
         displayName: String = "",
         setupToken: String? = nil
     ) async throws -> UserView {
-        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
+        let http = try ControlHTTPClient(serverURLString: serverURL, httpService: httpService)
         let cid = try identity.clientID()
         let response = try await http.register(
             email: email,
@@ -102,13 +141,13 @@ public actor AuthSession {
             setupToken: setupToken,
             clientID: cid
         )
-        try applyTokenResponse(response, serverURL: http.baseURL)
+        try await applyTokenResponse(response, serverURL: http.baseURL)
         return response.user
     }
 
     public func completeTokenLogin(serverURL: String, response: AuthTokenResponse) throws -> UserView {
-        let http = try ControlHTTPClient(serverURLString: serverURL, session: urlSession)
-        try applyTokenResponse(response, serverURL: http.baseURL)
+        let http = try ControlHTTPClient(serverURLString: serverURL, httpService: httpService)
+        try applyTokenResponseSync(response, serverURL: http.baseURL)
         return response.user
     }
 
@@ -129,7 +168,7 @@ public actor AuthSession {
                 user: fresh,
                 refreshToken: persistedRefresh
             )
-            try? store.setValue(persisted, for: Self.persistedKey)
+            try? await persistSessionRecord(persisted)
         }
         return fresh
     }
@@ -284,8 +323,8 @@ public actor AuthSession {
     public func validAccessToken(forceRefresh: Bool = false) async throws -> String {
         if !forceRefresh,
            let token = accessToken,
-           let exp = accessTokenExpiresAt,
-           exp.timeIntervalSinceNow > 45
+           let expMs = accessTokenExpiresAtMs,
+           expMs - clock.nowMs() > 45_000
         {
             return token
         }
@@ -295,17 +334,17 @@ public actor AuthSession {
         guard let rt = refreshToken, let baseURL = serverURL else {
             throw ControlHTTPError.unauthorized("尚未登录")
         }
-        let http = try ControlHTTPClient(baseURL: baseURL, session: urlSession)
+        let http = try ControlHTTPClient(baseURL: baseURL, httpService: httpService)
         let task = Task<String, Error> {
             let response = try await http.refresh(refreshToken: rt)
-            return try self.finishRefresh(response, serverURL: baseURL)
+            return try await self.finishRefresh(response, serverURL: baseURL)
         }
         refreshInFlight = task
         defer { refreshInFlight = nil }
         do {
             return try await task.value
         } catch let error as ControlHTTPError where error.isAuthFailure {
-            clearLocalState()
+            await clearLocalState()
             throw error
         }
     }
@@ -315,7 +354,8 @@ public actor AuthSession {
         method: String,
         relativePath: String,
         headers: [String: String] = [:],
-        body: Data? = nil
+        body: Data? = nil,
+        scope: Scope? = nil
     ) async throws -> ProxiedHTTPResponse {
         let http = try httpClient()
         let token = try await validAccessToken()
@@ -324,7 +364,8 @@ public actor AuthSession {
             relativePath: relativePath,
             headers: headers,
             body: body,
-            accessToken: token
+            accessToken: token,
+            scope: scope
         )
         if first.status == 401 {
             let refreshed = try await validAccessToken(forceRefresh: true)
@@ -333,7 +374,8 @@ public actor AuthSession {
                 relativePath: relativePath,
                 headers: headers,
                 body: body,
-                accessToken: refreshed
+                accessToken: refreshed,
+                scope: scope
             )
         }
         return first
@@ -342,42 +384,82 @@ public actor AuthSession {
     public func signOut() async {
         let rt = refreshToken
         let baseURL = serverURL
-        clearLocalState()
-        if let rt, let baseURL, let http = try? ControlHTTPClient(baseURL: baseURL, session: urlSession) {
+        await clearLocalState()
+        if let rt, let baseURL, let http = try? ControlHTTPClient(baseURL: baseURL, httpService: httpService) {
             try? await http.logout(refreshToken: rt)
         }
     }
 
-    private func finishRefresh(_ response: AuthTokenResponse, serverURL: URL) throws -> String {
-        try applyTokenResponse(response, serverURL: serverURL)
+    private func finishRefresh(_ response: AuthTokenResponse, serverURL: URL) async throws -> String {
+        try await applyTokenResponse(response, serverURL: serverURL)
         return response.accessToken
     }
 
-    private func applyTokenResponse(_ response: AuthTokenResponse, serverURL: URL) throws {
+    private func applyTokenResponse(_ response: AuthTokenResponse, serverURL: URL) async throws {
+        let persisted = updateMemoryFromTokenResponse(response, serverURL: serverURL)
+        if let persisted {
+            try await persistSessionRecord(persisted)
+        }
+    }
+
+    private func applyTokenResponseSync(_ response: AuthTokenResponse, serverURL: URL) throws {
+        let persisted = updateMemoryFromTokenResponse(response, serverURL: serverURL)
+        if let persisted {
+            try store.setValue(persisted, for: Self.persistedKey)
+            if let asyncStore = secretStoreService,
+               !(asyncStore is LegacySecretStoreAdapter),
+               let encoded = try? String(decoding: JSONEncoder().encode(persisted), as: UTF8.self)
+            {
+                Task { try? await asyncStore.set(Self.persistedKey, value: encoded) }
+            }
+        }
+    }
+
+    private func updateMemoryFromTokenResponse(
+        _ response: AuthTokenResponse,
+        serverURL: URL
+    ) -> PersistedAccountSession? {
         self.serverURL = serverURL
         self.user = response.user
         self.accessToken = response.accessToken
-        let ttl = TimeInterval(max(60, response.expiresIn ?? 900))
-        self.accessTokenExpiresAt = Date().addingTimeInterval(ttl)
+        let ttlMs = Int64(max(60, response.expiresIn ?? 900)) * 1_000
+        self.accessTokenExpiresAtMs = clock.nowMs() + ttlMs
         if let newRefresh = response.refreshToken, !newRefresh.isEmpty {
             self.refreshToken = newRefresh
         }
-        if let persistedRefresh = self.refreshToken {
-            let persisted = PersistedAccountSession(
-                serverURL: serverURL.absoluteString,
-                user: response.user,
-                refreshToken: persistedRefresh
-            )
+        guard let persistedRefresh = self.refreshToken else { return nil }
+        return PersistedAccountSession(
+            serverURL: serverURL.absoluteString,
+            user: response.user,
+            refreshToken: persistedRefresh
+        )
+    }
+
+    private func persistSessionRecord(_ persisted: PersistedAccountSession) async throws {
+        if let asyncStore = secretStoreService {
+            let encoded = String(decoding: try JSONEncoder().encode(persisted), as: UTF8.self)
+            try await asyncStore.set(Self.persistedKey, value: encoded)
+            if !(asyncStore is LegacySecretStoreAdapter) {
+                try? store.setValue(persisted, for: Self.persistedKey)
+            }
+        } else {
             try store.setValue(persisted, for: Self.persistedKey)
         }
     }
 
-    private func clearLocalState() {
+    private func clearLocalState() async {
         serverURL = nil
         user = nil
         accessToken = nil
-        accessTokenExpiresAt = nil
+        accessTokenExpiresAtMs = nil
         refreshToken = nil
-        try? store.remove(Self.persistedKey)
+        if let asyncStore = secretStoreService {
+            try? await asyncStore.remove(Self.persistedKey)
+            if !(asyncStore is LegacySecretStoreAdapter) {
+                try? store.remove(Self.persistedKey)
+            }
+        } else {
+            try? store.remove(Self.persistedKey)
+        }
     }
 }
