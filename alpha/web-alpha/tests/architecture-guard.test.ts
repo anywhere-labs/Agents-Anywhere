@@ -393,7 +393,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const NEW_FILE_MAX_LINES = 1000
     const legacyCeilings = new Map<string, number>([
       ["components/workbench/workbench-sidebar.tsx", 1870],
-      ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 3300],
+      ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 2100],
       ["lib/state/workbench-provider.tsx", 2000],
       ["lib/api/control-http.ts", 2400],
       ["components/workbench/file-browser.tsx", 2300],

@@ -9,20 +9,10 @@
 // Behaviour follows AA v2 web-next mapped to aa.v3.Sessions: watch (snapshot then live), send with
 // delivery auto / queue / steer, answer, set_config, stop, rename, fork, compact, delete, unqueue, steer_queued.
 import { useRouter } from "next/navigation"
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react"
-import type * as React from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { LaptopIcon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { ApprovalDock } from "@/components/conversation/approval-dock"
 import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from "@/components/conversation/attachments"
 import { Composer, type ComposerCommand, type Delivery } from "@/components/conversation/composer"
 import { ContextMeter } from "@/components/conversation/context-meter"
@@ -33,26 +23,27 @@ import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar, ProviderLockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { RemoteLoopbackDialog, useRemoteLoopbackLink } from "@/components/conversation/remote-loopback-dialog"
-import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
+import {
+  ConnectedApprovalDock,
+  ConnectedSidePanel,
+  ConnectedThread,
+  DetailsMessageCount,
+  SessionStatusCapsule,
+  useTimelineMeta,
+} from "@/components/conversation/session-workspace-parts"
 import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
-import { Thread, type ThreadItem } from "@/components/conversation/thread"
-import type { DetailMode } from "@/components/conversation/steps"
 import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
 import { detectClientAuthorPlatform, isOtherUserMessage, resolveMessageAuthorLabel } from "@/lib/workbench/authors"
-import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
-import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   MessageScroller,
   MessageScrollerButton,
   MessageScrollerContent,
-  MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
-  useMessageScroller,
   type MessageScrollerHandle,
 } from "@/components/ui/message-scroller"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
@@ -62,9 +53,8 @@ import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions
 import { MobilePanelSheet } from "@/components/workbench/mobile-panel-sheet"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
-import { StatusCapsule, type StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { useBrowserOnline, useForegroundWake } from "@/hooks/use-browser-online"
+import { useForegroundWake } from "@/hooks/use-browser-online"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { Dock } from "@/components/workbench/dock"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -76,439 +66,41 @@ import {
   isProviderUnavailableError,
   isSessionLockedByOtherWriter,
   isSessionProviderUnavailable,
-  LOCKED_SESSION_POLL_INTERVAL_MS,
 } from "@/lib/aap/session-lock"
-import {
-  AapClientError,
-  type CommandDescriptor,
-  type CommandInvocation,
-  type SelectionValue,
-} from "@/lib/aap/web-client"
-import { ControlApiError } from "@/lib/api/control-http"
-import { SessionExpiredError } from "@/lib/auth/session"
-import { invalidateDeviceImages, loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
-import { withPicks } from "@/lib/workbench/prepared-agent"
+import type { CommandInvocation, SelectionValue } from "@/lib/aap/web-client"
+import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { resolveOpenTarget } from "@/lib/file-refs"
-import { PairingError } from "@/lib/mesh/pairing"
+import { useStore } from "@/lib/kernel"
 import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
-import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useRouteParams } from "@/lib/platform/route-params"
+import {
+  SessionRuntimeProvider,
+  useSessionRuntime,
+  useSessionRuntimeLiveSync,
+} from "@/lib/state/use-session-runtime"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
-import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
 import { createScrollRestMonitor, type ScrollRestMonitor, type ScrollRestState } from "@/lib/timeline/scroll-settle"
-import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
 import {
   isSharedDevice,
   type CommandDescriptorView,
-  type Control,
   type FilePart,
   type ImagePart,
-  type Message,
   type QueuedMessage,
-  type Session,
-  type ToolPart,
 } from "@/lib/types/v3"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import { conversationTitle } from "@/lib/workbench/title"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { DEFAULT_CHAT_DETAIL, DEFAULT_SUBAGENT_DETAIL, toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
-import {
-  addBrowserTab,
-  addFileTab,
-  addPanelTab,
-  addSubagentTab,
-  closePanelTab,
-  fromSessionLayout,
-  mergeSessionPanelTabs,
-  navigatePanelTab,
-  readCachedSessionPanel,
-  resolveActiveAfterRemoteTabs,
-  setPanelTabBrowserMeta,
-  setPanelTabTerminalId,
-  toSessionLayoutTab,
-  writeCachedSessionPanel,
-} from "@/lib/workbench/panel-tabs"
-import { canonicalFileTabPathKey, resolveDevicePath } from "@/lib/workbench/tree"
+import { resolveDevicePath } from "@/lib/workbench/tree"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
 import { agentLabel, deviceHref, isWorktreePath, sessionHref, sessionKey, tildePath } from "@/lib/workbench/tree"
-
-/** A fresh panel tab id: blank tabs and terminal tabs may be opened again and again. */
-const newPanelTabId = () => `tab:${randomUuid()}`
-
-const WebThreadItem: ThreadItem = ({ id, anchor, children }) => (
-  <MessageScrollerItem data-turn-id={id} scrollAnchor={anchor}>
-    {children}
-  </MessageScrollerItem>
-)
-
-const EMPTY_MESSAGES: Message[] = []
-const noopSubscribe = () => () => {}
-
-interface TimelineMeta {
-  session: Session | null
-  control: Control | null
-  has_more: boolean
-  loadingOlder: boolean
-  noMessages: boolean
-  hasMessages: boolean
-  lastAssistantId: string | null
-}
-
-const EMPTY_TIMELINE_META: TimelineMeta = {
-  session: null,
-  control: null,
-  has_more: false,
-  loadingOlder: false,
-  noMessages: true,
-  hasMessages: false,
-  lastAssistantId: null,
-}
-
-/**
- * Subscribe only to coarse timeline metadata so `SessionWorkspacePage` (and its Composer, Header, and idle SidePanel)
- * skips re-rendering on every in-flight streaming text/tool chunk.
- */
-function useTimelineMeta(store: TimelineStore): TimelineMeta {
-  const cacheRef = useRef<{ source: TimelineState | null; meta: TimelineMeta }>({
-    source: null,
-    meta: EMPTY_TIMELINE_META,
-  })
-  const getSnapshot = useCallback((): TimelineMeta => {
-    const s = store.snapshot()
-    if (cacheRef.current.source === s) return cacheRef.current.meta
-    let lastAssistantId: string | null = null
-    for (let i = s.messages.length - 1; i >= 0; i--) {
-      if (s.messages[i].role === "assistant") {
-        lastAssistantId = s.messages[i].id
-        break
-      }
-    }
-    const prev = cacheRef.current.meta
-    const noMessages = s.messages.length === 0 && s.outgoing.length === 0
-    const hasMessages = s.messages.length > 0
-    const next: TimelineMeta =
-      prev.session === s.session &&
-      prev.control === s.control &&
-      prev.has_more === s.has_more &&
-      prev.loadingOlder === s.loadingOlder &&
-      prev.noMessages === noMessages &&
-      prev.hasMessages === hasMessages &&
-      prev.lastAssistantId === lastAssistantId
-        ? prev
-        : {
-            session: s.session,
-            control: s.control,
-            has_more: s.has_more,
-            loadingOlder: s.loadingOlder,
-            noMessages,
-            hasMessages,
-            lastAssistantId,
-          }
-    cacheRef.current = { source: s, meta: next }
-    return next
-  }, [store])
-
-  return useSyncExternalStore(store.subscribe, getSnapshot, () => EMPTY_TIMELINE_META)
-}
-
-function ConnectedThread({ store, detail }: { store: TimelineStore; detail: DetailMode }) {
-  const timeline = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot)
-  return <Thread state={timeline} Item={WebThreadItem} showQueued={false} detail={detail} />
-}
-
-function ConnectedApprovalDock({
-  store,
-  ...props
-}: Omit<React.ComponentProps<typeof ApprovalDock>, "messages"> & { store: TimelineStore }) {
-  const hasPending = props.pending.length > 0
-  const messages = useSyncExternalStore(
-    hasPending ? store.subscribe : noopSubscribe,
-    () => (hasPending ? store.snapshot().messages : EMPTY_MESSAGES),
-    () => EMPTY_MESSAGES
-  )
-  if (!hasPending) return null
-  return <ApprovalDock {...props} messages={messages} />
-}
-
-function countCompletedFileEdits(messages: readonly Message[], targetPath: string, cwd?: string): number {
-  const targetKey = canonicalFileTabPathKey(resolveDevicePath(targetPath, cwd))
-  if (!targetKey) return 0
-  let count = 0
-  for (const m of messages) {
-    if (m.role !== "assistant" || !m.done) continue
-    const part = m.parts[0]
-    if (!part || part.type !== "tool") continue
-    const diffs = (part as ToolPart).diffs
-    if (!diffs || diffs.length === 0) continue
-    for (const d of diffs) {
-      if (canonicalFileTabPathKey(resolveDevicePath(d.path, cwd)) === targetKey) {
-        count += 1
-      }
-    }
-  }
-  return count
-}
-
-function ConnectedSidePanel({
-  store,
-  open,
-  ...props
-}: Omit<React.ComponentProps<typeof SidePanel>, "messages" | "activeFileEditVersion"> & {
-  store: TimelineStore
-  open: boolean
-}) {
-  const activeTab = props.tabs.find((t) => t.id === props.activeId)
-  const activeKind = activeTab?.kind
-  const activeFilePath = activeKind === "file" ? activeTab?.path : undefined
-  const needsMessages = open && (activeKind === "blank" || activeKind === "diff" || activeKind === "subagent")
-  const messages = useSyncExternalStore(
-    needsMessages ? store.subscribe : noopSubscribe,
-    () => (needsMessages ? store.snapshot().messages : EMPTY_MESSAGES),
-    () => EMPTY_MESSAGES
-  )
-  // Primitive counter selector: only triggers a SidePanel re-render when a tool edit touching the active file completes,
-  // avoiding re-renders on streaming text deltas.
-  const activeFileEditVersion = useSyncExternalStore(
-    open && activeFilePath ? store.subscribe : noopSubscribe,
-    () => (open && activeFilePath ? countCompletedFileEdits(store.snapshot().messages, activeFilePath, props.cwd) : 0),
-    () => 0
-  )
-  return <SidePanel {...props} messages={messages} activeFileEditVersion={activeFileEditVersion} />
-}
-
-function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; sessionCount?: number }) {
-  const count = useSyncExternalStore(
-    sessionCount === undefined ? store.subscribe : noopSubscribe,
-    () => (sessionCount !== undefined ? sessionCount : store.snapshot().messages.length),
-    () => sessionCount ?? 0
-  )
-  return <>{String(count)}</>
-}
-
-const RECONNECT_PILL_DEBOUNCE_MS = 350
-const RECONNECTED_FLASH_MS = 1600
-
-function SessionStatusCapsule({
-  hasMessages,
-  offline,
-  reconnecting,
-  reconnectAttempt,
-  connectError,
-  meshConnected,
-  meshReconnecting,
-  meshReconnectAttempt,
-  meshError,
-  canNormalFallback,
-  loadFailed,
-  loadError,
-  missingCwd,
-  blockingPendingCount,
-  onRetry,
-  onNormalFallback,
-}: {
-  hasMessages: boolean
-  offline: boolean
-  reconnecting: boolean
-  reconnectAttempt: number
-  connectError: { code: string; message: string; terminal?: boolean } | null
-  meshConnected: boolean
-  meshReconnecting: boolean
-  meshReconnectAttempt: number
-  meshError: string | null
-  canNormalFallback: boolean
-  loadFailed: boolean
-  loadError?: string
-  missingCwd: string | null
-  blockingPendingCount: number
-  onRetry: () => void
-  onNormalFallback: () => void
-}) {
-  const { t } = useI18n()
-  const browserOnline = useBrowserOnline()
-  const { atEnd, scrollToEnd } = useMessageScroller()
-
-  const activeReconnecting = browserOnline && !offline && (reconnecting || meshReconnecting)
-  const [showReconnecting, setShowReconnecting] = useState(false)
-  useEffect(() => {
-    if (!activeReconnecting) {
-      const id = window.setTimeout(() => setShowReconnecting(false), 0)
-      return () => window.clearTimeout(id)
-    }
-    const id = window.setTimeout(() => setShowReconnecting(true), RECONNECT_PILL_DEBOUNCE_MS)
-    return () => window.clearTimeout(id)
-  }, [activeReconnecting])
-
-  const wasInterruptedRef = useRef(false)
-  const [reconnectedFlash, setReconnectedFlash] = useState(false)
-  useEffect(() => {
-    const interrupted =
-      !browserOnline ||
-      reconnecting ||
-      meshReconnecting ||
-      Boolean(connectError) ||
-      Boolean(meshError && !meshConnected)
-    if (interrupted) {
-      wasInterruptedRef.current = true
-      return
-    }
-    if (wasInterruptedRef.current && !offline) {
-      wasInterruptedRef.current = false
-      const showTimer = window.setTimeout(() => setReconnectedFlash(true), 0)
-      const hideTimer = window.setTimeout(() => setReconnectedFlash(false), RECONNECTED_FLASH_MS)
-      return () => {
-        window.clearTimeout(showTimer)
-        window.clearTimeout(hideTimer)
-      }
-    }
-  }, [browserOnline, connectError, meshConnected, meshError, meshReconnecting, offline, reconnecting])
-
-  const items = useMemo<StatusCapsuleItem[]>(() => {
-    const list: StatusCapsuleItem[] = []
-
-    if (!browserOnline) {
-      list.push({
-        id: "browser-offline",
-        tone: "neutral",
-        icon: "offline",
-        label: t("statusCapsule.networkOffline"),
-        detail: t("statusCapsule.networkOfflineDetail"),
-      })
-    } else if (showReconnecting) {
-      const attempt = Math.max(reconnectAttempt, meshReconnectAttempt)
-      list.push({
-        id: "session-reconnecting",
-        tone: "info",
-        icon: "reconnecting",
-        label: t("statusCapsule.reconnecting"),
-        detail:
-          attempt > 0
-            ? t("statusCapsule.reconnectingAttempt", { attempt })
-            : undefined,
-        technicalDetail: connectError?.message ?? meshError ?? undefined,
-        action: {
-          label: t("statusCapsule.retryNow"),
-          onClick: onRetry,
-        },
-      })
-    } else if (
-      connectError &&
-      hasMessages &&
-      connectError.code !== "e2e_not_paired" &&
-      connectError.code !== "tunnel_revoked"
-    ) {
-      const isLocallyLocked = connectError.code === "e2e_required_locally"
-      list.push({
-        id: "session-connect-error",
-        tone: "danger",
-        icon: "danger",
-        label: t("statusCapsule.connectionLost"),
-        detail: isLocallyLocked
-          ? t(isDesktopApp() ? "devices.locallyLockedErrorDesktop" : "devices.locallyLockedError")
-          : undefined,
-        technicalDetail: isLocallyLocked ? undefined : connectError.message,
-        action:
-          isLocallyLocked && canNormalFallback
-            ? { label: t("devices.normalFallbackAction"), onClick: onNormalFallback }
-            : { label: t("statusCapsule.retryNow"), onClick: onRetry },
-      })
-    } else if (meshError && !meshConnected && !meshReconnecting && hasMessages) {
-      list.push({
-        id: "session-mesh-error",
-        tone: "danger",
-        icon: "danger",
-        label: t("statusCapsule.serverDisconnected"),
-        technicalDetail: meshError,
-        action: { label: t("statusCapsule.retryNow"), onClick: onRetry },
-      })
-    } else if (reconnectedFlash) {
-      list.push({
-        id: "session-reconnected",
-        tone: "success",
-        icon: "reconnected",
-        label: t("statusCapsule.reconnected"),
-      })
-    }
-
-    if (!atEnd && blockingPendingCount > 0) {
-      list.push({
-        id: "pending-approvals",
-        tone: "warning",
-        icon: "approval",
-        label: t("statusCapsule.pendingApprovals", { count: blockingPendingCount }),
-        badge: t("statusCapsule.jump"),
-        directAction: () => scrollToEnd(true),
-      })
-    }
-
-    if (loadFailed && hasMessages) {
-      list.push({
-        id: "load-partial-failed",
-        tone: "warning",
-        icon: "warning",
-        label: t("statusCapsule.loadPartialFailed"),
-        detail: t("conv.loadFailedPartial", { error: loadError ?? t("conv.loadFailedUnknown") }),
-        action: { label: t("wb.retry"), onClick: onRetry },
-      })
-    }
-
-    if (offline && hasMessages) {
-      list.push({
-        id: "device-offline",
-        tone: "neutral",
-        icon: "offline",
-        label: t("statusCapsule.offlineReadOnly"),
-        detail: t("conv.offlineReadOnly"),
-      })
-    }
-
-    if (!offline && missingCwd) {
-      const worktree = isWorktreePath(missingCwd)
-      list.push({
-        id: "missing-cwd",
-        tone: "warning",
-        icon: "warning",
-        label: worktree ? t("statusCapsule.worktreeMissing") : t("statusCapsule.cwdMissing"),
-        detail: worktree
-          ? t("conv.worktreeMissing", { cwd: tildePath(missingCwd) })
-          : t("conv.cwdMissing", { cwd: tildePath(missingCwd) }),
-      })
-    }
-
-    return list
-  }, [
-    atEnd,
-    blockingPendingCount,
-    browserOnline,
-    canNormalFallback,
-    connectError,
-    hasMessages,
-    loadError,
-    loadFailed,
-    meshConnected,
-    meshError,
-    meshReconnectAttempt,
-    meshReconnecting,
-    missingCwd,
-    offline,
-    onNormalFallback,
-    onRetry,
-    reconnectAttempt,
-    reconnectedFlash,
-    scrollToEnd,
-    showReconnecting,
-    t,
-  ])
-
-  if (items.length === 0) return null
-  return <StatusCapsule items={items} />
-}
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -562,8 +154,63 @@ export default function SessionWorkspacePage() {
     [sessions, deviceId, sessionId]
   )
 
-  const [store] = useState(() => new TimelineStore())
+  const offline = device?.presence === "offline"
+  const isMobile = useIsMobile()
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const panelSessionKey = `${deviceId}:${sessionId}`
+  const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${panelSessionKey}`
+  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey)
+  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
+  const setPanelOpenLocal = useCallback(
+    (open: boolean) => {
+      if (!open) void getDesktopBridge()?.browser?.hideAll()
+      if (isMobile) setSheetOpen(open)
+      else setDesktopPanelOpen(open)
+    },
+    [isMobile, setDesktopPanelOpen]
+  )
+
+  const runtime = useSessionRuntime({
+    deviceId,
+    sessionId,
+    tunnelManager,
+    tunnelDevice,
+    offline,
+    paired,
+    initialRemoteLayout: summary?.layout ?? null,
+    patchLocalSessionMeta,
+    refreshSessions,
+    onPanelOpenRequested: setPanelOpenLocal,
+    onLockedSessionUnlocked: () => toast.success(t("conv.takeoverSucceeded")),
+  })
+  const store = runtime.timeline
   const timelineMeta = useTimelineMeta(store)
+  const {
+    connecting,
+    connectError,
+    reloading,
+    retryingTakeover,
+    continuingWithProvider,
+    imageRefreshEpoch,
+    commandsState,
+    panel: panelSyncState,
+  } = useStore(runtime.store, (s) => ({
+    connecting: s.connecting,
+    connectError: s.connectError,
+    reloading: s.reloading,
+    retryingTakeover: s.retryingTakeover,
+    continuingWithProvider: s.continuingWithProvider,
+    imageRefreshEpoch: s.imageRefreshEpoch,
+    commandsState: s.commandsState,
+    panel: s.panel,
+  }))
+  const panelTabs = panelSyncState.tabs
+  const panelActiveId = panelSyncState.activeId
+  const [retryCount, setRetryCount] = useState(0)
+  const triggerRetryWatch = useCallback(() => {
+    setRetryCount((n) => n + 1)
+    runtime.actions.retryWatch()
+  }, [runtime.actions])
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
@@ -587,22 +234,8 @@ export default function SessionWorkspacePage() {
     viewportWidthRoRef.current?.disconnect()
     viewportWidthRoRef.current = null
   }, [])
-  const [connectError, setConnectError] = useState<{ code: string; message: string; terminal?: boolean } | null>(null)
-  const [connecting, setConnecting] = useState(true)
-  const [reconnecting, setReconnecting] = useState(false)
-  const [reconnectAttempt, setReconnectAttempt] = useState(0)
-  const [retryNonce, setRetryNonce] = useState(0)
-  const [imageRefreshEpoch, setImageRefreshEpoch] = useState(0)
   useForegroundWake()
   const [pairOpen, setPairOpen] = useState(false)
-  const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
-  const reloading = reloadingSessionId === sessionId
-  const activeSessionRef = useRef(sessionId)
-  const configSeqRef = useRef(0)
-  useEffect(() => {
-    activeSessionRef.current = sessionId
-    configSeqRef.current += 1
-  }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [exportContextOpen, setExportContextOpen] = useState(false)
   const [deviceFileOpen, setDeviceFileOpen] = useState(false)
@@ -611,31 +244,20 @@ export default function SessionWorkspacePage() {
   // prompt is sent again (regenerate).
   const [rewindTarget, setRewindTarget] = useState<{ id: string; content?: string; filesRestorable?: boolean } | null>(null)
   const [rewindFiles, setRewindFiles] = useState(false)
-  const [missingCwdNotice, setMissingCwdNotice] = useState<{ sessionId: string; cwd: string } | null>(null)
   const reportMissingCwd = useCallback(
-    (path: string) => {
-      if (!path) return
-      setMissingCwdNotice((prev) => (prev?.sessionId === sessionId && prev.cwd === path ? prev : { sessionId, cwd: path }))
-    },
-    [sessionId]
+    (path: string) => runtime.actions.reportMissingCwd(path),
+    [runtime.actions]
   )
 
   const getScrollRoot = useCallback(() => viewportRef.current, [])
   useWindowTrimmer(store, getScrollRoot)
 
-  // Live watch over the device tunnel (normal or Noise_IK E2EE). A dropped stream is watched again with backoff (the
-  // protocol is snapshot-then-replace, so a re-watch is the whole reconnect); pairing problems stop it.
-  // A new conversation starts empty; the device going offline or coming back keeps what is shown (a re-watch is
-  // snapshot-then-replace anyway).
   // Reset remembered turn/block heights synchronously in `useLayoutEffect` scoped to the new
   // session so departing turns' unmount snapshots can never pollute the incoming session.
   // Passive cleanup releases memory ONLY if this session still owns `activeScope` (PathKeyed-safe).
   useLayoutEffect(() => {
     threadMemory.reset(`${deviceId}:${sessionId}`)
-    return () => {
-      store.reset()
-    }
-  }, [deviceId, sessionId, store])
+  }, [deviceId, sessionId])
 
   useEffect(() => {
     const scope = `${deviceId}:${sessionId}`
@@ -643,102 +265,6 @@ export default function SessionWorkspacePage() {
       threadMemory.releaseScope(scope)
     }
   }, [deviceId, sessionId])
-
-  useEffect(() => {
-    const abort = new AbortController()
-    ;(async () => {
-      await Promise.resolve()
-      if (abort.signal.aborted) return
-      setConnectError(null)
-      setReconnecting(false)
-      setReconnectAttempt(0)
-      if (!tunnelManager) {
-        setConnecting(true)
-        return
-      }
-      if (!tunnelDevice || tunnelDevice.presence === "offline") {
-        setConnecting(false)
-        return
-      }
-      setConnecting(true)
-      const HEALTHY_WATCH_RESET_MS = 10_000
-      let attempt = 0
-      let everConnected = false
-      while (!abort.signal.aborted) {
-        const streamStartedAt = Date.now()
-        try {
-          if (attempt > 0 || everConnected) {
-            setReconnecting(true)
-          }
-          let connected = false
-          for await (const ev of tunnelManager.watchSession(tunnelDevice, sessionId, abort.signal)) {
-            if (abort.signal.aborted) break
-            everConnected = true
-            if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-              attempt = 0
-            }
-            if (!connected) {
-              connected = true
-              setConnecting(false)
-              setReconnecting(false)
-              setReconnectAttempt(0)
-              setConnectError(null)
-            }
-            store.applyBatched(ev)
-          }
-          store.flush()
-        } catch (err) {
-          store.flush()
-          if (abort.signal.aborted) return
-          setConnecting(false)
-          // Pairing, auth, or terminal not-found errors need user action; do not retry forever.
-          if (err instanceof PairingError && err.code !== "e2e_handshake_failed") {
-            setReconnecting(false)
-            setReconnectAttempt(0)
-            setConnectError({ code: err.code, message: err.message, terminal: true })
-            return
-          }
-          const rpcInfo = inspectRpcError(err)
-          if (
-            err instanceof SessionExpiredError ||
-            (err instanceof ControlApiError && (err.status === 401 || err.status === 403 || err.status === 404)) ||
-            rpcInfo.code === "not_found" ||
-            rpcInfo.code === "permission_denied"
-          ) {
-            setReconnecting(false)
-            setReconnectAttempt(0)
-            setConnectError({ code: rpcInfo.code ?? "watch_error", message: errorText(err), terminal: true })
-            return
-          }
-          setConnectError(
-            err instanceof PairingError
-              ? { code: err.code, message: err.message, terminal: false }
-              : { code: "watch_error", message: errorText(err), terminal: false }
-          )
-        }
-        if (abort.signal.aborted) return
-        setReconnecting(true)
-        if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-          attempt = 0
-        }
-        attempt++
-        setReconnectAttempt(attempt)
-        const outcome = await sleepAbortableWithWake(
-          jitteredBackoffMs(attempt, 1000, 30_000),
-          abort.signal
-        )
-        if (outcome === "aborted") return
-        if (outcome === "woken") {
-          attempt = 0
-          setReconnectAttempt(0)
-        }
-      }
-    })()
-    return () => {
-      abort.abort()
-      store.cancelBatch()
-    }
-  }, [paired, retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
   const scrollRestMonitorRef = useRef<ScrollRestMonitor | null>(null)
   const [scrollRestState, setScrollRestState] = useState<ScrollRestState>({
@@ -793,12 +319,29 @@ export default function SessionWorkspacePage() {
   const cwd = session?.cwd || summary?.cwd
   const title = conversationTitle(session?.title, summary?.title) || t("wb.untitled")
   const running = control?.state === "running"
-  const offline = device?.presence === "offline"
   const transportReadOnly = !device || offline || Boolean(connectError)
   const lockedByOtherWriter = isSessionLockedByOtherWriter(session?.capabilities)
   const providerUnavailable = isSessionProviderUnavailable(session?.capabilities)
   const readOnly = transportReadOnly || lockedByOtherWriter || providerUnavailable
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
+  const remoteLayout = session?.layout ?? summary?.layout ?? null
+  const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
+
+  useSessionRuntimeLiveSync(runtime, {
+    remoteLayout,
+    unread: Boolean(summary?.unread),
+    canSync: Boolean(tunnelManager && tunnelDevice && !offline),
+    lockedPollingEnabled: Boolean(lockedByOtherWriter && !transportReadOnly && tunnelManager && tunnelDevice),
+    summarySync: {
+      liveState: control?.state,
+      liveTitle: session?.title,
+      liveBlockingCount,
+      resolvedTitle: title,
+      summaryState: summary?.state,
+      summaryTitle: summary?.title,
+      hasSummary: Boolean(summary),
+    },
+  })
 
   // Auto-fill the first viewport whenever earlier history exists (`has_more`) but the initial messages do not yet
   // fill > 1 viewport, holding the conversation skeleton until pre-fill settles so the first reveal is full & scrollable.
@@ -809,7 +352,7 @@ export default function SessionWorkspacePage() {
     inFlight: false,
   })
   const scheduleAutoFillRef = useRef<(() => void) | null>(null)
-  const autoFillKey = `${deviceId}:${sessionId}:${retryNonce}`
+  const autoFillKey = `${deviceId}:${sessionId}:${retryCount}`
   const historyLoading = control?.load?.state === "loading"
   const hasConnectError = Boolean(connectError)
   const preFillingFirstScreen =
@@ -1000,22 +543,6 @@ export default function SessionWorkspacePage() {
     tunnelManager,
   ])
 
-  // Mark unread sessions as read on Connector once opened while online.
-  const markedReadRef = useRef<string | null>(null)
-  useEffect(() => {
-    const key = `${deviceId}:${sessionId}`
-    if (!summary?.unread || !tunnelManager || !tunnelDevice || offline) return
-    if (markedReadRef.current === key) return
-    markedReadRef.current = key
-    patchLocalSessionMeta(deviceId, sessionId, { unread: false })
-    void tunnelManager
-      .markSessionRead(tunnelDevice, sessionId, false)
-      .catch(() => {
-        if (markedReadRef.current === key) markedReadRef.current = null
-        void refreshSessions(deviceId)
-      })
-  }, [deviceId, offline, patchLocalSessionMeta, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
-
   const handleTogglePin = useCallback(() => {
     const nextPinned = !pinned
     const key = sessionKey({ device_id: deviceId, id: sessionId })
@@ -1029,44 +556,6 @@ export default function SessionWorkspacePage() {
         })
     }
   }, [deviceId, offline, patchLocalSessionMeta, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
-
-  // Fall back to a single-device refresh only if `watch_sessions` hasn't caught up after 600ms.
-  const liveState = control?.state
-  const liveTitle = session?.title
-  const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
-  const summaryState = summary?.state
-  const summaryTitle = summary?.title
-  const summarySyncRef = useRef<{ state?: string; title?: string; hasSummary: boolean }>({
-    state: summaryState,
-    title: summaryTitle,
-    hasSummary: Boolean(summary),
-  })
-  useEffect(() => {
-    summarySyncRef.current = { state: summaryState, title: summaryTitle, hasSummary: Boolean(summary) }
-  }, [summary, summaryState, summaryTitle])
-  useEffect(() => {
-    if (!liveState) return
-    const effectiveLiveState = liveBlockingCount > 0 ? "waiting" : liveState
-    if (
-      summary &&
-      effectiveLiveState === summaryState &&
-      (!liveTitle || title === summaryTitle)
-    ) {
-      return
-    }
-    const timer = window.setTimeout(() => {
-      const latest = summarySyncRef.current
-      if (
-        latest.hasSummary &&
-        effectiveLiveState === latest.state &&
-        (!liveTitle || title === latest.title)
-      ) {
-        return
-      }
-      void refreshSessions(deviceId)
-    }, 600)
-    return () => window.clearTimeout(timer)
-  }, [deviceId, liveBlockingCount, liveState, liveTitle, refreshSessions, summary, summaryState, summaryTitle, title])
 
   // ── Attachments ──
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
@@ -1302,29 +791,9 @@ export default function SessionWorkspacePage() {
   const handleConfig = useCallback(
     (configId: string, value: SelectionValue) => {
       if (!tunnelManager || !tunnelDevice) return
-      const targetSessionId = sessionId
-      const seq = ++configSeqRef.current
-      const prevSession = store.get().session
-      if (prevSession && prevSession.id === targetSessionId && prevSession.config?.length) {
-        const optimisticConfig = withPicks(prevSession.config, { [configId]: value })
-        if (optimisticConfig !== prevSession.config) {
-          store.apply({ type: "session", session: { ...prevSession, config: optimisticConfig } })
-        }
-      }
-      void call(async () => {
-        try {
-          const updated = await tunnelManager.setSessionConfig(tunnelDevice, targetSessionId, configId, value)
-          if (activeSessionRef.current !== targetSessionId || configSeqRef.current !== seq) return
-          store.apply({ type: "session", session: updated })
-        } catch (err) {
-          if (activeSessionRef.current === targetSessionId && configSeqRef.current === seq && prevSession) {
-            store.apply({ type: "session", session: prevSession })
-          }
-          throw err
-        }
-      })
+      void call(() => runtime.actions.setConfig(configId, value))
     },
-    [call, sessionId, store, tunnelDevice, tunnelManager]
+    [call, runtime.actions, tunnelDevice, tunnelManager]
   )
 
   const rename = useCallback(
@@ -1425,140 +894,49 @@ export default function SessionWorkspacePage() {
   )
   const canCompact = Boolean(control?.capabilities?.compact)
 
-  const takeoverInflightRef = useRef<Promise<void> | null>(null)
-  const [retryingTakeoverSessionId, setRetryingTakeoverSessionId] = useState<string | null>(null)
-  const retryingTakeover = retryingTakeoverSessionId === sessionId
-  const [continuingProviderSessionId, setContinuingProviderSessionId] = useState<string | null>(null)
-  const continuingWithProvider = continuingProviderSessionId === sessionId
-
   const continueWithProvider = useCallback(
     async (providerId: string, providerName: string) => {
-      if (!tunnelManager || !tunnelDevice || transportReadOnly || continuingProviderSessionId === sessionId) return
-      const targetSessionId = sessionId
-      setContinuingProviderSessionId(targetSessionId)
-      try {
-        const res = await tunnelManager.runSessionAction(
-          tunnelDevice,
-          targetSessionId,
-          "continue_with_provider",
-          providerId
-        )
-        if (activeSessionRef.current !== targetSessionId) return
-        if (res.created_session) {
-          const created = res.created_session
-          const nowIso = new Date().toISOString()
-          prependLocalSession({
-            id: created.id,
-            title: created.title,
-            agent: created.agent,
-            device_id: deviceId,
-            cwd: created.cwd || cwd || "",
-            state: "idle",
-            unread: false,
-            pinned: false,
-            ...(created.sort_key ? { sort_key: created.sort_key } : {}),
-            updated_at: created.updated_at && created.updated_at > nowIso ? created.updated_at : nowIso,
-          })
-          toast.success(t("conv.continuedWithProvider", { provider: providerName }))
-          void refreshSessions(deviceId)
-          router.push(sessionHref(deviceId, created.id))
-        }
-      } catch (err) {
-        if (activeSessionRef.current !== targetSessionId) return
-        showError(err)
-      } finally {
-        setContinuingProviderSessionId((prev) => (prev === targetSessionId ? null : prev))
+      if (!tunnelManager || !tunnelDevice || transportReadOnly || continuingWithProvider) return
+      const res = await runtime.actions.continueWithProvider(providerId)
+      if (res.status === "error") {
+        showError(res.error)
+        return
+      }
+      if (res.status === "ok" && res.createdSession) {
+        const created = res.createdSession
+        const nowIso = new Date().toISOString()
+        prependLocalSession({
+          id: created.id,
+          title: created.title,
+          agent: created.agent,
+          device_id: deviceId,
+          cwd: created.cwd || cwd || "",
+          state: "idle",
+          unread: false,
+          pinned: false,
+          ...(created.sort_key ? { sort_key: created.sort_key } : {}),
+          updated_at: created.updated_at && created.updated_at > nowIso ? created.updated_at : nowIso,
+        })
+        toast.success(t("conv.continuedWithProvider", { provider: providerName }))
+        void refreshSessions(deviceId)
+        router.push(sessionHref(deviceId, created.id))
       }
     },
-    [continuingProviderSessionId, cwd, deviceId, prependLocalSession, refreshSessions, router, sessionId, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
+    [continuingWithProvider, cwd, deviceId, prependLocalSession, refreshSessions, router, runtime.actions, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
   )
 
   const pollLockedSession = useCallback(
     async (manual: boolean) => {
       if (!tunnelManager || !tunnelDevice || transportReadOnly) return
-      if (takeoverInflightRef.current) {
-        if (manual) await takeoverInflightRef.current
-        return
-      }
-      const targetSessionId = sessionId
-      if (manual) setRetryingTakeoverSessionId(targetSessionId)
-      const task = (async () => {
-        try {
-          const res = await tunnelManager.reloadSession(tunnelDevice, targetSessionId, { silent: true })
-          if (activeSessionRef.current !== targetSessionId) return
-          if (res.session) {
-            store.apply({ type: "session", session: res.session })
-          }
-          const stillLocked = res.session ? isSessionLockedByOtherWriter(res.session.capabilities) : true
-          if (!stillLocked) {
-            void refreshSessions(deviceId)
-            toast.success(t("conv.takeoverSucceeded"))
-          } else if (manual) {
-            toast.message(t("conv.takeoverStillLocked", { agent: agentName || "Agent" }))
-          }
-        } catch (err) {
-          if (activeSessionRef.current !== targetSessionId) return
-          if (manual) showError(err)
-        } finally {
-          if (manual) {
-            setRetryingTakeoverSessionId((prev) => (prev === targetSessionId ? null : prev))
-          }
-        }
-      })()
-      takeoverInflightRef.current = task
-      try {
-        await task
-      } finally {
-        if (takeoverInflightRef.current === task) takeoverInflightRef.current = null
+      const res = await runtime.actions.pollLockedSession(manual)
+      if (res.status === "still_locked" && manual) {
+        toast.message(t("conv.takeoverStillLocked", { agent: agentName || "Agent" }))
+      } else if (res.status === "error" && manual) {
+        showError(res.error)
       }
     },
-    [agentName, deviceId, refreshSessions, sessionId, showError, store, t, transportReadOnly, tunnelDevice, tunnelManager]
+    [agentName, runtime.actions, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
   )
-
-  useEffect(() => {
-    if (!lockedByOtherWriter || transportReadOnly || !tunnelManager || !tunnelDevice) return
-    let cancelled = false
-    let timer: number | null = null
-
-    const clearTimer = () => {
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
-    }
-
-    const schedule = () => {
-      clearTimer()
-      if (cancelled || document.visibilityState !== "visible") return
-      timer = window.setTimeout(() => {
-        timer = null
-        if (cancelled || document.visibilityState !== "visible") return
-        void pollLockedSession(false).finally(() => {
-          if (!cancelled) schedule()
-        })
-      }, LOCKED_SESSION_POLL_INTERVAL_MS)
-    }
-
-    const onVisibilityChange = () => {
-      if (cancelled) return
-      if (document.visibilityState === "visible") {
-        clearTimer()
-        void pollLockedSession(false).finally(() => {
-          if (!cancelled) schedule()
-        })
-      } else {
-        clearTimer()
-      }
-    }
-
-    schedule()
-    document.addEventListener("visibilitychange", onVisibilityChange)
-    return () => {
-      cancelled = true
-      clearTimer()
-      document.removeEventListener("visibilitychange", onVisibilityChange)
-    }
-  }, [lockedByOtherWriter, pollLockedSession, transportReadOnly, tunnelDevice, tunnelManager])
 
   const reload = useCallback(async () => {
     const effectiveState =
@@ -1577,44 +955,23 @@ export default function SessionWorkspacePage() {
       await pollLockedSession(true)
       return
     }
-    const targetSessionId = sessionId
-    setReloadingSessionId(targetSessionId)
-    try {
-      const res = await tunnelManager.reloadSession(tunnelDevice, targetSessionId)
-      if (activeSessionRef.current !== targetSessionId) return
-      setConnecting(true)
-      store.reset()
-      sharedFilePreviewCache.deleteDevice(deviceId)
-      invalidateDeviceImages(deviceId)
-      setImageRefreshEpoch((n) => n + 1)
-      if (res.session) {
-        store.apply({ type: "session", session: res.session })
-      }
-      setRetryNonce((n) => n + 1)
-      void refreshSessions(deviceId)
+    const res = await runtime.actions.reload()
+    if (res.status === "ok") {
+      setRetryCount((n) => n + 1)
       toast.success(res.notice || t("conv.reloaded"))
-    } catch (err) {
-      if (activeSessionRef.current !== targetSessionId) return
-      const infoErr = inspectRpcError(err)
-      if (infoErr.reason === "busy" || (err instanceof AapClientError && err.code === "busy")) {
-        toast.error(t("conv.reloadWhileRunning"))
-      } else {
-        showError(err)
-      }
-    } finally {
-      setReloadingSessionId((prev) => (prev === targetSessionId ? null : prev))
+    } else if (res.status === "busy") {
+      toast.error(t("conv.reloadWhileRunning"))
+    } else if (res.status === "error") {
+      showError(res.error)
     }
   }, [
     control?.state,
-    deviceId,
     liveBlockingCount,
     lockedByOtherWriter,
     pollLockedSession,
-    refreshSessions,
     reloading,
-    sessionId,
+    runtime.actions,
     showError,
-    store,
     summary?.state,
     t,
     transportReadOnly,
@@ -1686,8 +1043,8 @@ export default function SessionWorkspacePage() {
     a.href = url
     a.download = `${(title || sessionId).replace(/[\\/:*?"<>|]+/g, "_")}.json`
     a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 5000)
-  }, [sessionId, store, title])
+    runtime.actions.scheduleBlobRevoke(url, 5000)
+  }, [runtime.actions, sessionId, store, title])
 
   const copy = useCallback(
     (text: string) => {
@@ -1712,17 +1069,11 @@ export default function SessionWorkspacePage() {
   }, [])
 
   // ── Side panel ──
-  const isMobile = useIsMobile()
-  // The room the conversation has (the sidebar and Orches take theirs): the panel docks while the thread keeps
-  // MIN_THREAD beside it, and lies over the thread when it would not.
+  // The room the conversation has: the panel docks while the thread keeps MIN_THREAD beside it,
+  // and lies over the thread when it would not.
   const [rowRef, rowWidth] = useElementWidth<HTMLDivElement>()
   const panelDocked = rowWidth - MIN_THREAD >= PANEL_WIDTH_MIN
   const panelCap = panelDocked ? rowWidth - MIN_THREAD : Math.round(rowWidth * 0.88)
-  // Side-panel tab definitions & order sync across all connected devices via atomic RPCs, while active
-  // tab focus, panel open/closed state, and panel width remain strictly client-local.
-  const [sheetOpen, setSheetOpen] = useState(false)
-  const panelSessionKey = `${deviceId}:${sessionId}`
-  const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${panelSessionKey}`
   const panelWidthSpec = useMemo<PanelWidthSpec>(
     () => ({
       key: `${PANEL_WIDTH_KEY_PREFIX}:${panelSessionKey}`,
@@ -1736,533 +1087,23 @@ export default function SessionWorkspacePage() {
     }),
     [panelSessionKey]
   )
-  const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey)
-  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
-  const remoteLayout = session?.layout ?? summary?.layout ?? null
-  const cachedPanel = useMemo(() => readCachedSessionPanel(panelSessionKey), [panelSessionKey])
-  const initialMergedPanel = useMemo(
-    () => mergeSessionPanelTabs(remoteLayout, cachedPanel),
-    // Seed initial render for a session before live state updates take over.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [panelSessionKey]
-  )
-  const [panelState, setPanelState] = useState<{
-    key: string
-    tabs: PanelTabSpec[]
-    active: string | null
-  } | null>(null)
-  const currentPanel = panelState?.key === panelSessionKey ? panelState : { key: panelSessionKey, ...initialMergedPanel }
-  const panelTabs = currentPanel.tabs
-  const panelActiveId =
-    currentPanel.active && panelTabs.some((tab) => tab.id === currentPanel.active)
-      ? currentPanel.active
-      : (panelTabs[0]?.id ?? null)
 
-  const panelTabsRef = useRef<PanelTabSpec[]>(panelTabs)
-  const panelActiveRef = useRef<string | null>(panelActiveId)
-  const latestRemoteLayoutRef = useRef<SessionLayout | null>(remoteLayout)
-  const pendingTabOpsRef = useRef(0)
-  const appliedRevRef = useRef<{ key: string; revision: number }>({ key: "", revision: -1 })
-  const browserMetaTimersRef = useRef<Map<string, number>>(new Map())
-
-  useEffect(() => {
-    panelTabsRef.current = panelTabs
-    panelActiveRef.current = panelActiveId
-  }, [panelActiveId, panelTabs])
-  useEffect(() => {
-    latestRemoteLayoutRef.current = remoteLayout
-  }, [remoteLayout])
-
-  // Clear pending browser-meta debounce timers & reset revision watermark on session switch / unmount.
-  useEffect(() => {
-    pendingTabOpsRef.current = 0
-    appliedRevRef.current = { key: panelSessionKey, revision: -1 }
-    const timers = browserMetaTimersRef.current
-    return () => {
-      for (const timer of timers.values()) window.clearTimeout(timer)
-      timers.clear()
-    }
-  }, [panelSessionKey])
-
-  const setPanelOpenLocal = useCallback(
-    (open: boolean) => {
-      if (!open) {
-        void getDesktopBridge()?.browser?.hideAll()
-      }
-      if (isMobile) {
-        setSheetOpen(open)
-      } else {
-        setDesktopPanelOpen(open)
-      }
-    },
-    [isMobile, setDesktopPanelOpen]
-  )
-
-  const applyAuthoritativeLayout = useCallback(
-    (
-      nextLayout: SessionLayout,
-      opts?: { force?: boolean; preferredActive?: (remoteTabs: PanelTabSpec[]) => string | null }
-    ) => {
-      const nextRev = typeof nextLayout.revision === "number" ? nextLayout.revision : -1
-      if (!opts?.force) {
-        if (pendingTabOpsRef.current > 0) return
-        if (
-          nextRev >= 0 &&
-          appliedRevRef.current.key === panelSessionKey &&
-          nextRev < appliedRevRef.current.revision
-        ) {
-          return
-        }
-      }
-      if (nextRev >= 0) {
-        const currentRev = appliedRevRef.current.key === panelSessionKey ? appliedRevRef.current.revision : -1
-        appliedRevRef.current = { key: panelSessionKey, revision: Math.max(currentRev, nextRev) }
-      }
-      const prevTabs = panelTabsRef.current
-      const prevActive = panelActiveRef.current
-      const remoteTabs = fromSessionLayout(nextLayout).map((tab) => {
-        if (tab.kind !== "file") return tab
-        const prev = prevTabs.find((t) => t.id === tab.id && t.kind === "file")
-        if (prev && prev.line !== undefined) {
-          return { ...tab, line: prev.line, ...(prev.lineNonce !== undefined ? { lineNonce: prev.lineNonce } : {}) }
-        }
-        return tab
-      })
-      const preferred = opts?.preferredActive?.(remoteTabs) ?? null
-      const nextActive =
-        preferred && remoteTabs.some((t) => t.id === preferred)
-          ? preferred
-          : resolveActiveAfterRemoteTabs(prevTabs, prevActive, remoteTabs)
-
-      // Destroy native Desktop WebContentsViews for any browser tab closed by another client.
-      const nextIds = new Set(remoteTabs.map((t) => t.id))
-      for (const oldTab of prevTabs) {
-        if (oldTab.kind === "browser" && !nextIds.has(oldTab.id)) {
-          void getDesktopBridge()?.browser?.close(oldTab.id)
-        }
-      }
-
-      panelTabsRef.current = remoteTabs
-      panelActiveRef.current = nextActive
-      setPanelState({ key: panelSessionKey, tabs: remoteTabs, active: nextActive })
-      writeCachedSessionPanel(panelSessionKey, { tabs: remoteTabs, active: nextActive })
-    },
-    [panelSessionKey]
-  )
-
-  // Live sync whenever the device broadcasts a new `aa/layout` via `watchSession` (`snapshot` / `session_upsert`).
-  const remoteLayoutSignature = useMemo(() => (remoteLayout ? JSON.stringify(remoteLayout) : ""), [remoteLayout])
-  useEffect(() => {
-    if (!remoteLayout) return
-    applyAuthoritativeLayout(remoteLayout)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyAuthoritativeLayout, panelSessionKey, remoteLayoutSignature])
-
-  /** Update client-local tab focus / open state without sending any RPC. */
-  const setLocalPanelFocus = useCallback(
-    (nextActive: string | null, opts?: { open?: boolean; tabs?: PanelTabSpec[] }) => {
-      const tabs = opts?.tabs ?? panelTabsRef.current
-      const resolvedActive =
-        nextActive && tabs.some((tab) => tab.id === nextActive) ? nextActive : (tabs[0]?.id ?? null)
-      panelTabsRef.current = tabs
-      panelActiveRef.current = resolvedActive
-      setPanelState({ key: panelSessionKey, tabs, active: resolvedActive })
-      writeCachedSessionPanel(panelSessionKey, { tabs, active: resolvedActive })
-      if (opts?.open !== undefined) {
-        setPanelOpenLocal(opts.open)
-      }
-    },
-    [panelSessionKey, setPanelOpenLocal]
-  )
-
-  /** Optimistically apply a structural tab change locally and persist it via an atomic device RPC. */
-  const runTabMutation = useCallback(
-    (
-      optimistic: { tabs: PanelTabSpec[]; active: string | null; open?: boolean },
-      rpc: () => Promise<WorkbenchSessionMeta>,
-      opts?: { preferredActiveOnResolve?: (remoteTabs: PanelTabSpec[]) => string | null }
-    ) => {
-      const tabs = optimistic.tabs
-      const active =
-        optimistic.active && tabs.some((tab) => tab.id === optimistic.active)
-          ? optimistic.active
-          : (tabs[0]?.id ?? null)
-      panelTabsRef.current = tabs
-      panelActiveRef.current = active
-      setPanelState({ key: panelSessionKey, tabs, active })
-      writeCachedSessionPanel(panelSessionKey, { tabs, active })
-      if (optimistic.open !== undefined) {
-        setPanelOpenLocal(optimistic.open)
-      }
-      if (!tunnelManager || !tunnelDevice || offline) return
-
-      const capturedKey = panelSessionKey
-      pendingTabOpsRef.current += 1
-      void rpc()
-        .then((meta) => {
-          pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
-          if (capturedKey !== panelSessionKey) return
-          if (meta?.layout) {
-            applyAuthoritativeLayout(meta.layout, {
-              force: pendingTabOpsRef.current === 0,
-              preferredActive: opts?.preferredActiveOnResolve,
-            })
-          }
-          if (pendingTabOpsRef.current === 0 && latestRemoteLayoutRef.current) {
-            const latestRev = latestRemoteLayoutRef.current.revision ?? -1
-            const appliedRev = appliedRevRef.current.key === panelSessionKey ? appliedRevRef.current.revision : -1
-            if (latestRev > appliedRev) {
-              applyAuthoritativeLayout(latestRemoteLayoutRef.current)
-            }
-          }
-        })
-        .catch(() => {
-          pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
-          if (capturedKey !== panelSessionKey) return
-          if (pendingTabOpsRef.current === 0 && latestRemoteLayoutRef.current) {
-            applyAuthoritativeLayout(latestRemoteLayoutRef.current, { force: true })
-          }
-        })
-    },
-    [applyAuthoritativeLayout, offline, panelSessionKey, setPanelOpenLocal, tunnelDevice, tunnelManager]
-  )
-
-  /** Open or close the panel locally (never synced across devices). */
   const setPanel = setPanelOpenLocal
-
-  /** Open a view from a new-tab page: navigate the active blank tab in place, else focus or open that view's tab. */
-  const openPanelView = useCallback(
-    (kind: PanelViewKind) => {
-      const currentTabs = panelTabsRef.current
-      const currentActive = panelActiveRef.current
-      if (kind === "files" || kind === "diff") {
-        const existing = currentTabs.find((t) => t.kind === kind)
-        if (existing) {
-          setLocalPanelFocus(existing.id)
-          return
-        }
-      }
-      const active = currentTabs.find((tab) => tab.id === currentActive)
-      if (active && active.kind === "blank") {
-        const next = navigatePanelTab(currentTabs, active.id, kind)
-        const targetTab = next.tabs.find((t) => t.id === next.active)
-        if (!targetTab) return
-        runTabMutation(
-          { tabs: next.tabs, active: next.active },
-          () =>
-            tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(targetTab), {
-              replaceTabId: active.id,
-              fallbackTabs: next.tabs,
-            }),
-          {
-            preferredActiveOnResolve: (remoteTabs) =>
-              remoteTabs.find((t) => t.id === targetTab.id || (kind === "files" || kind === "diff" ? t.kind === kind : false))?.id ??
-              null,
-          }
-        )
-        return
-      }
-      const next = addPanelTab(currentTabs, currentActive, kind, newPanelTabId)
-      const created = next.tabs.find((t) => t.id === next.active)
-      if (!created) return
-      runTabMutation(
-        { tabs: next.tabs, active: next.active },
-        () =>
-          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
-            fallbackTabs: next.tabs,
-          }),
-        {
-          preferredActiveOnResolve: (remoteTabs) =>
-            remoteTabs.find((t) => t.id === created.id || (kind === "files" || kind === "diff" ? t.kind === kind : false))?.id ??
-            null,
-        }
-      )
-    },
-    [runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
-  )
-
-  const addBlankPanelTab = useCallback(() => {
-    const next = addPanelTab(panelTabsRef.current, panelActiveRef.current, "blank", newPanelTabId)
-    const created = next.tabs.find((t) => t.id === next.active)
-    if (!created) return
-    runTabMutation(
-      { tabs: next.tabs, active: next.active },
-      () =>
-        tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
-          fallbackTabs: next.tabs,
-        }),
-      { preferredActiveOnResolve: (remoteTabs) => remoteTabs.find((t) => t.id === created.id)?.id ?? null }
-    )
-  }, [runTabMutation, sessionId, tunnelDevice, tunnelManager])
-
-  const cancelPendingBrowserMeta = useCallback((tabId: string) => {
-    const timer = browserMetaTimersRef.current.get(tabId)
-    if (timer !== undefined) {
-      window.clearTimeout(timer)
-      browserMetaTimersRef.current.delete(tabId)
-    }
-  }, [])
-
-  const closePanelTabFor = useCallback(
-    (id: string) => {
-      cancelPendingBrowserMeta(id)
-      const currentTabs = panelTabsRef.current
-      const tab = currentTabs.find((t) => t.id === id)
-      const next = closePanelTab(currentTabs, panelActiveRef.current, id)
-      runTabMutation(
-        next,
-        () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [id], { fallbackTabs: next.tabs })
-      )
-      // A terminal tab owns its device terminal: closing the tab ends it, the way closing the terminal did before.
-      if (tab?.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
-        void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
-      }
-      // A browser tab owns a native Desktop WebContentsView: destroy it on tab close.
-      if (tab?.kind === "browser") {
-        void getDesktopBridge()?.browser?.close(tab.id)
-      }
-    },
-    [cancelPendingBrowserMeta, runTabMutation, sessionId, tunnelDevice, tunnelManager]
-  )
-
-  const closePanelTabsFor = useCallback(
-    (ids: readonly string[]) => {
-      const idSet = new Set(ids)
-      if (idSet.size === 0) return
-      for (const id of idSet) cancelPendingBrowserMeta(id)
-      const currentTabs = panelTabsRef.current
-      const currentActive = panelActiveRef.current
-      const removed = currentTabs.filter((t) => idSet.has(t.id))
-      const remaining = currentTabs.filter((t) => !idSet.has(t.id))
-      const nextActive = resolveActiveAfterRemoteTabs(currentTabs, currentActive, remaining)
-      runTabMutation(
-        { tabs: remaining, active: nextActive },
-        () => tunnelManager!.closeSessionTabs(tunnelDevice!, sessionId, [...idSet], { fallbackTabs: remaining })
-      )
-      for (const tab of removed) {
-        if (tab.kind === "terminal" && tab.terminalId && tunnelManager && tunnelDevice) {
-          void tunnelManager.closeTerminal(tunnelDevice, tab.terminalId).catch(() => undefined)
-        }
-        if (tab.kind === "browser") {
-          void getDesktopBridge()?.browser?.close(tab.id)
-        }
-      }
-    },
-    [cancelPendingBrowserMeta, runTabMutation, sessionId, tunnelDevice, tunnelManager]
-  )
-
-  const reorderPanelTabsFor = useCallback(
-    (orderedIds: readonly string[]) => {
-      const currentTabs = panelTabsRef.current
-      const byId = new Map(currentTabs.map((t) => [t.id, t]))
-      const reordered: PanelTabSpec[] = []
-      const seen = new Set<string>()
-      for (const id of orderedIds) {
-        if (seen.has(id)) continue
-        const tab = byId.get(id)
-        if (!tab) continue
-        seen.add(id)
-        reordered.push(tab)
-      }
-      for (const tab of currentTabs) {
-        if (!seen.has(tab.id)) reordered.push(tab)
-      }
-      if (reordered.length === currentTabs.length && reordered.every((t, i) => t.id === currentTabs[i]?.id)) {
-        return
-      }
-      runTabMutation(
-        { tabs: reordered, active: panelActiveRef.current },
-        () =>
-          tunnelManager!.reorderSessionTabs(
-            tunnelDevice!,
-            sessionId,
-            reordered.map((t) => t.id),
-            { fallbackTabs: reordered }
-          )
-      )
-    },
-    [runTabMutation, sessionId, tunnelDevice, tunnelManager]
-  )
-
-  const openBrowserUrlInPanel = useCallback(
-    (url: string) => {
-      const currentTabs = panelTabsRef.current
-      const currentActive = panelActiveRef.current
-      const cleanUrl = stripEphemeralPreviewAuth(url) ?? (url.trim() || undefined)
-      const activeBlank = currentTabs.find((t) => t.id === currentActive && t.kind === "blank")
-      const next = addBrowserTab(currentTabs, currentActive, cleanUrl, undefined, newPanelTabId)
-      const created = next.tabs.find((t) => t.id === next.active)
-      if (!created) return
-      runTabMutation(
-        { tabs: next.tabs, active: next.active, open: true },
-        () =>
-          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
-            ...(activeBlank ? { replaceTabId: activeBlank.id } : {}),
-            fallbackTabs: next.tabs,
-          }),
-        { preferredActiveOnResolve: (remoteTabs) => remoteTabs.find((t) => t.id === created.id)?.id ?? null }
-      )
-    },
-    [runTabMutation, sessionId, tunnelDevice, tunnelManager]
-  )
-
-  const setPanelTabBrowser = useCallback(
-    (tabId: string, patch: { url?: string; title?: string }) => {
-      const currentTabs = panelTabsRef.current
-      const existing = currentTabs.find((t) => t.id === tabId && t.kind === "browser")
-      if (!existing) return
-      const nextUrl =
-        patch.url !== undefined ? stripEphemeralPreviewAuth(patch.url) : existing.url
-      const nextTitle =
-        patch.title !== undefined ? patch.title.trim() || undefined : existing.title
-      if (nextUrl === existing.url && nextTitle === existing.title) return
-
-      const nextTabs = setPanelTabBrowserMeta(currentTabs, tabId, {
-        ...(patch.url !== undefined ? { url: nextUrl ?? "" } : {}),
-        ...(patch.title !== undefined ? { title: nextTitle ?? "" } : {}),
-      })
-      if (nextTabs === currentTabs) return
-
-      panelTabsRef.current = nextTabs
-      setPanelState({ key: panelSessionKey, tabs: nextTabs, active: panelActiveRef.current })
-      writeCachedSessionPanel(panelSessionKey, { tabs: nextTabs, active: panelActiveRef.current })
-
-      if (!tunnelManager || !tunnelDevice || offline) return
-      cancelPendingBrowserMeta(tabId)
-      const timer = window.setTimeout(() => {
-        browserMetaTimersRef.current.delete(tabId)
-        const latestTab = panelTabsRef.current.find((t) => t.id === tabId && t.kind === "browser")
-        if (!latestTab) return
-        const wirePatch = {
-          url: stripEphemeralPreviewAuth(latestTab.url) ?? null,
-          title: latestTab.title?.trim() || null,
-        }
-        const capturedKey = panelSessionKey
-        pendingTabOpsRef.current += 1
-        void tunnelManager
-          .updateSessionTab(tunnelDevice, sessionId, tabId, wirePatch, {
-            fallbackTabs: panelTabsRef.current,
-          })
-          .then((meta) => {
-            pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
-            if (capturedKey !== panelSessionKey) return
-            if (meta?.layout && pendingTabOpsRef.current === 0) {
-              applyAuthoritativeLayout(meta.layout, { force: true })
-            }
-          })
-          .catch(() => {
-            pendingTabOpsRef.current = Math.max(0, pendingTabOpsRef.current - 1)
-          })
-      }, 150)
-      browserMetaTimersRef.current.set(tabId, timer)
-    },
-    [
-      applyAuthoritativeLayout,
-      cancelPendingBrowserMeta,
-      offline,
-      panelSessionKey,
-      sessionId,
-      tunnelDevice,
-      tunnelManager,
-    ]
-  )
-
-  const setPanelTabTerminal = useCallback(
-    (tabId: string, terminalId: string | null) => {
-      const currentTabs = panelTabsRef.current
-      if (terminalId === (currentTabs.find((t) => t.id === tabId)?.terminalId ?? null)) return
-      const nextTabs = setPanelTabTerminalId(currentTabs, tabId, terminalId)
-      runTabMutation(
-        { tabs: nextTabs, active: panelActiveRef.current },
-        () =>
-          tunnelManager!.updateSessionTab(
-            tunnelDevice!,
-            sessionId,
-            tabId,
-            { terminal_id: terminalId },
-            { fallbackTabs: nextTabs }
-          )
-      )
-    },
-    [runTabMutation, sessionId, tunnelDevice, tunnelManager]
-  )
-
-  /** Open a path in a file preview tab (optionally jumping to & highlighting a 1-based line number). */
+  const {
+    openPanelView,
+    addBlankPanelTab,
+    closePanelTab: closePanelTabFor,
+    closePanelTabs: closePanelTabsFor,
+    reorderPanelTabs: reorderPanelTabsFor,
+    openBrowserUrl: openBrowserUrlInPanel,
+    setBrowserMeta: setPanelTabBrowser,
+    setTerminalId: setPanelTabTerminal,
+    openSubagentInPanel,
+    setLocalPanelFocus,
+  } = runtime.actions
   const openPathInPanel = useCallback(
-    (path: string, line?: number) => {
-      const resolved = resolveDevicePath(path, cwd)
-      if (!resolved) return
-      pushRecentFile(deviceId, sessionId, resolved)
-      const currentTabs = panelTabsRef.current
-      const targetKey = canonicalFileTabPathKey(resolved)
-      const existing = currentTabs.find(
-        (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
-      )
-      const next = addFileTab(currentTabs, panelActiveRef.current, resolved, newPanelTabId, line)
-      if (existing) {
-        // Tab already exists on the device; only focus (and jump to line) locally.
-        setLocalPanelFocus(next.active, { open: true, tabs: next.tabs })
-        return
-      }
-      const created = next.tabs.find((t) => t.id === next.active)
-      if (!created) return
-      runTabMutation(
-        { tabs: next.tabs, active: next.active, open: true },
-        () =>
-          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
-            fallbackTabs: next.tabs,
-          }),
-        {
-          preferredActiveOnResolve: (remoteTabs) =>
-            remoteTabs.find(
-              (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
-            )?.id ?? null,
-        }
-      )
-    },
-    [cwd, deviceId, runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
-  )
-
-  /** Open a subagent timeline in a new side-panel tab, or focus the tab already showing it. */
-  const openSubagentInPanel = useCallback(
-    (subagentId: string, title?: string) => {
-      const currentTabs = panelTabsRef.current
-      const existing = currentTabs.find((t) => t.kind === "subagent" && t.subagentId === subagentId)
-      const next = addSubagentTab(currentTabs, panelActiveRef.current, subagentId, title, newPanelTabId)
-      if (existing) {
-        const cleanTitle = title?.trim() || undefined
-        if (cleanTitle && !existing.title) {
-          runTabMutation(
-            { tabs: next.tabs, active: next.active, open: true },
-            () =>
-              tunnelManager!.updateSessionTab(
-                tunnelDevice!,
-                sessionId,
-                existing.id,
-                { title: cleanTitle },
-                { fallbackTabs: next.tabs }
-              )
-          )
-        } else {
-          setLocalPanelFocus(existing.id, { open: true })
-        }
-        return
-      }
-      const created = next.tabs.find((t) => t.id === next.active)
-      if (!created) return
-      runTabMutation(
-        { tabs: next.tabs, active: next.active, open: true },
-        () =>
-          tunnelManager!.openSessionTab(tunnelDevice!, sessionId, toSessionLayoutTab(created), {
-            fallbackTabs: next.tabs,
-          }),
-        {
-          preferredActiveOnResolve: (remoteTabs) =>
-            remoteTabs.find((t) => t.kind === "subagent" && t.subagentId === subagentId)?.id ?? null,
-        }
-      )
-    },
-    [runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
+    (path: string, line?: number) => runtime.actions.openPathInPanel(path, line, cwd),
+    [cwd, runtime.actions]
   )
   const remoteLoopback = useRemoteLoopbackLink({
     deviceName: device?.name ?? deviceId,
@@ -2444,16 +1285,6 @@ export default function SessionWorkspacePage() {
     [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, navigateAppRoute, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
   )
 
-  // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
-  // session open stays lean; commands load once when the user opens "/" or submits a "/..." invocation.
-  const commandsCacheKey = `${deviceId}:${sessionId}`
-  const [lazyCommandsState, setLazyCommandsState] = useState<{
-    key: string
-    status: "idle" | "loading" | "loaded" | "error"
-    commands: CommandDescriptor[]
-  }>({ key: "", status: "idle", commands: [] })
-  const commandsInflightRef = useRef<{ key: string; promise: Promise<CommandDescriptor[]> } | null>(null)
-
   const buildComposerCommands = useCallback(
     (rawCommands: readonly CommandDescriptorView[]): ComposerCommand[] => {
       const list: ComposerCommand[] = []
@@ -2506,63 +1337,26 @@ export default function SessionWorkspacePage() {
     [call, canCompact, canFork, canInterrupt, canRename, compact, forkAt, handleStop, handleSubmit, lastAssistantId, rename, running, sessionId, t, tunnelDevice, tunnelManager]
   )
 
-  const activeLazyCommands = lazyCommandsState.key === commandsCacheKey ? lazyCommandsState : null
   const effectiveRawCommands = useMemo<readonly CommandDescriptorView[]>(() => {
     if (session?.commands?.length) return session.commands
-    if (activeLazyCommands?.commands.length) return activeLazyCommands.commands
+    if (commandsState.commands.length) return commandsState.commands
     return []
-  }, [activeLazyCommands?.commands, session?.commands])
+  }, [commandsState.commands, session?.commands])
 
   const commands = useMemo<ComposerCommand[]>(
     () => buildComposerCommands(effectiveRawCommands),
     [buildComposerCommands, effectiveRawCommands]
   )
 
-  const commandsLoading = activeLazyCommands?.status === "loading"
+  const commandsLoading = commandsState.status === "loading"
 
   const requestCommands = useCallback(async (): Promise<ComposerCommand[]> => {
-    if (session?.commands?.length) {
-      return buildComposerCommands(session.commands)
-    }
-    if (activeLazyCommands?.status === "loaded" && activeLazyCommands.commands.length > 0) {
-      return buildComposerCommands(activeLazyCommands.commands)
-    }
     if (!tunnelManager || !tunnelDevice) {
-      return buildComposerCommands([])
+      return buildComposerCommands(session?.commands ?? [])
     }
-    const inflight = commandsInflightRef.current
-    if (inflight && inflight.key === commandsCacheKey) {
-      const raw = await inflight.promise
-      return buildComposerCommands(raw)
-    }
-    setLazyCommandsState((prev) => ({
-      key: commandsCacheKey,
-      status: "loading",
-      commands: prev.key === commandsCacheKey ? prev.commands : [],
-    }))
-    const promise = tunnelManager
-      .getSessionCommands(tunnelDevice, sessionId)
-      .then((loaded) => {
-        setLazyCommandsState({ key: commandsCacheKey, status: "loaded", commands: loaded })
-        return loaded
-      })
-      .catch(() => {
-        setLazyCommandsState((prev) => ({
-          key: commandsCacheKey,
-          status: "error",
-          commands: prev.key === commandsCacheKey ? prev.commands : [],
-        }))
-        return [] as CommandDescriptor[]
-      })
-      .finally(() => {
-        if (commandsInflightRef.current?.promise === promise) {
-          commandsInflightRef.current = null
-        }
-      })
-    commandsInflightRef.current = { key: commandsCacheKey, promise }
-    const raw = await promise
+    const raw = await runtime.actions.loadCommands(session?.commands)
     return buildComposerCommands(raw)
-  }, [activeLazyCommands, buildComposerCommands, commandsCacheKey, session?.commands, sessionId, tunnelDevice, tunnelManager])
+  }, [buildComposerCommands, runtime.actions, session?.commands, tunnelDevice, tunnelManager])
 
   const queued = control?.queued ?? []
   const pending = control?.pending ?? []
@@ -2760,7 +1554,7 @@ export default function SessionWorkspacePage() {
   }
 
   return (
-    <>
+    <SessionRuntimeProvider store={runtime.store} actions={runtime.actions}>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <MessageScrollerProvider actionsRef={scrollerActionsRef}>
         <div
@@ -2794,7 +1588,7 @@ export default function SessionWorkspacePage() {
                   {t("devices.normalFallbackAction")}
                 </Button>
               ) : (
-                <Button variant="outline" size="sm" className="mt-4" onClick={() => setRetryNonce((n) => n + 1)}>
+                <Button variant="outline" size="sm" className="mt-4" onClick={triggerRetryWatch}>
                   <RefreshCwIcon className="size-3.5" />
                   {t("common.refresh")}
                 </Button>
@@ -2806,7 +1600,7 @@ export default function SessionWorkspacePage() {
               <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
                 {t("conv.loadFailedHint", { error: loadError ?? t("conv.loadFailedUnknown") })}
               </p>
-              <Button variant="outline" size="sm" className="mt-5" onClick={() => setRetryNonce((n) => n + 1)}>
+              <Button variant="outline" size="sm" className="mt-5" onClick={triggerRetryWatch}>
                 <RefreshCwIcon className="size-3.5" />
                 {t("common.refresh")}
               </Button>
@@ -3050,9 +1844,6 @@ export default function SessionWorkspacePage() {
           <SessionStatusCapsule
             hasMessages={!noMessages}
             offline={offline}
-            reconnecting={reconnecting}
-            reconnectAttempt={reconnectAttempt}
-            connectError={connectError}
             meshConnected={meshConnected}
             meshReconnecting={meshReconnecting}
             meshReconnectAttempt={meshReconnectAttempt}
@@ -3060,11 +1851,10 @@ export default function SessionWorkspacePage() {
             canNormalFallback={Boolean(device?.mode_hint === "normal" && trust)}
             loadFailed={control?.load?.state === "failed"}
             loadError={loadError}
-            missingCwd={missingCwdNotice?.sessionId === sessionId ? missingCwdNotice.cwd : null}
             blockingPendingCount={blockingPendingCount}
             onRetry={() => {
               retryMesh()
-              setRetryNonce((n) => n + 1)
+              triggerRetryWatch()
             }}
             onNormalFallback={() => {
               if (device) requestNormalFallbackConfirm(device.id)
@@ -3230,7 +2020,7 @@ export default function SessionWorkspacePage() {
         open={pairOpen}
         onOpenChange={(open) => {
           setPairOpen(open)
-          if (!open) setRetryNonce((n) => n + 1)
+          if (!open) triggerRetryWatch()
         }}
         deviceNameHint={device?.name}
         deviceId={device?.id}
@@ -3247,6 +2037,6 @@ export default function SessionWorkspacePage() {
         onStartForward={remoteLoopback.startForward}
         onOpenOriginal={openExternalUrl}
       />
-    </>
+    </SessionRuntimeProvider>
   )
 }
