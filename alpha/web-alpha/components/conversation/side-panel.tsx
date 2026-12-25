@@ -15,7 +15,7 @@ import type { ThreadEnv } from "@/components/conversation/env"
 import { conversationEdits } from "@/components/conversation/side-panel-changes"
 import {
   SidePanelSessionProvider,
-  type SidePanelSessionContextValue,
+  useCreateSidePanelScope,
 } from "@/components/conversation/side-panel-context"
 import type { DetailMode } from "@/components/conversation/steps"
 import { useI18n } from "@/components/i18n-provider"
@@ -86,6 +86,27 @@ export function panelStatusCapsuleClass(
   const target = registry ?? (ensureDefaultSidePanelSlots(), getDefaultSlotRegistry())
   return target.getKeyed("sidepanel.view", activeKind)?.meta.capsuleTopClass ?? "top-2"
 }
+
+/** Memoized tab pane isolating mounted `sidepanel.view` slots from `SidePanel` streaming re-renders. */
+const SidePanelTabPane = memo(function SidePanelTabPane(props: {
+  tab: PanelTabSpec
+  active: boolean
+  tabReloadNonce: number
+  browserReloadNonce: number
+  activeFileEditVersion: number
+  hideClass: string
+}) {
+  const { tab, active, tabReloadNonce, browserReloadNonce, activeFileEditVersion, hideClass } = props
+  const slotProps = useMemo(
+    () => ({ tab, active, tabReloadNonce, browserReloadNonce, activeFileEditVersion }),
+    [tab, active, tabReloadNonce, browserReloadNonce, activeFileEditVersion],
+  )
+  return (
+    <div className={cn("min-h-0 flex-1 flex-col", active ? "flex" : hideClass)}>
+      <KeyedSlot name="sidepanel.view" entryKey={tab.kind} props={slotProps} />
+    </div>
+  )
+})
 
 export const SidePanel = memo(function SidePanel({
   tunnelManager,
@@ -285,17 +306,17 @@ export const SidePanel = memo(function SidePanel({
   }, [])
 
   const edits = useMemo(() => conversationEdits(messages), [messages])
-  const sessionContextValue = useMemo<SidePanelSessionContextValue>(
-    () => ({
+  const panelScope = useCreateSidePanelScope(
+    {
       tunnelManager, device, resolvedDeviceName, sessionId, cwd, cwdPending, messages, control,
-      edits, threadEnv, detail, tabs, activeTabId: activeId, onActivateTab: onActivate, onCloseTab,
-      onOpenView, onOpenPath, onOpenSubagent, onOpenBrowserUrl, onBrowserMeta, onTerminal, onMissingCwd,
-    }),
-    [
-      activeId, control, cwd, cwdPending, detail, device, edits, messages, onActivate, onBrowserMeta,
-      onCloseTab, onMissingCwd, onOpenBrowserUrl, onOpenPath, onOpenSubagent, onOpenView, onTerminal,
-      resolvedDeviceName, sessionId, tabs, threadEnv, tunnelManager,
-    ],
+      edits, threadEnv, detail, tabs, activeTabId: activeId, canOpenBrowserUrl: Boolean(onOpenBrowserUrl),
+    },
+    {
+      onActivateTab: onActivate, onCloseTab, onOpenView, onOpenPath, onOpenSubagent, onTerminal,
+      onOpenBrowserUrl: (url) => onOpenBrowserUrl?.(url),
+      onBrowserMeta: (tabId, patch) => onBrowserMeta?.(tabId, patch),
+      onMissingCwd: (missingPath) => onMissingCwd?.(missingPath),
+    },
   )
 
   return (
@@ -640,7 +661,7 @@ export const SidePanel = memo(function SidePanel({
         />
       </div>
       <StatusCapsuleScope>
-        <SidePanelSessionProvider value={sessionContextValue}>
+        <SidePanelSessionProvider store={panelScope.store} actions={panelScope.actions}>
           <div
             data-slot="panel-body"
             className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -654,22 +675,15 @@ export const SidePanel = memo(function SidePanel({
                   ? "hidden [content-visibility:hidden]"
                   : "hidden"
               return (
-                <div
+                <SidePanelTabPane
                   key={tab.id}
-                  className={cn("min-h-0 flex-1 flex-col", active ? "flex" : hideClass)}
-                >
-                  <KeyedSlot
-                    name="sidepanel.view"
-                    entryKey={tab.kind}
-                    props={{
-                      tab,
-                      active,
-                      tabReloadNonce: tabReloadNonces[tab.id] ?? 0,
-                      browserReloadNonce: browserReloadNonces[tab.id] ?? 0,
-                      activeFileEditVersion,
-                    }}
-                  />
-                </div>
+                  tab={tab}
+                  active={active}
+                  tabReloadNonce={tabReloadNonces[tab.id] ?? 0}
+                  browserReloadNonce={browserReloadNonces[tab.id] ?? 0}
+                  activeFileEditVersion={active && tab.kind === "file" ? activeFileEditVersion : 0}
+                  hideClass={hideClass}
+                />
               )
             })}
             {activeTab === null && (
