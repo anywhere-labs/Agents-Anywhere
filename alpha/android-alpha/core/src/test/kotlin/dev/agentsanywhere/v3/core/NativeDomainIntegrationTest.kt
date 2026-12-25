@@ -6,17 +6,25 @@ import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
 import dev.agentsanywhere.v3.core.bridge.BridgeTransportDispatcher
+import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
+import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
+import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.RpcKeys
 import dev.agentsanywhere.v3.core.generated.scopeDeviceRpcPlugins
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.security.DeviceTrustRecord
 import dev.agentsanywhere.v3.core.security.DeviceTrustService
 import dev.agentsanywhere.v3.core.security.InMemorySecureStore
 import dev.agentsanywhere.v3.core.security.TrustStore
+import dev.agentsanywhere.v3.core.services.BridgeTransportDomain
+import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
+import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
 import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.HttpResponse
 import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
 import dev.agentsanywhere.v3.core.services.MockHttpService
+import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.sync.ConversationSyncService
@@ -724,6 +732,210 @@ class NativeDomainIntegrationTest {
         assertEquals(0, conversation.scope.abortListenerCountForTest)
         assertEquals(0, bridgeScope.abortListenerCountForTest)
         assertEquals(0, accountScope.abortListenerCountForTest)
+
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `7 rapid login sign-out device churn conversation switches and bridge teardown leave zero leaks`() = runBlocking {
+        val appScope = Scope.root("app-stress")
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), fakeClock)
+
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) { DeviceFakeRpc(it) }
+        val deviceTrust = DeviceTrustService(TrustStore(InMemorySecureStore(), "stress"))
+        val workspaceSync = WorkspaceSyncService(appScope, accountSession, deviceTopology, fakeClock)
+        val conversationSync = ConversationSyncService(appScope, accountSession, fakeClock)
+        mountCoreDomainServices(
+            appScope = appScope,
+            accountSession = accountSession,
+            deviceTopology = deviceTopology,
+            deviceTrust = deviceTrust,
+            workspaceSync = workspaceSync,
+            conversationSync = conversationSync,
+        )
+
+        val observedScopes = mutableListOf<Scope>()
+        val staleSyncClearFires = AtomicInteger(0)
+        val staleBridgeReplies = AtomicInteger(0)
+
+        for (cycle in 1..12) {
+            val label = if (cycle % 3 == 0) "lan" else "cloud:user-$cycle"
+            val acctScope = assertNotNull(accountSession.rotateAccountScope(label))
+            observedScopes += acctScope
+
+            val devA = "dev-$cycle-a"
+            val devB = "dev-$cycle-b"
+            deviceTopology.reconcileTopology(
+                cloud = listOf(CloudDeviceInput(devA, online = true), CloudDeviceInput(devB, online = true)),
+                directLan = emptyList(),
+                relayedLan = emptyList(),
+            )
+            val (scopeA, slotsA) = assertNotNull(workspaceSync.ensureDeviceSlots(devA))
+            val (scopeB, slotsB) = assertNotNull(workspaceSync.ensureDeviceSlots(devB))
+            observedScopes += scopeA
+            observedScopes += scopeB
+
+            slotsA.sessionWatch.replace(scopeA, "sess:$devA") { s ->
+                try { fakeClock.sleep(60_000L, scope = s) } catch (_: CancellationException) {}
+            }
+            slotsB.cacheSave.replace(scopeB, "cache:$devB") { s ->
+                try { fakeClock.sleep(500L, scope = s) } catch (_: CancellationException) {}
+            }
+
+            // Flip devA from cloud -> direct_lan and drop devB offline mid-cycle.
+            deviceTopology.reconcileTopology(
+                cloud = listOf(CloudDeviceInput(devA, online = true)),
+                directLan = listOf(DirectLanDeviceInput(devA, reachable = true)),
+                relayedLan = emptyList(),
+            )
+            observedScopes += assertNotNull(deviceTopology.deviceScope(devA))
+
+            // Multi-window conversation switches with pending delayed banner clear.
+            val primary1 = assertNotNull(conversationSync.openConversation(devA, "s1-$cycle"))
+            val sheet1 = assertNotNull(conversationSync.openConversation(devA, "s2-$cycle", windowId = "sheet"))
+            observedScopes += primary1.scope
+            observedScopes += sheet1.scope
+            primary1.scheduleSyncClear(delayMs = 50L) { staleSyncClearFires.incrementAndGet() }
+            val primary2 = assertNotNull(conversationSync.openConversation(devA, "s3-$cycle"))
+            observedScopes += primary2.scope
+            primary2.scheduleSyncClear(delayMs = 50L) { staleSyncClearFires.incrementAndGet() }
+
+            // Scoped bridge with hanging RPC & HTTP followed by route reset.
+            val bridgeScope = acctScope.fork("bridge-$cycle")
+            observedScopes += bridgeScope
+            val dispatcher = BridgeTransportDispatcher(
+                bridgeScope = bridgeScope,
+                sendToWeb = { staleBridgeReplies.incrementAndGet() },
+                invokeUnary = { _, _, _, _ -> kotlinx.coroutines.awaitCancellation() },
+                openStream = { _, _, _, _ -> flow { kotlinx.coroutines.awaitCancellation() } },
+                proxyHttp = { _, _, _, _ -> kotlinx.coroutines.awaitCancellation() },
+            )
+            bridgeScope.provide(DomainKeys.bridgeTransport, dispatcher)
+            dispatcher.handle(WebToNativeMessage.RpcUnary("u-$cycle", devA, "aa.v3.Device", "list_projects", JsonObject(emptyMap())))
+            dispatcher.handle(WebToNativeMessage.HttpRequest("h-$cycle", "GET", "/drive/items", emptyMap(), null))
+            dispatcher.resetRouteScope()
+        }
+
+        // Final sign-out + clock advance must find ZERO live scopes, ZERO pending sleeps, and ZERO stale fires.
+        accountSession.rotateAccountScope("signed_out")
+        fakeClock.advanceBy(120_000L)
+        yield()
+        appScope.dispose()
+
+        assertEquals(0, fakeClock.pendingSleepCount)
+        assertEquals(0, deviceTopology.activeDeviceScopeCount)
+        assertEquals(0, conversationSync.activeConversationCount)
+        assertEquals(0, staleSyncClearFires.get())
+        assertEquals(0, staleBridgeReplies.get())
+        for (scope in observedScopes) {
+            assertTrue(scope.isDisposed, "Scope ${scope.name} must be disposed after stress teardown")
+            assertEquals(0, scope.abortListenerCountForTest, "Scope ${scope.name} leaked abort listeners")
+        }
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `8 consumers interacting purely via DomainKeys interfaces drive full lifecycle without concrete casts`() = runBlocking {
+        val appScope = Scope.root("app-decoupled")
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), fakeClock)
+
+        val pubKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        val trustStore = TrustStore(InMemorySecureStore(), "acct-decoupled")
+        trustStore.save(
+            DeviceTrustRecord(
+                deviceId = "dev-enc",
+                devicePub = pubKey,
+                requireE2ee = true,
+                trustTier = "verified_app",
+                pairedAt = "2026-01-01T00:00:00Z",
+            ),
+        )
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) { DeviceFakeRpc(it) }
+        mountCoreDomainServices(
+            appScope = appScope,
+            accountSession = accountSession,
+            deviceTopology = deviceTopology,
+            deviceTrust = DeviceTrustService(trustStore),
+            workspaceSync = WorkspaceSyncService(appScope, accountSession, deviceTopology, fakeClock),
+            conversationSync = ConversationSyncService(appScope, accountSession, fakeClock),
+        )
+
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:u-decoupled"))
+        deviceTopology.setCloudDevices(listOf(CloudDeviceInput("dev-enc", online = true)))
+        val bridgeScope = accountScope.fork("bridge-decoupled")
+        val emitted = Collections.synchronizedList(mutableListOf<NativeToWebMessage>())
+        bridgeScope.provide(
+            DomainKeys.bridgeTransport,
+            BridgeTransportDispatcher(
+                bridgeScope = bridgeScope,
+                sendToWeb = { emitted.add(it) },
+                invokeUnary = { _, _, _, _ -> JsonObject(emptyMap()) },
+                openStream = { _, _, _, _ -> flow {} },
+                proxyHttp = { _, _, _, _ -> ProxiedHttpResponse(status = 200, headers = emptyMap(), body = ByteArray(0)) },
+            ),
+        )
+
+        // Resolve and drive ALL 4 domain contracts strictly via interface types (zero concrete casts).
+        val trustDomain: DeviceTrustDomain = bridgeScope.require(DomainKeys.deviceTrust)
+        val workspaceDomain: WorkspaceSyncDomain = bridgeScope.require(DomainKeys.workspaceSync)
+        val conversationDomain: ConversationSyncDomain = bridgeScope.require(DomainKeys.conversationSync)
+        val bridgeDomain: BridgeTransportDomain = bridgeScope.require(DomainKeys.bridgeTransport)
+
+        val downgradedRecord = ListDevicesResponseDeviceRecord(
+            id = "dev-enc",
+            name = "Enc Mac",
+            color = null,
+            platform = "darwin",
+            connectorVersion = "3.0.0",
+            modeHint = "normal",
+            presence = "online",
+            createdAt = "2026-01-01T00:00:00Z",
+            lastSeenAt = "2026-01-01T00:00:00Z",
+            e2ePublicKeyHint = pubKey,
+        )
+        assertTrue(trustDomain.isPaired("dev-enc"))
+        assertTrue(trustDomain.isNormalDowngraded(downgradedRecord))
+        assertTrue(trustDomain.isDowngraded(downgradedRecord))
+        assertFalse(trustDomain.isAccessible(downgradedRecord))
+        assertEquals(setOf("dev-enc"), trustDomain.pinnedDeviceIds())
+
+        val (devScope, slots) = assertNotNull(workspaceDomain.ensureDeviceSlots("dev-enc"))
+        assertTrue(devScope.isLive)
+        assertNotNull(workspaceDomain.deviceSlots("dev-enc"))
+        slots.deviceWatch.replace(devScope, "dw") { s ->
+            try { workspaceDomain.clock.sleep(10_000L, scope = s) } catch (_: CancellationException) {}
+        }
+        assertTrue(workspaceDomain.isDeviceWatchActive("dev-enc"))
+        workspaceDomain.pauseDeviceSettingsWatchers()
+        assertFalse(workspaceDomain.isDeviceWatchActive("dev-enc"))
+        workspaceDomain.pauseAllWatchLoopsForBackground()
+
+        val handle = assertNotNull(conversationDomain.openConversation("dev-enc", "sess-1"))
+        assertEquals(1, conversationDomain.activeConversationCount)
+        assertSame(handle, conversationDomain.conversation())
+        conversationDomain.closeConversation(ifMatching = handle)
+        assertEquals(0, conversationDomain.activeConversationCount)
+        conversationDomain.closeAllConversations()
+
+        assertTrue(
+            bridgeDomain.handle(
+                WebToNativeMessage.RpcUnary("req-1", "dev-enc", "aa.v3.Unauthorized", "x", JsonObject(emptyMap())),
+            ),
+        )
+        assertEquals(1, emitted.size)
+        bridgeDomain.resetRouteScope()
+        bridgeDomain.cancelAll()
+        bridgeDomain.cancelAll(includeTerminals = true)
+
+        workspaceDomain.stopDeviceWatchers("dev-enc")
+        workspaceDomain.stopAllDeviceWatchers()
+        workspaceDomain.stopControlWatch()
+        workspaceDomain.stopSessionsList()
 
         appScope.dispose()
         assertEquals(0, appScope.abortListenerCountForTest)

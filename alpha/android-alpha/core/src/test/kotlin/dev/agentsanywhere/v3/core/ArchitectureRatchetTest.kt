@@ -156,4 +156,52 @@ class ArchitectureRatchetTest {
             "Android Scope/SSOT boundary guard violated:\n${violations.joinToString("\n")}",
         )
     }
+
+    @Test
+    fun domainContractsAreNonEmptyInterfaces() {
+        val androidRoot = resolveAndroidRoot()
+        val file = File(androidRoot, "core/src/main/kotlin/dev/agentsanywhere/v3/core/services/DomainServices.kt")
+        assertTrue(file.isFile, "Expected DomainServices.kt at ${file.path}")
+        val stripped = file.readText()
+            .replace(Regex("""/\*[\s\S]*?\*/"""), "")
+            .replace(Regex("""(?m)//.*$"""), "")
+
+        val requiredDomains = listOf(
+            "WorkspaceSyncDomain",
+            "ConversationSyncDomain",
+            "DeviceTrustDomain",
+            "BridgeTransportDomain",
+        )
+        val violations = mutableListOf<String>()
+        for (name in requiredDomains) {
+            val match = Regex("""public\s+interface\s+$name\s*\{""").find(stripped)
+            if (match == null) {
+                violations += "$name must declare a non-empty interface body (empty marker interfaces are forbidden)"
+                continue
+            }
+            var depth = 0
+            var endIdx = -1
+            for (i in (match.range.last) until stripped.length) {
+                when (stripped[i]) {
+                    '{' -> depth += 1
+                    '}' -> {
+                        depth -= 1
+                        if (depth == 0) {
+                            endIdx = i
+                            break
+                        }
+                    }
+                }
+            }
+            val body = if (endIdx > match.range.last) stripped.substring(match.range.last + 1, endIdx) else ""
+            val memberCount = Regex("""\bpublic\s+(?:val|fun)\b""").findAll(body).count()
+            if (memberCount < 3) {
+                violations += "$name declares only $memberCount member(s); domain contracts must expose real consumer methods"
+            }
+        }
+        assertTrue(
+            violations.isEmpty(),
+            "Android DomainServices contract guard violated:\n${violations.joinToString("\n")}",
+        )
+    }
 }

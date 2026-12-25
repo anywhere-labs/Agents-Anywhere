@@ -1581,7 +1581,7 @@ final class PrewarmedSettingsWebHost {
     @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
     @ObservationIgnored private weak var parkingContainer: UIView?
     @ObservationIgnored private let settingsBridgeSlot = ScopedTaskSlot()
-    @ObservationIgnored private var bridgeDispatcher: BridgeTransportDispatcher?
+    @ObservationIgnored private var bridgeDispatcher: (any BridgeTransportDomain)?
     @ObservationIgnored private var lastRoute: BridgeRoute?
     @ObservationIgnored private var onDismissSheet: (() -> Void)?
     @ObservationIgnored private var onNavigateTab: ((_ tab: String, _ path: String?, _ slotID: String?) -> Void)?

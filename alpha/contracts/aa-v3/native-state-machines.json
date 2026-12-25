@@ -1897,5 +1897,287 @@
         }
       ]
     }
-  ]
+  ],
+  "bridge_transport_lifecycle": [
+    {
+      "name": "explicit_cancel_and_route_reset_preserve_terminals",
+      "attach_terminal": true,
+      "steps": [
+        {
+          "event": "rpc_unary_start",
+          "id": "u-1",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "hang",
+          "expect": {
+            "in_flight_unary": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_unary_cancel",
+          "id": "u-1",
+          "expect": {
+            "cancelled_unary": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_start",
+          "id": "h-1",
+          "path": "/drive/items",
+          "mode": "hang",
+          "expect": {
+            "in_flight_http": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_cancel",
+          "id": "h-1",
+          "expect": {
+            "cancelled_http": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_unary_start",
+          "id": "u-2",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "hang",
+          "expect": {
+            "in_flight_unary": 2,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_stream_open",
+          "id": "s-1",
+          "service": "aa.v3.Device",
+          "method": "watch",
+          "expect": {
+            "in_flight_stream": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_start",
+          "id": "h-2",
+          "path": "/drive/items",
+          "mode": "hang",
+          "expect": {
+            "in_flight_http": 2,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "reset_route_scope",
+          "expect": {
+            "cancelled_unary": 2,
+            "cancelled_stream": 1,
+            "cancelled_http": 2,
+            "terminals_disposed_count": 0,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_unary_start",
+          "id": "u-3",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "ok",
+          "expect": {
+            "emitted_count": 1,
+            "last_ok": true,
+            "terminals_disposed_count": 0
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "terminals_disposed_count": 1,
+            "emitted_count": 1,
+            "abort_listener_leaks": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "bridge_scope_dispose_cancels_all_in_flight_and_disposes_terminals_once",
+      "attach_terminal": true,
+      "steps": [
+        {
+          "event": "rpc_unary_start",
+          "id": "u-a",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "hang",
+          "expect": {
+            "in_flight_unary": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_stream_open",
+          "id": "s-a",
+          "service": "aa.v3.Device",
+          "method": "watch",
+          "expect": {
+            "in_flight_stream": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_start",
+          "id": "h-a",
+          "path": "/drive/items",
+          "mode": "hang",
+          "expect": {
+            "in_flight_http": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "cancelled_unary": 1,
+            "cancelled_stream": 1,
+            "cancelled_http": 1,
+            "terminals_disposed_count": 1,
+            "emitted_count": 0,
+            "abort_listener_leaks": 0
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "terminals_disposed_count": 1,
+            "emitted_count": 0,
+            "abort_listener_leaks": 0
+          }
+        },
+        {
+          "event": "rpc_unary_start",
+          "id": "u-late",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "ok",
+          "expect": {
+            "in_flight_unary": 1,
+            "emitted_count": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "disallowed_service_rejected_with_permission_denied_without_invoking_transport",
+      "attach_terminal": false,
+      "steps": [
+        {
+          "event": "rpc_unary_start",
+          "id": "u-denied",
+          "service": "aa.v3.Unauthorized",
+          "method": "secret",
+          "mode": "ok",
+          "expect": {
+            "in_flight_unary": 0,
+            "emitted_count": 1,
+            "last_ok": false,
+            "last_error_code": "permission_denied"
+          }
+        },
+        {
+          "event": "rpc_stream_open",
+          "id": "s-denied",
+          "service": "aa.v3.Unauthorized",
+          "method": "watch",
+          "expect": {
+            "in_flight_stream": 0,
+            "emitted_count": 2,
+            "last_error_code": "permission_denied"
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "abort_listener_leaks": 0
+          }
+        }
+      ]
+    }
+  ],
+  "watch_retry_and_error_classification": {
+    "error_classification": [
+      { "name": "meshcall_method_not_found", "error_kind": "meshcall", "code": "method_not_found", "expect": "unsupported" },
+      { "name": "meshcall_permission_denied", "error_kind": "meshcall", "code": "permission_denied", "expect": "terminal" },
+      { "name": "meshcall_unavailable_retryable", "error_kind": "meshcall", "code": "unavailable", "expect": "retryable" },
+      { "name": "pairing_e2e_not_paired", "error_kind": "pairing", "code": "e2e_not_paired", "expect": "terminal" },
+      { "name": "pairing_e2e_required_locally", "error_kind": "pairing", "code": "e2e_required_locally", "expect": "terminal" },
+      { "name": "pairing_tunnel_revoked", "error_kind": "pairing", "code": "tunnel_revoked", "expect": "terminal" },
+      { "name": "pairing_device_pub_mismatch", "error_kind": "pairing", "code": "device_pub_mismatch", "expect": "terminal" },
+      { "name": "pairing_invalidated", "error_kind": "pairing", "code": "pairing_invalidated", "expect": "terminal" },
+      { "name": "pairing_handshake_failed_retryable", "error_kind": "pairing", "code": "e2e_handshake_failed", "expect": "retryable" },
+      { "name": "pairing_rate_limited_retryable", "error_kind": "pairing", "code": "pairing_rate_limited", "expect": "retryable" },
+      { "name": "generic_transport_error_retryable", "error_kind": "generic", "code": "io_timeout", "expect": "retryable" }
+    ],
+    "backoff_sequences": [
+      {
+        "name": "exponential_doubling_to_cap_and_healthy_reset",
+        "policy": {
+          "initial_backoff_ms": 1000,
+          "max_backoff_ms": 4000,
+          "healthy_reset_ms": 10000,
+          "max_jitter_ms": 0
+        },
+        "fixed_jitter_ms": 0,
+        "steps": [
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 2000 },
+          { "event": "next_delay_ms", "expect": 1000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 5000 },
+          { "event": "next_delay_ms", "expect": 2000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 9999 },
+          { "event": "next_delay_ms", "expect": 4000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 1000 },
+          { "event": "next_delay_ms", "expect": 4000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 10000 },
+          { "event": "next_delay_ms", "expect": 1000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 500 },
+          { "event": "next_delay_ms", "expect": 2000 }
+        ]
+      },
+      {
+        "name": "event_received_after_healthy_threshold_resets_backoff_with_bounded_jitter",
+        "policy": {
+          "initial_backoff_ms": 1000,
+          "max_backoff_ms": 15000,
+          "healthy_reset_ms": 10000,
+          "max_jitter_ms": 250
+        },
+        "fixed_jitter_ms": 125,
+        "steps": [
+          { "event": "mark_stream_started" },
+          { "event": "next_delay_ms", "expect": 1125 },
+          { "event": "mark_stream_started" },
+          { "event": "next_delay_ms", "expect": 2125 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 10000 },
+          { "event": "on_event_received" },
+          { "event": "next_delay_ms", "expect": 1125 },
+          { "event": "reset" },
+          { "event": "next_delay_ms", "expect": 1125 }
+        ]
+      }
+    ]
+  }
 }

@@ -22,6 +22,7 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.BridgeTransportDomain
 import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.DevicePathResolver
 import dev.agentsanywhere.v3.core.sync.DeviceSync
@@ -50,8 +51,8 @@ internal class AppBridgeCoordinator(
     private val ioDispatcher: CoroutineDispatcher,
     private val bridgeDispatcher: CoroutineDispatcher,
 ) {
-    private var mainBridgeDispatcher: BridgeTransportDispatcher? = null
-    private var sheetDispatcher: BridgeTransportDispatcher? = null
+    private var mainBridgeDispatcher: BridgeTransportDomain? = null
+    private var sheetDispatcher: BridgeTransportDomain? = null
     private var bridgeMainScope: Scope? = null
     private var bridgeSheetScope: Scope? = null
     private var lastMainRouteKey: String? = null
@@ -65,8 +66,8 @@ internal class AppBridgeCoordinator(
     }
 
     fun cancelAllActiveStreams() {
-        mainBridgeDispatcher?.cancelAllStreams()
-        sheetDispatcher?.cancelAllStreams()
+        mainBridgeDispatcher?.cancelAll(includeTerminals = true)
+        sheetDispatcher?.cancelAll(includeTerminals = true)
     }
 
     fun wireDeviceFileReader() {
@@ -84,7 +85,7 @@ internal class AppBridgeCoordinator(
     }
 
     fun wireMainBridge() {
-        mainBridgeDispatcher?.cancelAllStreams()
+        mainBridgeDispatcher?.cancelAll(includeTerminals = true)
         bridgeMainScope?.disposeAsync()
         bridgeMainScope = null
         mainBridgeDispatcher = null
@@ -129,7 +130,7 @@ internal class AppBridgeCoordinator(
 
     fun acquireSheetBridge(): NativeWebViewBridge {
         val bridge = state.webPool.acquireSheet()
-        sheetDispatcher?.cancelAllStreams()
+        sheetDispatcher?.cancelAll(includeTerminals = true)
         bridgeSheetScope?.disposeAsync()
         bridgeSheetScope = null
         sheetDispatcher = null
@@ -192,7 +193,7 @@ internal class AppBridgeCoordinator(
 
     fun releaseSettingsSheetBridgeIfIdle() {
         if (state.panelSheet == null && state.complexWebSheet == null && state.deviceSettingsRequest == null && !state.settingsOpen) {
-            sheetDispatcher?.cancelAllStreams()
+            sheetDispatcher?.cancelAll(includeTerminals = true)
             bridgeSheetScope?.disposeAsync()
             bridgeSheetScope = null
             sheetDispatcher = null
@@ -423,7 +424,7 @@ internal class AppBridgeCoordinator(
 
     private fun handleBridgeMessage(
         bridge: NativeWebViewBridge,
-        dispatcher: BridgeTransportDispatcher,
+        dispatcher: BridgeTransportDomain,
         msg: WebToNativeMessage,
     ) {
         if (msg is WebToNativeMessage.RpcUnary &&

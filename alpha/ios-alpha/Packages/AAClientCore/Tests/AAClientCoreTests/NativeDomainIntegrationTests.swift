@@ -1128,6 +1128,265 @@ struct NativeDomainIntegrationTests {
         await appScope.dispose()
         #expect(appScope.abortListenerCountForTest == 0)
     }
+
+    @Test("7. Rapid login/sign-out, device churn, conversation switches, and bridge teardown leave zero leaks")
+    func rapidChurnStressLeavesZeroLeaks() async throws {
+        let appScope = Scope.root("app-stress")
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: fakeClock
+        )
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let rpcs = LockedDeviceRPCRegistry()
+        let accountSession = try AccountSessionService.fromScope(
+            appScope,
+            identity: identity,
+            fallbackStore: memSecrets
+        )
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { deviceID in
+            rpcs.rpc(for: deviceID)
+        }
+        let deviceTrust = DeviceTrustService(trustStore: TrustStore(store: MemorySecretStore()))
+        let workspaceSync = WorkspaceSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            clock: fakeClock
+        )
+        let conversationSync = ConversationSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            clock: fakeClock
+        )
+        try mountCoreDomainServices(
+            appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            deviceTrust: deviceTrust,
+            workspaceSync: workspaceSync,
+            conversationSync: conversationSync
+        )
+
+        var observedScopes: [Scope] = []
+        let staleSyncClearFires = IntegrationCounter()
+        let staleBridgeReplies = IntegrationCounter()
+
+        for cycle in 1...12 {
+            let label = cycle % 3 == 0 ? "lan" : "cloud:user-\(cycle)"
+            let acctScope = try #require(accountSession.rotateAccountScope(label))
+            observedScopes.append(acctScope)
+
+            let devA = "dev-\(cycle)-a"
+            let devB = "dev-\(cycle)-b"
+            deviceTopology.reconcileTopology(
+                cloud: [
+                    CloudDeviceInput(deviceID: devA, online: true),
+                    CloudDeviceInput(deviceID: devB, online: true),
+                ],
+                directLan: [],
+                relayedLan: []
+            )
+            let (scopeA, slotsA) = try #require(workspaceSync.ensureDeviceSlots(for: devA))
+            let (scopeB, slotsB) = try #require(workspaceSync.ensureDeviceSlots(for: devB))
+            observedScopes.append(scopeA)
+            observedScopes.append(scopeB)
+
+            slotsA.sessionWatch.replace(under: scopeA, name: "sess:\(devA)") { s in
+                try? await fakeClock.sleep(ms: 60_000, scope: s)
+            }
+            slotsB.cacheSave.replace(under: scopeB, name: "cache:\(devB)") { s in
+                try? await fakeClock.sleep(ms: 500, scope: s)
+            }
+
+            // Flip devA cloud -> direct_lan and drop devB offline mid-cycle.
+            deviceTopology.reconcileTopology(
+                cloud: [CloudDeviceInput(deviceID: devA, online: true)],
+                directLan: [DirectLanDeviceInput(deviceID: devA, reachable: true)],
+                relayedLan: []
+            )
+            if let switchedA = deviceTopology.deviceScope(for: devA) {
+                observedScopes.append(switchedA)
+            }
+
+            // Multi-window conversation switches with delayed banner clear.
+            let primary1 = try #require(conversationSync.openConversation(deviceID: devA, sessionID: "s1-\(cycle)"))
+            let sheet1 = try #require(conversationSync.openConversation(deviceID: devA, sessionID: "s2-\(cycle)", windowID: "sheet"))
+            observedScopes.append(primary1.scope)
+            observedScopes.append(sheet1.scope)
+            primary1.scheduleSyncClear(delayMs: 50) { staleSyncClearFires.increment() }
+            let primary2 = try #require(conversationSync.openConversation(deviceID: devA, sessionID: "s3-\(cycle)"))
+            observedScopes.append(primary2.scope)
+            primary2.scheduleSyncClear(delayMs: 50) { staleSyncClearFires.increment() }
+
+            // Scoped bridge with hanging RPC & HTTP followed by route reset.
+            let bridgeScope = try acctScope.fork("bridge-\(cycle)")
+            observedScopes.append(bridgeScope)
+            let dispatcher = BridgeTransportDispatcher(
+                bridgeScope: bridgeScope,
+                sendToWeb: { _ in staleBridgeReplies.increment() },
+                invokeUnary: { _, _, _, _ in
+                    try await Task.sleep(for: .seconds(60))
+                    return .object([:])
+                },
+                openStream: { _, _, _, _ in AsyncThrowingStream { _ in } },
+                proxyHTTP: { _, _, _, _ in
+                    try await Task.sleep(for: .seconds(60))
+                    return ProxiedHTTPResponse(status: 200, headers: [:], body: Data())
+                }
+            )
+            try bridgeScope.provide(DomainKeys.bridgeTransport, dispatcher)
+            dispatcher.handle(.rpcUnary(reqID: "u-\(cycle)", deviceID: devA, service: "aa.v3.Device", method: "list_projects", payload: .object([:])))
+            dispatcher.handle(.httpRequest(reqID: "h-\(cycle)", method: "GET", path: "/drive/items", headers: [:], bodyBase64: nil))
+            dispatcher.resetRouteScope()
+        }
+
+        // Final sign-out + clock advance must find ZERO live scopes, ZERO pending sleeps, and ZERO stale fires.
+        accountSession.rotateAccountScope("signed_out")
+        fakeClock.advanceBy(120_000)
+        await Task.yield()
+        await appScope.dispose()
+
+        #expect(fakeClock.pendingSleepCount == 0)
+        #expect(deviceTopology.activeDeviceScopeCount == 0)
+        #expect(conversationSync.activeConversationCount == 0)
+        #expect(staleSyncClearFires.value == 0)
+        #expect(staleBridgeReplies.value == 0)
+        for scope in observedScopes {
+            #expect(scope.isDisposed, "Scope \(scope.name) must be disposed after stress teardown")
+            #expect(scope.abortListenerCountForTest == 0, "Scope \(scope.name) leaked abort listeners")
+        }
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
+
+    @Test("8. Consumers interacting purely via DomainKeys protocols drive full lifecycle without concrete casts")
+    func domainProtocolDecouplingWithoutConcreteCasts() async throws {
+        let appScope = Scope.root("app-decoupled")
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: fakeClock
+        )
+
+        let pubKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        let trustStore = TrustStore(store: MemorySecretStore())
+        try trustStore.pin(
+            DeviceTrustRecord(
+                deviceID: "dev-enc",
+                devicePub: pubKey,
+                requireE2EE: true
+            )
+        )
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let rpcs = LockedDeviceRPCRegistry()
+        let accountSession = try AccountSessionService.fromScope(
+            appScope,
+            identity: identity,
+            fallbackStore: memSecrets
+        )
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { deviceID in
+            rpcs.rpc(for: deviceID)
+        }
+        try mountCoreDomainServices(
+            appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            deviceTrust: DeviceTrustService(trustStore: trustStore),
+            workspaceSync: WorkspaceSyncService(
+                appScope: appScope,
+                accountSession: accountSession,
+                deviceTopology: deviceTopology,
+                clock: fakeClock
+            ),
+            conversationSync: ConversationSyncService(
+                appScope: appScope,
+                accountSession: accountSession,
+                clock: fakeClock
+            )
+        )
+
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:u-decoupled"))
+        deviceTopology.setCloudDevices([CloudDeviceInput(deviceID: "dev-enc", online: true)])
+        let bridgeScope = try accountScope.fork("bridge-decoupled")
+        let emittedCount = IntegrationCounter()
+        try bridgeScope.provide(
+            DomainKeys.bridgeTransport,
+            BridgeTransportDispatcher(
+                bridgeScope: bridgeScope,
+                sendToWeb: { _ in emittedCount.increment() },
+                invokeUnary: { _, _, _, _ in .object([:]) },
+                openStream: { _, _, _, _ in AsyncThrowingStream { $0.finish() } },
+                proxyHTTP: { _, _, _, _ in ProxiedHTTPResponse(status: 200, headers: [:], body: Data()) }
+            )
+        )
+
+        // Resolve and drive ALL 4 domain contracts strictly via protocol existentials (zero concrete casts).
+        let trustDomain: any DeviceTrustDomain = try bridgeScope.require(DomainKeys.deviceTrust)
+        let workspaceDomain: any WorkspaceSyncDomain = try bridgeScope.require(DomainKeys.workspaceSync)
+        let conversationDomain: any ConversationSyncDomain = try bridgeScope.require(DomainKeys.conversationSync)
+        let bridgeDomain: any BridgeTransportDomain = try bridgeScope.require(DomainKeys.bridgeTransport)
+
+        let downgradedRecord = ListDevicesResponseDeviceRecord(
+            id: "dev-enc",
+            name: "Enc Mac",
+            color: nil,
+            platform: "darwin",
+            connectorVersion: "3.0.0",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-01-01T00:00:00Z",
+            lastSeenAt: "2026-01-01T00:00:00Z",
+            e2ePublicKeyHint: pubKey
+        )
+        #expect(trustDomain.isPaired("dev-enc"))
+        #expect(trustDomain.isNormalDowngraded(downgradedRecord))
+        #expect(trustDomain.isDowngraded(downgradedRecord))
+        #expect(!trustDomain.isAccessible(downgradedRecord))
+        #expect(trustDomain.pinnedDeviceIDs() == ["dev-enc"])
+
+        let (devScope, slots) = try #require(workspaceDomain.ensureDeviceSlots(for: "dev-enc"))
+        #expect(devScope.isLive)
+        #expect(workspaceDomain.deviceSlots(for: "dev-enc") != nil)
+        slots.deviceWatch.replace(under: devScope, name: "dw") { s in
+            try? await workspaceDomain.clock.sleep(ms: 10_000, scope: s)
+        }
+        #expect(workspaceDomain.isDeviceWatchActive(for: "dev-enc"))
+        workspaceDomain.pauseDeviceSettingsWatchers()
+        #expect(!workspaceDomain.isDeviceWatchActive(for: "dev-enc"))
+        workspaceDomain.pauseAllWatchLoopsForBackground()
+
+        let handle = try #require(conversationDomain.openConversation(deviceID: "dev-enc", sessionID: "sess-1"))
+        #expect(conversationDomain.activeConversationCount == 1)
+        #expect(conversationDomain.conversation() === handle)
+        conversationDomain.closeConversation(ifMatching: handle)
+        #expect(conversationDomain.activeConversationCount == 0)
+        conversationDomain.closeAllConversations()
+
+        #expect(
+            bridgeDomain.handle(
+                .rpcUnary(reqID: "req-1", deviceID: "dev-enc", service: "aa.v3.Unauthorized", method: "x", payload: .object([:]))
+            )
+        )
+        #expect(emittedCount.value == 1)
+        bridgeDomain.resetRouteScope()
+        bridgeDomain.cancelAll()
+        bridgeDomain.cancelAll(includeTerminals: true)
+
+        workspaceDomain.stopDeviceWatchers(for: "dev-enc")
+        workspaceDomain.stopAllDeviceWatchers()
+        workspaceDomain.stopControlWatch()
+        workspaceDomain.stopSessionsList()
+
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
 }
 
 private final class LockedStringList: @unchecked Sendable {

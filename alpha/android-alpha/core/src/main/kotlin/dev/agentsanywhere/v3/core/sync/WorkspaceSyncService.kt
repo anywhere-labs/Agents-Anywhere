@@ -173,12 +173,12 @@ public class WorkspaceSyncService(
     public val appScope: Scope,
     private val accountSession: AccountSessionService,
     private val deviceTopology: DeviceTopologyService,
-    public val clock: ClockService,
+    override val clock: ClockService,
 ) : WorkspaceSyncDomain {
     private val slotsLock = Any()
 
-    public val controlWatchSlot: ScopedTaskSlot = ScopedTaskSlot()
-    public val sessionsListSlot: ScopedTaskSlot = ScopedTaskSlot()
+    override val controlWatchSlot: ScopedTaskSlot = ScopedTaskSlot()
+    override val sessionsListSlot: ScopedTaskSlot = ScopedTaskSlot()
 
     init {
         val detach = accountSession.onAccountScopeChanged {
@@ -192,24 +192,24 @@ public class WorkspaceSyncService(
         }
     }
 
-    public val isControlWatchActive: Boolean
+    override val isControlWatchActive: Boolean
         get() = controlWatchSlot.isActive
 
-    public val isSessionsListActive: Boolean
+    override val isSessionsListActive: Boolean
         get() = sessionsListSlot.isActive
 
-    public fun stopControlWatch() {
+    override fun stopControlWatch() {
         controlWatchSlot.clear()
     }
 
-    public fun stopSessionsList() {
+    override fun stopSessionsList() {
         sessionsListSlot.clear()
     }
 
-    public fun deviceSlots(deviceId: String): DeviceWatchSlots? =
+    override fun deviceSlots(deviceId: String): DeviceWatchSlots? =
         deviceTopology.deviceScope(deviceId)?.get(deviceWatchSlotsKey)
 
-    public fun ensureDeviceSlots(deviceId: String): Pair<Scope, DeviceWatchSlots>? {
+    override fun ensureDeviceSlots(deviceId: String): Pair<Scope, DeviceWatchSlots>? {
         val scope = deviceTopology.ensureDeviceScope(deviceId) ?: return null
         if (!scope.isLive) return null
         val slots = synchronized(slotsLock) {
@@ -225,20 +225,20 @@ public class WorkspaceSyncService(
         return scope to slots
     }
 
-    public fun isDeviceWatchActive(deviceId: String): Boolean =
+    override fun isDeviceWatchActive(deviceId: String): Boolean =
         deviceSlots(deviceId)?.deviceWatch?.isActive == true
 
-    public fun isSessionWatchActive(deviceId: String): Boolean =
+    override fun isSessionWatchActive(deviceId: String): Boolean =
         deviceSlots(deviceId)?.sessionWatch?.isActive == true
 
-    public fun isCacheSaveActive(deviceId: String): Boolean =
+    override fun isCacheSaveActive(deviceId: String): Boolean =
         deviceSlots(deviceId)?.cacheSave?.isActive == true
 
     /**
      * Pauses low-priority `Device/watch` loops across all active device scopes in background while
      * keeping `sessionWatch`, `cacheSave`, and the authoritative `deviceScope` (with RPC plugins) live.
      */
-    public fun pauseDeviceSettingsWatchers() {
+    override fun pauseDeviceSettingsWatchers() {
         for (deviceId in deviceTopology.activeDeviceScopeIds) {
             deviceSlots(deviceId)?.deviceWatch?.clear()
         }
@@ -249,7 +249,7 @@ public class WorkspaceSyncService(
      * backgrounding while strictly preserving queued/in-flight `cacheSave` writes and the
      * authoritative `deviceScope`.
      */
-    public fun pauseAllWatchLoopsForBackground() {
+    override fun pauseAllWatchLoopsForBackground() {
         for (deviceId in deviceTopology.activeDeviceScopeIds) {
             deviceSlots(deviceId)?.let { slots ->
                 slots.deviceWatch.clear()
@@ -258,11 +258,11 @@ public class WorkspaceSyncService(
         }
     }
 
-    public fun stopDeviceWatchers(deviceId: String) {
+    override fun stopDeviceWatchers(deviceId: String) {
         deviceTopology.disposeDeviceScope(deviceId)
     }
 
-    public fun stopAllDeviceWatchers() {
+    override fun stopAllDeviceWatchers() {
         deviceTopology.disposeAllDeviceScopes()
     }
 
@@ -270,19 +270,17 @@ public class WorkspaceSyncService(
      * Launches a scoped `aa.v3.Device/watch` stream loop inside [deviceId]'s `deviceScope` using
      * `scopeDeviceRpcPlugins(watchScope, deviceId).device.watch()` and [clock]-driven backoff.
      */
-    public fun startDeviceWatch(
+    override fun startDeviceWatch(
         deviceId: String,
-        retryPolicy: WatchRetryPolicy = WatchRetryPolicy.DeviceWatch,
-        jitterProvider: (Long) -> Long = { maxMs ->
-            if (maxMs <= 0L) 0L else Random.nextLong(0L, maxMs + 1L)
-        },
-        shouldContinue: () -> Boolean = { true },
-        onAttemptStart: (() -> Unit)? = null,
-        classifyError: suspend (Throwable) -> Throwable = { it },
+        retryPolicy: WatchRetryPolicy,
+        jitterProvider: (Long) -> Long,
+        shouldContinue: () -> Boolean,
+        onAttemptStart: (() -> Unit)?,
+        classifyError: suspend (Throwable) -> Throwable,
         onEvent: suspend (DeviceWatchEvent) -> Unit,
-        onUnsupported: suspend () -> Unit = {},
-        onTerminalError: suspend (Throwable) -> Unit = {},
-        onRetryableError: suspend (Throwable) -> Unit = {},
+        onUnsupported: suspend () -> Unit,
+        onTerminalError: suspend (Throwable) -> Unit,
+        onRetryableError: suspend (Throwable) -> Unit,
     ): Scope? {
         val (deviceScope, slots) = ensureDeviceSlots(deviceId) ?: return null
         return slots.deviceWatch.replace(parent = deviceScope, name = "device-watch:$deviceId") { watchScope ->

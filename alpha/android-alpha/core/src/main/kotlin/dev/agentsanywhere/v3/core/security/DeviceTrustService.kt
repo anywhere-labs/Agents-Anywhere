@@ -130,24 +130,24 @@ public class DeviceTrustService(
     @Volatile
     private var trustStore: TrustStore = initialTrustStore
 
-    public fun replaceTrustStore(nextStore: TrustStore) {
+    override fun replaceTrustStore(nextStore: TrustStore) {
         trustStore = nextStore
     }
 
-    public fun record(deviceId: String): DeviceTrustRecord? = trustStore.record(deviceId)
+    override fun record(deviceId: String): DeviceTrustRecord? = trustStore.record(deviceId)
 
-    public fun pinnedDeviceIds(): Set<String> = trustStore.localE2eeDeviceIds()
+    override fun pinnedDeviceIds(): Set<String> = trustStore.localE2eeDeviceIds()
 
     public fun removeTrust(deviceId: String): DeviceTrustRecord? = trustStore.remove(deviceId)
 
-    public fun evaluate(
+    override fun evaluate(
         deviceId: String,
         presence: String,
         modeHint: String?,
         e2ePublicKeyHint: String?,
-        connectionKind: DeviceTrustConnectionKind = DeviceTrustConnectionKind.Cloud,
-        lanDirectRevoked: Boolean = false,
-        lanRelayHostAccessible: Boolean = true,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Boolean,
+        lanRelayHostAccessible: Boolean,
     ): DeviceTrustDecision {
         val pinned = if (connectionKind == DeviceTrustConnectionKind.Cloud) {
             trustStore.record(deviceId)?.let(PinnedTrustSnapshot::fromRecord)
@@ -168,11 +168,11 @@ public class DeviceTrustService(
         )
     }
 
-    public fun evaluate(
+    override fun evaluate(
         device: ListDevicesResponseDeviceRecord,
-        connectionKind: DeviceTrustConnectionKind = DeviceTrustConnectionKind.Cloud,
-        lanDirectRevoked: Boolean = false,
-        lanRelayHostAccessible: Boolean = true,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Boolean,
+        lanRelayHostAccessible: Boolean,
     ): DeviceTrustDecision = evaluate(
         deviceId = device.id,
         presence = device.presence,
@@ -183,10 +183,10 @@ public class DeviceTrustService(
         lanRelayHostAccessible = lanRelayHostAccessible,
     )
 
-    public fun isPaired(
+    override fun isPaired(
         deviceId: String,
-        connectionKind: DeviceTrustConnectionKind = DeviceTrustConnectionKind.Cloud,
-        lanDirectRevoked: Boolean = false,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Boolean,
     ): Boolean = evaluate(
         deviceId = deviceId,
         presence = "online",
@@ -196,21 +196,21 @@ public class DeviceTrustService(
         lanDirectRevoked = lanDirectRevoked,
     ).paired
 
-    public fun isDowngraded(
+    override fun isDowngraded(
         device: ListDevicesResponseDeviceRecord,
-        connectionKind: DeviceTrustConnectionKind = DeviceTrustConnectionKind.Cloud,
+        connectionKind: DeviceTrustConnectionKind,
     ): Boolean = evaluate(device = device, connectionKind = connectionKind).downgraded
 
-    public fun isNormalDowngraded(
+    override fun isNormalDowngraded(
         device: ListDevicesResponseDeviceRecord,
-        connectionKind: DeviceTrustConnectionKind = DeviceTrustConnectionKind.Cloud,
+        connectionKind: DeviceTrustConnectionKind,
     ): Boolean = evaluate(device = device, connectionKind = connectionKind).normalDowngraded
 
-    public fun isAccessible(
+    override fun isAccessible(
         device: ListDevicesResponseDeviceRecord,
-        connectionKind: DeviceTrustConnectionKind = DeviceTrustConnectionKind.Cloud,
-        lanDirectRevoked: Boolean = false,
-        lanRelayHostAccessible: Boolean = true,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Boolean,
+        lanRelayHostAccessible: Boolean,
     ): Boolean = evaluate(
         device = device,
         connectionKind = connectionKind,

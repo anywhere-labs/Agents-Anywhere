@@ -232,9 +232,9 @@ final class AppModel {
     @ObservationIgnored let appScope: Scope
     @ObservationIgnored let accountSessionService: AccountSessionService
     @ObservationIgnored let deviceTopologyService: DeviceTopologyService
-    @ObservationIgnored let deviceTrustService: DeviceTrustService
-    @ObservationIgnored let workspaceSyncService: WorkspaceSyncService
-    @ObservationIgnored let conversationSyncService: ConversationSyncService
+    @ObservationIgnored let deviceTrustService: any DeviceTrustDomain
+    @ObservationIgnored let workspaceSyncService: any WorkspaceSyncDomain
+    @ObservationIgnored let conversationSyncService: any ConversationSyncDomain
     var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
     @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
     @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0

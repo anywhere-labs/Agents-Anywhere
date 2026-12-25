@@ -1,21 +1,271 @@
-// Canonical Cordis-Lite v0.3 Layer 4 domain service keys (`DomainKeys`), forward-compatible
-// marker contracts, and unified core domain mount helper (`mountCoreDomainServices`).
+// Canonical Cordis-Lite v0.3 Layer 4 domain contracts (`WorkspaceSyncDomain`,
+// `ConversationSyncDomain`, `DeviceTrustDomain`, `BridgeTransportDomain`), service keys
+// (`DomainKeys`), and unified core domain mount helper (`mountCoreDomainServices`).
 //
 // 1:1 mirror of Android `:core/services/DomainServices.kt`.
+//
+// ## Injection & Resolution Guide
+// - **App root composition (`AppModel` / `AppState`)**: constructs concrete Layer 4 services
+//   (`WorkspaceSyncService`, `ConversationSyncService`, `DeviceTrustService`,
+//   `BridgeTransportDispatcher`), mounts them once onto `appScope` (or `bridgeScope`) via
+//   `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`, and exposes
+//   them as protocol existentials (`any *Domain`) to downstream view models and coordinators.
+// - **Cross-domain & feature coordinators**: depend ONLY on the minimal domain protocols below
+//   (or resolve them dynamically via `scope.require(DomainKeys.*)` / `scope.get(DomainKeys.*)`)
+//   so coordinators, view controllers, and behavioral tests stay decoupled from concrete wiring.
 
 import Foundation
 
-/// Marker contract for the Layer 4 workspace & sidebar sync domain service.
-public protocol WorkspaceSyncDomain: Sendable {}
+/// Minimal Layer 4 contract for workspace & per-device watcher orchestration.
+public protocol WorkspaceSyncDomain: Sendable {
+    var clock: any ClockService { get }
+    var controlWatchSlot: ScopedTaskSlot { get }
+    var sessionsListSlot: ScopedTaskSlot { get }
+    var isControlWatchActive: Bool { get }
+    var isSessionsListActive: Bool { get }
 
-/// Marker contract for the Layer 4 active conversation sync domain service.
-public protocol ConversationSyncDomain: Sendable {}
+    func stopControlWatch()
+    func stopSessionsList()
+    func deviceSlots(for deviceID: String) -> DeviceWatchSlots?
+    func ensureDeviceSlots(for deviceID: String) -> (scope: Scope, slots: DeviceWatchSlots)?
+    func isDeviceWatchActive(for deviceID: String) -> Bool
+    func isSessionWatchActive(for deviceID: String) -> Bool
+    func isCacheSaveActive(for deviceID: String) -> Bool
+    func pauseDeviceSettingsWatchers()
+    func pauseAllWatchLoopsForBackground()
+    func stopDeviceWatchers(for deviceID: String)
+    func stopAllDeviceWatchers()
 
-/// Marker contract for the Layer 4 SAS pairing, device trust, and share domain service.
-public protocol DeviceTrustDomain: Sendable {}
+    @discardableResult
+    func startDeviceWatch(
+        for deviceID: String,
+        retryPolicy: WatchRetryPolicy,
+        jitterProvider: @escaping @Sendable (Int64) -> Int64,
+        shouldContinue: @escaping @Sendable () async -> Bool,
+        onAttemptStart: (@Sendable () async -> Void)?,
+        classifyError: @escaping @Sendable (any Error) async -> any Error,
+        onEvent: @escaping @Sendable (DeviceWatchEvent) async -> Void,
+        onUnsupported: @escaping @Sendable () async -> Void,
+        onTerminalError: @escaping @Sendable (any Error) async -> Void,
+        onRetryableError: @escaping @Sendable (any Error) async -> Void
+    ) -> Scope?
+}
 
-/// Marker contract for the Layer 4 native WebView bridge transport domain service.
-public protocol BridgeTransportDomain: Sendable {}
+public extension WorkspaceSyncDomain {
+    @discardableResult
+    func startDeviceWatch(
+        for deviceID: String,
+        retryPolicy: WatchRetryPolicy = .deviceWatch,
+        jitterProvider: @escaping @Sendable (Int64) -> Int64 = { maxMs in
+            maxMs > 0 ? Int64.random(in: 0...maxMs) : 0
+        },
+        shouldContinue: @escaping @Sendable () async -> Bool = { true },
+        onAttemptStart: (@Sendable () async -> Void)? = nil,
+        classifyError: @escaping @Sendable (any Error) async -> any Error = { $0 },
+        onEvent: @escaping @Sendable (DeviceWatchEvent) async -> Void,
+        onUnsupported: @escaping @Sendable () async -> Void = {},
+        onTerminalError: @escaping @Sendable (any Error) async -> Void = { _ in },
+        onRetryableError: @escaping @Sendable (any Error) async -> Void = { _ in }
+    ) -> Scope? {
+        startDeviceWatch(
+            for: deviceID,
+            retryPolicy: retryPolicy,
+            jitterProvider: jitterProvider,
+            shouldContinue: shouldContinue,
+            onAttemptStart: onAttemptStart,
+            classifyError: classifyError,
+            onEvent: onEvent,
+            onUnsupported: onUnsupported,
+            onTerminalError: onTerminalError,
+            onRetryableError: onRetryableError
+        )
+    }
+}
+
+/// Minimal Layer 4 contract for multi-window active conversation lifecycle & sync state.
+public protocol ConversationSyncDomain: Sendable {
+    var clock: any ClockService { get }
+    var currentConversation: ActiveConversationHandle? { get }
+    var activeWindowIDs: Set<String> { get }
+    var activeConversationCount: Int { get }
+    var currentPhase: ConversationSyncPhase { get }
+    var awaitingFreshSnapshot: Bool { get }
+
+    func conversation(windowID: String) -> ActiveConversationHandle?
+
+    @discardableResult
+    func openConversation(
+        deviceID: String,
+        sessionID: String,
+        windowID: String
+    ) -> ActiveConversationHandle?
+
+    func closeConversation(
+        windowID: String,
+        ifMatching: ActiveConversationHandle?
+    )
+
+    func closeAllConversations()
+}
+
+public extension ConversationSyncDomain {
+    func conversation(
+        windowID: String = ConversationSyncService.defaultWindowID
+    ) -> ActiveConversationHandle? {
+        conversation(windowID: windowID)
+    }
+
+    @discardableResult
+    func openConversation(
+        deviceID: String,
+        sessionID: String,
+        windowID: String = ConversationSyncService.defaultWindowID
+    ) -> ActiveConversationHandle? {
+        openConversation(deviceID: deviceID, sessionID: sessionID, windowID: windowID)
+    }
+
+    func closeConversation(
+        windowID: String = ConversationSyncService.defaultWindowID,
+        ifMatching: ActiveConversationHandle? = nil
+    ) {
+        closeConversation(windowID: windowID, ifMatching: ifMatching)
+    }
+}
+
+/// Minimal Layer 4 contract for E2EE trust lookup, anti-downgrade, and accessibility policy.
+public protocol DeviceTrustDomain: Sendable {
+    func replaceTrustStore(_ nextStore: TrustStore)
+    func record(for deviceID: String) -> DeviceTrustRecord?
+    func pinnedDeviceIDs() -> Set<String>
+
+    func evaluate(
+        deviceID: String,
+        presence: String,
+        modeHint: String?,
+        e2ePublicKeyHint: String?,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Bool,
+        lanRelayHostAccessible: Bool
+    ) -> DeviceTrustDecision
+
+    func evaluate(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Bool,
+        lanRelayHostAccessible: Bool
+    ) -> DeviceTrustDecision
+
+    func isPaired(
+        _ deviceID: String,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Bool
+    ) -> Bool
+
+    func isDowngraded(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind
+    ) -> Bool
+
+    func isNormalDowngraded(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind
+    ) -> Bool
+
+    func isAccessible(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind,
+        lanDirectRevoked: Bool,
+        lanRelayHostAccessible: Bool
+    ) -> Bool
+}
+
+public extension DeviceTrustDomain {
+    func evaluate(
+        deviceID: String,
+        presence: String,
+        modeHint: String?,
+        e2ePublicKeyHint: String?,
+        connectionKind: DeviceTrustConnectionKind = .cloud,
+        lanDirectRevoked: Bool = false,
+        lanRelayHostAccessible: Bool = true
+    ) -> DeviceTrustDecision {
+        evaluate(
+            deviceID: deviceID,
+            presence: presence,
+            modeHint: modeHint,
+            e2ePublicKeyHint: e2ePublicKeyHint,
+            connectionKind: connectionKind,
+            lanDirectRevoked: lanDirectRevoked,
+            lanRelayHostAccessible: lanRelayHostAccessible
+        )
+    }
+
+    func evaluate(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind = .cloud,
+        lanDirectRevoked: Bool = false,
+        lanRelayHostAccessible: Bool = true
+    ) -> DeviceTrustDecision {
+        evaluate(
+            device,
+            connectionKind: connectionKind,
+            lanDirectRevoked: lanDirectRevoked,
+            lanRelayHostAccessible: lanRelayHostAccessible
+        )
+    }
+
+    func isPaired(
+        _ deviceID: String,
+        connectionKind: DeviceTrustConnectionKind = .cloud,
+        lanDirectRevoked: Bool = false
+    ) -> Bool {
+        isPaired(deviceID, connectionKind: connectionKind, lanDirectRevoked: lanDirectRevoked)
+    }
+
+    func isDowngraded(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind = .cloud
+    ) -> Bool {
+        isDowngraded(device, connectionKind: connectionKind)
+    }
+
+    func isNormalDowngraded(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind = .cloud
+    ) -> Bool {
+        isNormalDowngraded(device, connectionKind: connectionKind)
+    }
+
+    func isAccessible(
+        _ device: ListDevicesResponseDeviceRecord,
+        connectionKind: DeviceTrustConnectionKind = .cloud,
+        lanDirectRevoked: Bool = false,
+        lanRelayHostAccessible: Bool = true
+    ) -> Bool {
+        isAccessible(
+            device,
+            connectionKind: connectionKind,
+            lanDirectRevoked: lanDirectRevoked,
+            lanRelayHostAccessible: lanRelayHostAccessible
+        )
+    }
+}
+
+/// Minimal Layer 4 contract for scoped `aa.native/3` WebView bridge transport dispatching.
+public protocol BridgeTransportDomain: Sendable {
+    func resetRouteScope()
+
+    @discardableResult
+    func handle(_ message: WebToNativeMessage) -> Bool
+
+    func cancelAll(includeTerminals: Bool)
+}
+
+public extension BridgeTransportDomain {
+    func cancelAll(includeTerminals: Bool = false) {
+        cancelAll(includeTerminals: includeTerminals)
+    }
+}
 
 /// Canonical Cordis-Lite service keys for Layer 4 domain services shared across iOS (`AAClientCore`)
 /// and Android (`:core`).

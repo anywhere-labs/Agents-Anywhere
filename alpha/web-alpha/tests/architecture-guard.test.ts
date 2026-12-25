@@ -298,6 +298,14 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(prodDomainCorpus).toContain("MeshCallRpcService")
     expect(prodDomainCorpus).toContain("registerTargetedRpcPlugins")
 
+    // Incremental per-device watch invariant: workbench-provider.tsx must delegate to
+    // createDeviceWatchController and never regress to a single watchedDevicesKey full-abort loop.
+    const workbenchProviderSrc = stripComments(
+      readFileSync(path.join(root, "lib/state/workbench-provider.tsx"), "utf8"),
+    )
+    expect(workbenchProviderSrc).toContain("createDeviceWatchController")
+    expect(workbenchProviderSrc).not.toContain("watchedDevicesKey")
+
     expect(offenders).toEqual([])
   })
 
@@ -427,7 +435,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const legacyCeilings = new Map<string, number>([
       ["components/workbench/workbench-sidebar.tsx", 1870],
       ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 2100],
-      ["lib/state/workbench-provider.tsx", 2000],
+      ["lib/state/workbench-provider.tsx", 1780],
       ["lib/api/control-http.ts", 2400],
       ["components/workbench/file-browser.tsx", 2300],
       ["app/(workbench)/devices/[deviceId]/page.tsx", 2300],

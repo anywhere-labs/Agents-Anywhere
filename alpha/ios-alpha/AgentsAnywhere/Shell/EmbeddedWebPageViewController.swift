@@ -30,7 +30,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var isChromeModalOpen = false
     private var lastSyncedSafeTop: Int = -1
     private let bridgeScopeSlot = ScopedTaskSlot()
-    private var bridgeDispatcher: BridgeTransportDispatcher?
+    private var bridgeDispatcher: (any BridgeTransportDomain)?
     private let terminalBridge = TerminalStreamBridge()
     private var deviceExtraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var deviceCtrlLatched = false
