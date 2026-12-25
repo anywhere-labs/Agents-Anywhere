@@ -28,6 +28,8 @@ import dev.agentsanywhere.v3.core.bridge.BridgeTransportDispatcher
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
+import dev.agentsanywhere.v3.core.merge.DeviceMergeState
+import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.composer.ComposerChipLayoutSolver
 import dev.agentsanywhere.v3.core.composer.ComposerSelectionPartition
 import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
@@ -171,6 +173,62 @@ class CoreSprintLogicTest {
         assertEquals("/Users/alice/main-repo", built.regular.first().cwd)
         assertTrue(built.regular.first().hasRunning)
         assertEquals(listOf("s-scratch"), built.recentTemporary.map { it.id })
+
+        // Ranked items with valid sortKey precede legacy/unranked empty-sortKey items in manual mode,
+        // newly created items with top sortKey sit #1, pinned projects honor sortKey in recent mode,
+        // and running projects tie-break by updatedAt DESC.
+        val rankedManual = SidebarTree.buildProjects(
+            deviceIds = listOf("d1"),
+            sessions = listOf(
+                MergedSessionSummary(id = "s-old", title = "Old", agent = "codex", deviceId = "d1", cwd = "/work/alpha", state = "idle", sortKey = "a0", updatedAt = "2026-12-12T08:00:00Z"),
+                MergedSessionSummary(id = "s-new-top", title = "New", agent = "codex", deviceId = "d1", cwd = "/work/alpha", state = "idle", sortKey = "F", updatedAt = "2026-12-12T12:00:00Z"),
+                MergedSessionSummary(id = "s-legacy", title = "Legacy", agent = "codex", deviceId = "d1", cwd = "/work/alpha", state = "idle", sortKey = "", updatedAt = "2026-01-01T00:00:00Z"),
+                MergedSessionSummary(id = "s-legacy-proj", title = "Legacy Proj", agent = "codex", deviceId = "d1", cwd = "/work/legacy-unrecorded", state = "idle", sortKey = "", updatedAt = "2026-01-01T00:00:00Z"),
+            ),
+            projectsByDevice = mapOf(
+                "d1" to listOf(
+                    SidebarProjectInput(id = "p-alpha", cwd = "/work/alpha", name = "Alpha", pinned = false, sortKey = "a0", archived = false, manual = true, updatedAt = "2026-12-12T08:00:00Z"),
+                    SidebarProjectInput(id = "p-new-top", cwd = "/work/new-top", name = "New Top", pinned = false, sortKey = "F", archived = false, manual = true, updatedAt = "2026-12-12T12:00:00Z"),
+                ),
+            ),
+            sortModeByDevice = mapOf("d1" to SessionSortMode.MANUAL),
+        )
+        assertEquals(listOf("/work/new-top", "/work/alpha", "/work/legacy-unrecorded"), rankedManual.regular.map { it.cwd })
+        assertEquals(listOf("s-new-top", "s-old", "s-legacy"), rankedManual.regular[1].sessions.map { it.id })
+
+        val pinnedAndRunning = SidebarTree.buildProjects(
+            deviceIds = listOf("d1"),
+            sessions = listOf(
+                MergedSessionSummary(id = "s-run-old", title = "Run Old", agent = "codex", deviceId = "d1", cwd = "/work/aaa-run", state = "running", updatedAt = "2026-12-12T08:00:00Z"),
+                MergedSessionSummary(id = "s-run-new", title = "Run New", agent = "codex", deviceId = "d1", cwd = "/work/zzz-run", state = "running", updatedAt = "2026-12-12T12:00:00Z"),
+            ),
+            projectsByDevice = mapOf(
+                "d1" to listOf(
+                    SidebarProjectInput(id = "pin2", cwd = "/work/pin2", name = "Pin 2", pinned = true, sortKey = "b0", archived = false, manual = true, updatedAt = "2026-12-12T12:00:00Z"),
+                    SidebarProjectInput(id = "pin1", cwd = "/work/pin1", name = "Pin 1", pinned = true, sortKey = "a0", archived = false, manual = true, updatedAt = "2026-12-12T07:00:00Z"),
+                ),
+            ),
+            sortModeByDevice = mapOf("d1" to SessionSortMode.RECENT),
+        )
+        assertEquals(listOf("pin1", "pin2"), pinnedAndRunning.pinned.map { it.projectId })
+        assertEquals(listOf("/work/zzz-run", "/work/aaa-run"), pinnedAndRunning.regular.map { it.cwd })
+
+        // SessionMerge.mergedSessions must be strictly transitive when mixing ranked sortKey and missing sortKey pinned sessions.
+        val sA = MergedSessionSummary(id = "A", title = "A", agent = "codex", deviceId = "d1", cwd = "/work", state = "idle", pinned = true, sortKey = "F", updatedAt = "2026-12-01T00:00:00Z")
+        val sB = MergedSessionSummary(id = "B", title = "B", agent = "codex", deviceId = "d1", cwd = "/work", state = "idle", pinned = true, sortKey = "V", updatedAt = "2026-12-18T00:00:00Z")
+        val sC = MergedSessionSummary(id = "C", title = "C", agent = "codex", deviceId = "d2", cwd = "/work", state = "idle", pinned = true, sortKey = null, updatedAt = "2026-12-10T00:00:00Z")
+        val perms = listOf(
+            listOf(sA, sB, sC), listOf(sA, sC, sB),
+            listOf(sB, sA, sC), listOf(sB, sC, sA),
+            listOf(sC, sA, sB), listOf(sC, sB, sA),
+        )
+        for (perm in perms) {
+            val state = SessionMergeState(
+                byDevice = mapOf("d" to DeviceMergeState(status = "ok", stale = false, sessions = perm)),
+            )
+            assertEquals(listOf("A", "B", "C"), SessionMerge.mergedSessions(state, SessionSortMode.RECENT).map { it.id })
+            assertEquals(listOf("A", "B", "C"), SessionMerge.mergedSessions(state, SessionSortMode.MANUAL).map { it.id })
+        }
     }
 
     @Test
@@ -633,5 +691,71 @@ class CoreSprintLogicTest {
             mapOf("interact" to AapCapabilityState(supported = true, available = false, reason = "turn_running")),
         )
         assertTrue(ComposerSessionAccess.canInteract(interactTransient, isOffline = false))
+    }
+
+    @Test
+    fun aapSessionDecodesCodexProviderLockAndLegacyPayloadsCleanly() {
+        val lockedJson = """
+            {
+              "id": "codex:t-1",
+              "agent": { "id": "codex", "title": "Codex" },
+              "title": "Old AA Thread",
+              "cwd": "/tmp/repo",
+              "status": "idle",
+              "created_at": "2026-12-16T00:00:00Z",
+              "updated_at": "2026-12-16T00:00:10Z",
+              "capabilities": {
+                "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" },
+                "fork": { "supported": true, "available": true }
+              },
+              "ext": {
+                "codex/thread_model_provider": "aa",
+                "codex/active_model_provider": "custom",
+                "codex/available_model_providers": [
+                  { "id": "custom", "name": "custom" },
+                  { "id": "openai", "name": "OpenAI" }
+                ]
+              }
+            }
+        """.trimIndent()
+        val locked = AAJson.decodeFromString(AapSession.serializer(), lockedJson)
+        assertTrue(locked.isProviderUnavailable)
+        assertEquals("aa", locked.providerLock?.threadProvider)
+        assertEquals("custom", locked.providerLock?.activeProvider)
+        assertEquals(
+            listOf(
+                dev.agentsanywhere.v3.core.aap.AapProviderOption("custom", "custom"),
+                dev.agentsanywhere.v3.core.aap.AapProviderOption("openai", "OpenAI"),
+            ),
+            locked.providerLock?.availableProviders,
+        )
+        assertTrue(
+            ComposerSessionAccess.isSessionReadOnly(
+                session = locked,
+                isRunning = false,
+                isWaitingInteraction = false,
+                canQueue = false,
+                canSteer = false,
+            ),
+        )
+
+        // Backward-compat: older payloads missing ext decode without error.
+        val legacyJson = """
+            {
+              "id": "codex:t-2",
+              "agent": { "id": "codex", "title": "Codex" },
+              "title": "Legacy Locked",
+              "status": "idle",
+              "created_at": "2026-12-16T00:00:00Z",
+              "updated_at": "2026-12-16T00:00:10Z",
+              "capabilities": {
+                "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" }
+              }
+            }
+        """.trimIndent()
+        val legacy = AAJson.decodeFromString(AapSession.serializer(), legacyJson)
+        assertTrue(legacy.isProviderUnavailable)
+        assertNull(legacy.providerLock?.threadProvider)
+        assertTrue(legacy.providerLock?.availableProviders?.isEmpty() == true)
     }
 }

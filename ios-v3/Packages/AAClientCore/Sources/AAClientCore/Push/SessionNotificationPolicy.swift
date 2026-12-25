@@ -4,16 +4,28 @@
 
 import Foundation
 
-public enum SessionNotificationKind: String, Sendable, Equatable {
+public enum SessionNotificationKind: String, Sendable, Equatable, Hashable {
     case approval
+    case question
     case complete
     case error
 
     public var pushEventType: String {
         switch self {
         case .approval: return "approval"
+        case .question: return "question"
         case .complete: return "activity"
         case .error: return "error"
+        }
+    }
+
+    public init?(pushEventType: String) {
+        switch pushEventType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "approval": self = .approval
+        case "question": self = .question
+        case "activity", "complete": self = .complete
+        case "error": self = .error
+        default: return nil
         }
     }
 }
@@ -21,23 +33,32 @@ public enum SessionNotificationKind: String, Sendable, Equatable {
 public struct SessionNotificationPreferences: Sendable, Equatable {
     public var enabled: Bool
     public var onApproval: Bool
+    public var onQuestion: Bool
     public var onComplete: Bool
     public var onError: Bool
+    public var soundEnabled: Bool
+    public var questionSoundEnabled: Bool
     public var notifySharedActivity: Bool
     public var onlyWhenBackground: Bool
 
     public init(
         enabled: Bool = true,
         onApproval: Bool = true,
+        onQuestion: Bool = true,
         onComplete: Bool = true,
         onError: Bool = true,
+        soundEnabled: Bool = true,
+        questionSoundEnabled: Bool = false,
         notifySharedActivity: Bool = false,
         onlyWhenBackground: Bool = true
     ) {
         self.enabled = enabled
         self.onApproval = onApproval
+        self.onQuestion = onQuestion
         self.onComplete = onComplete
         self.onError = onError
+        self.soundEnabled = soundEnabled
+        self.questionSoundEnabled = questionSoundEnabled
         self.notifySharedActivity = notifySharedActivity
         self.onlyWhenBackground = onlyWhenBackground
     }
@@ -63,6 +84,18 @@ public struct SessionInterruptTracker: Sendable {
 
     public mutating func clear(deviceID: String, sessionID: String) {
         markedAtByKey.removeValue(forKey: Self.key(deviceID: deviceID, sessionID: sessionID))
+    }
+
+    /// Non-consuming check for whether the session was manually interrupted within the last 15 seconds.
+    public func isRecentlyInterrupted(
+        deviceID: String,
+        sessionID: String,
+        now: Date = Date()
+    ) -> Bool {
+        let k = Self.key(deviceID: deviceID, sessionID: sessionID)
+        guard let ts = markedAtByKey[k] else { return false }
+        let elapsed = now.timeIntervalSince(ts)
+        return elapsed >= 0 && elapsed < Self.suppressWindowSeconds
     }
 
     /// Consumes and returns `true` when the session was manually interrupted within the last 15 seconds.
@@ -166,6 +199,8 @@ public enum SessionNotificationPolicy {
         switch kind {
         case .approval where !prefs.onApproval:
             return false
+        case .question where !prefs.onQuestion:
+            return false
         case .complete where !prefs.onComplete:
             return false
         case .error where !prefs.onError:
@@ -175,6 +210,19 @@ public enum SessionNotificationPolicy {
         }
         if isAppForeground && isViewingTarget { return false }
         if prefs.onlyWhenBackground && isAppForeground { return false }
+        return true
+    }
+
+    /// Determines whether a delivered notification of `kind` should play an audible sound.
+    /// Non-blocking questions are silent by default (`questionSoundEnabled == false`).
+    public static func shouldPlaySound(
+        kind: SessionNotificationKind,
+        prefs: SessionNotificationPreferences
+    ) -> Bool {
+        guard prefs.soundEnabled else { return false }
+        if kind == .question {
+            return prefs.questionSoundEnabled
+        }
         return true
     }
 

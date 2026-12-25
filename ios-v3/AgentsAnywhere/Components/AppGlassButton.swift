@@ -10,6 +10,7 @@ struct AppGlassButton: View {
     let systemImage: String?
     let role: ButtonRole?
     let style: Style
+    let controlSize: ControlSize
     let isLoading: Bool
     let disabled: Bool
     let maxWidth: CGFloat?
@@ -22,6 +23,7 @@ struct AppGlassButton: View {
         systemImage: String? = nil,
         role: ButtonRole? = nil,
         style: Style = .regular,
+        controlSize: ControlSize = .large,
         isLoading: Bool = false,
         disabled: Bool = false,
         maxWidth: CGFloat? = .infinity,
@@ -31,6 +33,7 @@ struct AppGlassButton: View {
         self.systemImage = systemImage
         self.role = role
         self.style = style
+        self.controlSize = controlSize
         self.isLoading = isLoading
         self.disabled = disabled
         self.maxWidth = maxWidth
@@ -41,6 +44,7 @@ struct AppGlassButton: View {
         systemImage: String,
         role: ButtonRole? = nil,
         style: Style = .regular,
+        controlSize: ControlSize = .large,
         isLoading: Bool = false,
         disabled: Bool = false,
         maxWidth: CGFloat? = nil,
@@ -50,6 +54,7 @@ struct AppGlassButton: View {
         self.systemImage = systemImage
         self.role = role
         self.style = style
+        self.controlSize = controlSize
         self.isLoading = isLoading
         self.disabled = disabled
         self.maxWidth = maxWidth
@@ -82,7 +87,7 @@ struct AppGlassButton: View {
                 .frame(maxWidth: maxWidth)
         }
         .buttonBorderShape(title == nil ? .circle : .capsule)
-        .controlSize(.large)
+        .controlSize(controlSize)
         .disabled(disabled || isLoading)
         .animation(.easeInOut(duration: 0.18), value: isLoading)
     }

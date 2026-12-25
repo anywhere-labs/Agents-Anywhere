@@ -31,11 +31,14 @@ import { toast } from "sonner"
 import { ThreadEnvContext, useThreadEnv, type OpenTarget, type ThreadEnv } from "@/components/conversation/env"
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
+import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { invalidateDeviceImage, useDeviceImageRevision } from "@/lib/attachments/previews"
 import { resolveMarkdownLinkTarget } from "@/lib/file-refs"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { getMobileBridge } from "@/lib/mobile-embed/bridge"
+import { dispatchAppRouteToMobileBridge } from "@/lib/nav-links"
 import { getDesktopBridge, isDesktopApp, openDesktopTempPreview, openExternalUrl } from "@/lib/platform/desktop"
 import { isUsableLocalPath, runOpenLocalPath } from "@/lib/platform/local-file-actions"
 import {
@@ -948,13 +951,13 @@ function JsonNode({
     let rawCopy: string
     if (typeof value === "string") {
       rawCopy = value
-      rendered = <span className="break-all text-emerald-600 dark:text-emerald-400">&quot;{value}&quot;</span>
+      rendered = <span className="break-all text-success">&quot;{value}&quot;</span>
     } else if (typeof value === "number") {
       rawCopy = String(value)
-      rendered = <span className="text-sky-600 dark:text-sky-400">{rawCopy}</span>
+      rendered = <span className="text-series-1">{rawCopy}</span>
     } else if (typeof value === "boolean") {
       rawCopy = String(value)
-      rendered = <span className="text-amber-600 dark:text-amber-400">{rawCopy}</span>
+      rendered = <span className="text-warning">{rawCopy}</span>
     } else {
       rawCopy = "null"
       rendered = <span className="italic text-muted-foreground">null</span>
@@ -1309,6 +1312,7 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
   threadEnv?: ThreadEnv
 }) {
   const parentEnv = useThreadEnv()
+  const { navigateAppRoute } = useWorkbenchUi()
   const baseEnv = threadEnv ?? parentEnv
 
   const markdownEnv = useMemo<ThreadEnv>(
@@ -1326,6 +1330,16 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
             nativeOpenLink(resolved.url)
           } else {
             openExternalUrl(resolved.url)
+          }
+          return
+        }
+        if (resolved.kind === "app_route") {
+          if (threadEnv) {
+            threadEnv.open(resolved)
+          } else if (isNativeMobileBridgeActive()) {
+            dispatchAppRouteToMobileBridge(getMobileBridge(), resolved.route)
+          } else {
+            navigateAppRoute(resolved.route)
           }
           return
         }
@@ -1357,7 +1371,7 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
         openResolvedFile(resolved.path, resolved.line)
       },
     }),
-    [baseEnv, cwd, device, onOpenPath, path, refreshNonce, threadEnv, tunnelManager]
+    [baseEnv, cwd, device, navigateAppRoute, onOpenPath, path, refreshNonce, threadEnv, tunnelManager]
   )
 
   const ImageRenderer = useMemo(() => {

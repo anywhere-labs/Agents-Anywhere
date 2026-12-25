@@ -1,12 +1,38 @@
+/**
+ * Durable SQLite store (`<dataDir>/state.db`, `0o600`, WAL, `foreign_keys = ON`, `busy_timeout = 5000`)
+ * for authoritative, non-reconstructible Connector state: device identity, cloud profiles & E2EE
+ * keys, paired clients (cloud + LAN), LAN peers, projects, session metadata/sidecars, agent configs,
+ * and provider bindings. Reconstructible caches live separately in `cache-db.ts`.
+ *
+ * Invariants:
+ * - SSOT content barrier: `session_sidecar_items` is strictly metadata-only; `assertNoForbiddenSidecarKeys`
+ *   throws `RangeError` on `text`/`content`/`output`/`diff`/`body`/`messages`/`tool_output`/`tool_input`.
+ * - Forward-version safety: refuses startup when `PRAGMA user_version > STATE_SCHEMA_VERSION`;
+ *   older schemas evolve via idempotent `PRAGMA table_info` + `ALTER TABLE ADD COLUMN`.
+ * - `allowMcp` legacy flag stays synchronized with `allowLocalMcp` / `allowCloudMcp`.
+ *
+ * Gotchas:
+ * - Keep new columns nullable or defaulted so older binaries and rolling upgrades remain safe.
+ * - One-time `migration:windows_project_paths` normalizes Windows drive paths inside a transaction.
+ */
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { midpoint } from "../common/fractional-index.js";
+import {
+  REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION,
+  REPAIR_TAIL_SORT_KEYS_MIGRATION,
+  computeChronologicalProjectSortKey,
+  computeChronologicalSessionSortKey,
+  normalizeProjectPartitionSortKeys,
+  normalizeSessionPartitionSortKeys,
+  repairDegenerateTailProjectSortKeys,
+  repairDegenerateTailSessionSortKeys,
+} from "./session-sort-keys.js";
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
 import { generateX25519KeypairSync } from "../runtime/lan/crypto.js";
 import {
-  DEFAULT_LAN_SETTINGS,
   normalizeLanSettings,
   type LanClientIdentity,
   type LanEndpointSpec,
@@ -61,6 +87,8 @@ export interface GlobalSettings {
   serviceProxy: ProxyConfig;
   /** Outbound proxy policy for newly opened terminals and one-shot terminal commands (`system` | `custom` | `direct` = do not inject). */
   terminalProxy: ProxyConfig;
+  /** Product Improvement Program (anonymous telemetry & diagnostics) per-device toggle (default `true`). */
+  telemetryEnabled: boolean;
 }
 
 export interface PendingCloudAppearanceSync {
@@ -69,6 +97,19 @@ export interface PendingCloudAppearanceSync {
 }
 
 const PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY = "pending_cloud_appearance_sync";
+const TELEMETRY_ANON_ID_KV_KEY = "telemetry_anon_id";
+const TELEMETRY_ANON_ID_RE = /^[0-9a-f]{32}$/;
+
+interface PersistedTelemetryAnonId {
+  month: string;
+  anonId: string;
+}
+
+function formatUtcYearMonth(date: Date): string {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
 
 const DEVICE_COLOR_RE = /^[a-z0-9_-]{1,32}$/;
 
@@ -79,9 +120,14 @@ export function normalizeDeviceColor(raw: unknown): string | null {
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity";
+export type AgyTransport = "acp" | "native";
 
 function parseAgyAppDataDir(raw: unknown): AgyAppDataDir | null {
   return raw === "antigravity-cli" || raw === "antigravity" ? raw : null;
+}
+
+function parseAgyTransport(raw: unknown): AgyTransport | null {
+  return raw === "acp" || raw === "native" ? raw : null;
 }
 
 export interface AgentConfigRecord {
@@ -96,6 +142,10 @@ export interface AgentConfigRecord {
   scratchDirs: string[] | null;
   /** Antigravity only: where newly created conversations are stored (`null` defaults to `"antigravity-cli"`). */
   agyAppDataDir: AgyAppDataDir | null;
+  /** Antigravity only: transport mode (`null` defaults to `"acp"`; `"native"` opts into Connect RPC + Desktop Sidecar). */
+  agyTransport?: AgyTransport | null;
+  /** Codex only: opt-in local Go `codex-bridge` + temporary `chatgpt_base_url` patching for Codex Desktop live sessions. */
+  codexDesktopBridge?: boolean | null;
   /** Per-agent outbound proxy configuration (`null` defaults to `{ mode: "system", url: null, noProxy: null }`). */
   proxy?: ProxyConfig | null;
   /** Inherit the agent's default when unset. */
@@ -434,6 +484,12 @@ export class StateDb {
     if (!agentConfigCols.some((c) => String(c.name) === "auto_title")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN auto_title INTEGER;");
     }
+    if (!agentConfigCols.some((c) => String(c.name) === "agy_transport")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN agy_transport TEXT;");
+    }
+    if (!agentConfigCols.some((c) => String(c.name) === "codex_desktop_bridge")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN codex_desktop_bridge INTEGER;");
+    }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
       this.db.exec("ALTER TABLE custom_agents ADD COLUMN scratch_dirs_json TEXT;");
@@ -505,6 +561,18 @@ export class StateDb {
       this.transaction(() => {
         this.normalizeStoredWindowsPaths();
         this.setKv(WINDOWS_PROJECT_PATHS_MIGRATION, true);
+      });
+    }
+    if (!this.getKv<boolean>(REPAIR_TAIL_SORT_KEYS_MIGRATION)) {
+      this.transaction(() => {
+        repairDegenerateTailSessionSortKeys(this.db);
+        this.setKv(REPAIR_TAIL_SORT_KEYS_MIGRATION, true);
+      });
+    }
+    if (!this.getKv<boolean>(REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION)) {
+      this.transaction(() => {
+        repairDegenerateTailProjectSortKeys(this.db);
+        this.setKv(REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION, true);
       });
     }
   }
@@ -642,7 +710,31 @@ export class StateDb {
       allowLocalMcp,
       serviceProxy: normalizeProxyConfig(saved.serviceProxy, DEFAULT_PROXY_CONFIG),
       terminalProxy: normalizeProxyConfig(saved.terminalProxy, DEFAULT_PROXY_CONFIG),
+      telemetryEnabled: typeof saved.telemetryEnabled === "boolean" ? saved.telemetryEnabled : true,
     };
+  }
+
+  /**
+   * Returns a monthly-rotating 32-char lowercase hex anonymous ID for telemetry, stored
+   * separately from `machine_id` / `device_id` and automatically regenerated whenever UTC `YYYY-MM` changes.
+   */
+  getOrRotateTelemetryAnonId(now: Date = new Date()): string {
+    const currentMonth = formatUtcYearMonth(now);
+    const existing = this.getKv<Partial<PersistedTelemetryAnonId>>(TELEMETRY_ANON_ID_KV_KEY);
+    if (
+      existing &&
+      existing.month === currentMonth &&
+      typeof existing.anonId === "string" &&
+      TELEMETRY_ANON_ID_RE.test(existing.anonId)
+    ) {
+      return existing.anonId;
+    }
+    const nextAnonId = randomBytes(16).toString("hex");
+    this.setKv(TELEMETRY_ANON_ID_KV_KEY, {
+      month: currentMonth,
+      anonId: nextAnonId,
+    } satisfies PersistedTelemetryAnonId);
+    return nextAnonId;
   }
 
   /**
@@ -762,6 +854,8 @@ export class StateDb {
         patch.terminalProxy === undefined
           ? current.terminalProxy
           : normalizeProxyConfig(patch.terminalProxy, DEFAULT_PROXY_CONFIG),
+      telemetryEnabled:
+        typeof patch.telemetryEnabled === "boolean" ? patch.telemetryEnabled : current.telemetryEnabled,
     };
     this.setKv("settings", next);
     if (options?.markCloudSync !== false) {
@@ -826,6 +920,8 @@ export class StateDb {
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
       agyAppDataDir: parseAgyAppDataDir(row.agy_app_data_dir),
+      agyTransport: parseAgyTransport(row.agy_transport),
+      codexDesktopBridge: row.codex_desktop_bridge == null ? null : Number(row.codex_desktop_bridge) === 1,
       proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
       autoTitle: row.auto_title == null ? null : Number(row.auto_title) === 1,
       updatedAt: String(row.updated_at),
@@ -862,14 +958,17 @@ export class StateDb {
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
       scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
       agyAppDataDir: patch.agyAppDataDir === undefined ? (existing?.agyAppDataDir ?? null) : patch.agyAppDataDir,
+      agyTransport: patch.agyTransport === undefined ? (existing?.agyTransport ?? null) : patch.agyTransport,
+      codexDesktopBridge:
+        patch.codexDesktopBridge === undefined ? (existing?.codexDesktopBridge ?? null) : patch.codexDesktopBridge,
       proxy: patch.proxy === undefined ? (existing?.proxy ?? null) : patch.proxy,
       autoTitle: patch.autoTitle === undefined ? (existing?.autoTitle ?? null) : patch.autoTitle,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, proxy_json, auto_title, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, agy_transport, codex_desktop_bridge, proxy_json, auto_title, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -879,6 +978,8 @@ export class StateDb {
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
            agy_app_data_dir = excluded.agy_app_data_dir,
+           agy_transport = excluded.agy_transport,
+           codex_desktop_bridge = excluded.codex_desktop_bridge,
            proxy_json = excluded.proxy_json,
            auto_title = excluded.auto_title,
            updated_at = excluded.updated_at`,
@@ -893,6 +994,8 @@ export class StateDb {
         merged.providerId,
         merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
         merged.agyAppDataDir,
+        merged.agyTransport ?? null,
+        merged.codexDesktopBridge == null ? null : Number(merged.codexDesktopBridge),
         merged.proxy == null ? null : JSON.stringify(merged.proxy),
         merged.autoTitle == null ? null : Number(merged.autoTitle),
         merged.updatedAt,
@@ -1021,6 +1124,13 @@ export class StateDb {
     return row ? this.mapProject(row) : null;
   }
 
+  private firstProjectSortKey(pinned: boolean): string | null {
+    const row = this.db
+      .prepare("SELECT sort_key FROM projects WHERE pinned = ? AND archived = 0 AND sort_key != '' ORDER BY sort_key ASC LIMIT 1")
+      .get(pinned ? 1 : 0) as SqlRow | undefined;
+    return row ? String(row.sort_key) : null;
+  }
+
   private lastProjectSortKey(pinned: boolean): string | null {
     const row = this.db
       .prepare("SELECT sort_key FROM projects WHERE pinned = ? ORDER BY sort_key DESC LIMIT 1")
@@ -1028,32 +1138,89 @@ export class StateDb {
     return row ? String(row.sort_key) : null;
   }
 
+  touchProjectUpdatedAt(cwd: string, updatedAt: string): void {
+    const normalized = normalizeProjectCwd(cwd);
+    const trimmed = updatedAt.trim();
+    if (!trimmed) return;
+    this.db
+      .prepare("UPDATE projects SET updated_at = ? WHERE cwd = ? AND updated_at < ?")
+      .run(trimmed, normalized, trimmed);
+  }
+
   ensureProjectForCwd(
     cwd: string,
     customName?: string,
-    opts?: { unarchive?: boolean; manual?: boolean; updatedAt?: string },
+    opts?: {
+      unarchive?: boolean;
+      manual?: boolean;
+      updatedAt?: string;
+      /**
+       * Where to place a brand-new (or freshly unarchived) project in manual `sort_key` order:
+       * - `"start"`: always at the very top of unpinned projects (default when no historical `updatedAt` is supplied);
+       * - `"chronological"`: natural `updated_at DESC` bracket (default when historical `updatedAt` is supplied);
+       * - `"end"`: explicitly append after the last existing row.
+       */
+      insertAt?: "start" | "chronological" | "end";
+      /** When true, bumps an existing project's `updated_at` if `opts.updatedAt` is newer. */
+      bumpUpdatedAt?: boolean;
+      /**
+       * When true, promotes an existing auto-discovered (`manual = 0`, `pinned = 0`, `archived = 0`)
+       * project to the top of the unpinned manual partition — used when a watch `session_upsert`
+       * raced ahead of `createSession`/`forkSession` for a brand-new project directory.
+       */
+      promoteAutoProject?: boolean;
+    },
   ): ProjectRecord {
     const normalized = normalizeProjectCwd(cwd);
     const existing = this.getProjectByCwd(normalized);
     if (existing) {
       const needsManual = Boolean(opts?.manual) && !existing.manual;
       const needsUnarchive = Boolean(opts?.unarchive) && existing.archived;
+      const incomingUpdatedAt = opts?.updatedAt?.trim();
+      const shouldBumpTime = Boolean(opts?.bumpUpdatedAt && incomingUpdatedAt && incomingUpdatedAt > existing.updated_at);
+      const shouldPromoteAuto = Boolean(
+        opts?.promoteAutoProject && !existing.manual && !existing.pinned && !existing.archived,
+      );
       if (needsManual || needsUnarchive) {
         const updated = this.updateProject(existing.id, {
           ...(needsUnarchive ? { archived: false } : {}),
           ...(needsManual ? { manual: true } : {}),
           ...(customName?.trim() ? { name: customName.trim() } : {}),
+          ...(shouldBumpTime && incomingUpdatedAt ? { updatedAt: incomingUpdatedAt } : {}),
         });
         if (updated) return updated;
+      } else if (shouldPromoteAuto) {
+        const firstKey = this.firstProjectSortKey(false);
+        const nextSortKey =
+          firstKey && existing.sort_key !== firstKey ? midpoint(null, firstKey) : existing.sort_key;
+        const nextUpdatedAt = shouldBumpTime && incomingUpdatedAt ? incomingUpdatedAt : existing.updated_at;
+        if (nextSortKey !== existing.sort_key || nextUpdatedAt !== existing.updated_at) {
+          this.db
+            .prepare("UPDATE projects SET sort_key = ?, updated_at = ? WHERE id = ?")
+            .run(nextSortKey, nextUpdatedAt, existing.id);
+          return { ...existing, sort_key: nextSortKey, updated_at: nextUpdatedAt };
+        }
+      } else if (shouldBumpTime && incomingUpdatedAt) {
+        this.db
+          .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+          .run(incomingUpdatedAt, existing.id);
+        return { ...existing, updated_at: incomingUpdatedAt };
       }
       return existing;
     }
 
     const now = nowIso();
-    const updatedAt = opts?.updatedAt?.trim() || now;
+    const explicitUpdatedAt = opts?.updatedAt?.trim() || "";
+    const updatedAt = explicitUpdatedAt || now;
     const id = randomUUID();
     const name = customName?.trim() || path.basename(normalized) || normalized;
-    const sortKey = midpoint(this.lastProjectSortKey(false), null);
+    const insertAt = opts?.insertAt ?? (explicitUpdatedAt ? "chronological" : "start");
+    const sortKey =
+      insertAt === "start"
+        ? midpoint(null, this.firstProjectSortKey(false))
+        : insertAt === "end"
+          ? midpoint(this.lastProjectSortKey(false), null)
+          : computeChronologicalProjectSortKey(this.db, false, updatedAt);
     const manual = Boolean(opts?.manual);
     this.db
       .prepare(
@@ -1090,11 +1257,12 @@ export class StateDb {
 
   updateProject(
     id: string,
-    patch: { name?: string; pinned?: boolean; archived?: boolean; manual?: boolean; updatedAt?: string },
+    patch: { name?: string; pinned?: boolean; archived?: boolean; manual?: boolean; updatedAt?: string; sortKey?: string },
   ): ProjectRecord | null {
     const existing = this.getProject(id);
     if (!existing) return null;
     const nextArchived = patch.archived ?? existing.archived;
+    const restoringFromArchive = existing.archived && !nextArchived;
     // Hiding a project automatically unpins it unless the caller explicitly sets `pinned`.
     const nextPinned =
       patch.pinned !== undefined
@@ -1102,15 +1270,30 @@ export class StateDb {
         : patch.archived === true
           ? false
           : existing.pinned;
-    let nextSortKey = existing.sort_key;
-    if (nextPinned !== existing.pinned) {
-      nextSortKey = midpoint(this.lastProjectSortKey(nextPinned), null);
+    // Preserve true last activity time on pin/unpin/rename so unpinning an older project returns it
+    // to its real chronological slot; restoring from archive bumps to now so it surfaces at the top.
+    const updatedAt =
+      patch.updatedAt ??
+      (restoringFromArchive
+        ? (() => {
+            const now = nowIso();
+            return now > existing.updated_at ? now : existing.updated_at;
+          })()
+        : existing.updated_at);
+    let nextSortKey = patch.sortKey ?? existing.sort_key;
+    if (patch.sortKey === undefined) {
+      if (restoringFromArchive) {
+        nextSortKey = midpoint(null, this.firstProjectSortKey(nextPinned));
+      } else if (nextPinned !== existing.pinned) {
+        nextSortKey = nextPinned
+          ? midpoint(null, this.firstProjectSortKey(true))
+          : computeChronologicalProjectSortKey(this.db, false, updatedAt);
+      }
     }
     const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name;
     const nextManual =
       patch.manual ??
       (existing.manual || patch.name !== undefined || patch.pinned !== undefined || patch.archived !== undefined);
-    const updatedAt = patch.updatedAt ?? nowIso();
     this.db
       .prepare(
         `UPDATE projects SET name = ?, pinned = ?, sort_key = ?, archived = ?, manual = ?, updated_at = ? WHERE id = ?`,
@@ -1128,15 +1311,7 @@ export class StateDb {
   }
 
   private normalizeProjectPartitionSortKeys(pinned: boolean): void {
-    const rows = this.db
-      .prepare("SELECT id FROM projects WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
-      .all(pinned ? 1 : 0) as SqlRow[];
-    const stmt = this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?");
-    let last: string | null = null;
-    for (const row of rows) {
-      last = midpoint(last, null);
-      stmt.run(last, String(row.id));
-    }
+    normalizeProjectPartitionSortKeys(this.db, pinned);
   }
 
   reorderProject(
@@ -1238,7 +1413,9 @@ export class StateDb {
 
   private firstSessionSortKey(pinned: boolean): string | null {
     const row = this.db
-      .prepare("SELECT sort_key FROM sessions_meta WHERE pinned = ? AND sort_key != '' ORDER BY sort_key ASC LIMIT 1")
+      .prepare(
+        "SELECT sort_key FROM sessions_meta WHERE pinned = ? AND archived = 0 AND hidden = 0 AND sort_key != '' ORDER BY sort_key ASC LIMIT 1",
+      )
       .get(pinned ? 1 : 0) as SqlRow | undefined;
     return row ? String(row.sort_key) : null;
   }
@@ -1264,6 +1441,15 @@ export class StateDb {
     return row ? this.mapSessionMeta(row) : null;
   }
 
+  /** Older Codex versions omit forkedFromId. Strip only the matching agent prefix. */
+  getNativeForkParent(agentId: string, nativeSessionId: string): string | undefined {
+    const parent = this.getSessionMetaByNative(agentId, nativeSessionId)?.forked_from;
+    const prefix = agentId + ":";
+    if (!parent?.startsWith(prefix)) return undefined;
+    const id = parent.slice(prefix.length);
+    return id && id !== nativeSessionId ? id : undefined;
+  }
+
   upsertSessionMeta(input: {
     id?: string;
     nativeSessionId: string;
@@ -1276,8 +1462,13 @@ export class StateDb {
     updatedAt?: string;
     selections?: Record<string, unknown>;
     forkedFrom?: string | null;
-    /** Where to assign `sort_key` for brand-new rows: `"start"` for newly created sessions, `"end"` (default) for bulk/historical discovery. */
-    insertAt?: "start" | "end";
+    /**
+     * Where to assign `sort_key` for brand-new rows:
+     * - `"start"` for newly created/forked sessions;
+     * - `"chronological"` (default) places discovered/restored sessions by `updated_at DESC` within `(pinned, cwd)`;
+     * - `"end"` explicitly appends after the last existing row.
+     */
+    insertAt?: "start" | "chronological" | "end";
   }): WorkbenchSessionMeta {
     const normalizedCwd = normalizeProjectCwd(input.cwd);
     const existing =
@@ -1290,18 +1481,20 @@ export class StateDb {
     };
     if (existing) {
       const nextPinned = input.pinned ?? existing.pinned;
+      const incomingCreatedAt = nonEmptyIso(input.createdAt);
+      const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
+      const nextUpdatedAt = incomingUpdatedAt ?? (existing.updated_at || now);
       let sortKey = existing.sort_key;
       if (input.pinned !== undefined && input.pinned !== existing.pinned) {
-        sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+        sortKey = nextPinned
+          ? midpoint(null, this.firstSessionSortKey(true))
+          : computeChronologicalSessionSortKey(this.db, false, normalizedCwd, nextUpdatedAt);
       } else if (input.insertAt === "start") {
         const firstKey = this.firstSessionSortKey(nextPinned);
         if (firstKey && existing.sort_key !== firstKey) {
           sortKey = midpoint(null, firstKey);
         }
       }
-      const incomingCreatedAt = nonEmptyIso(input.createdAt);
-      const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
-      const nextUpdatedAt = incomingUpdatedAt ?? (existing.updated_at || now);
       let nextCreatedAt = existing.created_at || incomingCreatedAt || nextUpdatedAt;
       if (incomingCreatedAt && incomingCreatedAt < nextCreatedAt) nextCreatedAt = incomingCreatedAt;
       if (nextUpdatedAt < nextCreatedAt) nextCreatedAt = nextUpdatedAt;
@@ -1346,14 +1539,16 @@ export class StateDb {
 
     const id = input.id ?? `${input.agentId}:${input.nativeSessionId}`;
     const pinned = input.pinned ?? false;
-    const sortKey =
-      input.insertAt === "start"
-        ? midpoint(null, this.firstSessionSortKey(pinned))
-        : midpoint(this.lastSessionSortKey(pinned), null);
     const incomingCreated = nonEmptyIso(input.createdAt);
     const incomingUpdated = nonEmptyIso(input.updatedAt);
     const updatedAt = incomingUpdated ?? incomingCreated ?? now;
     const createdAt = incomingCreated && incomingCreated <= updatedAt ? incomingCreated : updatedAt;
+    const sortKey =
+      input.insertAt === "start"
+        ? midpoint(null, this.firstSessionSortKey(pinned))
+        : input.insertAt === "end"
+          ? midpoint(this.lastSessionSortKey(pinned), null)
+          : computeChronologicalSessionSortKey(this.db, pinned, normalizedCwd, updatedAt);
     const selections = input.selections ?? {};
     const unread = input.unread ?? false;
     this.db
@@ -1449,16 +1644,32 @@ export class StateDb {
     const existing = this.getSessionMeta(id);
     if (!existing) return null;
     const nextArchived = patch.archived ?? existing.archived;
+    const nextHidden = patch.hidden ?? existing.hidden;
+    const restoringFromHidden =
+      (existing.archived && !nextArchived && !nextHidden) ||
+      (existing.hidden && !nextHidden && !nextArchived);
     // Hiding a conversation automatically unpins it unless the caller explicitly sets `pinned`.
     const nextPinned =
       patch.pinned !== undefined
         ? patch.pinned
-        : patch.archived === true
+        : patch.archived === true || patch.hidden === true
           ? false
           : existing.pinned;
+    const nextUpdatedAt =
+      patch.updatedAt ??
+      (restoringFromHidden
+        ? (() => {
+            const now = nowIso();
+            return now > existing.updated_at ? now : existing.updated_at;
+          })()
+        : existing.updated_at);
     let sortKey = existing.sort_key;
-    if (nextPinned !== existing.pinned) {
-      sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+    if (restoringFromHidden) {
+      sortKey = midpoint(null, this.firstSessionSortKey(nextPinned));
+    } else if (nextPinned !== existing.pinned) {
+      sortKey = nextPinned
+        ? midpoint(null, this.firstSessionSortKey(true))
+        : computeChronologicalSessionSortKey(this.db, false, existing.cwd, nextUpdatedAt);
     }
     const updated: WorkbenchSessionMeta = {
       ...existing,
@@ -1468,7 +1679,7 @@ export class StateDb {
       unread: patch.unread ?? existing.unread,
       archived: nextArchived,
       hidden: patch.hidden ?? existing.hidden,
-      updated_at: patch.updatedAt ?? existing.updated_at,
+      updated_at: nextUpdatedAt,
       selections: patch.selections ?? existing.selections,
       layout: patch.layout !== undefined ? patch.layout : existing.layout,
     };
@@ -1492,21 +1703,7 @@ export class StateDb {
   }
 
   private normalizeSessionPartitionSortKeys(pinned: boolean, cwd?: string): void {
-    const rows = (
-      cwd
-        ? this.db
-            .prepare("SELECT id FROM sessions_meta WHERE pinned = ? AND cwd = ? ORDER BY updated_at DESC, id ASC")
-            .all(pinned ? 1 : 0, cwd)
-        : this.db
-            .prepare("SELECT id FROM sessions_meta WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
-            .all(pinned ? 1 : 0)
-    ) as SqlRow[];
-    const stmt = this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?");
-    let last: string | null = null;
-    for (const row of rows) {
-      last = midpoint(last, null);
-      stmt.run(last, String(row.id));
-    }
+    normalizeSessionPartitionSortKeys(this.db, pinned, cwd);
   }
 
   reorderSession(
@@ -2048,14 +2245,14 @@ export class StateDb {
     return created;
   }
 
-  getLanSettings(): LanSettings {
+  getLanSettings(defaultPort?: number): LanSettings {
     const saved = this.getKv<Partial<LanSettings>>("lan_settings");
-    return normalizeLanSettings(saved ?? DEFAULT_LAN_SETTINGS);
+    return normalizeLanSettings(saved, defaultPort);
   }
 
-  updateLanSettings(patch: Partial<LanSettings>): LanSettings {
-    const current = this.getLanSettings();
-    const next = normalizeLanSettings({ ...current, ...patch });
+  updateLanSettings(patch: Partial<LanSettings>, defaultPort?: number): LanSettings {
+    const current = this.getLanSettings(defaultPort);
+    const next = normalizeLanSettings({ ...current, ...patch }, defaultPort);
     this.setKv("lan_settings", next);
     return next;
   }

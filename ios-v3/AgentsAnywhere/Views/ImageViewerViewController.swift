@@ -35,6 +35,11 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate {
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
+        modalPresentationCapturesStatusBarAppearance = true
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
     }
 
     @available(*, unavailable)
@@ -42,6 +47,7 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = .black
 
         scrollView.frame = view.bounds
@@ -64,7 +70,7 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate {
         spinner.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(spinner)
 
-        errorLabel.textColor = .secondaryLabel
+        errorLabel.textColor = UIColor.white.withAlphaComponent(0.75)
         errorLabel.font = .preferredFont(forTextStyle: .callout)
         errorLabel.numberOfLines = 0
         errorLabel.textAlignment = .center

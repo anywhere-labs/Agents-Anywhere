@@ -1,3 +1,18 @@
+// Session lifecycle subcommands (`sessions list|read|wait|create|send|stop|approve`) with
+// implicit last-session targeting, stable handle persistence, idempotent writes, and wait slicing.
+//
+// Invariants:
+//   - `wait` slices long waits into `<= maxWaitSliceSec` (55s) calls matching `server-v3`'s
+//     `MAX_WAIT_TIMEOUT_SECONDS`.
+//   - `send --wait` records `latest_turn_seq` BEFORE sending so `wait_session` waits for the
+//     newly created turn rather than returning immediately on the previous turn.
+//   - Write failures attach the exact generated idempotency key (`withRetryKeyHint`) so agents
+//     can retry safely without duplicating prompts.
+//
+// Gotchas:
+//   - `cmdSessionsSend` disambiguates 1-arg prose vs `<session> <text>` vs `<device> <session> <text>`
+//     using cached devices so short handles (`s1`) are not misparsed as device names.
+
 package cli
 
 import (
@@ -14,7 +29,33 @@ import (
 	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/mcp"
 )
 
-const maxWaitSliceSec = 55
+const (
+	maxWaitSliceSec       = 55
+	defaultWaitTimeoutSec = 25
+	defaultWriteWaitSec   = 120
+)
+
+type waitOptions struct {
+	timeoutSec  int
+	maxChars    int
+	hasMaxChars bool
+}
+
+func parseWaitFlags(p *parsedArgs, defaultTimeoutSec int) (waitOptions, error) {
+	opts := waitOptions{timeoutSec: defaultTimeoutSec}
+	if n, ok, err := parseIntFlag(p, "timeout", 1, 3600); err != nil {
+		return waitOptions{}, err
+	} else if ok {
+		opts.timeoutSec = n
+	}
+	if n, ok, err := parseIntFlag(p, "max-chars", 2000, 120000); err != nil {
+		return waitOptions{}, err
+	} else if ok {
+		opts.maxChars = n
+		opts.hasMaxChars = true
+	}
+	return opts, nil
+}
 
 func (a *App) cmdSessions(ctx context.Context, p *parsedArgs, rest []string) int {
 	sub := "list"
@@ -49,6 +90,16 @@ func (a *App) cmdSessions(ctx context.Context, p *parsedArgs, rest []string) int
 
 func (a *App) cmdSessionsList(ctx context.Context, p *parsedArgs) int {
 	toolArgs := map[string]any{}
+	if n, ok, err := parseIntFlag(p, "limit", 1, 100); err != nil {
+		return a.fail(err)
+	} else if ok {
+		toolArgs["limit"] = n
+	}
+	if n, ok, err := parseIntFlag(p, "offset", 0, 100000); err != nil {
+		return a.fail(err)
+	} else if ok {
+		toolArgs["offset"] = n
+	}
 	if devs := p.allVals("device"); len(devs) > 0 {
 		resolved := make([]string, 0, len(devs))
 		for _, d := range devs {
@@ -74,16 +125,6 @@ func (a *App) cmdSessionsList(ctx context.Context, p *parsedArgs) int {
 	}
 	if v, ok := p.lastVal("updated-after"); ok {
 		toolArgs["updated_after"] = v
-	}
-	if n, ok, err := parseIntFlag(p, "limit", 1, 100); err != nil {
-		return a.fail(err)
-	} else if ok {
-		toolArgs["limit"] = n
-	}
-	if n, ok, err := parseIntFlag(p, "offset", 0, 100000); err != nil {
-		return a.fail(err)
-	} else if ok {
-		toolArgs["offset"] = n
 	}
 
 	out, err := a.client.CallTool(ctx, "list_sessions", toolArgs)
@@ -238,15 +279,7 @@ func withRetryKeyHint(err error, flagName string, key string, extra string) erro
 }
 
 func (a *App) cmdSessionsRead(ctx context.Context, p *parsedArgs, args []string) int {
-	flagDev, _ := p.lastVal("device")
-	target, err := a.resolver.resolveSession(ctx, flagDev, args, false)
-	if err != nil {
-		return a.fail(err)
-	}
-	toolArgs := map[string]any{
-		"device_id":  target.DeviceID,
-		"session_id": target.SessionID,
-	}
+	toolArgs := map[string]any{}
 	if n, ok, err := parseIntFlag(p, "max-turns", 1, 50); err != nil {
 		return a.fail(err)
 	} else if ok {
@@ -272,6 +305,14 @@ func (a *App) cmdSessionsRead(ctx context.Context, p *parsedArgs, args []string)
 		toolArgs["include_tool_details"] = true
 	}
 
+	flagDev, _ := p.lastVal("device")
+	target, err := a.resolver.resolveSession(ctx, flagDev, args, false)
+	if err != nil {
+		return a.fail(err)
+	}
+	toolArgs["device_id"] = target.DeviceID
+	toolArgs["session_id"] = target.SessionID
+
 	out, err := a.client.CallTool(ctx, "read_session", toolArgs)
 	if err != nil {
 		return a.fail(err)
@@ -284,9 +325,10 @@ func (a *App) cmdSessionsRead(ctx context.Context, p *parsedArgs, args []string)
 	return mcp.ExitOK
 }
 
-func (a *App) waitSessionSliced(ctx context.Context, p *parsedArgs, devID, sid string, totalTimeoutSec int, afterTurn *int) (*mcp.ToolCallOutput, bool, error) {
+func (a *App) waitSessionSliced(ctx context.Context, p *parsedArgs, devID, sid string, opts waitOptions, afterTurn *int) (*mcp.ToolCallOutput, bool, error) {
+	totalTimeoutSec := opts.timeoutSec
 	if totalTimeoutSec <= 0 {
-		totalTimeoutSec = 25
+		totalTimeoutSec = defaultWaitTimeoutSec
 	}
 	started := time.Now()
 	var lastOut *mcp.ToolCallOutput
@@ -315,10 +357,8 @@ func (a *App) waitSessionSliced(ctx context.Context, p *parsedArgs, devID, sid s
 		if p.has("include-tool-details") {
 			toolArgs["include_tool_details"] = true
 		}
-		if n, ok, err := parseIntFlag(p, "max-chars", 2000, 120000); err != nil {
-			return nil, false, err
-		} else if ok {
-			toolArgs["max_chars"] = n
+		if opts.hasMaxChars {
+			toolArgs["max_chars"] = opts.maxChars
 		}
 		out, err := a.client.CallTool(ctx, "wait_session", toolArgs)
 		if err != nil {
@@ -338,16 +378,9 @@ func (a *App) waitSessionSliced(ctx context.Context, p *parsedArgs, devID, sid s
 }
 
 func (a *App) cmdSessionsWait(ctx context.Context, p *parsedArgs, args []string) int {
-	flagDev, _ := p.lastVal("device")
-	target, err := a.resolver.resolveSession(ctx, flagDev, args, false)
+	waitOpts, err := parseWaitFlags(p, defaultWaitTimeoutSec)
 	if err != nil {
 		return a.fail(err)
-	}
-	timeoutSec := 25
-	if n, ok, err := parseIntFlag(p, "timeout", 1, 3600); err != nil {
-		return a.fail(err)
-	} else if ok {
-		timeoutSec = n
 	}
 	var afterTurn *int
 	if n, ok, err := parseIntFlag(p, "after-turn", 0, 1000000); err != nil {
@@ -355,7 +388,12 @@ func (a *App) cmdSessionsWait(ctx context.Context, p *parsedArgs, args []string)
 	} else if ok {
 		afterTurn = &n
 	}
-	out, timedOut, err := a.waitSessionSliced(ctx, p, target.DeviceID, target.SessionID, timeoutSec, afterTurn)
+	flagDev, _ := p.lastVal("device")
+	target, err := a.resolver.resolveSession(ctx, flagDev, args, false)
+	if err != nil {
+		return a.fail(err)
+	}
+	out, timedOut, err := a.waitSessionSliced(ctx, p, target.DeviceID, target.SessionID, waitOpts, afterTurn)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -403,6 +441,42 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	if err != nil {
 		return a.fail(err)
 	}
+	waitOpts, err := parseWaitFlags(p, defaultWriteWaitSec)
+	if err != nil {
+		return a.fail(err)
+	}
+
+	selections := map[string]any{}
+	if v, ok := p.lastVal("model"); ok {
+		selections["model"] = v
+	}
+	if v, ok := p.lastVal("mode"); ok {
+		selections["mode"] = v
+	}
+	for _, kv := range p.allVals("selection") {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			return a.fail(newUsageError(fmt.Sprintf("Invalid --selection %q (expected key=value)", kv), ""))
+		}
+		selections[kv[:eq]] = kv[eq+1:]
+	}
+
+	prompt, hasPrompt := p.lastVal("prompt")
+	if pf, ok := p.lastVal("prompt-file"); ok {
+		raw, err := os.ReadFile(pf)
+		if err != nil {
+			return a.fail(fmt.Errorf("failed to read --prompt-file %s: %w", pf, err))
+		}
+		prompt = strings.TrimRight(string(raw), "\r\n")
+		hasPrompt = true
+	} else if p.has("stdin") && !hasPrompt {
+		raw, err := io.ReadAll(a.io.Stdin)
+		if err != nil {
+			return a.fail(err)
+		}
+		prompt = strings.TrimRight(string(raw), "\r\n")
+		hasPrompt = true
+	}
 
 	dev, err := a.resolver.resolveDeviceWithMeta(ctx, devArg)
 	if err != nil {
@@ -420,39 +494,8 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	if v, ok := p.lastVal("title"); ok {
 		toolArgs["title"] = v
 	}
-	prompt, hasPrompt := p.lastVal("prompt")
-	if pf, ok := p.lastVal("prompt-file"); ok {
-		raw, err := os.ReadFile(pf)
-		if err != nil {
-			return a.fail(fmt.Errorf("failed to read --prompt-file %s: %w", pf, err))
-		}
-		prompt = strings.TrimRight(string(raw), "\r\n")
-		hasPrompt = true
-	} else if p.has("stdin") && !hasPrompt {
-		raw, err := io.ReadAll(a.io.Stdin)
-		if err != nil {
-			return a.fail(err)
-		}
-		prompt = strings.TrimRight(string(raw), "\r\n")
-		hasPrompt = true
-	}
 	if hasPrompt && strings.TrimSpace(prompt) != "" {
 		toolArgs["prompt"] = prompt
-	}
-
-	selections := map[string]any{}
-	if v, ok := p.lastVal("model"); ok {
-		selections["model"] = v
-	}
-	if v, ok := p.lastVal("mode"); ok {
-		selections["mode"] = v
-	}
-	for _, kv := range p.allVals("selection") {
-		eq := strings.IndexByte(kv, '=')
-		if eq <= 0 {
-			return a.fail(newUsageError(fmt.Sprintf("Invalid --selection %q (expected key=value)", kv), ""))
-		}
-		selections[kv[:eq]] = kv[eq+1:]
 	}
 	if len(selections) > 0 {
 		toolArgs["selections"] = selections
@@ -493,16 +536,10 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	}
 	cmdRef := target.Handle
 	if cmdRef == "" {
-		cmdRef = format.ShortSessionID(sid)
+		cmdRef = sid
 	}
 
 	if p.has("wait") && sid != "" {
-		timeoutSec := 120
-		if n, ok, err := parseIntFlag(p, "timeout", 1, 3600); err != nil {
-			return a.fail(err)
-		} else if ok {
-			timeoutSec = n
-		}
 		if !a.isJSON {
 			verb := "Created"
 			if deduplicated {
@@ -510,7 +547,7 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 			}
 			fmt.Fprintf(a.io.Stdout, "%s %s %s (idempotency_key: %s).\n", verb, agentID, formatSessionTarget(target, a.style), returnedKey)
 		}
-		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, dev.ID, sid, timeoutSec, nil)
+		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, dev.ID, sid, waitOpts, nil)
 		if err != nil {
 			return a.fail(err)
 		}
@@ -543,6 +580,9 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	} else {
 		fmt.Fprintf(a.io.Stdout, "Created %s %s (idempotency_key: %s).\n", agentID, formatSessionTarget(target, a.style), returnedKey)
 	}
+	if link := format.SessionNavLink(target.DeviceID, target.SessionID); link != "" {
+		fmt.Fprintf(a.io.Stdout, "Link: %s\n", link)
+	}
 	if hasPrompt {
 		fmt.Fprintf(a.io.Stdout, "Prompt dispatched. Next: `orches sessions wait %s` or `orches sessions read %s`.\n", cmdRef, cmdRef)
 	} else {
@@ -565,6 +605,10 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	}
 
 	clientMsgID, _, err := resolveIdempotencyKeyFlags(p, "msg_")
+	if err != nil {
+		return a.fail(err)
+	}
+	waitOpts, err := parseWaitFlags(p, defaultWriteWaitSec)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -709,7 +753,7 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	if err != nil {
 		cmdRef := target.Handle
 		if cmdRef == "" {
-			cmdRef = format.ShortSessionID(target.SessionID)
+			cmdRef = target.SessionID
 		}
 		return a.fail(withRetryKeyHint(err, "client-msg-id", clientMsgID, fmt.Sprintf("If delivery is uncertain, inspect with `orches sessions read %s` or", cmdRef)))
 	}
@@ -724,16 +768,10 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	}
 	cmdRef := target.Handle
 	if cmdRef == "" {
-		cmdRef = format.ShortSessionID(target.SessionID)
+		cmdRef = target.SessionID
 	}
 
 	if p.has("wait") {
-		timeoutSec := 120
-		if n, ok, err := parseIntFlag(p, "timeout", 1, 3600); err != nil {
-			return a.fail(err)
-		} else if ok {
-			timeoutSec = n
-		}
 		if !a.isJSON {
 			if deduplicated {
 				fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\n", formatSessionTarget(target, a.style), returnedKey)
@@ -741,7 +779,7 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 				fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\n", formatSessionTarget(target, a.style), returnedKey)
 			}
 		}
-		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, target.DeviceID, target.SessionID, timeoutSec, prevSeq)
+		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, target.DeviceID, target.SessionID, waitOpts, prevSeq)
 		if err != nil {
 			return a.fail(err)
 		}
@@ -770,12 +808,16 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
 	if deduplicated {
-		fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
-			formatSessionTarget(target, a.style), returnedKey, cmdRef, cmdRef)
+		fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\n",
+			formatSessionTarget(target, a.style), returnedKey)
 	} else {
-		fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
-			formatSessionTarget(target, a.style), returnedKey, cmdRef, cmdRef)
+		fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\n",
+			formatSessionTarget(target, a.style), returnedKey)
 	}
+	if link := format.SessionNavLink(target.DeviceID, target.SessionID); link != "" {
+		fmt.Fprintf(a.io.Stdout, "Link: %s\n", link)
+	}
+	fmt.Fprintf(a.io.Stdout, "Next: `orches sessions wait %s` or `orches sessions read %s`.\n", cmdRef, cmdRef)
 	return mcp.ExitOK
 }
 
@@ -801,6 +843,20 @@ func (a *App) cmdSessionsStop(ctx context.Context, p *parsedArgs, args []string)
 }
 
 func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []string) int {
+	actionID, ok := p.lastVal("action")
+	if !ok {
+		actionID, ok = p.lastVal("decision")
+	}
+	if !ok || strings.TrimSpace(actionID) == "" {
+		return a.fail(newUsageError("Missing --action <option_id>.", "Inspect options with `orches sessions read`."))
+	}
+	var parsedAnswers map[string]any
+	if rawAns, ok := p.lastVal("answers"); ok {
+		if err := json.Unmarshal([]byte(rawAns), &parsedAnswers); err != nil {
+			return a.fail(newUsageError("Invalid JSON for --answers: "+err.Error(), ""))
+		}
+	}
+
 	flagDev, _ := p.lastVal("device")
 	var target resolvedSession
 	var approvalID string
@@ -832,26 +888,14 @@ func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []stri
 		return a.fail(err)
 	}
 
-	actionID, ok := p.lastVal("action")
-	if !ok {
-		actionID, ok = p.lastVal("decision")
-	}
-	if !ok || strings.TrimSpace(actionID) == "" {
-		return a.fail(newUsageError("Missing --action <option_id>.", "Inspect options with `orches sessions read`."))
-	}
-
 	toolArgs := map[string]any{
 		"device_id":   target.DeviceID,
 		"session_id":  target.SessionID,
 		"approval_id": approvalID,
 		"action_id":   actionID,
 	}
-	if rawAns, ok := p.lastVal("answers"); ok {
-		var ans map[string]any
-		if err := json.Unmarshal([]byte(rawAns), &ans); err != nil {
-			return a.fail(newUsageError("Invalid JSON for --answers: "+err.Error(), ""))
-		}
-		toolArgs["answers"] = ans
+	if parsedAnswers != nil {
+		toolArgs["answers"] = parsedAnswers
 	}
 	if reason, ok := p.lastVal("reason"); ok {
 		toolArgs["reason"] = reason
@@ -867,7 +911,7 @@ func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []stri
 	}
 	cmdRef := target.Handle
 	if cmdRef == "" {
-		cmdRef = format.ShortSessionID(target.SessionID)
+		cmdRef = target.SessionID
 	}
 	fmt.Fprintf(a.io.Stdout, "Submitted approval %s (action: %s) on %s.\nNext: `orches sessions wait %s` to monitor progress.\n",
 		approvalID, actionID, formatSessionTarget(target, a.style), cmdRef)

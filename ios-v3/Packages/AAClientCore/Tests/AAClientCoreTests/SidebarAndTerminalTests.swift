@@ -115,6 +115,41 @@ struct SidebarAndTerminalTests {
             sortModeByDevice: ["d1": .manual]
         )
         #expect(manual.regular.map(\.name) == ["Alpha Custom", "zeta"])
+
+        // Ranked items with valid sortKey precede legacy/unranked empty-sortKey items in manual mode,
+        // newly created items with top sortKey sit #1, pinned projects honor sortKey in recent mode,
+        // and running projects tie-break by updatedAt DESC.
+        let rankedManual = SidebarTree.buildProjects(
+            deviceIDs: ["d1"],
+            sessions: [
+                MergedSessionItem(id: "s-old", title: "Old", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/alpha", state: "idle", pinned: false, sortKey: "a0", updatedAt: "2026-12-12T08:00:00Z"),
+                MergedSessionItem(id: "s-new-top", title: "New", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/alpha", state: "idle", pinned: false, sortKey: "F", updatedAt: "2026-12-12T12:00:00Z"),
+                MergedSessionItem(id: "s-legacy", title: "Legacy", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/alpha", state: "idle", pinned: false, sortKey: "", updatedAt: "2026-01-01T00:00:00Z"),
+                MergedSessionItem(id: "s-legacy-proj", title: "Legacy Proj", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/legacy-unrecorded", state: "idle", pinned: false, sortKey: "", updatedAt: "2026-01-01T00:00:00Z"),
+            ],
+            projectsByDevice: ["d1": records],
+            sortModeByDevice: ["d1": .manual]
+        )
+        #expect(rankedManual.regular.first?.name == "Alpha Custom")
+        #expect(rankedManual.regular.last?.name == "legacy-unrecorded")
+        #expect(rankedManual.regular.first(where: { $0.name == "Alpha Custom" })?.sessions.map(\.id) == ["s-new-top", "s-old", "s-legacy"])
+
+        let pinnedAndRunning = SidebarTree.buildProjects(
+            deviceIDs: ["d1"],
+            sessions: [
+                MergedSessionItem(id: "s-run-old", title: "Run Old", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/aaa-run", state: "running", pinned: false, updatedAt: "2026-12-12T08:00:00Z"),
+                MergedSessionItem(id: "s-run-new", title: "Run New", agent: "codex", deviceID: "d1", cwd: "/Users/alice/code/zzz-run", state: "running", pinned: false, updatedAt: "2026-12-12T12:00:00Z"),
+            ],
+            projectsByDevice: [
+                "d1": [
+                    SidebarProjectInput(id: "pin2", cwd: "/Users/alice/code/pin2", name: "Pin 2", pinned: true, manual: true, sortKey: "b0", updatedAt: "2026-12-12T12:00:00Z"),
+                    SidebarProjectInput(id: "pin1", cwd: "/Users/alice/code/pin1", name: "Pin 1", pinned: true, manual: true, sortKey: "a0", updatedAt: "2026-12-12T07:00:00Z"),
+                ]
+            ],
+            sortModeByDevice: ["d1": .recent]
+        )
+        #expect(pinnedAndRunning.pinned.map(\.projectID) == ["pin1", "pin2"])
+        #expect(pinnedAndRunning.regular.map(\.name) == ["zzz-run", "aaa-run"])
     }
 
     @Test("SidebarTree unified hide filters hidden/archived sessions & projects, preserves pinned, and collects recovery items")

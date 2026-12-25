@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -6,9 +7,20 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val channelProperties = Properties().apply {
+    val file = rootProject.file("channel.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
 fun resolveBuildOption(gradleProp: String, envVar: String): String? =
     providers.gradleProperty(gradleProp).orNull?.trim()?.takeIf { it.isNotEmpty() }
         ?: providers.environmentVariable(envVar).orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: channelProperties.getProperty(gradleProp)?.trim()?.takeIf { it.isNotEmpty() }
+
+fun quoteBuildConfig(value: String): String =
+    "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
 val releaseKeystorePath = resolveBuildOption("aa.keystorePath", "ANDROID_KEYSTORE_PATH")
 val releaseKeystorePassword = resolveBuildOption("aa.keystorePassword", "ANDROID_KEYSTORE_PASSWORD")
@@ -30,14 +42,23 @@ val releaseKeystoreFile: File? = releaseKeystorePath?.let { raw ->
     if (f.isAbsolute) f else rootProject.file(raw)
 }
 
-val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.0-beta.9"
+val resolvedVersionName = resolveBuildOption("aa.versionName", "AA_ANDROID_VERSION_NAME") ?: "3.0.1"
 val resolvedVersionCode = resolveBuildOption("aa.versionCode", "AA_ANDROID_VERSION_CODE")?.let { raw ->
     val parsed = raw.toIntOrNull()
     if (parsed == null || parsed <= 0) {
         throw GradleException("Invalid aa.versionCode / AA_ANDROID_VERSION_CODE: '$raw' (must be a positive integer).")
     }
     parsed
-} ?: 300002009
+} ?: 300019000
+
+val resolvedChannel = resolveBuildOption("aa.channel", "AA_APP_CHANNEL") ?: "release"
+val resolvedApplicationId = resolveBuildOption("aa.applicationId", "AA_ANDROID_APPLICATION_ID") ?: "dev.agentsanywhere.v3"
+val resolvedAppName = resolveBuildOption("aa.appName", "AA_APP_NAME") ?: "Agents Anywhere"
+val resolvedUrlScheme = resolveBuildOption("aa.urlScheme", "AA_URL_SCHEME") ?: "agents-anywhere"
+val resolvedDefaultServerUrl = resolveBuildOption("aa.defaultServerUrl", "AA_DEFAULT_SERVER_URL")
+    ?: "https://v3.agents-anywhere.com/api/control"
+val resolvedJpushChannel = resolveBuildOption("aa.jpushChannel", "AA_JPUSH_CHANNEL") ?: "developer-default"
+val resolvedLanServiceType = resolveBuildOption("aa.lanServiceType", "AA_LAN_SERVICE_TYPE") ?: "_agents-anywhere._tcp."
 
 android {
     namespace = "dev.agentsanywhere.v3"
@@ -47,15 +68,26 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.agentsanywhere.v3"
+        applicationId = resolvedApplicationId
         minSdk = 29
         targetSdk = 36
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
 
+        resValue("string", "app_name", resolvedAppName)
+
         // Optional JPush AppKey supplied via -Paa.jpushAppKey=... or AA_JPUSH_APP_KEY env var.
-        val jpushAppKey = resolveBuildOption("aa.jpushAppKey", "AA_JPUSH_APP_KEY") ?: ""
-        buildConfigField("String", "JPUSH_APP_KEY", "\"${jpushAppKey.replace("\"", "")}\"")
+        val jpushAppKey = (resolveBuildOption("aa.jpushAppKey", "AA_JPUSH_APP_KEY") ?: "").replace("\"", "")
+        buildConfigField("String", "JPUSH_APP_KEY", "\"$jpushAppKey\"")
+        buildConfigField("String", "AA_APP_CHANNEL", quoteBuildConfig(resolvedChannel))
+        buildConfigField("String", "AA_APP_NAME", quoteBuildConfig(resolvedAppName))
+        buildConfigField("String", "AA_URL_SCHEME", quoteBuildConfig(resolvedUrlScheme))
+        buildConfigField("String", "AA_DEFAULT_SERVER_URL", quoteBuildConfig(resolvedDefaultServerUrl))
+        buildConfigField("String", "AA_LAN_SERVICE_TYPE", quoteBuildConfig(resolvedLanServiceType))
+        manifestPlaceholders["AA_URL_SCHEME"] = resolvedUrlScheme
+        manifestPlaceholders["JPUSH_PKGNAME"] = resolvedApplicationId
+        manifestPlaceholders["JPUSH_APPKEY"] = jpushAppKey
+        manifestPlaceholders["JPUSH_CHANNEL"] = resolvedJpushChannel
     }
 
     signingConfigs {
@@ -88,6 +120,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     androidResources {
@@ -113,13 +146,13 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":ui-kit"))
 
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
@@ -139,6 +172,9 @@ dependencies {
     // Kyant backdrop: blurred / refracting glass over hardware-layer WebView; shapes gives continuous-curvature corners matching iOS.
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("io.github.kyant0:shapes:1.2.1")
+    // JPush SDK (strictly privacy-consent-gated & lazy-initialized via AndroidJPushTokenProvider; NEVER in Application.onCreate).
+    implementation("cn.jiguang.sdk:jpush:6.3.1")
+    implementation("cn.jiguang.sdk:jcore:5.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
@@ -195,6 +231,6 @@ tasks.register("verifyReleaseSigningConfig") {
     }
 }
 
-tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+tasks.matching { it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild") }.configureEach {
     dependsOn("verifyWebEmbedBundleForRelease", "verifyReleaseSigningConfig")
 }

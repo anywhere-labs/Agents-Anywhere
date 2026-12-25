@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 
-from aa_control.core.auth import hash_password
+from aa_control.core.auth import format_device_principal, hash_password
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
@@ -478,6 +478,8 @@ class AdminService:
 
         if req.disabled is True:
             await self._repo.revoke_all_refresh_tokens_for_user(target.id)
+            client_ids = await self._repo.list_client_ids_for_user(target.id)
+            await self._redis.clear_all_user_push_state(user_id=target.id, client_ids=client_ids)
             await self._repo.close_all_previews_for_user(target.id)
 
         await self._repo.record_audit(
@@ -502,7 +504,9 @@ class AdminService:
         if target.role == "admin" and not target.disabled and (await self._admin_repo.count_admins()) <= 1:
             raise ConflictError("cannot delete the last active administrator", code="last_admin")
 
+        client_ids = await self._repo.list_client_ids_for_user(target.id)
         device_ids = await self._admin_repo.delete_user(target.id)
+        await self._redis.clear_all_user_push_state(user_id=target.id, client_ids=client_ids)
         for did in device_ids:
             await self._redis.clear_presence(did)
             await self._redis.clear_normal_device_digest(user_id=target.id, device_id=did)
@@ -588,6 +592,12 @@ class AdminService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("DeviceAdmin/force_logout failed for device={} err={}", row.id, exc)
+            revoke_tokens = getattr(self._routers, "revoke_principal_tokens", None)
+            if revoke_tokens is not None:
+                try:
+                    await revoke_tokens(format_device_principal(row.id))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("revoke_principal_tokens failed for device={} err={}", row.id, exc)
             await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="remove", device_id=row.id))
             await self._repo.record_audit(
                 user_id=row.user_id,

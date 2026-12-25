@@ -42,7 +42,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import type { SelectionValue } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { cleanModelDisplayName } from "@/lib/providers/vendor-models"
-import type { ConfigOption } from "@/lib/types/v3"
+import type { ConfigOption, ConfigTone } from "@/lib/types/v3"
 import {
   formatUsageAge,
   formatUsageReset,
@@ -72,7 +72,10 @@ export const isModeOption = (o: ConfigOption) =>
     (!o.category && (o.id === "mode" || o.id === "permission")))
 export const isModelOption = (o: ConfigOption) => o.category === "model" || (!o.category && o.id === "model")
 export const isThoughtOption = (o: ConfigOption) =>
-  o.category === "thought_level" || o.category === "effort" || (!o.category && /^(effort|reasoning_effort|thought_level)$/.test(o.id))
+  o.category === "thought_level" ||
+  o.category === "effort" ||
+  o.category === "reasoning" ||
+  (!o.category && /^(effort|reasoning_effort|thought_level|thinking)$/.test(o.id))
 
 /**
  * Splits raw session options into the composer's visual slots:
@@ -177,14 +180,36 @@ const LEVEL_ICON: Record<Level, React.ReactNode> = {
   all: <ShieldAlertIcon />,
 }
 
-/** How much a permission mode lets the agent do unasked, guessed from its value (Claude Code, Codex, Antigravity). */
-export function modeLevel(value: string): Level {
+/**
+ * How much a permission mode lets the agent do unasked.
+ * Respects explicit AAP `tone` first (`danger` / `warning` / `neutral` / `info`) before value heuristics.
+ */
+export function modeLevel(value: string, tone?: ConfigTone): Level {
   const v = value.toLowerCase()
-  if (/bypass|full|yolo|danger|never|turbo/.test(v)) return "all"
+  if (tone === "danger") return "all"
+  if (tone === "warning") return /bypass|full|yolo|danger|never|turbo/.test(v) ? "all" : "auto"
+  if (/request[-_]?review/.test(v)) return "ask"
   if (/plan/.test(v)) return "plan"
   if (/read|review/.test(v)) return "read"
+  if (tone === "default" || tone === "accent" || tone === "success") {
+    if (/accept|auto|edit|write|agent|bypass/.test(v)) return "auto"
+    return "ask"
+  }
+  if (/bypass|full|yolo|danger|never|turbo/.test(v)) return "all"
   if (/accept|auto|edit|write|agent/.test(v)) return "auto"
   return "ask"
+}
+
+export function isWarningModeChoice(
+  choice: { value: string; tone?: ConfigTone },
+  optionTone?: ConfigTone,
+  anyOptionHasTone?: boolean
+): boolean {
+  const tone = choice.tone ?? optionTone
+  if (tone === "danger" || tone === "warning") return true
+  if (tone === "default" || tone === "accent" || tone === "success") return false
+  if (anyOptionHasTone) return false
+  return modeLevel(choice.value) === "all"
 }
 
 function ModePicker({
@@ -203,9 +228,14 @@ function ModePicker({
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
-  const cur = option.options.find((x) => x.value === option.current) ?? { value: option.current, name: option.current }
-  const level = modeLevel(cur.value)
-  const isDisabled = disabled || option.disabled
+  const cur: Choice = option.options.find((x) => x.value === option.current) ?? {
+    value: option.current,
+    name: option.current,
+  }
+  const anyOptionHasTone = option.options.some((o) => o.tone !== undefined)
+  const level = modeLevel(cur.value, cur.tone ?? option.tone)
+  const curIsWarning = isWarningModeChoice(cur, option.tone, anyOptionHasTone)
+  const isDisabled = disabled || option.disabled || option.options.length === 0
   const ariaLabel = `${option.name}: ${cur.name}`
   const dense = option.options.length > 5
 
@@ -238,7 +268,7 @@ function ModePicker({
             className={cn(
               TRIGGER,
               compact ? "size-8 shrink-0 p-0 [&_svg]:size-4" : "shrink-0 whitespace-nowrap [&_svg]:size-[15px]",
-              level === "all" && "text-warning hover:text-warning"
+              curIsWarning && "text-warning hover:text-warning"
             )}
           />
         }
@@ -262,34 +292,38 @@ function ModePicker({
               value={option.current}
               onValueChange={(v) => v !== option.current && onChange(option.id, String(v))}
             >
-              {option.options.map((o) => (
-                <DropdownMenuRadioItem
-                  key={o.value}
-                  value={o.value}
-                  closeOnClick
-                  title={o.description}
-                  className={cn("items-start", dense ? "py-1.5" : "py-2")}
-                >
-                  <span
-                    className={cn("mt-0.5 flex [&_svg]:size-4", modeLevel(o.value) === "all" && "text-warning")}
+              {option.options.map((o) => {
+                const itemLevel = modeLevel(o.value, o.tone)
+                const itemIsWarning = isWarningModeChoice(o, undefined, anyOptionHasTone)
+                return (
+                  <DropdownMenuRadioItem
+                    key={o.value}
+                    value={o.value}
+                    closeOnClick
+                    title={o.description}
+                    className={cn("items-start", dense ? "py-1.5" : "py-2")}
                   >
-                    {LEVEL_ICON[modeLevel(o.value)]}
-                  </span>
-                  <span className="flex min-w-0 flex-col">
-                    <span className="truncate">{o.name}</span>
-                    {o.description && (
-                      <span
-                        className={cn(
-                          "text-xs text-muted-foreground",
-                          dense ? "truncate" : "whitespace-normal"
-                        )}
-                      >
-                        {o.description}
-                      </span>
-                    )}
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
+                    <span
+                      className={cn("mt-0.5 flex [&_svg]:size-4", itemIsWarning && "text-warning")}
+                    >
+                      {LEVEL_ICON[itemLevel]}
+                    </span>
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate">{o.name}</span>
+                      {o.description && (
+                        <span
+                          className={cn(
+                            "text-xs text-muted-foreground",
+                            dense ? "truncate" : "whitespace-normal"
+                          )}
+                        >
+                          {o.description}
+                        </span>
+                      )}
+                    </span>
+                  </DropdownMenuRadioItem>
+                )
+              })}
             </DropdownMenuRadioGroup>
           </DropdownMenuGroup>
         </div>
@@ -321,12 +355,14 @@ export function resolveConfigPickerSummary(
   const modelLabel = model
     ? curModel
       ? modelName(curModel)
-      : cleanModelDisplayName(model.current) || defaultModelLabel
+      : !model.current || model.current === "default"
+        ? defaultModelLabel
+        : cleanModelDisplayName(model.current) || defaultModelLabel
     : agent
   const level = thought?.options.find((x) => x.value === thought.current)
-  const levelText = level && level.value !== "default" ? level.name : null
+  const levelText = level && level.value !== "default" ? (level.short_label || level.name) : null
 
-  const curMode = mode
+  const curMode: Choice | null = mode
     ? (mode.options.find((x) => x.value === mode.current) ?? { value: mode.current, name: mode.current })
     : null
 
@@ -335,8 +371,8 @@ export function resolveConfigPickerSummary(
     modelLabel,
     levelText,
     hasModePicker: Boolean(mode),
-    modeLabel: curMode?.name ?? "",
-    modeLevel: curMode ? modeLevel(curMode.value) : "ask",
+    modeLabel: curMode?.short_label || curMode?.name || "",
+    modeLevel: curMode ? modeLevel(curMode.value, curMode.tone ?? mode?.tone) : "ask",
   }
 }
 
@@ -433,7 +469,7 @@ function Radio({
                 closeOnClick={closeOnClick}
                 title={option.disabled_reason ?? o.description}
               >
-                <span className="min-w-0 truncate">{modelName(o)}</span>
+                <span className="min-w-0 truncate">{isModelOption(option) ? modelName(o) : o.name}</span>
               </DropdownMenuRadioItem>
             ))}
           </div>
@@ -708,12 +744,12 @@ function EffortSlider({
     return () => cancelAnimationFrame(frame)
   }, [])
   const last = Math.max(0, levels.length - 1)
-  const index = Math.max(
-    0,
-    levels.findIndex((o) => o.value === option.current)
-  )
+  const rawIndex = levels.findIndex((o) => o.value === option.current)
+  const index = Math.max(0, rawIndex)
   const ratio = last === 0 ? 0 : index / last
-  const shown = Math.min(last, Math.max(0, hover ?? index))
+  const shown = hover !== null ? Math.min(last, Math.max(0, hover)) : rawIndex
+  const shownLabel =
+    shown >= 0 ? (levels[shown]?.name ?? option.current) : option.current && option.current !== "default" ? option.current : "—"
   // The thumb's centre travels between the two concentric end positions.
   const position = `calc(${EDGE}px + ${ratio} * (100% - ${EDGE * 2}px))`
 
@@ -744,10 +780,10 @@ function EffortSlider({
           <span
             className={cn(
               "absolute left-1/2 -translate-x-1/2",
-              shown === index ? "font-medium text-foreground" : "text-muted-foreground"
+              hover === null || shown === rawIndex ? "font-medium text-foreground" : "text-muted-foreground"
             )}
           >
-            {levels[shown]?.name ?? option.current}
+            {shownLabel}
           </span>
           <span className="max-w-24 truncate text-muted-foreground">{levels[last]?.name}</span>
         </div>
@@ -1067,16 +1103,18 @@ export function ConfigPickers({
   const ariaLabel = `${t("composer.model")}: ${name}${levelText ? `, ${levelText}` : ""}`
 
   const thoughtLevels = thought?.options ?? []
-  const thoughtCurrentIndex = Math.max(
-    0,
-    thoughtLevels.findIndex((o) => o.value === thought?.current)
-  )
-  const shownThoughtIndex = Math.min(
-    Math.max(0, thoughtLevels.length - 1),
-    Math.max(0, hoverEffortIndex ?? thoughtCurrentIndex)
-  )
-  const shownThoughtLabel = thoughtLevels[shownThoughtIndex]?.name ?? thought?.current ?? ""
-  const isHoveringOtherThought = hoverEffortIndex !== null && hoverEffortIndex !== thoughtCurrentIndex
+  const thoughtRawIndex = thoughtLevels.findIndex((o) => o.value === thought?.current)
+  const shownThoughtIndex =
+    hoverEffortIndex !== null
+      ? Math.min(Math.max(0, thoughtLevels.length - 1), Math.max(0, hoverEffortIndex))
+      : thoughtRawIndex
+  const shownThoughtLabel =
+    shownThoughtIndex >= 0
+      ? (thoughtLevels[shownThoughtIndex]?.name ?? thought?.current ?? "")
+      : thought?.current && thought.current !== "default"
+        ? thought.current
+        : ""
+  const isHoveringOtherThought = hoverEffortIndex !== null && hoverEffortIndex !== thoughtRawIndex
 
   // Mobile drill-down target (model or any collapsed multi-choice `rest` option)
   const mobileSubOption =
@@ -1359,7 +1397,7 @@ export function ConfigPickers({
                       return renderCollapsedSubOption(o, o.id, o.name, curText)
                     }
                     const curOpt = o.options.find((x) => x.value === o.current)
-                    return renderCollapsedSubOption(o, o.id, o.name, curOpt ? modelName(curOpt) : o.current || "—")
+                    return renderCollapsedSubOption(o, o.id, o.name, curOpt ? curOpt.name : o.current || "—")
                   })}
                 </div>
               )}

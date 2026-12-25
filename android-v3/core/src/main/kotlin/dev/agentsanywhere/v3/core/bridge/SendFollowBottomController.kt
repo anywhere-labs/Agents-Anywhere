@@ -76,8 +76,11 @@ class SendFollowBottomController {
 
     /**
      * Returns the effective `--aa-inset-bottom` (dp) for the conversation WebView:
-     * while the send-collapse forecast is active, immediately reports the resting collapsed height so
-     * WebView does not animate through intermediate multiline / falling-keyboard heights first.
+     * - While the soft keyboard is physically visible / gliding closed (`imeVisible = true`),
+     *   keeps the real live measured height so `WebViewImeGlideEngine` can glide smoothly from the
+     *   true keyboard baseline without dropping chat content behind the keyboard.
+     * - Once the keyboard is hidden (`imeVisible = false`), forecasts any lingering multiline /
+     *   attachment Composer collapse straight to [restingCollapsedChromeDp] in one clean pass.
      */
     fun effectiveBottomInsetDp(
         measuredChromeDp: Float,
@@ -88,7 +91,10 @@ class SendFollowBottomController {
         val safeMeasured = if (measuredChromeDp.isFinite()) measuredChromeDp.coerceAtLeast(0f) else 0f
         val safeResting = if (restingCollapsedChromeDp.isFinite()) restingCollapsedChromeDp.coerceAtLeast(0f) else 0f
         if (!isCollapseForecastActive(nowMs)) return safeMeasured
-        if (!imeVisible && safeMeasured <= safeResting + COLLAPSE_SETTLE_TOLERANCE_DP) {
+        if (imeVisible) {
+            return safeMeasured
+        }
+        if (safeMeasured <= safeResting + COLLAPSE_SETTLE_TOLERANCE_DP) {
             collapseForecastActive = false
             return safeMeasured
         }

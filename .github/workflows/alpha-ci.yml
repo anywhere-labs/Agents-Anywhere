@@ -1,0 +1,436 @@
+name: Alpha CI
+
+# Headless checks for Agents Anywhere Alpha (`alpha/*-alpha`) and `scripts/alpha-sync*`.
+# Always validates identity isolation + `scripts/alpha-sync.test.mjs`, and selectively runs
+# headless checks on changed Alpha modules (mirroring `.github/workflows/ci.yml`).
+
+on:
+  pull_request:
+    paths:
+      - "alpha/**"
+      - "scripts/alpha-sync*"
+      - ".github/workflows/alpha-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "alpha/**"
+      - "scripts/alpha-sync*"
+      - ".github/workflows/alpha-ci.yml"
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Checks to execute
+        type: choice
+        options: [all, sync-only, android-alpha, ios-alpha]
+        default: all
+      include_ios:
+        description: Run macOS iOS Alpha checks (manual opt-in only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alpha-ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
+  YARN_ENABLE_SCRIPTS: "false"
+  UV_DEFAULT_INDEX: https://pypi.org/simple
+  UV_VERSION: 0.12.3
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: 22.23.2
+  GO_VERSION: "1.24"
+
+jobs:
+  alpha-sync:
+    name: Alpha identity guard & sync unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify Alpha/Stable identity isolation & manifest integrity
+        run: node scripts/alpha-sync.mjs check
+      - name: Run alpha-sync unit tests
+        run: node --test scripts/alpha-sync.test.mjs
+
+  changes:
+    name: Select affected Alpha checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      connector_alpha: ${{ steps.paths.outputs.connector_alpha }}
+      web_alpha: ${{ steps.paths.outputs.web_alpha }}
+      desktop_alpha: ${{ steps.paths.outputs.desktop_alpha }}
+      server_alpha: ${{ steps.paths.outputs.server_alpha }}
+      android_alpha: ${{ steps.paths.outputs.android_alpha }}
+      orches_cli_alpha: ${{ steps.paths.outputs.orches_cli_alpha }}
+      codex_bridge_alpha: ${{ steps.paths.outputs.codex_bridge_alpha }}
+      ios_alpha: ${{ steps.paths.outputs.ios_alpha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Select checks for changed Alpha paths
+        id: paths
+        shell: bash
+        env:
+          CHECK_SCOPE: ${{ inputs.scope }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          connector_alpha=false
+          web_alpha=false
+          desktop_alpha=false
+          server_alpha=false
+          android_alpha=false
+          orches_cli_alpha=false
+          codex_bridge_alpha=false
+          ios_alpha=false
+
+          run_all_alpha() {
+            echo "::notice::$1; selecting all materialized alpha/* checks"
+            connector_alpha=true
+            web_alpha=true
+            desktop_alpha=true
+            server_alpha=true
+            android_alpha=true
+            orches_cli_alpha=true
+            codex_bridge_alpha=true
+          }
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$CHECK_SCOPE" == ios-alpha ]]; then
+              ios_alpha=true
+            elif [[ "$CHECK_SCOPE" == android-alpha ]]; then
+              android_alpha=true
+            elif [[ "$CHECK_SCOPE" != sync-only ]]; then
+              run_all_alpha "manual run"
+              ios_alpha=true
+            fi
+          elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            run_all_alpha "no base commit"
+          else
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git diff --name-only --no-renames "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-paths"
+            while IFS= read -r path; do
+              case "$path" in
+                .github/workflows/alpha-ci.yml)
+                  run_all_alpha "workflow file changed: $path" ;;
+                alpha/contracts/*)
+                  connector_alpha=true; web_alpha=true; desktop_alpha=true; server_alpha=true; android_alpha=true; orches_cli_alpha=true ;;
+                alpha/connector-alpha/generated/*)
+                  connector_alpha=true; web_alpha=true; desktop_alpha=true; android_alpha=true ;;
+                alpha/connector-alpha/*)
+                  connector_alpha=true; web_alpha=true; desktop_alpha=true ;;
+                alpha/web-alpha/*)
+                  web_alpha=true ;;
+                alpha/desktop-alpha/*)
+                  desktop_alpha=true ;;
+                alpha/server-alpha/generated/*)
+                  server_alpha=true; android_alpha=true ;;
+                alpha/server-alpha/*)
+                  server_alpha=true ;;
+                alpha/android-alpha/*)
+                  android_alpha=true ;;
+                alpha/orches-cli-alpha/*)
+                  orches_cli_alpha=true ;;
+                alpha/codex-bridge-alpha/*)
+                  codex_bridge_alpha=true ;;
+              esac
+            done < "$RUNNER_TEMP/changed-paths"
+          fi
+
+          # Guard against unmaterialized alpha/* directories (e.g., before PR 2 bootstraps alpha/).
+          [[ -d alpha/connector-alpha ]]    || connector_alpha=false
+          [[ -d alpha/web-alpha ]]          || web_alpha=false
+          [[ -d alpha/desktop-alpha ]]      || desktop_alpha=false
+          [[ -d alpha/server-alpha ]]       || server_alpha=false
+          [[ -d alpha/android-alpha ]]      || android_alpha=false
+          [[ -d alpha/orches-cli-alpha ]]   || orches_cli_alpha=false
+          [[ -d alpha/codex-bridge-alpha ]] || codex_bridge_alpha=false
+          [[ -d alpha/ios-alpha ]]          || ios_alpha=false
+
+          for scope in connector_alpha web_alpha desktop_alpha server_alpha android_alpha orches_cli_alpha codex_bridge_alpha ios_alpha; do
+            echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
+            echo "$scope: ${!scope}"
+          done
+
+  connector-alpha:
+    name: Connector Alpha checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.connector_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: alpha/connector-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Install Connector Alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/connector-alpha
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Typecheck, test and check generated contracts
+        run: corepack yarn check
+
+  web-alpha:
+    name: Web Alpha headless checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.web_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: alpha/web-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Install Web Alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/web-alpha
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify Web Alpha
+        run: |
+          corepack yarn test
+          corepack yarn typecheck
+          corepack yarn lint:arch
+          corepack yarn contracts:check
+          corepack yarn changelog:check
+
+  web-alpha-browser-smoke:
+    name: Web Alpha browser smoke (Playwright)
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.web_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: alpha/web-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Install Web Alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/web-alpha
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Ensure headless Chromium binary is available
+        run: |
+          if command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
+            echo "Using preinstalled system Chrome/Chromium binary"
+          else
+            corepack yarn playwright-core install chromium --with-deps
+          fi
+      - name: Build standalone Web Alpha bundle
+        run: corepack yarn build
+      - name: Run 5 pure-mock Playwright browser smoke journeys
+        run: corepack yarn test:smoke
+
+  desktop-alpha:
+    name: Desktop Alpha headless checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.desktop_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: alpha/desktop-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Install Connector Alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/connector-alpha
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Build Connector Alpha
+        working-directory: alpha/connector-alpha
+        run: corepack yarn build
+      - name: Install Desktop Alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/desktop-alpha
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify Desktop Alpha
+        run: corepack yarn check
+
+  server-alpha:
+    name: Server Alpha checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.server_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aa_control_test
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AA_CONTROL_TEST_DB_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/aa_control_test
+      AA_CONTROL_TEST_REDIS_URL: redis://localhost:6379/15
+    defaults:
+      run:
+        working-directory: alpha/server-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: alpha/server-alpha/pyproject.toml
+      - name: Lint, check contracts, and test Server Alpha
+        run: |
+          uv run ruff check aa_control migrations scripts tests
+          MESHCALL_STRICT=1 uv run python scripts/export_contracts.py --check
+          MESHCALL_STRICT=1 uv run pytest -q
+
+  android-alpha:
+    name: Android Alpha core (JVM) checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.android_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: Clone MeshCall JVM SDK (v0.5.1)
+        shell: bash
+        run: |
+          rm -rf "${RUNNER_TEMP}/meshcall"
+          git clone --depth 1 --branch v0.5.1 https://github.com/t4wefan/meshcall.git "${RUNNER_TEMP}/meshcall"
+      - name: Run Android Alpha :core pure-JVM unit tests
+        working-directory: alpha/android-alpha
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+        run: ./gradlew :core:test --no-daemon
+
+  orches-cli-alpha:
+    name: Orches CLI Alpha (Go) checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.orches_cli_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: alpha/orches-cli-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Vet, test, and cross-compile Orches CLI Alpha
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/orches-alpha ./cmd/orches
+          /tmp/orches-alpha --version
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-darwin-arm64 ./cmd/orches
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-darwin-amd64 ./cmd/orches
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-windows-amd64.exe ./cmd/orches
+
+  codex-bridge-alpha:
+    name: Codex Bridge Alpha (Go) checks
+    needs: [alpha-sync, changes]
+    if: needs.changes.outputs.codex_bridge_alpha == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: alpha/codex-bridge-alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Vet, test, and cross-compile Codex Bridge Alpha
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/codex-bridge-alpha .
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-alpha-darwin-arm64 .
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-alpha-darwin-amd64 .
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/codex-bridge-alpha-windows-amd64.exe .
+
+  ios-alpha:
+    name: iOS Alpha core & contract checks
+    needs: [alpha-sync, changes]
+    if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.ios_alpha == 'true' && (inputs.scope == 'ios-alpha' || inputs.include_ios == true)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Go for MeshCall contract codegen check
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Bootstrap MeshCall Swift SDK (v0.5.1)
+        run: ./alpha/ios-alpha/scripts/bootstrap.sh --clone
+      - name: Lint Info.plist, entitlements, and PrivacyInfo manifests
+        run: |
+          for f in \
+            alpha/ios-alpha/Info.plist \
+            alpha/ios-alpha/NotificationServiceExtension/Info.plist \
+            alpha/ios-alpha/LiveActivityExtension/Info.plist \
+            alpha/ios-alpha/AgentsAnywhere.entitlements \
+            alpha/ios-alpha/NotificationServiceExtension/AgentsAnywhereNotificationService.entitlements \
+            alpha/ios-alpha/LiveActivityExtension/AgentsAnywhereLiveActivity.entitlements \
+            alpha/ios-alpha/AgentsAnywhere/PrivacyInfo.xcprivacy \
+            alpha/ios-alpha/NotificationServiceExtension/PrivacyInfo.xcprivacy \
+            alpha/ios-alpha/LiveActivityExtension/PrivacyInfo.xcprivacy \
+            alpha/ios-alpha/Packages/AAClientCore/Sources/AAClientCore/PrivacyInfo.xcprivacy; do
+            plutil -lint -s "$f"
+          done
+      - name: Verify Swift MeshCall contracts are up to date
+        run: |
+          (cd alpha/ios-alpha/Vendor/.meshcall-src/meshcall-router && go build -o "$RUNNER_TEMP/meshcall" ./cmd/meshcall)
+          MESHCALL_BIN="$RUNNER_TEMP/meshcall" ./alpha/ios-alpha/scripts/sync-contracts.sh --check
+      - name: Run AAClientCore Swift 6 tests
+        working-directory: alpha/ios-alpha/Packages/AAClientCore
+        run: swift test

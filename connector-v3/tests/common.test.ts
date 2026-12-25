@@ -87,6 +87,15 @@ test("fractional indexing maintains strict ASCII order across prepends, appends,
     assert.ok(!keys[i]!.endsWith("0"), "generated key must never end in 0");
   }
 
+  // Bulk initial keys stay compact (<= 3 chars for 500 items) instead of growing into 80+ `'z'` strings.
+  const bulk = generateInitialSortKeys(500);
+  assert.equal(bulk.length, 500);
+  for (let i = 0; i < bulk.length; i += 1) {
+    assert.ok(bulk[i]!.length <= 3, `expected compact sort key, got ${bulk[i]}`);
+    assert.ok(!bulk[i]!.endsWith("0"), "generated key must never end in 0");
+    if (i > 0) assert.ok(bulk[i - 1]! < bulk[i]!, `${bulk[i - 1]} should be < ${bulk[i]}`);
+  }
+
   // Repeated prepends
   let head = keys[0]!;
   for (let i = 0; i < 40; i += 1) {

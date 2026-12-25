@@ -293,7 +293,7 @@ struct ManualLoginView: View {
     @Bindable var model: AppModel
     var initialLaunch: InitialLaunch = .chooser
 
-    static let cloudServer = "https://v3.agents-anywhere.com/api/control"
+    static var cloudServer: String { AppChannelConfig.current.defaultServerURL }
 
     @Environment(\.dismiss) private var dismiss
     @State private var path: [ManualLoginRoute] = []
@@ -786,12 +786,15 @@ private struct ManualCredentialsView: View {
         defer { isSubmitting = false }
         do {
             let client = try ControlHTTPClient(serverURLString: serverURL)
-            let redirectURI = "agents-anywhere://auth/callback"
+            let redirectURI = AppChannelConfig.current.oidcRedirectURI
             let start = try await client.oauthStart(redirectURI: redirectURI)
             guard let authURL = URL(string: start.authorizeURL) else {
                 throw ControlHTTPError.invalidServerURL(start.authorizeURL)
             }
-            let callbackURL = try await WebAuthCoordinator.authenticate(url: authURL, callbackScheme: "agents-anywhere")
+            let callbackURL = try await WebAuthCoordinator.authenticate(
+                url: authURL,
+                callbackScheme: AppChannelConfig.current.urlScheme
+            )
             let items = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
             guard let code = items.first(where: { $0.name == "code" })?.value else {
                 throw ControlHTTPError.serverError(status: 400, code: "missing_code", message: "授权回调缺少 code 参数")

@@ -81,6 +81,30 @@ function normalizeStringList(value: unknown): string[] | undefined {
   return [...new Set(value.filter((item): item is string => typeof item === "string" && item.trim().length > 0))];
 }
 
+export function normalizeOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeOriginList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const normalized: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const origin = normalizeOrigin(item);
+    if (origin) normalized.push(origin);
+  }
+  return [...new Set(normalized)];
+}
+
 export class SettingsStore {
   readonly file: string;
   readonly #defaults: DesktopSettings;
@@ -103,6 +127,9 @@ export class SettingsStore {
     const locale = normalizeLocale(stored.locale, this.#defaults.locale);
     const windowBounds = normalizeBounds(stored.windowBounds ?? this.#defaults.windowBounds);
     const localOnlyProfiles = normalizeStringList(stored.localOnlyProfiles ?? this.#defaults.localOnlyProfiles);
+    const trustedUpdateOrigins = normalizeOriginList(
+      stored.trustedUpdateOrigins ?? this.#defaults.trustedUpdateOrigins,
+    );
     const updateAutoDownload =
       typeof stored.updateAutoDownload === "boolean"
         ? stored.updateAutoDownload
@@ -158,6 +185,7 @@ export class SettingsStore {
       ...(locale !== undefined ? { locale } : {}),
       ...(windowBounds !== undefined ? { windowBounds } : {}),
       ...(localOnlyProfiles !== undefined ? { localOnlyProfiles } : {}),
+      ...(trustedUpdateOrigins !== undefined ? { trustedUpdateOrigins } : {}),
       ...(updateAutoDownload !== undefined ? { updateAutoDownload } : {}),
       ...(updateAllowPrerelease !== undefined ? { updateAllowPrerelease } : {}),
       ...(openAtLogin !== undefined ? { openAtLogin } : {}),
@@ -194,6 +222,9 @@ export class SettingsStore {
     }
     if (patch.localOnlyProfiles !== undefined) {
       next.localOnlyProfiles = normalizeStringList(patch.localOnlyProfiles) ?? [];
+    }
+    if (patch.trustedUpdateOrigins !== undefined) {
+      next.trustedUpdateOrigins = normalizeOriginList(patch.trustedUpdateOrigins) ?? [];
     }
     if (typeof patch.updateAutoDownload === "boolean") {
       next.updateAutoDownload = patch.updateAutoDownload;
@@ -235,6 +266,7 @@ export class SettingsStore {
       next.serviceProxyNoProxy =
         patch.serviceProxyNoProxy === null ? null : normalizeDesktopNoProxy(patch.serviceProxyNoProxy);
     }
+    delete next.defaultControlUrl;
     delete next.sidebarTranslucencySupported;
     delete next.loginItemSupported;
     delete next.loginItemRequiresApproval;

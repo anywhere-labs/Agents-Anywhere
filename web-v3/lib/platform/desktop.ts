@@ -34,6 +34,7 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 } from "@/lib/generated/local-admin"
@@ -66,6 +67,7 @@ export type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 }
@@ -145,6 +147,8 @@ export interface DesktopSettings {
   serviceProxyMode?: DesktopProxyMode
   serviceProxyUrl?: string | null
   serviceProxyNoProxy?: string | null
+  trustedUpdateOrigins?: string[]
+  defaultControlUrl?: string
   sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
@@ -173,6 +177,10 @@ export type DesktopUpdateErrorCode =
 export interface DesktopUpdatePreferences {
   autoDownload?: boolean
   allowPrerelease?: boolean
+  trustUnofficialOrigin?: {
+    origin: string
+    trusted: boolean
+  }
 }
 
 export interface DesktopUpdateState {
@@ -187,6 +195,10 @@ export interface DesktopUpdateState {
   canAutoInstall: boolean
   autoDownload: boolean
   allowPrerelease: boolean
+  unofficialServerOrigin?: string | null
+  unofficialAutoDownloadTrusted?: boolean
+  updateSourceOrigin?: string | null
+  isUnofficialUpdate?: boolean
   ignored: boolean
   dialogOpen: boolean
   progressPercent: number | null
@@ -429,11 +441,16 @@ export interface DesktopNotificationPayload {
   silent?: boolean
   urgent?: boolean
   iconDataUrl?: string
+  tag?: string
+  eventId?: string
 }
 
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
+  readonly channel?: "release" | "alpha"
+  readonly appName?: string
+  readonly deepLinkScheme?: string
   readonly secureStore: {
     available(): Promise<boolean>
     get(key: string): Promise<string | null>
@@ -449,6 +466,7 @@ export interface DesktopBridge {
     restart(): Promise<DesktopStateSnapshot>
     resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>
     refreshLocalConnection(): Promise<DesktopLocalConnection>
+    setTelemetry?: (enabled: boolean) => Promise<LocalAdminTelemetryResponse>
     onState(listener: (state: DesktopStateSnapshot) => void): () => void
     onLocalConnection(listener: (conn: DesktopLocalConnection | null) => void): () => void
   }
@@ -600,6 +618,8 @@ export interface DesktopBridge {
   readonly notifications?: {
     show(payload: DesktopNotificationPayload): Promise<boolean>
     setBadge(count: number): Promise<void>
+    isWindowFocused?: () => Promise<boolean>
+    onWindowFocusChange?: (listener: (focused: boolean) => void) => () => void
   }
   readonly clipboard?: {
     readText?: () => Promise<string>

@@ -1,3 +1,18 @@
+// Typed `URLSession` HTTP client for `server-v3` REST endpoints (auth/OIDC/device flow/QR login,
+// Drive quota, MCP grants, push & Live Activity tokens, device sharing) plus the authenticated
+// `aa.native/3` WebView relative-path proxy (`proxyRequest`).
+//
+// Invariants:
+// - Origin isolation: `endpointURL` strictly validates relative paths (rejects scheme/host,
+//   protocol-relative `//`, and `..` traversal) so WebView `proxyRequest` can never exfiltrate
+//   Bearer tokens off-origin.
+// - Header scrubbing: `proxyRequest` strips caller-supplied `Authorization`/`Host`/`Cookie` before
+//   injecting the native access token.
+//
+// Gotchas:
+// - Keep newly added response fields optional (`decodeIfPresent`) for mixed-version servers;
+//   `readyzPushConfig` provides a fallback when older servers omit `/push/config`.
+
 import Foundation
 
 public enum ControlHTTPError: Error, LocalizedError, Sendable, Hashable {
@@ -380,22 +395,50 @@ public struct ControlHTTPClient: Sendable {
     }
 
     /// Updates account-wide push preferences (`PUT /push/preferences`).
-    /// Returns `nil` when the connected control plane does not implement this endpoint yet (HTTP 404/405).
+    /// Returns `nil` when the connected control plane does not implement this endpoint yet (HTTP 404/405),
+    /// and transparently strips extended category fields if an older server rejects them with HTTP 422/400.
     public func updatePushPreferences(
         accessToken: String,
-        notifySharedActivity: Bool
+        request: PutPushPreferencesRequest
     ) async throws -> PushPreferencesResponse? {
         do {
             return try await requestJSON(
                 method: "PUT",
                 path: "/push/preferences",
                 accessToken: accessToken,
-                body: PushPreferencesResponse(notifySharedActivity: notifySharedActivity),
+                body: request,
                 as: PushPreferencesResponse.self
             )
         } catch let err as ControlHTTPError where err.isEndpointUnsupported {
             return nil
+        } catch ControlHTTPError.serverError(let status, _, _)
+            where (status == 422 || status == 400) && request.hasExtendedFields
+        {
+            guard let legacy = request.legacySharedOnly() else {
+                return nil
+            }
+            do {
+                return try await requestJSON(
+                    method: "PUT",
+                    path: "/push/preferences",
+                    accessToken: accessToken,
+                    body: legacy,
+                    as: PushPreferencesResponse.self
+                )
+            } catch let err as ControlHTTPError where err.isEndpointUnsupported {
+                return nil
+            }
         }
+    }
+
+    public func updatePushPreferences(
+        accessToken: String,
+        notifySharedActivity: Bool
+    ) async throws -> PushPreferencesResponse? {
+        try await updatePushPreferences(
+            accessToken: accessToken,
+            request: PutPushPreferencesRequest(notifySharedActivity: notifySharedActivity)
+        )
     }
 
     /// Fallback for servers that have not deployed `GET /push/config` yet: reads the public
@@ -420,7 +463,8 @@ public struct ControlHTTPClient: Sendable {
             androidRoute: androidRoute,
             webPushEnabled: webPushConfigured,
             vapidPublicKey: nil,
-            apnsLiveActivityEnabled: apnsConfigured
+            apnsLiveActivityEnabled: apnsConfigured,
+            apnsLiveActivityPushToStartEnabled: false
         )
     }
 
@@ -429,19 +473,66 @@ public struct ControlHTTPClient: Sendable {
         clientID: String,
         platform: String = "ios",
         pushToken: String,
-        label: String? = nil
+        label: String? = nil,
+        preferences: MobilePushTokenPreferences? = nil
     ) async throws -> PutMobilePushTokenResponse {
-        struct Body: Encodable {
+        struct LegacyBody: Encodable {
             let client_id: String
             let platform: String
             let push_token: String
             let label: String?
         }
+        struct ExtendedBody: Encodable {
+            let client_id: String
+            let platform: String
+            let push_token: String
+            let label: String?
+            let notifications_enabled: Bool?
+            let notify_on_approval: Bool?
+            let notify_on_question: Bool?
+            let notify_on_complete: Bool?
+            let notify_on_error: Bool?
+            let notify_sound: Bool?
+            let apns_environment: String?
+        }
+        if let prefs = preferences, !prefs.isEmpty {
+            let extBody = ExtendedBody(
+                client_id: clientID,
+                platform: platform,
+                push_token: pushToken,
+                label: label,
+                notifications_enabled: prefs.notificationsEnabled,
+                notify_on_approval: prefs.notifyOnApproval,
+                notify_on_question: prefs.notifyOnQuestion,
+                notify_on_complete: prefs.notifyOnComplete,
+                notify_on_error: prefs.notifyOnError,
+                notify_sound: prefs.notifySound,
+                apns_environment: prefs.apnsEnvironment
+            )
+            do {
+                return try await requestJSON(
+                    method: "PUT",
+                    path: "/push/token",
+                    accessToken: accessToken,
+                    body: extBody,
+                    as: PutMobilePushTokenResponse.self
+                )
+            } catch ControlHTTPError.serverError(let status, _, _) where status == 422 || status == 400 {
+                // Older server-v3 (`extra="forbid"`) rejects per-client preference fields; retry once cleanly.
+                return try await requestJSON(
+                    method: "PUT",
+                    path: "/push/token",
+                    accessToken: accessToken,
+                    body: LegacyBody(client_id: clientID, platform: platform, push_token: pushToken, label: label),
+                    as: PutMobilePushTokenResponse.self
+                )
+            }
+        }
         return try await requestJSON(
             method: "PUT",
             path: "/push/token",
             accessToken: accessToken,
-            body: Body(client_id: clientID, platform: platform, push_token: pushToken, label: label),
+            body: LegacyBody(client_id: clientID, platform: platform, push_token: pushToken, label: label),
             as: PutMobilePushTokenResponse.self
         )
     }
@@ -462,28 +553,95 @@ public struct ControlHTTPClient: Sendable {
         accessToken: String,
         payload: PutLiveActivityTokenRequest
     ) async throws -> PutLiveActivityTokenResponse {
-        try await requestJSON(
-            method: "PUT",
-            path: "/push/live-activity",
-            accessToken: accessToken,
-            body: payload,
-            as: PutLiveActivityTokenResponse.self
-        )
+        do {
+            return try await requestJSON(
+                method: "PUT",
+                path: "/push/live-activity",
+                accessToken: accessToken,
+                body: payload,
+                as: PutLiveActivityTokenResponse.self
+            )
+        } catch ControlHTTPError.serverError(let status, _, _)
+            where (status == 422 || status == 400) && payload.hasExtendedFields
+        {
+            // Older `server-v3` (<= beta.11) uses `extra="forbid"` on `PutLiveActivityTokenRequest`.
+            // Strip newly added optional expansion/multi-session fields and retry once transparently.
+            return try await requestJSON(
+                method: "PUT",
+                path: "/push/live-activity",
+                accessToken: accessToken,
+                body: payload.strippingExtendedFields(),
+                as: PutLiveActivityTokenResponse.self
+            )
+        }
     }
 
     public func deleteLiveActivityToken(
         accessToken: String,
-        activityID: String
+        activityID: String,
+        dismissed: Bool = false,
+        deviceID: String? = nil,
+        sessionID: String? = nil
     ) async throws -> DeleteLiveActivityTokenResponse {
         var components = URLComponents()
         components.path = "/push/live-activity"
-        components.queryItems = [URLQueryItem(name: "activity_id", value: activityID)]
+        var items = [URLQueryItem(name: "activity_id", value: activityID)]
+        if dismissed {
+            items.append(URLQueryItem(name: "dismissed", value: "1"))
+        }
+        if let deviceID, !deviceID.isEmpty {
+            items.append(URLQueryItem(name: "device_id", value: deviceID))
+        }
+        if let sessionID, !sessionID.isEmpty {
+            items.append(URLQueryItem(name: "session_id", value: sessionID))
+        }
+        components.queryItems = items
         return try await requestJSON(
             method: "DELETE",
             path: components.string ?? "/push/live-activity",
             accessToken: accessToken,
             as: DeleteLiveActivityTokenResponse.self
         )
+    }
+
+    /// Registers or updates an iOS 17.2+ Live Activity Push-to-Start token (`PUT /push/live-activity-start-token`).
+    /// Gracefully returns `nil` on older `server-v3` deployments (HTTP 404/405).
+    public func putLiveActivityStartToken(
+        accessToken: String,
+        payload: PutLiveActivityStartTokenRequest
+    ) async throws -> PutLiveActivityTokenResponse? {
+        do {
+            return try await requestJSON(
+                method: "PUT",
+                path: "/push/live-activity-start-token",
+                accessToken: accessToken,
+                body: payload,
+                as: PutLiveActivityTokenResponse.self
+            )
+        } catch let err as ControlHTTPError where err.isEndpointUnsupported {
+            return nil
+        }
+    }
+
+    /// Revokes an iOS 17.2+ Live Activity Push-to-Start token (`DELETE /push/live-activity-start-token`).
+    /// Gracefully returns `nil` on older `server-v3` deployments (HTTP 404/405).
+    public func deleteLiveActivityStartToken(
+        accessToken: String,
+        clientID: String
+    ) async throws -> DeleteLiveActivityTokenResponse? {
+        var components = URLComponents()
+        components.path = "/push/live-activity-start-token"
+        components.queryItems = [URLQueryItem(name: "client_id", value: clientID)]
+        do {
+            return try await requestJSON(
+                method: "DELETE",
+                path: components.string ?? "/push/live-activity-start-token",
+                accessToken: accessToken,
+                as: DeleteLiveActivityTokenResponse.self
+            )
+        } catch let err as ControlHTTPError where err.isEndpointUnsupported {
+            return nil
+        }
     }
 
     // MARK: - Generic Relative-Path Proxy (for aa.native/3 bridge)

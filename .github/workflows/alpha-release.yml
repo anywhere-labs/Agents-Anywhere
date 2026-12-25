@@ -1,0 +1,617 @@
+name: Alpha Release
+
+# Manual release pipeline for Agents Anywhere Alpha (built exclusively from `alpha/`):
+#   1. Multi-arch Docker images (`aa-control`, `aa-web`, `aa-router`) pushed to GHCR with ONLY
+#      `:<tag_suffix>` (default `:alpha`) and `:<tag_suffix>-<sha>` tags — NEVER `:latest` or `:beta`.
+#   2. Desktop Alpha installers (Windows x64, Linux x64 & arm64) uploaded strictly as GitHub Actions
+#      artifacts — NEVER mutating Stable/Beta GitHub Releases or `latest*.yml`/`beta*.yml`.
+#   3. Android Alpha APK (`dev.agentsanywhere.v3.alpha`) with bundled `alpha/web-alpha` mobile embed
+#      uploaded strictly as GitHub Actions artifacts — NEVER mutating Stable/Beta GitHub Releases.
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_docker:
+        description: Build and push Alpha multi-arch Docker images to GHCR (:<tag_suffix> & :<tag_suffix>-<sha> only)
+        type: boolean
+        default: true
+      build_desktop:
+        description: Build Desktop Alpha installers and upload as workflow artifacts
+        type: boolean
+        default: false
+      build_android:
+        description: Build Android Alpha APK and upload as workflow artifact
+        type: boolean
+        default: false
+      tag_suffix:
+        description: Alpha Docker/artifact tag suffix (must start with 'alpha'; never 'latest' or 'beta')
+        type: string
+        default: alpha
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alpha-release-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 22.23.2
+  GO_VERSION: "1.24"
+  YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
+
+jobs:
+  prepare:
+    name: Validate Alpha identities & release plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag_suffix: ${{ steps.plan.outputs.tag_suffix }}
+      short_sha: ${{ steps.plan.outputs.short_sha }}
+      alpha_version: ${{ steps.plan.outputs.alpha_version }}
+      android_version_code: ${{ steps.plan.outputs.android_version_code }}
+      docker_matrix: ${{ steps.plan.outputs.docker_matrix }}
+      run_docker: ${{ steps.plan.outputs.run_docker }}
+      run_desktop: ${{ steps.plan.outputs.run_desktop }}
+      run_android: ${{ steps.plan.outputs.run_android }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Verify Alpha identity guard
+        run: node scripts/alpha-sync.mjs check
+
+      - name: Validate tag_suffix and materialize Alpha build plan
+        id: plan
+        shell: bash
+        env:
+          INPUT_BUILD_DOCKER: ${{ inputs.build_docker }}
+          INPUT_BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          INPUT_BUILD_ANDROID: ${{ inputs.build_android }}
+          INPUT_TAG_SUFFIX: ${{ inputs.tag_suffix }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const fs = require("node:fs");
+
+          const tagSuffix = String(process.env.INPUT_TAG_SUFFIX || "alpha").trim();
+          if (!/^alpha([.-][A-Za-z0-9]+)*$/.test(tagSuffix)) {
+            console.error(
+              `Invalid tag_suffix "${tagSuffix}". Must start with "alpha" (e.g. "alpha", "alpha-preview") and NEVER "latest" or "beta".`,
+            );
+            process.exit(1);
+          }
+
+          const runDocker = process.env.INPUT_BUILD_DOCKER === "true";
+          const runDesktop = process.env.INPUT_BUILD_DESKTOP === "true";
+          const runAndroid = process.env.INPUT_BUILD_ANDROID === "true";
+
+          if (!runDocker && !runDesktop && !runAndroid) {
+            console.error("At least one of build_docker, build_desktop, or build_android must be true.");
+            process.exit(1);
+          }
+
+          const checkDir = (dir, label) => {
+            if (!fs.existsSync(dir)) {
+              console.error(`Missing required Alpha directory for ${label}: ${dir}`);
+              process.exit(1);
+            }
+          };
+
+          if (runDocker) {
+            checkDir("alpha/server-alpha", "Docker aa-control");
+            checkDir("alpha/web-alpha", "Docker aa-web");
+            if (!fs.existsSync("alpha/docker/web.Dockerfile")) {
+              console.error("Missing alpha/docker/web.Dockerfile required to build aa-web:alpha.");
+              process.exit(1);
+            }
+          }
+          if (runDesktop) {
+            checkDir("alpha/connector-alpha", "Desktop Alpha");
+            checkDir("alpha/web-alpha", "Desktop Alpha");
+            checkDir("alpha/desktop-alpha", "Desktop Alpha");
+            checkDir("alpha/orches-cli-alpha", "Desktop Alpha");
+            checkDir("alpha/codex-bridge-alpha", "Desktop Alpha");
+          }
+          if (runAndroid) {
+            checkDir("alpha/web-alpha", "Android Alpha");
+            checkDir("alpha/android-alpha", "Android Alpha");
+          }
+
+          let alphaVersion = "3.0.0-alpha.0";
+          for (const pkgPath of [
+            "alpha/desktop-alpha/package.json",
+            "alpha/connector-alpha/package.json",
+            "alpha/web-alpha/package.json",
+          ]) {
+            if (fs.existsSync(pkgPath)) {
+              alphaVersion = JSON.parse(fs.readFileSync(pkgPath, "utf8")).version || alphaVersion;
+              break;
+            }
+          }
+
+          const verMatch = /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z]+)(?:\.(\d+))?)?/.exec(alphaVersion);
+          const major = verMatch ? Number(verMatch[1]) : 3;
+          const minor = verMatch ? Number(verMatch[2]) : 0;
+          const patch = verMatch ? Number(verMatch[3]) : 0;
+          const preNum = verMatch && verMatch[5] ? Number(verMatch[5]) : 0;
+          const androidVersionCode = major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + 1000 + preNum;
+
+          const routerFile = fs.existsSync("alpha/docker/router.Dockerfile")
+            ? "alpha/docker/router.Dockerfile"
+            : "docker/v3/router.Dockerfile";
+          const routerContext = fs.existsSync("alpha/docker/router.Dockerfile")
+            ? "alpha/docker"
+            : "docker/v3";
+
+          const dockerMatrix = [
+            {
+              image: "aa-control",
+              context: "alpha/server-alpha",
+              file: "alpha/server-alpha/Dockerfile",
+              platform: "linux/amd64",
+              arch: "amd64",
+              os: "ubuntu-24.04",
+              build_args: "AA_CONTROL_CHANNEL=alpha",
+            },
+            {
+              image: "aa-control",
+              context: "alpha/server-alpha",
+              file: "alpha/server-alpha/Dockerfile",
+              platform: "linux/arm64",
+              arch: "arm64",
+              os: "ubuntu-24.04-arm",
+              build_args: "AA_CONTROL_CHANNEL=alpha",
+            },
+            {
+              image: "aa-web",
+              context: ".",
+              file: "alpha/docker/web.Dockerfile",
+              platform: "linux/amd64",
+              arch: "amd64",
+              os: "ubuntu-24.04",
+              build_args:
+                "NEXT_PUBLIC_AA_CHANNEL=alpha\nNEXT_PUBLIC_AA_CLOUD_URL=https://alpha.agents-anywhere.com/api/control\nNEXT_PUBLIC_AA_CONTROL_URL=/api/control",
+            },
+            {
+              image: "aa-web",
+              context: ".",
+              file: "alpha/docker/web.Dockerfile",
+              platform: "linux/arm64",
+              arch: "arm64",
+              os: "ubuntu-24.04-arm",
+              build_args:
+                "NEXT_PUBLIC_AA_CHANNEL=alpha\nNEXT_PUBLIC_AA_CLOUD_URL=https://alpha.agents-anywhere.com/api/control\nNEXT_PUBLIC_AA_CONTROL_URL=/api/control",
+            },
+            {
+              image: "aa-router",
+              context: routerContext,
+              file: routerFile,
+              platform: "linux/amd64",
+              arch: "amd64",
+              os: "ubuntu-24.04",
+              build_args: "",
+            },
+            {
+              image: "aa-router",
+              context: routerContext,
+              file: routerFile,
+              platform: "linux/arm64",
+              arch: "arm64",
+              os: "ubuntu-24.04-arm",
+              build_args: "",
+            },
+          ];
+
+          const out = {
+            tag_suffix: tagSuffix,
+            short_sha: String(process.env.FULL_SHA || "").slice(0, 8),
+            alpha_version: alphaVersion,
+            android_version_code: String(androidVersionCode),
+            docker_matrix: JSON.stringify({ include: dockerMatrix }),
+            run_docker: String(runDocker),
+            run_desktop: String(runDesktop),
+            run_android: String(runAndroid),
+          };
+          for (const [k, v] of Object.entries(out)) {
+            console.log(`${k}=${v}`);
+          }
+          NODE
+
+  # ── 1. Alpha Docker images (ONLY :<tag_suffix> and :<tag_suffix>-<sha>, NEVER :latest / :beta) ──────────────
+
+  docker-native:
+    name: Docker Alpha ${{ matrix.image }} (${{ matrix.platform }})
+    needs: prepare
+    if: needs.prepare.outputs.run_docker == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.docker_matrix) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Compute lowercase GHCR image name and Docker Hub login availability
+        id: meta
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "repo=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+          if [[ -n "${DOCKERHUB_USERNAME}" && -n "${DOCKERHUB_TOKEN}" ]]; then
+            echo "dockerhub_login=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub_login=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to Docker Hub (optional, avoids anonymous pull limits when configured)
+        if: steps.meta.outputs.dockerhub_login == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: |
+            image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Alpha image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platform }}
+          build-args: ${{ matrix.build_args }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.alpha_version }}-${{ needs.prepare.outputs.tag_suffix }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+            dev.agentsanywhere.channel=alpha
+          outputs: type=image,name=${{ steps.meta.outputs.repo }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=alpha-${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=alpha-${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: Export pushed digest
+        shell: bash
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload pushed digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alpha-docker-digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-merge:
+    name: Docker Alpha manifest (${{ matrix.image }})
+    needs: [prepare, docker-native]
+    if: needs.prepare.outputs.run_docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [aa-control, aa-web, aa-router]
+    steps:
+      - name: Download per-arch digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: alpha-docker-digest-${{ matrix.image }}-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver: docker
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish ONLY Alpha multi-arch tags (:<tag_suffix> and :<tag_suffix>-<sha>)
+        shell: bash
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          TAG_SUFFIX: ${{ needs.prepare.outputs.tag_suffix }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${TAG_SUFFIX}" == "latest" || "${TAG_SUFFIX}" == "beta" || "${TAG_SUFFIX}" != alpha* ]]; then
+            echo "SAFETY ABORT: Alpha release must NEVER push :${TAG_SUFFIX}" >&2
+            exit 1
+          fi
+
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          repo="ghcr.io/${owner}/${IMAGE_NAME}"
+          primary_tag="${repo}:${TAG_SUFFIX}"
+          sha_tag="${repo}:${TAG_SUFFIX}-${SHORT_SHA}"
+
+          sources=()
+          for f in /tmp/digests/*; do
+            sources+=("${repo}@sha256:$(basename "$f")")
+          done
+          if [[ ${#sources[@]} -eq 0 ]]; then
+            echo "No image digests found for ${IMAGE_NAME}" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create -t "${primary_tag}" -t "${sha_tag}" "${sources[@]}"
+          docker buildx imagetools inspect "${primary_tag}"
+
+  # ── 2. Desktop Alpha installers (GitHub Actions artifacts ONLY — NEVER mutates GitHub Releases) ─────────────
+
+  desktop-alpha:
+    name: Desktop Alpha (${{ matrix.label }})
+    needs: prepare
+    if: needs.prepare.outputs.run_desktop == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            platform: win
+            arch_flag: --x64
+            artifact: desktop-alpha-win-x64
+          - label: Linux x64
+            os: ubuntu-24.04
+            platform: linux
+            arch_flag: --x64
+            artifact: desktop-alpha-linux-x64
+          - label: Linux arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            arch_flag: --arm64
+            artifact: desktop-alpha-linux-arm64
+    env:
+      YARN_ENABLE_SCRIPTS: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      AA_CHANNEL: alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go (for native Orches CLI Alpha binary)
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Install alpha/connector-alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/connector-alpha
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install alpha/web-alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/web-alpha
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install alpha/desktop-alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/desktop-alpha
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Package Windows Desktop Alpha
+        if: matrix.platform == 'win'
+        working-directory: alpha/desktop-alpha
+        shell: bash
+        env:
+          AA_DESKTOP_WEB_SRC: ${{ github.workspace }}/alpha/web-alpha
+          AA_DESKTOP_CONNECTOR_SRC: ${{ github.workspace }}/alpha/connector-alpha
+          AA_ORCHES_SRC: ${{ github.workspace }}/alpha/orches-cli-alpha
+          AA_CODEX_BRIDGE_SRC: ${{ github.workspace }}/alpha/codex-bridge-alpha
+          WIN_CERT_P12_BASE64: ${{ secrets.WIN_CERT_P12_BASE64 }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: node scripts/dist-desktop.mjs win "${{ matrix.arch_flag }}"
+
+      - name: Package Linux Desktop Alpha
+        if: matrix.platform == 'linux'
+        working-directory: alpha/desktop-alpha
+        shell: bash
+        env:
+          AA_DESKTOP_WEB_SRC: ${{ github.workspace }}/alpha/web-alpha
+          AA_DESKTOP_CONNECTOR_SRC: ${{ github.workspace }}/alpha/connector-alpha
+          AA_ORCHES_SRC: ${{ github.workspace }}/alpha/orches-cli-alpha
+          AA_CODEX_BRIDGE_SRC: ${{ github.workspace }}/alpha/codex-bridge-alpha
+        run: node scripts/dist-desktop.mjs linux "${{ matrix.arch_flag }}"
+
+      - name: Upload Desktop Alpha workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-${{ needs.prepare.outputs.tag_suffix }}-${{ needs.prepare.outputs.short_sha }}
+          path: |
+            alpha/desktop-alpha/release/*.exe
+            alpha/desktop-alpha/release/*.AppImage
+            alpha/desktop-alpha/release/*.deb
+            alpha/desktop-alpha/release/*.yml
+            alpha/desktop-alpha/release/*.blockmap
+          if-no-files-found: error
+          retention-days: 14
+
+  # ── 3. Android Alpha APK (GitHub Actions artifact ONLY — NEVER mutates GitHub Releases) ─────────────────────
+
+  android-alpha:
+    name: Android Alpha (APK)
+    needs: prepare
+    if: needs.prepare.outputs.run_android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      AA_CHANNEL: alpha
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Install Android SDK components (compileSdk 37, build-tools 36.0.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [[ -n "$candidate" && -x "$candidate" ]]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "ERROR: sdkmanager not found under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="${SDK_ROOT}" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
+
+      - name: Clone MeshCall JVM SDK (v0.5.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/meshcall"
+          git clone --depth 1 --branch v0.5.1 https://github.com/t4wefan/meshcall.git "${RUNNER_TEMP}/meshcall"
+
+      - name: Install alpha/web-alpha dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: alpha/web-alpha
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build and sync Alpha mobile web-embed bundle
+        shell: bash
+        env:
+          AA_WEB_V3_DIR: ${{ github.workspace }}/alpha/web-alpha
+          NEXT_PUBLIC_AA_CHANNEL: alpha
+          NEXT_PUBLIC_AA_CLOUD_URL: https://alpha.agents-anywhere.com/api/control
+        run: ./alpha/android-alpha/scripts/sync-web-embed.sh --build
+
+      - name: Run alpha/android-alpha :core unit tests
+        working-directory: alpha/android-alpha
+        shell: bash
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+        run: ./gradlew --no-daemon --init-script gradle/ci-maven-mirror.init.gradle.kts :core:test
+
+      - name: Assemble Android Alpha APK
+        working-directory: alpha/android-alpha
+        shell: bash
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+          AA_ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.alpha_version }}-${{ needs.prepare.outputs.tag_suffix }}
+          AA_ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          TAG_SUFFIX: ${{ needs.prepare.outputs.tag_suffix }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          AA_JPUSH_APP_KEY: ${{ secrets.AA_JPUSH_APP_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          SIGNED=false
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            export ANDROID_KEYSTORE_PATH="${KEYSTORE_PATH}"
+            SIGNED=true
+          else
+            echo "::warning::Android signing secrets not configured; building Alpha Debug APK for direct sideloading."
+          fi
+
+          if [[ "${SIGNED}" == "true" ]]; then
+            ./gradlew --no-daemon --init-script gradle/ci-maven-mirror.init.gradle.kts :app:assembleRelease
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            APK_DST="release/AgentsAnywhereAlpha-${TAG_SUFFIX}-${SHORT_SHA}-android.apk"
+          else
+            ./gradlew --no-daemon --init-script gradle/ci-maven-mirror.init.gradle.kts :app:assembleDebug
+            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+            APK_DST="release/AgentsAnywhereAlpha-${TAG_SUFFIX}-${SHORT_SHA}-android-debug.apk"
+          fi
+
+          if [[ ! -f "${APK_SRC}" ]]; then
+            echo "ERROR: Expected Alpha APK missing (${APK_SRC})" >&2
+            exit 1
+          fi
+          if ! unzip -l "${APK_SRC}" | grep -F 'assets/web-embed/_next/static/' >/dev/null; then
+            echo "ERROR: Built Alpha APK is missing assets/web-embed/_next/static/!" >&2
+            exit 1
+          fi
+          if [[ "${SIGNED}" == "true" ]]; then
+            "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --verbose "${APK_SRC}"
+          fi
+
+          cp "${APK_SRC}" "${APK_DST}"
+          ls -lh release/
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Upload Android Alpha APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-alpha-${{ needs.prepare.outputs.tag_suffix }}-${{ needs.prepare.outputs.short_sha }}
+          path: alpha/android-alpha/release/*.apk
+          if-no-files-found: error
+          retention-days: 14

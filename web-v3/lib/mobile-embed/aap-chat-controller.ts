@@ -14,62 +14,10 @@ import {
   type AapWatchEvent,
   type TimelineSlice,
 } from "@/lib/aap/web-client"
-import { TimelineStore } from "@/lib/timeline/store"
+import { sameMessageContent, TimelineStore } from "@/lib/timeline/store"
 import type { Message } from "@/lib/types/v3"
 
 import type { MobileBridge } from "./bridge"
-
-function sameMessageContent(a: Message, b: Message): boolean {
-  if (a === b) return true
-  if (a.role !== b.role || a.id !== b.id || a.seq !== b.seq) return false
-  if (a.role === "user" && b.role === "user") {
-    if (
-      a.turn_id !== b.turn_id ||
-      a.client_msg_id !== b.client_msg_id ||
-      a.steered !== b.steered ||
-      a.rewindable !== b.rewindable ||
-      a.author !== b.author ||
-      a.author_platform !== b.author_platform ||
-      a.parts.length !== b.parts.length
-    ) {
-      return false
-    }
-    for (let i = 0; i < a.parts.length; i++) {
-      const pa = a.parts[i]!
-      const pb = b.parts[i]!
-      if (pa.type !== pb.type) return false
-      if (pa.type === "text" && pb.type === "text") {
-        if (pa.text !== pb.text) return false
-      } else if (JSON.stringify(pa) !== JSON.stringify(pb)) {
-        return false
-      }
-    }
-    return true
-  }
-  if (a.role === "assistant" && b.role === "assistant") {
-    if (
-      a.turn_id !== b.turn_id ||
-      a.done !== b.done ||
-      a.interrupted !== b.interrupted ||
-      a.subagent_id !== b.subagent_id ||
-      a.parts.length !== b.parts.length
-    ) {
-      return false
-    }
-    for (let i = 0; i < a.parts.length; i++) {
-      const pa = a.parts[i]!
-      const pb = b.parts[i]!
-      if (pa.type !== pb.type) return false
-      if ((pa.type === "text" && pb.type === "text") || (pa.type === "thinking" && pb.type === "thinking")) {
-        if (pa.text !== pb.text) return false
-      } else if (JSON.stringify(pa) !== JSON.stringify(pb)) {
-        return false
-      }
-    }
-    return true
-  }
-  return false
-}
 
 export interface ChatMetaState {
   deviceId: string
@@ -184,14 +132,17 @@ export class AapChatController {
       prevView.epoch === snapshot.epoch &&
       prevTimeline.messages.length > 0
 
-    // If a reconnect temporarily delivers an empty `load.state === "loading"` placeholder snapshot for
-    // an already-loaded conversation, keep existing turns rendered while updating control/load state
+    // If a same-epoch reconnect temporarily delivers an empty `load.state === "loading"` placeholder snapshot
+    // for an already-loaded conversation, keep existing turns rendered while updating control/load state
     // so the timeline never flashes blank during post-reconnect hydration.
+    // A new epoch (e.g. rewind to 0 turns or reload) must ALWAYS reset the timeline cleanly.
+    const sameEpochAsCurrent = !prevView?.epoch || !snapshot.epoch || prevView.epoch === snapshot.epoch
     if (
       !opts?.stale &&
       this.meta.loaded &&
       this.meta.deviceId === deviceId &&
       this.meta.sessionId === sessionId &&
+      sameEpochAsCurrent &&
       snapshot.load.state === "loading" &&
       snapshot.turns.length === 0 &&
       prevTimeline.messages.length > 0

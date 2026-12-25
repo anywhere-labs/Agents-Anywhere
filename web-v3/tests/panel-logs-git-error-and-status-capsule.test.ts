@@ -58,7 +58,7 @@ describe("Panel command logs, Git failure disclosure, and floating status capsul
     expect(sessionPage).toContain("sleepAbortableWithWake(")
     expect(sessionPage).toContain("jitteredBackoffMs(")
     expect(sessionPage).toContain("useForegroundWake()")
-    expect(sessionPage).toContain("<MessageScrollerProvider>")
+    expect(sessionPage).toContain("<MessageScrollerProvider")
     expect(sessionPage).toContain("<SessionStatusCapsule")
     expect(sessionPage).toContain("statusCapsule.pendingApprovals")
     // Old bottom connection-lost bar above composer should be replaced by the top floating capsule

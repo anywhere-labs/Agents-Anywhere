@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,35 +81,39 @@ import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
 import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.agentsanywhere.v3.design.AABrandMetrics
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AgentIcon
-import dev.agentsanywhere.v3.design.BottomSafeAreaPolicy
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassMode
-import dev.agentsanywhere.v3.design.GlassToolbarAction
-import dev.agentsanywhere.v3.design.GlassToolbarGroup
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalSheetNotifyDismissing
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.imeAwareBottomPadding
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.BottomSafeAreaPolicy
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalSheetCornerMetrics
+import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.imeAwareBottomPadding
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.TopEdge
+import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
@@ -135,7 +140,7 @@ fun ConversationScreen(
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val density = LocalDensity.current
     val context = LocalContext.current
@@ -146,7 +151,7 @@ fun ConversationScreen(
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val restingBottomSafe = rememberRestingBottomSafeInset()
-    val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
+    val headerHeight = statusTop + UIKitMetrics.toolbarHeight + 12.dp
     // Resting floor = resting bottom safe area + resting 12dp gap + 48dp collapsed Composer pill.
     val restingBottomInsetFloorDp = restingBottomSafe.value + 60f
     val densityScale = density.density
@@ -170,7 +175,17 @@ fun ConversationScreen(
     val pendingImeEndRef = remember { arrayOfNulls<Runnable>(1) }
     var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
 
-    fun currentPersistentBottomDp(): Float {
+    val latestHostView = remember { mutableStateOf(hostView) }
+    latestHostView.value = hostView
+
+    fun isLiveImeVisible(): Boolean {
+        if (imeGlideEngine.isImeAnimating) return true
+        val insets = ViewCompat.getRootWindowInsets(latestHostView.value) ?: return false
+        return insets.isVisible(WindowInsetsCompat.Type.ime()) ||
+            insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
+    }
+
+    fun currentPersistentBottomDp(imeVisibleOverride: Boolean? = null): Float {
         val measured = ConversationBottomInsetPolicy.effectiveBottomInsetDp(
             dockedColumnHeightDp = dockedChromeDpState.floatValue,
             floatingPopoverHeightDp = composerPopoverDpState.floatValue,
@@ -180,7 +195,7 @@ fun ConversationScreen(
         return bridge.effectiveConversationBottomInsetDp(
             measuredChromeDp = measured,
             restingCollapsedChromeDp = forecastFloor,
-            imeVisible = false,
+            imeVisible = imeVisibleOverride ?: isLiveImeVisible(),
         )
     }
 
@@ -222,14 +237,20 @@ fun ConversationScreen(
             cancelDeferredShrink()
             val r = Runnable {
                 pendingDeferredShrinkRef[0] = null
+                val imeVisibleNow = isLiveImeVisible()
+                val forcePin = bridge.isSendFollowActive && !imeVisibleNow
                 val settled = imeGlideEngine.onDeferredSettle(
-                    finalBottomPx = currentPersistentBottomDp() * densityScale,
+                    finalBottomPx = currentPersistentBottomDp(imeVisibleOverride = imeVisibleNow) * densityScale,
                     currentScrollYPx = bridge.currentScrollYPx(),
                     atBottom = bridge.atBottom,
                     density = densityScale,
+                    forcePinToBottom = forcePin,
                 )
                 if (settled != null) {
                     bridge.applyImeGlideAction(settled)
+                }
+                if (forcePin && bridge.isReady) {
+                    bridge.send(NativeToWebMessage.Scroll("bottom"))
                 }
             }
             pendingDeferredShrinkRef[0] = r
@@ -266,6 +287,7 @@ fun ConversationScreen(
         bridge.onUserTouchDrag = { imeGlideEngine.onUserTouchedOrLeftBottom() }
         onDispose {
             bridge.onUserTouchDrag = null
+            bridge.imeTransitionActive = false
             cancelDeferredShrink()
             cancelPendingLayoutSync()
             cancelImeWatchdog()
@@ -286,27 +308,34 @@ fun ConversationScreen(
     val latestRestingSafeDp = remember { mutableFloatStateOf(restingBottomSafe.value) }
     val latestDensityScale = remember { mutableFloatStateOf(densityScale) }
     val latestIsCompactPortrait = remember { mutableStateOf(isCompactPortrait) }
-    val latestHostView = remember { mutableStateOf(hostView) }
     latestRestingSafeDp.floatValue = restingBottomSafe.value
     latestDensityScale.floatValue = densityScale
     latestIsCompactPortrait.value = isCompactPortrait
-    latestHostView.value = hostView
 
     fun armImeWatchdog() {
         cancelImeWatchdog()
         val r = Runnable {
             pendingImeWatchdogRef[0] = null
             if (!imeGlideEngine.isImeAnimating) return@Runnable
+            bridge.imeTransitionActive = false
             val d = latestDensityScale.floatValue
-            val finalDp = currentPersistentBottomDp()
+            val rootImePx = ViewCompat.getRootWindowInsets(latestHostView.value)
+                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            val finalImeVisible = rootImePx > 0
+            val forcePin = bridge.isSendFollowActive && !finalImeVisible
+            val finalDp = currentPersistentBottomDp(imeVisibleOverride = finalImeVisible)
             dispatchGlideAction(
                 imeGlideEngine.onImeAnimationEnd(
                     finalBottomPx = finalDp * d,
                     currentScrollYPx = bridge.currentScrollYPx(),
                     atBottom = bridge.atBottom,
                     density = d,
+                    forcePinToBottom = forcePin,
                 ),
             )
+            if (forcePin && bridge.isReady) {
+                bridge.send(NativeToWebMessage.Scroll("bottom"))
+            }
         }
         pendingImeWatchdogRef[0] = r
         mainHandler.postDelayed(r, 900L)
@@ -350,7 +379,10 @@ fun ConversationScreen(
                 // so Frame-0 pre-expand covers BOTH keyboard + Composer morph in one CSS update.
                 val predictedBarDp = if (opening) maxOf(barDp, 112f) else barDp
                 val predictedTotalBottomDp = targetPadDp + predictedBarDp
-                val curBottomPx = currentPersistentBottomDp() * d
+                // When closing, pass `imeVisibleOverride = true` so the starting baseline reflects
+                // the true open-keyboard height (never prematurely collapsed to resting floor by send forecast).
+                val curBottomPx = currentPersistentBottomDp(imeVisibleOverride = !opening) * d
+                bridge.imeTransitionActive = true
                 armImeWatchdog()
                 dispatchGlideAction(
                     imeGlideEngine.onImeAnimationStart(
@@ -380,7 +412,7 @@ fun ConversationScreen(
                     isCompactPortraitPhone = latestIsCompactPortrait.value,
                 )
                 val barDp = currentBarContentDp()
-                val measuredTotalDp = currentPersistentBottomDp()
+                val measuredTotalDp = currentPersistentBottomDp(imeVisibleOverride = liveImePx > 0)
                 val liveTotalDp = if (currentOpening) {
                     maxOf(measuredTotalDp, livePadDp + barDp)
                 } else {
@@ -408,18 +440,25 @@ fun ConversationScreen(
                 // Wait 1 frame so Compose finishes placing final resting/expanded docked bar height.
                 val endRunnable = Runnable {
                     pendingImeEndRef[0] = null
+                    bridge.imeTransitionActive = false
                     val liveRootIme = ViewCompat.getRootWindowInsets(latestHostView.value)
                         ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
                     if (liveRootIme != null) startImePx = liveRootIme
-                    val finalDp = currentPersistentBottomDp()
+                    val finalImeVisible = (liveRootIme ?: 0) > 0
+                    val forcePin = bridge.isSendFollowActive && !finalImeVisible
+                    val finalDp = currentPersistentBottomDp(imeVisibleOverride = finalImeVisible)
                     dispatchGlideAction(
                         imeGlideEngine.onImeAnimationEnd(
                             finalBottomPx = finalDp * d,
                             currentScrollYPx = bridge.currentScrollYPx(),
                             atBottom = bridge.atBottom,
                             density = d,
+                            forcePinToBottom = forcePin,
                         ),
                     )
+                    if (forcePin && bridge.isReady) {
+                        bridge.send(NativeToWebMessage.Scroll("bottom"))
+                    }
                 }
                 pendingImeEndRef[0] = endRunnable
                 mainHandler.post(endRunnable)
@@ -433,10 +472,13 @@ fun ConversationScreen(
 
     // Reset glide engine cleanly on session switch.
     LaunchedEffect(deviceId, sessionId, restingBottomInsetFloorDp) {
+        bridge.imeTransitionActive = false
         imeGlideEngine.reset(currentPersistentBottomDp(), densityScale)
     }
     LaunchedEffect(bridge.sendCollapseForecastActive) {
-        if (bridge.sendCollapseForecastActive) {
+        // When the soft keyboard is dismissing, `imeAnimationCallback` owns the closing glide;
+        // only trigger a non-IME layout collapse sync when no soft keyboard is on screen.
+        if (bridge.sendCollapseForecastActive && !isLiveImeVisible()) {
             scheduleLayoutSync()
         }
     }
@@ -454,10 +496,12 @@ fun ConversationScreen(
         reduceMotion,
         bridge.isReady,
     ) {
+        // Always feed `imeGlideEngine.committedCssBottomDp` so static theme/pref updates never
+        // overwrite an in-flight pre-expanded or deferred-shrink `--aa-inset-bottom`.
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
-            bottomDp = currentPersistentBottomDp(),
+            bottomDp = imeGlideEngine.committedCssBottomDp,
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(
                 systemFontScale = config.fontScale,
                 multiplier = state.chatFontScaleMultiplier,
@@ -525,6 +569,13 @@ fun ConversationScreen(
         canSteer = canSteer,
     )
     val composerDisabled = isOffline || isDeviceDowngraded || isUnpairedEncrypted || isSessionReadOnly
+    val canEditSelections = ComposerSessionAccess.canEditSelections(
+        session = session,
+        isOffline = isOffline,
+        isDeviceDowngraded = isDeviceDowngraded,
+        isUnpairedEncrypted = isUnpairedEncrypted,
+        isSessionReadOnly = isSessionReadOnly,
+    )
     val composerDisabledPlaceholder = when {
         isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
         isDeviceDowngraded -> "请确认更新信任后再连接"
@@ -572,7 +623,7 @@ fun ConversationScreen(
             val topBarBackdrop = rememberSoftEdgeBackdrop(backdrop)
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 TopEdge(
-                    start = headerHeight + AAMetrics.topEdgeBelowHeader,
+                    start = headerHeight + UIKitMetrics.topEdgeBelowHeader,
                     safeInset = statusTop,
                     compositeBackdrop = topBarBackdrop,
                 )
@@ -583,10 +634,10 @@ fun ConversationScreen(
                             Modifier
                                 .fillMaxWidth()
                                 .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
+                                .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp)
                                 .claimTouches(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+                            horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.toolbarTitleGap),
                         ) {
                             GlassCircleButton(
                                 symbol = "TextAlignStart",
@@ -611,15 +662,15 @@ fun ConversationScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        AAText(
+                                        UIKitText(
                                             title,
-                                            font = AAFonts.headline,
+                                            font = UIKitFonts.headline,
                                             color = c.label,
                                             maxLines = 1,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (isEncrypted && isPaired) {
-                                            AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                            UIKitSymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
                                         }
                                     }
                                     Row(
@@ -627,9 +678,9 @@ fun ConversationScreen(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         when {
-                                            isRunning && blockingInteraction == null -> AASpinner(11.dp, color = c.controlSecondaryLabel)
-                                            blockingInteraction != null -> AASymbol("Hand", size = 11.dp, tint = c.orange)
-                                            isOffline -> AASymbol("WifiOff", size = 11.dp, tint = c.controlSecondaryLabel)
+                                            isRunning && blockingInteraction == null -> UIKitSpinner(11.dp, color = c.controlSecondaryLabel)
+                                            blockingInteraction != null -> UIKitSymbol("Hand", size = 11.dp, tint = c.orange)
+                                            isOffline -> UIKitSymbol("WifiOff", size = 11.dp, tint = c.controlSecondaryLabel)
                                         }
                                         val statusText = when {
                                             isOffline -> "设备离线"
@@ -638,7 +689,7 @@ fun ConversationScreen(
                                             else -> null
                                         }
                                         val sub = listOfNotNull(agentLabel, state.resolveDeviceName(deviceId), statusText).joinToString(" · ")
-                                        AAText(sub, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
+                                        UIKitText(sub, font = UIKitFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                     }
                                 }
                             }
@@ -752,19 +803,19 @@ fun ConversationScreen(
                         if (bannerError != null) renderedError = bannerError
                         if (effectiveSyncPhase.isVisibleBanner) renderedSyncPhase = effectiveSyncPhase
                     }
-                    val bannerFadeIn = if (reduceMotion) tween<Float>(0) else AAMotion.iosTween<Float>(180)
-                    val bannerFadeOut = if (reduceMotion) tween<Float>(0) else AAMotion.iosTween<Float>(130)
+                    val bannerFadeIn = if (reduceMotion) tween<Float>(0) else UIKitMotion.iosTween<Float>(180)
+                    val bannerFadeOut = if (reduceMotion) tween<Float>(0) else UIKitMotion.iosTween<Float>(130)
                     AnimatedVisibility(
                         visible = activeBannerKind != 0,
                         enter = fadeIn(bannerFadeIn) + slideInVertically(iosSpring(0.24f, 0.94f)) { if (reduceMotion) 0 else -it / 2 },
-                        exit = fadeOut(bannerFadeOut) + slideOutVertically(AAMotion.iosTween(130)) { if (reduceMotion) 0 else -it / 2 },
+                        exit = fadeOut(bannerFadeOut) + slideOutVertically(UIKitMotion.iosTween(130)) { if (reduceMotion) 0 else -it / 2 },
                         modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, start = 18.dp, end = 18.dp),
                     ) {
                         val capsuleAnim = if (reduceMotion) {
                             Modifier
                         } else {
                             Modifier.animateContentSize(
-                                animationSpec = iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio),
+                                animationSpec = iosSpring(response = 0.24f, dampingRatio = 0.94f),
                             )
                         }
                         Box(
@@ -780,18 +831,18 @@ fun ConversationScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
-                                    AAText(
+                                    UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                    UIKitText(
                                         "已切回标准保护，已拦截连接",
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         weight = 500,
                                         color = c.label,
                                         maxLines = 2,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    AAText(
+                                    UIKitText(
                                         "以标准保护重新连接",
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         weight = 600,
                                         color = c.orange,
                                         maxLines = 1,
@@ -806,17 +857,17 @@ fun ConversationScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AASymbol("TriangleAlert", size = 15.dp, tint = c.orange)
-                                    AAText(
+                                    UIKitSymbol("TriangleAlert", size = 15.dp, tint = c.orange)
+                                    UIKitText(
                                         renderedError.orEmpty(),
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         weight = 500,
                                         color = c.label,
                                         maxLines = 2,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     Box(Modifier.pressable(Press.Dim) { state.activeConversationErrorBanner = null }) {
-                                        AASymbol("X", size = 14.dp, tint = c.controlSecondaryLabel)
+                                        UIKitSymbol("X", size = 14.dp, tint = c.controlSecondaryLabel)
                                     }
                                 }
                                 2 -> Row(
@@ -825,21 +876,21 @@ fun ConversationScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     // Continuous spinner shared across Reconnecting -> Syncing(true) -> Syncing(false)
-                                    AASpinner(14.dp)
+                                    UIKitSpinner(14.dp)
                                     AnimatedContent(
                                         targetState = renderedSyncPhase.bannerText,
                                         transitionSpec = {
                                             if (reduceMotion) {
                                                 fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                                             } else {
-                                                fadeIn(AAMotion.iosTween(160)) togetherWith fadeOut(AAMotion.iosTween(120))
+                                                fadeIn(UIKitMotion.iosTween(160)) togetherWith fadeOut(UIKitMotion.iosTween(120))
                                             }
                                         },
                                         label = "sync_banner_text",
                                     ) { text ->
-                                        AAText(
+                                        UIKitText(
                                             text,
-                                            font = AAFonts.footnote,
+                                            font = UIKitFonts.footnote,
                                             weight = 500,
                                             color = c.label,
                                             maxLines = 1,
@@ -850,7 +901,7 @@ fun ConversationScreen(
                                         enter = if (reduceMotion) {
                                             fadeIn(tween(0))
                                         } else {
-                                            fadeIn(AAMotion.iosTween(160)) + expandHorizontally(
+                                            fadeIn(UIKitMotion.iosTween(160)) + expandHorizontally(
                                                 animationSpec = iosSpring(0.24f, 0.94f),
                                                 expandFrom = Alignment.End,
                                             )
@@ -858,15 +909,15 @@ fun ConversationScreen(
                                         exit = if (reduceMotion) {
                                             fadeOut(tween(0))
                                         } else {
-                                            fadeOut(AAMotion.iosTween(120)) + shrinkHorizontally(
-                                                animationSpec = AAMotion.iosTween(120),
+                                            fadeOut(UIKitMotion.iosTween(120)) + shrinkHorizontally(
+                                                animationSpec = UIKitMotion.iosTween(120),
                                                 shrinkTowards = Alignment.End,
                                             )
                                         },
                                     ) {
-                                        AAText(
+                                        UIKitText(
                                             "重试",
-                                            font = AAFonts.footnote,
+                                            font = UIKitFonts.footnote,
                                             weight = 600,
                                             color = c.controlSecondaryLabel,
                                             modifier = Modifier.pressable(Press.Dim) {
@@ -880,10 +931,10 @@ fun ConversationScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AASymbol("WifiOff", size = 15.dp, tint = c.controlSecondaryLabel)
-                                    AAText(
+                                    UIKitSymbol("WifiOff", size = 15.dp, tint = c.controlSecondaryLabel)
+                                    UIKitText(
                                         "设备离线，正在显示缓存的对话，只能查看。",
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         weight = 500,
                                         color = c.label,
                                         maxLines = 2,
@@ -954,6 +1005,7 @@ fun ConversationScreen(
                                 state.copyToClipboard(it)
                                 state.showToast("已复制")
                             },
+                            onOpenMenu = { state.activeMenu = it },
                         )
                     }
 
@@ -980,8 +1032,8 @@ fun ConversationScreen(
                     AnimatedContent(
                         targetState = blockingInteraction,
                         transitionSpec = {
-                            ((slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
-                                fadeOut(AAMotion.iosTween(120))) using SizeTransform(clip = false)
+                            ((slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(UIKitMotion.iosTween(170))) togetherWith
+                                fadeOut(UIKitMotion.iosTween(120))) using SizeTransform(clip = false)
                         },
                         label = "primaryBottomDock",
                     ) { blocking ->
@@ -1001,6 +1053,17 @@ fun ConversationScreen(
                                     state.showToast("已复制命令")
                                 },
                             )
+                        } else if (session?.isProviderUnavailable == true && session.providerLock != null) {
+                            ProviderLockedBar(
+                                agentLabel = agentLabel,
+                                lock = session.providerLock!!,
+                                continuing = state.isContinuingWithProvider,
+                                enabled = !isOffline && !isDeviceDowngraded && !isUnpairedEncrypted,
+                                onOpenMenu = { req -> state.activeMenu = req },
+                                onContinue = { providerId, providerName ->
+                                    state.continueActiveSessionWithProvider(providerId, providerName)
+                                },
+                            )
                         } else {
                             Composer(
                                 agentLabel = agentLabel,
@@ -1013,6 +1076,7 @@ fun ConversationScreen(
                                 canQueue = canQueue,
                                 canSteer = canSteer,
                                 canCompact = canCompact,
+                                canEditSelections = canEditSelections,
                                 selections = session?.selections.orEmpty(),
                                 commands = session?.commands.orEmpty(),
                                 usage = session?.usage,
@@ -1071,7 +1135,7 @@ fun ConversationPanelSheet(
     panel: PanelSheetState?,
 ) {
     val visible = panel != null
-    AASheet(
+    ModalSheet(
         visible = visible,
         onDismiss = { state.closePanelSheet() },
         allowsLarge = true,
@@ -1082,43 +1146,58 @@ fun ConversationPanelSheet(
         initialLarge = state.panelSheetPrefersLarge,
         onDetentChanged = { state.updatePanelSheetPrefersLarge(it) },
     ) {
-        val current = panel ?: return@AASheet
+        val current = panel ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
-        val sheetBridge = remember(current.deviceId, current.sessionId) { state.acquireSheetBridge() }
+        val sheetBridge = rememberDeferredSheetBridge(state, current.deviceId, current.sessionId)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         val haptics = LocalHapticFeedback.current
-        // Disjoint static monochrome backdrop for `[+ ×]` and `TerminalExtraKeysBar`: preserves the
-        // exact AGSL Liquid Glass shader (bevel, specular rim, frost tint, press grow) without ever
-        // recording `SheetWV` into a live `layerBackdrop` offscreen texture.
-        val staticPanelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
-        val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
+        val activeTab = sheetBridge?.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
+        val isTabletFloatingCard = config.screenWidthDp >= 600
         val restingBottomSafe = rememberRestingBottomSafeInset()
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+        val tabletCardBottomInsetDp = if (isTabletFloatingCard) {
+            val cardBottomClearance = restingBottomSafe.value + 16f
+            (imeBottomDp - cardBottomClearance).coerceAtLeast(0f) + 12f
+        } else {
+            0f
+        }
+        val sheetCorners = LocalSheetCornerMetrics.current
         val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
-        var controlsClearanceDp by remember { mutableFloatStateOf(116f) }
-        val panelTopDp = 16f
-        val panelTabHeightDp = AAMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
+        val panelTopDp = sheetCorners.topInset.value
+        val panelEndDp = sheetCorners.endInset
+        var controlsClearanceDp by remember(panelEndDp) { mutableFloatStateOf((104f + panelEndDp.value).coerceAtLeast(116f)) }
+        val panelTabHeightDp = UIKitMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
+
+        LaunchedEffect(sheetBridge, current) {
+            sheetBridge?.navigate(state.panelBridgeRoute(current))
+        }
 
         LaunchedEffect(
+            sheetBridge,
             dark,
             config.fontScale,
             restingBottomSafe,
+            isTabletFloatingCard,
             showTerminalExtraKeys,
+            panelTopDp,
             state.chatDetail,
             state.subagentDetail,
             state.sendWhileRunning,
-            sheetBridge.isReady,
+            sheetBridge?.isReady,
         ) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
             snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
+                val baseSafeDp = if (isTabletFloatingCard) 0f else restingBottomSafe.value
                 val bottomDp = if (showTerminalExtraKeys) {
-                    barH.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
+                    barH.takeIf { it > 0f } ?: (baseSafeDp + 54f)
                 } else {
-                    restingBottomSafe.value
+                    baseSafeDp
                 }
-                sheetBridge.setTheme(
+                bridge.setTheme(
                     dark = dark,
                     topDp = panelTopDp,
                     bottomDp = bottomDp,
@@ -1126,9 +1205,9 @@ fun ConversationPanelSheet(
                     reduceMotion = false,
                     highContrast = false,
                 )
-                if (sheetBridge.isReady) {
-                    sheetBridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
-                    sheetBridge.setPanelHeaderMetrics(
+                if (bridge.isReady) {
+                    bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
+                    bridge.setPanelHeaderMetrics(
                         topDp = panelTopDp,
                         heightDp = panelTabHeightDp,
                         clearanceDp = controlsClearanceDp,
@@ -1136,9 +1215,10 @@ fun ConversationPanelSheet(
                 }
             }
         }
-        LaunchedEffect(controlsClearanceDp, sheetBridge.isReady) {
-            if (sheetBridge.isReady) {
-                sheetBridge.setPanelHeaderMetrics(
+        LaunchedEffect(sheetBridge, panelTopDp, controlsClearanceDp, sheetBridge?.isReady) {
+            val bridge = sheetBridge ?: return@LaunchedEffect
+            if (bridge.isReady) {
+                bridge.setPanelHeaderMetrics(
                     topDp = panelTopDp,
                     heightDp = panelTabHeightDp,
                     clearanceDp = controlsClearanceDp,
@@ -1146,39 +1226,36 @@ fun ConversationPanelSheet(
             }
         }
 
-        CompositionLocalProvider(LocalWebBackdrop provides staticPanelBackdrop) {
-            Box(Modifier.fillMaxSize().background(AA.colors.background)) {
-                if (staticPanelBackdrop != null) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .layerBackdrop(staticPanelBackdrop)
-                            .background(AA.colors.background),
+        // Provide `LocalWebBackdrop = null` so `[+ ×]` and `TerminalExtraKeysBar` use zero-FBO
+        // analytical `staticLiquidGlass` without recording `SheetWV` or a full-screen static FBO.
+        CompositionLocalProvider(LocalWebBackdrop provides null) {
+            Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
+                if (sheetBridge != null) {
+                    WebViewHost(
+                        bridge = sheetBridge,
+                        owner = "panel:${current.deviceId}:${current.sessionId}",
+                        modifier = Modifier.fillMaxSize(),
+                        backdrop = null,
+                        suppressWebViewImeInsets = showTerminalExtraKeys,
                     )
                 }
-                WebViewHost(
-                    bridge = sheetBridge,
-                    owner = "panel:${current.deviceId}:${current.sessionId}",
-                    modifier = Modifier.fillMaxSize(),
-                    backdrop = null,
-                    suppressWebViewImeInsets = showTerminalExtraKeys,
-                )
 
-                // Top-right floating Liquid Glass [+ ×] pill aligned pixel-for-pixel with Web's panel tab strip.
+                // Top-right floating Liquid Glass [+ ×] pill concentric with the top-right sheet corner
+                // and aligned pixel-for-pixel with Web's panel tab strip.
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = panelTopDp.dp, end = 12.dp)
+                        .padding(top = sheetCorners.topInset, end = panelEndDp)
                         .onGloballyPositioned { coords ->
                             val wDp = with(density) { coords.size.width.toDp().value }
-                            controlsClearanceDp = (wDp + 24f).coerceAtLeast(108f)
+                            controlsClearanceDp = (wDp + panelEndDp.value + 12f).coerceAtLeast(108f)
                         }
                         .claimTouches(),
                 ) {
                     GlassToolbarGroup { interaction ->
                         GlassToolbarAction("Plus", "新建标签页", interaction) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            sheetBridge.triggerAction("panel.new_tab")
+                            sheetBridge?.triggerAction("panel.new_tab")
                         }
                         GlassToolbarAction("xmark", "关闭面板", interaction) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1200,13 +1277,16 @@ fun ConversationPanelSheet(
                                     terminalBarHeightDpState.floatValue = next
                                 }
                             }
-                            .imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                            .let { mod ->
+                                if (isTabletFloatingCard) mod.padding(bottom = tabletCardBottomInsetDp.dp)
+                                else mod.imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                            }
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp)
                             .claimTouches(),
                     ) {
                         TerminalExtraKeysBar(
                             onSendKey = { key, ctrl, alt, shift ->
-                                sheetBridge.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
+                                sheetBridge?.send(NativeToWebMessage.TermKey(key = key, ctrl = ctrl, alt = alt, shift = shift))
                             },
                         )
                     }
@@ -1225,7 +1305,7 @@ fun ConversationPanelSheet(
 fun TerminalExtraKeysBar(
     onSendKey: (key: String, ctrl: Boolean, alt: Boolean, shift: Boolean) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     var ctrlLatched by remember { mutableStateOf(false) }
 
@@ -1284,9 +1364,9 @@ fun TerminalExtraKeysBar(
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                AAText(
+                UIKitText(
                     "Ctrl",
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     weight = 600,
                     mono = true,
                     color = if (ctrlLatched) c.primaryControlForeground else c.label,
@@ -1307,7 +1387,7 @@ fun TerminalExtraKeysBar(
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                AAText("^C", font = AAFonts.caption, weight = 600, mono = true, color = c.label)
+                UIKitText("^C", font = UIKitFonts.caption, weight = 600, mono = true, color = c.label)
             }
 
             for ((label, code) in keys) {
@@ -1324,7 +1404,7 @@ fun TerminalExtraKeysBar(
                         .padding(horizontal = 11.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AAText(label, font = AAFonts.caption, weight = 500, mono = true, color = c.label)
+                    UIKitText(label, font = UIKitFonts.caption, weight = 500, mono = true, color = c.label)
                 }
             }
         }
@@ -1342,7 +1422,7 @@ private fun ConversationHeaderIdentityIcon(
     deviceSwatchColor: Color,
     ringColor: Color,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     if (agentId != null) {
         Box(
             Modifier.size(20.dp),

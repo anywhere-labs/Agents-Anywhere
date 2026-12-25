@@ -19,8 +19,11 @@ import {
   probeDshBridgeInstallation,
   readDshBridgeEndpoints,
   resolveDshStartupTimeoutMs,
+  resolveEffectiveDshBridgeHome,
 } from "../src/runtime/agents/dsh-bridge.js";
+import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import { CacheDb } from "../src/storage/cache-db.js";
+import { StateDb } from "../src/storage/state-db.js";
 
 function generateApiKey(id: string): { token: string; id: string; keyHash: string } {
   const secret = randomBytes(32).toString("hex");
@@ -1407,4 +1410,476 @@ test("DshAgentAdapter gracefully falls back on legacy DSH lacking get_commands/g
   ac.abort();
   const afterAbort = await secondPromise;
   assert.equal(afterAbort.done, true);
+});
+
+test("DSH scan parity with custom --home / DSH_AGENT_BRIDGE_HOME, live-running protection, and fresh probe on restart (P1-14)", { timeout: 25_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-p1-14-"));
+  const defaultEmptyHome = path.join(root, "empty-default-home");
+  const customArgHome = path.join(root, "custom-arg-home");
+  const customEnvHome = path.join(root, "custom-env-home");
+  await mkdir(defaultEmptyHome, { recursive: true });
+  await mkdir(path.join(customArgHome, "bin"), { recursive: true });
+  await mkdir(path.join(customArgHome, "endpoints"), { recursive: true });
+  await mkdir(path.join(customEnvHome, "bin"), { recursive: true });
+  await mkdir(path.join(customEnvHome, "endpoints"), { recursive: true });
+
+  const stateDir = path.join(root, "aa-state");
+  await mkdir(stateDir, { recursive: true });
+  const stateDb = new StateDb(stateDir);
+  const cacheDb = new CacheDb(stateDir);
+  let activeRouter: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
+  t.after(async () => {
+    await activeRouter?.stop().catch(() => undefined);
+    cacheDb.close();
+    stateDb.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  // 1. Custom `--home` in agent args AND `DSH_AGENT_BRIDGE_HOME` in agent env both resolve identically for scan & launch
+  const fakeScript = path.join(root, "fake-dsh-stdio.mjs");
+  await writeFile(fakeScript, "if (process.argv.includes('--version')) { process.stdout.write('1.2.3\\n'); }\n");
+  await writeFile(
+    path.join(customArgHome, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [fakeScript], env: {} }),
+  );
+  await writeFile(
+    path.join(customEnvHome, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [fakeScript], env: {} }),
+  );
+
+  assert.equal(
+    resolveEffectiveDshBridgeHome({
+      args: ["--home", customArgHome],
+      env: { DSH_AGENT_BRIDGE_HOME: defaultEmptyHome },
+      agentEnv: { DSH_AGENT_BRIDGE_HOME: customEnvHome },
+    }),
+    customArgHome,
+  );
+  assert.equal(
+    resolveEffectiveDshBridgeHome({
+      env: { DSH_AGENT_BRIDGE_HOME: defaultEmptyHome },
+      agentEnv: { DSH_AGENT_BRIDGE_HOME: customEnvHome },
+    }),
+    customEnvHome,
+  );
+
+  const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: stateDir,
+    catalog: dshCatalog,
+    tickIntervalMs: 0,
+    env: { ...process.env, HOME: defaultEmptyHome, DSH_AGENT_BRIDGE_HOME: defaultEmptyHome },
+  });
+  t.after(async () => {
+    await hub.dispose();
+  });
+
+  // Configure `--home <customArgHome>` in agent_configs -> hub.scan discovers it even though default home is empty!
+  stateDb.upsertAgentConfig("dsh", { enabled: true, args: ["--home", customArgHome], env: {} });
+  const scanByArg = await hub.scan(true);
+  assert.equal(scanByArg[0]?.installed, true);
+  assert.equal(scanByArg[0]?.version, "1.2.3");
+
+  // Switch to `DSH_AGENT_BRIDGE_HOME` in agent_configs.env -> hub.scan discovers customEnvHome!
+  stateDb.upsertAgentConfig("dsh", { enabled: true, args: [], env: { DSH_AGENT_BRIDGE_HOME: customEnvHome } });
+  const scanByEnv = await hub.scan(true);
+  assert.equal(scanByEnv[0]?.installed, true);
+  assert.equal(scanByEnv[0]?.version, "1.2.3");
+
+  // 2. Plugin reload briefly hides discovery -> scan caches installed:false -> discovery returns -> restartAgent forces fresh probe & succeeds!
+  await rm(path.join(customEnvHome, "bin", "dsh-agent-bridge.json"), { force: true });
+  const staleScan = await hub.scan(true);
+  assert.equal(staleScan[0]?.installed, false, "without proof or live endpoint, scan caches installed:false");
+
+  // Now DSH plugin finishes reloading and writes a live endpoint file while the 30s scan cache still says installed:false!
+  const instanceId = "dsh-reload-recover-1";
+  activeRouter = await startTestDshRouter(customEnvHome, instanceId);
+  const epPath = path.join(customEnvHome, "endpoints", `${instanceId}.json`);
+  await writeFile(
+    epPath,
+    JSON.stringify({
+      v: 1,
+      protocol: "meshcall",
+      instance_id: instanceId,
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      router_url: activeRouter.routerUrl,
+      services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+      token: activeRouter.token,
+      bridge_version: "1.2.4",
+    }),
+  );
+
+  const restarted = await hub.restartAgent("dsh");
+  assert.equal(restarted.status, "running", `expected DSH restart to probe fresh discovery, got error=${restarted.last_error}`);
+
+  // 3. While DSH runtime is connected & running, transient removal of discovery file MUST NOT misreport installed:false in scan!
+  await rm(epPath, { force: true });
+  const liveScan = await hub.scan(true);
+  assert.equal(liveScan[0]?.installed, true, "live running DSH must remain installed:true even if discovery briefly vanishes");
+});
+
+test("DSH transient plugin-reload disconnect recovers automatically via bounded backoff without respawning app and respects disable/--instance (P1-15)", { timeout: 25_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-p1-15-"));
+  const bridgeHome = path.join(root, "dsh-home");
+  const stateDir = path.join(root, "aa-state");
+  await mkdir(path.join(bridgeHome, "bin"), { recursive: true });
+  await mkdir(path.join(bridgeHome, "endpoints"), { recursive: true });
+  await mkdir(stateDir, { recursive: true });
+
+  // Place a sentinel auto-start launcher script that MUST NEVER be spawned during auto-reconnect
+  const spawnMarker = path.join(root, "autostart-was-spawned");
+  const sentinelLauncher = path.join(root, "sentinel-launcher.mjs");
+  await writeFile(
+    sentinelLauncher,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(spawnMarker)}, 'spawned'); process.exit(1);\n`,
+  );
+  await writeFile(
+    path.join(bridgeHome, "startup.json"),
+    JSON.stringify({ enabled: true, mode: "desktop", timeoutSeconds: 5 }),
+  );
+  await writeFile(
+    path.join(bridgeHome, "bin", "dsh-agent-bridge.json"),
+    JSON.stringify({ version: 1, command: process.execPath, args: [sentinelLauncher], env: {} }),
+  );
+
+  const stateDb = new StateDb(stateDir);
+  const cacheDb = new CacheDb(stateDir);
+  let router1: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
+  let router2: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
+  t.after(async () => {
+    await router1?.stop().catch(() => undefined);
+    await router2?.stop().catch(() => undefined);
+    cacheDb.close();
+    stateDb.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const writeEndpoint = async (instanceId: string, routerUrl: string, token: string) => {
+    await writeFile(
+      path.join(bridgeHome, "endpoints", `${instanceId}.json`),
+      JSON.stringify({
+        v: 1,
+        protocol: "meshcall",
+        instance_id: instanceId,
+        pid: process.pid,
+        started_at: new Date().toISOString(),
+        router_url: routerUrl,
+        services: [AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE],
+        token,
+        bridge_version: "1.2.5",
+      }),
+    );
+  };
+
+  router1 = await startTestDshRouter(bridgeHome, "inst-alpha-1");
+  await writeEndpoint("inst-alpha-1", router1.routerUrl, router1.token);
+
+  const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: stateDir,
+    catalog: dshCatalog,
+    tickIntervalMs: 0,
+    env: { ...process.env, DSH_AGENT_BRIDGE_HOME: bridgeHome },
+    dshReconnectBackoffMs: [30, 60, 120, 200, 300],
+  });
+  t.after(async () => {
+    await hub.dispose();
+  });
+
+  stateDb.upsertAgentConfig("dsh", {
+    enabled: true,
+    args: ["--instance", "inst-alpha"],
+    env: { DSH_AGENT_BRIDGE_HOME: bridgeHome },
+  });
+  await hub.ensureStarted("dsh");
+  assert.equal(hub.runtimeInfo("dsh").status, "running");
+
+  // Simulate plugin reload: stop router #1 and remove its endpoint briefly, then start router #2 with matching prefix
+  await router1.stop();
+  router1 = undefined;
+  await rm(path.join(bridgeHome, "endpoints", "inst-alpha-1.json"), { force: true });
+
+  // Wait until hub notices unexpected disconnect
+  const waitUntil = async (pred: () => boolean, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    return pred();
+  };
+  assert.equal(await waitUntil(() => hub.runtimeInfo("dsh").status !== "running"), true);
+
+  // First publish a NON-matching instance (`inst-beta-1`) to prove `--instance inst-alpha` is strictly respected!
+  const decoyRouter = await startTestDshRouter(bridgeHome, "inst-beta-1");
+  t.after(async () => {
+    await decoyRouter.stop().catch(() => undefined);
+  });
+  await writeEndpoint("inst-beta-1", decoyRouter.routerUrl, decoyRouter.token);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.notEqual(hub.runtimeInfo("dsh").status, "running", "auto-reconnect must NOT attach to wrong --instance");
+
+  // Now bring up matching `inst-alpha-2` -> bounded backoff auto-reconnect recovers automatically!
+  router2 = await startTestDshRouter(bridgeHome, "inst-alpha-2");
+  await writeEndpoint("inst-alpha-2", router2.routerUrl, router2.token);
+  assert.equal(
+    await waitUntil(() => hub.runtimeInfo("dsh").status === "running", 4_000),
+    true,
+    `expected DSH to auto-reconnect automatically, status=${hub.runtimeInfo("dsh").status} error=${hub.runtimeInfo("dsh").last_error}`,
+  );
+
+  // Confirm sentinel auto-start launcher was NEVER spawned during reconnect
+  await assert.rejects(() => readFile(spawnMarker, "utf8"), "auto-reconnect must NOT respawn the DSH desktop app");
+
+  // Verify manual disable strictly cancels auto-reconnect
+  await hub.disableAgent("dsh");
+  await router2.stop();
+  router2 = undefined;
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(hub.runtimeInfo("dsh").enabled, false);
+  assert.equal(hub.runtimeInfo("dsh").status, "disabled");
+});
+
+test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect (dshAutoStart=true) and disable+reenable during resolveSpec never spawns dropped runtime", { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-r2-p2-3-"));
+  const stateDir = path.join(root, "aa-state");
+  await mkdir(stateDir, { recursive: true });
+  const stateDb = new StateDb(stateDir);
+  const cacheDb = new CacheDb(stateDir);
+  t.after(async () => {
+    cacheDb.close();
+    stateDb.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
+  const waitUntil = async (pred: () => boolean, timeoutMs = 4_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return pred();
+  };
+
+  // ── Race 1A & 1B: Manual restart during resolveSpec AND manual ensureStarted during in-flight dshAutoStart=false connect ──
+  {
+    const dir1 = path.join(root, "race1");
+    await mkdir(dir1, { recursive: true });
+    const sdb1 = new StateDb(dir1);
+    const cdb1 = new CacheDb(dir1);
+    t.after(() => {
+      cdb1.close();
+      sdb1.close();
+    });
+
+    interface SpawnRecord {
+      dshAutoStart: boolean | undefined;
+      signal: AbortSignal | undefined;
+      closed: boolean;
+      fireExit: (reason: string) => void;
+    }
+    const spawns: SpawnRecord[] = [];
+    let holdNextProbe = false;
+    let probeReached = false;
+    const probeGate: { release: (() => void) | null } = { release: null };
+
+    let holdAutoReconnectFactory = false;
+    let factoryReached = false;
+
+    const handlerFactory: AgentHandlerFactory = async ({ spec, dshAutoStart, signal }) => {
+      const exitListeners = new Set<(reason: string) => void>();
+      const rec: SpawnRecord = {
+        dshAutoStart,
+        signal,
+        closed: false,
+        fireExit: (reason: string) => {
+          for (const cb of [...exitListeners]) cb(reason);
+        },
+      };
+      spawns.push(rec);
+
+      if (holdAutoReconnectFactory && dshAutoStart === false) {
+        holdAutoReconnectFactory = false;
+        factoryReached = true;
+        // Simulate an in-flight auto-reconnect that rejects when aborted by a superseding manual start.
+        await new Promise<void>((_resolve, reject) => {
+          const onAbort = () => reject(new AapError("cancelled", "aborted by superseding start"));
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+
+      return {
+        handler: minimalAapHandler(spec.agentId),
+        protocolVersion: 1,
+        close: async () => {
+          rec.closed = true;
+        },
+        onExit: (cb) => {
+          exitListeners.add(cb);
+          return () => exitListeners.delete(cb);
+        },
+      };
+    };
+
+    const hub = new MultiAgentAapHub({
+      stateDb: sdb1,
+      cacheDb: cdb1,
+      dataDir: dir1,
+      catalog: dshCatalog,
+      tickIntervalMs: 0,
+      dshReconnectBackoffMs: [15, 50],
+      handlerFactory,
+      probeBinary: async () => {
+        if (holdNextProbe) {
+          holdNextProbe = false;
+          probeReached = true;
+          await new Promise<void>((resolve) => {
+            probeGate.release = resolve;
+          });
+        }
+        return { path: "/mock/dsh-agent-bridge", version: "1.2.5" };
+      },
+    });
+    t.after(async () => {
+      await hub.dispose();
+    });
+
+    sdb1.upsertAgentConfig("dsh", { enabled: true, args: [], env: {} });
+    await hub.ensureStarted("dsh");
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]!.dshAutoStart, true);
+
+    // Trigger Race 1A: auto-reconnect enters resolveSpec() and pauses inside probeBinary.
+    cdb1.invalidateAgentsScan();
+    holdNextProbe = true;
+    probeReached = false;
+    spawns[0]!.fireExit("plugin reload");
+    assert.equal(await waitUntil(() => probeReached), true, "auto-reconnect must enter probeBinary");
+
+    // While auto-reconnect (dshAutoStart: false) is awaiting resolveSpec(), user clicks manual Restart!
+    const restartP = hub.restartAgent("dsh");
+    // Unblock resolveSpec() so BOTH old auto-reconnect and manual restart resume.
+    probeGate.release?.();
+    const restarted = await restartP;
+    assert.equal(restarted.status, "running");
+    assert.equal(spawns.length, 2, "only the manual restart must spawn (superseded auto-reconnect must NOT spawn)");
+    assert.equal(
+      spawns[1]!.dshAutoStart,
+      true,
+      "manual restart during in-flight auto-reconnect MUST run with dshAutoStart: true",
+    );
+
+    // Trigger Race 1B: auto-reconnect advances INTO handlerFactory with dshAutoStart: false;
+    // user calls ensureStarted("dsh") -> must abort the background attempt and start fresh with dshAutoStart: true!
+    holdAutoReconnectFactory = true;
+    factoryReached = false;
+    spawns[1]!.fireExit("plugin reload 2");
+    assert.equal(await waitUntil(() => factoryReached), true, "auto-reconnect must enter handlerFactory");
+    assert.equal(spawns.length, 3);
+    assert.equal(spawns[2]!.dshAutoStart, false);
+
+    await hub.ensureStarted("dsh");
+    assert.equal(spawns[2]!.signal?.aborted, true, "superseded background reconnect signal must be aborted");
+    assert.equal(spawns.length, 4, "manual ensureStarted must spawn a fresh attempt");
+    assert.equal(spawns[3]!.dshAutoStart, true, "superseding manual start must use dshAutoStart: true");
+    assert.equal(hub.runtimeInfo("dsh").status, "running");
+  }
+
+  // ── Race 2: Disable + re-enable while auto-reconnect is awaiting resolveSpec() must NEVER spawn dropped runtime ──
+  {
+    const dir2 = path.join(root, "race2");
+    await mkdir(dir2, { recursive: true });
+    const sdb2 = new StateDb(dir2);
+    const cdb2 = new CacheDb(dir2);
+    t.after(() => {
+      cdb2.close();
+      sdb2.close();
+    });
+
+    const spawns: Array<{ dshAutoStart: boolean | undefined; fireExit: (reason: string) => void }> = [];
+    let holdNextProbe = false;
+    let probeReached2 = false;
+    const probeGate2: { release: (() => void) | null } = { release: null };
+
+    const handlerFactory: AgentHandlerFactory = async ({ spec, dshAutoStart }) => {
+      const exitListeners = new Set<(reason: string) => void>();
+      spawns.push({
+        dshAutoStart,
+        fireExit: (reason: string) => {
+          for (const cb of [...exitListeners]) cb(reason);
+        },
+      });
+      return {
+        handler: minimalAapHandler(spec.agentId),
+        protocolVersion: 1,
+        close: async () => {},
+        onExit: (cb) => {
+          exitListeners.add(cb);
+          return () => exitListeners.delete(cb);
+        },
+      };
+    };
+
+    const hub = new MultiAgentAapHub({
+      stateDb: sdb2,
+      cacheDb: cdb2,
+      dataDir: dir2,
+      catalog: dshCatalog,
+      tickIntervalMs: 0,
+      dshReconnectBackoffMs: [15, 50],
+      handlerFactory,
+      probeBinary: async () => {
+        if (holdNextProbe) {
+          holdNextProbe = false;
+          probeReached2 = true;
+          await new Promise<void>((resolve) => {
+            probeGate2.release = resolve;
+          });
+        }
+        return { path: "/mock/dsh-agent-bridge", version: "1.2.5" };
+      },
+    });
+    t.after(async () => {
+      await hub.dispose();
+    });
+
+    sdb2.upsertAgentConfig("dsh", { enabled: true, args: [], env: {} });
+    await hub.ensureStarted("dsh");
+    assert.equal(spawns.length, 1);
+
+    // Pause auto-reconnect on old runtime rt1 inside resolveSpec()
+    cdb2.invalidateAgentsScan();
+    holdNextProbe = true;
+    probeReached2 = false;
+    spawns[0]!.fireExit("plugin reload");
+    assert.equal(await waitUntil(() => probeReached2), true, "auto-reconnect on rt1 must enter probeBinary");
+
+    // User disables DSH (dropping rt1) and immediately re-enables DSH (creating rt2) BEFORE rt1's resolveSpec() resolves!
+    await hub.disableAgent("dsh");
+    const enableP = hub.enableAgent("dsh");
+
+    // Release the paused resolveSpec() so BOTH dropped rt1 and fresh rt2 resume.
+    probeGate2.release?.();
+    const enabledInfo = await enableP;
+    // Allow any stray async continuations from dropped rt1 to settle.
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(enabledInfo.enabled, true);
+    assert.equal(enabledInfo.status, "running");
+    assert.equal(
+      spawns.length,
+      2,
+      "dropped old runtime MUST NOT spawn when its stale resolveSpec() completes after disable+reenable",
+    );
+    assert.equal(spawns[1]!.dshAutoStart, true);
+    assert.equal(await waitUntil(() => hub.runtimeInfo("dsh").status === "running"), true);
+  }
 });

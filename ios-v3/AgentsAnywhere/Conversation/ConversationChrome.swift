@@ -411,6 +411,8 @@ struct ConversationBottomBarMetrics: Equatable {
     let barFrame: CGRect
     /// Persistent `ChatComposer` height excluding floating slash/mention popovers (`nil` when replaced by a blocking dock).
     let composerHeight: CGFloat?
+    /// Measured blocking `ApprovalDock` height when replacing `ChatComposer` (`nil` when composer is active).
+    let blockingDockHeight: CGFloat?
     let composerExpanded: Bool
     let hasBlockingInteraction: Bool
 }
@@ -475,10 +477,11 @@ struct ConversationChromeOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    private enum PickerKind { case camera, photos, files }
+    private enum PickerKind { case camera, photos }
     private enum ConversationOverlaySheet: Identifiable {
         case model
         case deviceFilePicker
+        case documentPicker
         case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
         case previewAttachment(DraftAttachment)
 
@@ -486,6 +489,7 @@ struct ConversationChromeOverlay: View {
             switch self {
             case .model: "model"
             case .deviceFilePicker: "deviceFilePicker"
+            case .documentPicker: "documentPicker"
             case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
             case .previewAttachment(let att): "preview:\(att.id)"
             }
@@ -542,12 +546,13 @@ struct ConversationChromeOverlay: View {
                     width: rawBar.width,
                     height: persistentHeight
                 )
-                let composerH: CGFloat? = hasBlocking
-                    ? nil
-                    : map["dock_primary"].map { max(0, $0.height - popoverExtra) }
+                let primarySlotH = map["dock_primary"].map { max(0, $0.height - popoverExtra) }
+                let composerH: CGFloat? = hasBlocking ? nil : primarySlotH
+                let blockingDockH: CGFloat? = hasBlocking ? primarySlotH : nil
                 return ConversationBottomBarMetrics(
                     barFrame: adjustedBar,
                     composerHeight: composerH,
+                    blockingDockHeight: blockingDockH,
                     composerExpanded: conversation.draft.isExpanded,
                     hasBlockingInteraction: hasBlocking
                 )
@@ -599,6 +604,8 @@ struct ConversationChromeOverlay: View {
                     agentLabel: agentLabel,
                     appModel: appModel,
                     canCompact: conversation.canCompact,
+                    canEditSelections: conversation.canEditSelections,
+                    selectionError: conversation.selectionErrorMessage,
                     onSelectOption: { id, val in
                         Task { await conversation.updateSelection(id: id, value: val) }
                     },
@@ -616,6 +623,24 @@ struct ConversationChromeOverlay: View {
                         DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
                     )
                 }
+            case .documentPicker:
+                DocumentPickerView { urls in
+                    guard !urls.isEmpty else { return }
+                    Task {
+                        let loaded = await DocumentPickerView.loadAttachments(from: urls)
+                        if let errorMessage = loaded.errorMessage {
+                            conversation.errorBanner = errorMessage
+                        }
+                        if !loaded.inputs.isEmpty {
+                            imageIntake.ingest(
+                                loaded.inputs,
+                                onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
+                                onError: { conversation.errorBanner = $0 }
+                            )
+                        }
+                    }
+                }
+                .ignoresSafeArea()
             case .mentionFilePicker(let device, let cwd):
                 DeviceFilePickerSheet(
                     model: appModel,
@@ -668,35 +693,6 @@ struct ConversationChromeOverlay: View {
             maxSelectionCount: 6,
             matching: .images
         )
-        .fileImporter(
-            isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } }),
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                var rawInputs: [RawAttachmentInput] = []
-                for url in urls {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                        rawInputs.append(
-                            RawAttachmentInput(
-                                data: data,
-                                filename: url.lastPathComponent,
-                                mimeType: mime,
-                                normalizeExtensionFromContent: false
-                            )
-                        )
-                    }
-                }
-                imageIntake.ingest(
-                    rawInputs,
-                    onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
-                    onError: { conversation.errorBanner = $0 }
-                )
-            }
-        }
         .onChange(of: pickedPhotos) { _, items in
             guard !items.isEmpty else { return }
             let captured = items
@@ -951,6 +947,26 @@ struct ConversationChromeOverlay: View {
                         insertion: .move(edge: .bottom).combined(with: .opacity),
                         removal: .opacity
                     ))
+                } else if conversation.isProviderUnavailable, let lock = conversation.providerLock {
+                    ProviderLockedBar(
+                        agentLabel: agentLabel,
+                        lock: lock,
+                        continuing: conversation.isContinuingWithProvider,
+                        enabled: deviceOnline && deviceAccessible && !conversation.isStaleOffline,
+                        onContinue: { providerID, providerName in
+                            Task {
+                                await conversation.continueWithProvider(
+                                    providerID: providerID,
+                                    providerName: providerName
+                                )
+                            }
+                        }
+                    )
+                    .chromeRegion("composer")
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
+                    ))
                 } else {
                     ChatComposer(
                         draft: conversation.draft,
@@ -969,6 +985,7 @@ struct ConversationChromeOverlay: View {
                         controls: controls,
                         topPadding: hasUpperDock ? 0 : 8,
                         selections: conversation.session?.selections ?? [],
+                        canEditSelections: conversation.canEditSelections,
                         commands: conversation.availableCommands,
                         usage: conversation.session?.usage,
                         canReferenceDeviceFile: deviceOnline && deviceAccessible,
@@ -990,7 +1007,10 @@ struct ConversationChromeOverlay: View {
                             }
                         },
                         onPickPhotos: { pickerKind = .photos },
-                        onPickFiles: { pickerKind = .files },
+                        onPickFiles: {
+                            editor.finishEditing()
+                            activeSheet = .documentPicker
+                        },
                         onPickDeviceFile: {
                             editor.finishEditing()
                             activeSheet = .deviceFilePicker

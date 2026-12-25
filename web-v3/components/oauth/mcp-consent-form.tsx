@@ -17,6 +17,7 @@ import {
   buildDenyRedirect,
   canApprove,
   defaultSelectedScopes,
+  isSafeOAuthRedirectUri,
   redirectHostLabel,
   visibleScopes,
   type AuthorizeRequest,
@@ -94,6 +95,11 @@ export function McpConsentForm({
         scopes: ordered,
         deviceIds: selectedDevices,
       })
+      if (!isSafeOAuthRedirectUri(result.redirect_url)) {
+        toast.error(t("oauth.error.invalid_redirect_uri"))
+        setSubmitting(false)
+        return
+      }
       setLeaving(true)
       window.location.assign(result.redirect_url)
     } catch (err) {
@@ -103,9 +109,13 @@ export function McpConsentForm({
   }
 
   const deny = () => {
+    const target = buildDenyRedirect(preview.redirect_uri, request.state)
+    if (!isSafeOAuthRedirectUri(target)) {
+      toast.error(t("oauth.error.invalid_redirect_uri"))
+      return
+    }
     setLeaving(true)
-    // preview.redirect_uri has been checked against the client's registered URIs by the server.
-    window.location.assign(buildDenyRedirect(preview.redirect_uri, request.state))
+    window.location.assign(target)
   }
 
   if (leaving) {

@@ -10,6 +10,7 @@
  */
 
 import type { DesktopOwnershipMode } from "../shared/bridge.js";
+import { getDesktopChannelProfile } from "./channel.js";
 
 export const SYSTEM_SHUTDOWN_SIGNAL_GRACE_MS = 150;
 export const SYSTEM_SHUTDOWN_QUIT_BUDGET_MS = 2_500;
@@ -28,8 +29,9 @@ export interface QuitDialogContent {
 export function buildQuitDialogContent(
   tr: (zh: string, en: string) => string,
   ownership: DesktopOwnershipMode,
+  appName: string = getDesktopChannelProfile().appName,
 ): QuitDialogContent {
-  const title = tr("退出 Agents Anywhere？", "Quit Agents Anywhere?");
+  const title = tr(`退出 ${appName}？`, `Quit ${appName}?`);
   const detail =
     ownership === "attached"
       ? tr(

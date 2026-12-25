@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import {
   ActiveNotificationTracker,
   formatDockBadge,
+  isDesktopWindowFocused,
+  resolveNotificationDedupEventId,
   sanitizeNotificationCount,
   sanitizeNotificationIconDataUrl,
   sanitizeNotificationPayload,
@@ -96,11 +98,15 @@ test("sanitizeNotificationPayload trims fields, drops unsafe routes, and rejects
 
 class FakeNotification implements TrackableNotification {
   readonly #listeners = new Map<string, Array<() => void>>();
+  closed = false;
   on(event: "click" | "close" | "failed", listener: () => void): this {
     const list = this.#listeners.get(event) ?? [];
     list.push(listener);
     this.#listeners.set(event, list);
     return this;
+  }
+  close(): void {
+    this.closed = true;
   }
   emit(event: "click" | "close" | "failed"): void {
     for (const fn of [...(this.#listeners.get(event) ?? [])]) fn();
@@ -142,7 +148,117 @@ test("ActiveNotificationTracker strongly retains notifications until click/close
 test("main.ts retains active Notification instances and does not reset deep-link readiness on subframe did-start-loading", () => {
   const mainSrc = readFileSync(path.join(REPO_ROOT, "src/main/main.ts"), "utf8");
   assert.ok(mainSrc.includes("activeNotifications.track(note,"), "Notifications must be strongly retained against GC");
+  assert.ok(mainSrc.includes("activeNotifications.claimPayload(payload)"), "Notifications must deduplicate by eventId/tag");
+  assert.ok(mainSrc.includes("isDesktopWindowFocused(mainWindow, sideBrowser)"), "Focus checks must include embedded sideBrowser");
   assert.ok(!mainSrc.includes('on("did-start-loading"'), "did-start-loading must not reset rendererReadyForDeepLinks on subframe loads");
   assert.ok(mainSrc.includes("isLoadingMainFrame()"), "showWindow should check isLoadingMainFrame() instead of subframe isLoading()");
   assert.ok(mainSrc.includes('on("did-finish-load"'), "did-finish-load should flush queued deep links when renderer is ready");
+});
+
+test("sanitizeNotificationPayload preserves optional tag, eventId, and silent flags for #1263", () => {
+  const questionPayload = sanitizeNotificationPayload({
+    title: "Agent 提问 · Choose env",
+    body: "Codex · Mac",
+    route: "/sessions/dev_1/codex%3As1",
+    silent: true,
+    urgent: false,
+    tag: "  aa-ev-int:dev_1:codex:s1:q_1\n ",
+    eventId: "  int:dev_1:codex:s1:q_1\u0000 ",
+  });
+  assert.deepEqual(questionPayload, {
+    title: "Agent 提问 · Choose env",
+    body: "Codex · Mac",
+    route: "/sessions/dev_1/codex%3As1",
+    tag: "aa-ev-int:dev_1:codex:s1:q_1",
+    eventId: "int:dev_1:codex:s1:q_1",
+    silent: true,
+    urgent: false,
+  });
+
+  // Derive dedup eventId from explicit eventId or aa-ev-* tag
+  assert.equal(
+    resolveNotificationDedupEventId({ eventId: "int:dev_1:s1:a1", tag: "aa-ev-other" }),
+    "int:dev_1:s1:a1",
+  );
+  assert.equal(
+    resolveNotificationDedupEventId({ tag: "aa-ev-int:dev_1:s1:a2" }),
+    "int:dev_1:s1:a2",
+  );
+  assert.equal(resolveNotificationDedupEventId({ tag: "aa:complete:/sessions/dev_1/s1" }), undefined);
+});
+
+test("ActiveNotificationTracker deduplicates identical eventIds within TTL, allows distinct eventIds immediately, and replaces same-tag notifications", () => {
+  const tracker = new ActiveNotificationTracker<FakeNotification>({
+    maxSize: 8,
+    eventDedupTtlMs: 60_000,
+    maxEventDedupEntries: 3,
+  });
+
+  // Back-to-back distinct approvals 2s apart both pass
+  assert.equal(tracker.claimPayload({ eventId: "int:dev_1:claude:s1:int_101" }, 1_000), true);
+  assert.equal(tracker.claimPayload({ eventId: "int:dev_1:claude:s1:int_102" }, 3_000), true);
+
+  // Same eventId retransmitted repeatedly within TTL is suppressed (both explicit eventId and aa-ev-* tag)
+  assert.equal(tracker.claimPayload({ eventId: "int:dev_1:claude:s1:int_101" }, 4_000), false);
+  assert.equal(tracker.claimPayload({ tag: "aa-ev-int:dev_1:claude:s1:int_101" }, 10_000), false);
+
+  // Once TTL expires, the eventId can be claimed again
+  assert.equal(tracker.claimPayload({ eventId: "int:dev_1:claude:s1:int_101" }, 65_000), true);
+
+  // Bounded cache evicts oldest when exceeding maxEventDedupEntries (3)
+  assert.equal(tracker.claimPayload({ eventId: "ev-a" }, 70_000), true);
+  assert.equal(tracker.claimPayload({ eventId: "ev-b" }, 70_001), true);
+  assert.equal(tracker.claimPayload({ eventId: "ev-c" }, 70_002), true);
+  assert.equal(tracker.claimPayload({ eventId: "ev-d" }, 70_003), true);
+  // ev-a was evicted because cap=3 holds ev-b, ev-c, ev-d
+  assert.equal(tracker.claimPayload({ eventId: "ev-a" }, 70_004), true);
+
+  // Same-tag active notification replacement closes prior notification cleanly
+  const first = tracker.track(new FakeNotification(), undefined, { tag: "aa:complete:/sessions/d/s" });
+  const second = tracker.track(new FakeNotification(), undefined, { tag: "aa:complete:/sessions/d/s" });
+  assert.equal(first.closed, true);
+  assert.equal(tracker.has(first), false);
+  assert.equal(tracker.has(second), true);
+});
+
+test("isDesktopWindowFocused treats embedded sideBrowser focus inside a visible mainWindow as foreground", () => {
+  const makeWin = (opts: { destroyed?: boolean; visible?: boolean; focused?: boolean; minimized?: boolean }) => ({
+    isDestroyed: () => opts.destroyed ?? false,
+    isVisible: () => opts.visible ?? true,
+    isFocused: () => opts.focused ?? false,
+    isMinimized: () => opts.minimized ?? false,
+  });
+
+  // Main renderer focused -> foreground
+  assert.equal(
+    isDesktopWindowFocused(makeWin({ focused: true }), { hasFocusedView: () => false }),
+    true,
+  );
+
+  // Main renderer blurred because embedded sideBrowser WebContentsView has focus -> still foreground!
+  assert.equal(
+    isDesktopWindowFocused(makeWin({ focused: false }), { hasFocusedView: () => true }),
+    true,
+  );
+
+  // Another OS app focused (neither mainWindow nor sideBrowser focused) -> background
+  assert.equal(
+    isDesktopWindowFocused(makeWin({ focused: false }), { hasFocusedView: () => false }),
+    false,
+  );
+
+  // Hidden, minimized, destroyed, or null window -> always background even if child reports focus
+  assert.equal(
+    isDesktopWindowFocused(makeWin({ visible: false, focused: true }), { hasFocusedView: () => true }),
+    false,
+  );
+  assert.equal(
+    isDesktopWindowFocused(makeWin({ minimized: true, focused: true }), { hasFocusedView: () => true }),
+    false,
+  );
+  assert.equal(
+    isDesktopWindowFocused(makeWin({ destroyed: true, focused: true }), { hasFocusedView: () => true }),
+    false,
+  );
+  assert.equal(isDesktopWindowFocused(null, { hasFocusedView: () => true }), false);
 });

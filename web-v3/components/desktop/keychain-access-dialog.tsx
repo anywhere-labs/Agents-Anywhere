@@ -30,22 +30,17 @@ export function KeychainAccessDialogBody({
   const { t } = useI18n()
   return (
     <>
-      <DialogHeader className="gap-3">
-        <div className="flex items-center gap-3">
-          <div
-            className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground ring-1 ring-border/70"
-            aria-hidden
-          >
-            <KeyRoundIcon className="size-5" />
-          </div>
-          <DialogTitle className="text-base">{t("desktop.keychainNoticeTitle")}</DialogTitle>
-        </div>
+      <DialogHeader className="gap-2.5">
+        <DialogTitle className="flex items-center gap-2 text-base">
+          <KeyRoundIcon className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span>{t("desktop.keychainNoticeTitle")}</span>
+        </DialogTitle>
         <DialogDescription className="text-sm leading-relaxed text-foreground/90">
           {t("desktop.keychainNoticeBody")}
         </DialogDescription>
       </DialogHeader>
 
-      <div className="flex items-start gap-2.5 rounded-xl bg-card px-3.5 py-3 text-xs leading-relaxed text-muted-foreground ring-1 ring-border/60">
+      <div className="flex items-start gap-2.5 rounded-2xl bg-card px-4 py-3 text-xs leading-relaxed text-muted-foreground">
         <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
         <span>{t("desktop.keychainNoticeTip")}</span>
       </div>

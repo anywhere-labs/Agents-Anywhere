@@ -108,8 +108,73 @@ export function useTransferPorts(
   }
 }
 
+const MAX_CACHED_DRAFT_KEYS = 24
+
+/**
+ * Per-session in-memory draft attachment cache keyed by `draftKey` (e.g. `${deviceId}:${sessionId}`).
+ * Preserves placed attachments, ready `AttachmentRef`s, and `blob:` thumbnails when switching between
+ * conversations (and lets in-flight uploads finish into their originating session's cache entry instead
+ * of aborting or leaking into the newly selected session).
+ */
+const draftCacheByKey = new Map<string, Draft[]>()
+const draftCacheListeners = new Map<string, Set<() => void>>()
+const sharedLiveUploads = new Map<string, Promise<AttachmentRef | null>>()
+const sharedUploadControllers = new Map<string, AbortController>()
+
+function notifyDraftKey(key: string): void {
+  const subs = draftCacheListeners.get(key)
+  if (!subs) return
+  for (const fn of [...subs]) fn()
+}
+
+function readCachedDrafts(key?: string): Draft[] {
+  if (!key) return []
+  return draftCacheByKey.get(key) ?? []
+}
+
+function writeCachedDrafts(key: string | undefined, next: Draft[]): void {
+  if (!key) return
+  if (next.length === 0) {
+    draftCacheByKey.delete(key)
+  } else {
+    if (draftCacheByKey.has(key)) draftCacheByKey.delete(key)
+    draftCacheByKey.set(key, next)
+    if (draftCacheByKey.size > MAX_CACHED_DRAFT_KEYS) {
+      const oldestKey = draftCacheByKey.keys().next().value
+      if (oldestKey !== undefined && oldestKey !== key) {
+        const evicted = draftCacheByKey.get(oldestKey) ?? []
+        draftCacheByKey.delete(oldestKey)
+        for (const d of evicted) {
+          if (d.preview && !d.ref) URL.revokeObjectURL(d.preview)
+        }
+      }
+    }
+  }
+  notifyDraftKey(key)
+}
+
+export function clearCachedDraftAttachments(draftKey?: string): void {
+  if (draftKey) {
+    const existing = draftCacheByKey.get(draftKey) ?? []
+    draftCacheByKey.delete(draftKey)
+    for (const d of existing) {
+      if (d.preview && !d.ref) URL.revokeObjectURL(d.preview)
+    }
+    notifyDraftKey(draftKey)
+    return
+  }
+  for (const list of draftCacheByKey.values()) {
+    for (const d of list) {
+      if (d.preview && !d.ref) URL.revokeObjectURL(d.preview)
+    }
+  }
+  draftCacheByKey.clear()
+}
+
 export function useDraftAttachments(opts: {
   ports: TransferPorts | null
+  /** Stable per-conversation cache key (e.g. `${deviceId}:${sessionId}`) so switching sessions preserves attachments. */
+  draftKey?: string
   /** Upload on add when the conversation exists. */
   sessionId?: string
   /** Optional conversation cwd so Connector saves attachments inside `<cwd>/.agents-anywhere/attachments/`. */
@@ -121,8 +186,19 @@ export function useDraftAttachments(opts: {
   quota?: DriveQuotaView | null
 }): DraftAttachments {
   const { t } = useI18n()
-  const [items, setItems] = useState<Draft[]>([])
+  const draftKey = opts.draftKey
+  const [state, setState] = useState<{ key: string | undefined; items: Draft[] }>(() => ({
+    key: draftKey,
+    items: readCachedDrafts(draftKey),
+  }))
+  const items = state.key === draftKey ? state.items : readCachedDrafts(draftKey)
+  if (state.key !== draftKey) {
+    setState({ key: draftKey, items })
+  }
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
   const itemsRef = useRef(items)
+  itemsRef.current = items
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -131,36 +207,83 @@ export function useDraftAttachments(opts: {
     }
   }, [])
   useEffect(() => {
-    itemsRef.current = items
-  }, [items])
-  const live = useRef(new Map<string, Promise<AttachmentRef | null>>())
-  const controllers = useRef(new Map<string, AbortController>())
+    if (!draftKey) return
+    const sync = () => {
+      const latest = readCachedDrafts(draftKey)
+      itemsRef.current = latest
+      setState({ key: draftKey, items: latest })
+    }
+    let subs = draftCacheListeners.get(draftKey)
+    if (!subs) {
+      subs = new Set()
+      draftCacheListeners.set(draftKey, subs)
+    }
+    subs.add(sync)
+    return () => {
+      subs?.delete(sync)
+      if (subs && subs.size === 0) draftCacheListeners.delete(draftKey)
+    }
+  }, [draftKey])
+  const localLive = useRef(new Map<string, Promise<AttachmentRef | null>>())
+  const localControllers = useRef(new Map<string, AbortController>())
+  const liveMapFor = (key: string | undefined) => (key ? sharedLiveUploads : localLive.current)
+  const ctrlMapFor = (key: string | undefined) => (key ? sharedUploadControllers : localControllers.current)
   const optsRef = useRef(opts)
   useEffect(() => {
     optsRef.current = opts
   })
   const limitText = formatSize(rpcCap({ rpcMaxBytes: opts.rpcMaxBytes, quota: opts.quota }))
 
-  const set = useCallback((id: string, patch: Partial<Draft>) => {
-    setItems((all) => all.map((x) => (x.id === id ? { ...x, ...patch } : x)))
-  }, [])
+  const updateKeyedItems = useCallback(
+    (targetKey: string | undefined, updater: (prev: Draft[]) => Draft[]) => {
+      if (targetKey) {
+        const next = updater(readCachedDrafts(targetKey))
+        writeCachedDrafts(targetKey, next)
+        if (draftKeyRef.current === targetKey) {
+          itemsRef.current = next
+          setState({ key: targetKey, items: next })
+        }
+        return
+      }
+      setState((cur) => {
+        const next = updater(cur.items)
+        itemsRef.current = next
+        return { key: cur.key, items: next }
+      })
+    },
+    []
+  )
+
+  const setForKey = useCallback(
+    (targetKey: string | undefined, id: string, patch: Partial<Draft>) => {
+      updateKeyedItems(targetKey, (all) => all.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+    },
+    [updateKeyedItems]
+  )
 
   const uploadOne = useCallback(
-    (d: Draft, sessionId: string): Promise<AttachmentRef | null> => {
-      const running = live.current.get(d.id)
+    (
+      d: Draft,
+      sessionId: string,
+      targetKey: string | undefined = draftKeyRef.current,
+      transferCtx?: { ports: TransferPorts | null; encrypted: boolean; cwd?: string }
+    ): Promise<AttachmentRef | null> => {
+      const liveMap = liveMapFor(targetKey)
+      const ctrlMap = ctrlMapFor(targetKey)
+      const running = liveMap.get(d.id)
       if (running) return running
       if (d.ref) return Promise.resolve(d.ref)
       if (d.route.kind === "reject") return Promise.resolve(null)
       const route = d.route
       const controller = new AbortController()
-      controllers.current.set(d.id, controller)
+      ctrlMap.set(d.id, controller)
+      const { ports, encrypted, cwd } = transferCtx ?? optsRef.current
       const job = (async () => {
-        const { ports, encrypted, cwd } = optsRef.current
         if (!ports) {
-          set(d.id, { status: "error", error: t("composer.placeholderOffline") })
+          setForKey(targetKey, d.id, { status: "error", error: t("composer.placeholderOffline") })
           return null
         }
-        set(d.id, { status: "reading", sent: 0, error: undefined })
+        setForKey(targetKey, d.id, { status: "reading", sent: 0, error: undefined })
         try {
           const ref = await transferAttachment(d.file, {
             route,
@@ -169,11 +292,11 @@ export function useDraftAttachments(opts: {
             encrypted,
             ports,
             signal: controller.signal,
-            onProgress: (p) => set(d.id, { status: p.phase, sent: p.sent }),
+            onProgress: (p) => setForKey(targetKey, d.id, { status: p.phase, sent: p.sent }),
           })
           if (controller.signal.aborted) return null
           if (d.preview) rememberPreview(ref.path, d.preview)
-          set(d.id, { status: "ready", sent: d.file.size, ref })
+          setForKey(targetKey, d.id, { status: "ready", sent: d.file.size, ref })
           return ref
         } catch (err) {
           if (controller.signal.aborted || (err instanceof TransferError && err.code === "aborted")) {
@@ -183,21 +306,22 @@ export function useDraftAttachments(opts: {
             err instanceof TransferError && err.code === "unimplemented"
               ? t("attach.unimplemented", { limit: limitText })
               : t("attach.failed", { error: err instanceof Error ? err.message : String(err) })
-          set(d.id, { status: "error", error: message })
+          setForKey(targetKey, d.id, { status: "error", error: message })
           return null
         } finally {
-          live.current.delete(d.id)
-          if (controllers.current.get(d.id) === controller) controllers.current.delete(d.id)
+          liveMap.delete(d.id)
+          if (ctrlMap.get(d.id) === controller) ctrlMap.delete(d.id)
         }
       })()
-      live.current.set(d.id, job)
+      liveMap.set(d.id, job)
       return job
     },
-    [limitText, set, t]
+    [limitText, setForKey, t]
   )
 
   const addFileRef = useCallback(
     (path: string, name?: string, size = 0, fileRefOpts?: { isDirectory?: boolean }) => {
+      const targetKey = draftKeyRef.current
       if (itemsRef.current.some((x) => x.ref?.isFileRef && x.ref.path === path)) return
       const activeCount = itemsRef.current.filter((x) => x.status !== "error").length
       if (activeCount >= MAX_ATTACHMENTS) {
@@ -224,33 +348,44 @@ export function useDraftAttachments(opts: {
         sent: ref.size,
         ref,
       }
-      setItems((all) => [...all, nextDraft])
-      itemsRef.current = [...itemsRef.current, nextDraft]
+      updateKeyedItems(targetKey, (all) => [...all, nextDraft])
     },
-    [t]
+    [t, updateKeyedItems]
   )
 
   const add = useCallback(
     (input: File[] | IncomingFileItem[]) => {
       if (!input.length) return
+      const targetKey = draftKeyRef.current
+      const targetSessionId = optsRef.current.sessionId
+      const capturedOpts = {
+        ports: optsRef.current.ports,
+        encrypted: optsRef.current.encrypted,
+        cwd: optsRef.current.cwd,
+        rpcMaxBytes: optsRef.current.rpcMaxBytes,
+        quota: optsRef.current.quota,
+        isLocalDevice: Boolean(optsRef.current.isLocalDevice),
+      }
       const incoming: IncomingFileItem[] = isIncomingFileItemList(input)
         ? [...input]
         : extractIncomingFromFiles(input)
 
       void (async () => {
         const classified = await classifyIncomingAttachments(incoming, {
-          isLocalDevice: Boolean(optsRef.current.isLocalDevice),
+          isLocalDevice: capturedOpts.isLocalDevice,
         })
-        if (!mountedRef.current) return
+        if (!targetKey && !mountedRef.current) return
 
         const rejectedFolders: string[] = []
-        const { rpcMaxBytes, quota, sessionId, encrypted } = optsRef.current
+        const { rpcMaxBytes, quota, encrypted } = capturedOpts
+        const sessionId = targetSessionId
+        const existingItems = targetKey ? readCachedDrafts(targetKey) : itemsRef.current
         const existingRefPaths = new Set(
-          itemsRef.current
+          existingItems
             .filter((x) => x.ref?.isFileRef)
             .map((x) => x.ref!.path)
         )
-        let room = MAX_ATTACHMENTS - itemsRef.current.filter((x) => x.status !== "error").length
+        let room = MAX_ATTACHMENTS - existingItems.filter((x) => x.status !== "error").length
         const added: Draft[] = []
 
         for (const entry of classified) {
@@ -336,48 +471,67 @@ export function useDraftAttachments(opts: {
         }
 
         if (added.length === 0) return
-        setItems((all) => [...all, ...added])
-        itemsRef.current = [...itemsRef.current, ...added]
-        if (sessionId) for (const d of added) if (d.status === "waiting") void uploadOne(d, sessionId)
+        updateKeyedItems(targetKey, (all) => [...all, ...added])
+        if (sessionId) {
+          for (const d of added) {
+            if (d.status === "waiting") {
+              void uploadOne(d, sessionId, targetKey, {
+                ports: capturedOpts.ports,
+                encrypted: capturedOpts.encrypted,
+                cwd: capturedOpts.cwd,
+              })
+            }
+          }
+        }
       })()
     },
-    [t, uploadOne]
+    [t, updateKeyedItems, uploadOne]
   )
 
-  const remove = useCallback((id: string) => {
-    const ctrl = controllers.current.get(id)
-    if (ctrl) {
-      ctrl.abort()
-      controllers.current.delete(id)
-    }
-    const d = itemsRef.current.find((x) => x.id === id)
-    if (d?.preview && !d.ref) URL.revokeObjectURL(d.preview)
-    setItems((all) => all.filter((x) => x.id !== id))
-    itemsRef.current = itemsRef.current.filter((x) => x.id !== id)
-  }, [])
+  const remove = useCallback(
+    (id: string) => {
+      const targetKey = draftKeyRef.current
+      const ctrlMap = ctrlMapFor(targetKey)
+      const ctrl = ctrlMap.get(id)
+      if (ctrl) {
+        ctrl.abort()
+        ctrlMap.delete(id)
+      }
+      const d = itemsRef.current.find((x) => x.id === id)
+      if (d?.preview && !d.ref) URL.revokeObjectURL(d.preview)
+      updateKeyedItems(targetKey, (all) => all.filter((x) => x.id !== id))
+    },
+    [updateKeyedItems]
+  )
 
-  const clear = useCallback((ids?: string[]) => {
-    const drop = ids ? new Set(ids) : null
-    for (const d of itemsRef.current) {
-      if (!drop || drop.has(d.id)) {
-        const ctrl = controllers.current.get(d.id)
-        if (ctrl) {
-          ctrl.abort()
-          controllers.current.delete(d.id)
-        }
-        if (d.preview && !d.ref) {
-          URL.revokeObjectURL(d.preview)
+  const clear = useCallback(
+    (ids?: string[]) => {
+      const targetKey = draftKeyRef.current
+      const ctrlMap = ctrlMapFor(targetKey)
+      const drop = ids ? new Set(ids) : null
+      for (const d of itemsRef.current) {
+        if (!drop || drop.has(d.id)) {
+          const ctrl = ctrlMap.get(d.id)
+          if (ctrl) {
+            ctrl.abort()
+            ctrlMap.delete(d.id)
+          }
+          if (d.preview && !d.ref) {
+            URL.revokeObjectURL(d.preview)
+          }
         }
       }
-    }
-    setItems((all) => (drop ? all.filter((x) => !drop.has(x.id)) : []))
-    itemsRef.current = drop ? itemsRef.current.filter((x) => !drop.has(x.id)) : []
-  }, [])
+      updateKeyedItems(targetKey, (all) => (drop ? all.filter((x) => !drop.has(x.id)) : []))
+    },
+    [updateKeyedItems]
+  )
 
-  // Abort in-flight uploads and revoke any unattached draft previews when the composer unmounts.
+  // Only abort & revoke unkeyed (ephemeral) drafts on unmount; keyed session drafts stay alive in cache
+  // so switching conversations never invalidates placed attachments or kills background uploads.
   useEffect(() => {
-    const activeControllers = controllers.current
+    const activeControllers = localControllers.current
     return () => {
+      if (draftKeyRef.current) return
       for (const ctrl of activeControllers.values()) ctrl.abort()
       activeControllers.clear()
       for (const d of itemsRef.current) {
@@ -386,20 +540,23 @@ export function useDraftAttachments(opts: {
     }
   }, [])
 
-  const restore = useCallback((refs: AttachmentRef[]) => {
-    const back: Draft[] = refs.map((ref) => ({
-      id: Math.random().toString(36).slice(2, 10),
-      file: new File([], ref.name, { type: ref.mime }),
-      image: ref.mime.startsWith("image/"),
-      preview: ref.mime.startsWith("image/") ? (sentPreview(ref.path) ?? undefined) : undefined,
-      route: { kind: "rpc" },
-      status: "ready",
-      sent: ref.size,
-      ref,
-    }))
-    setItems((all) => [...all, ...back])
-    itemsRef.current = [...itemsRef.current, ...back]
-  }, [])
+  const restore = useCallback(
+    (refs: AttachmentRef[]) => {
+      const targetKey = draftKeyRef.current
+      const back: Draft[] = refs.map((ref) => ({
+        id: Math.random().toString(36).slice(2, 10),
+        file: new File([], ref.name, { type: ref.mime }),
+        image: ref.mime.startsWith("image/"),
+        preview: ref.mime.startsWith("image/") ? (sentPreview(ref.path) ?? undefined) : undefined,
+        route: { kind: "rpc" },
+        status: "ready",
+        sent: ref.size,
+        ref,
+      }))
+      updateKeyedItems(targetKey, (all) => [...all, ...back])
+    },
+    [updateKeyedItems]
+  )
 
   const upload = useCallback(
     async (sessionId: string): Promise<AttachmentRef[] | null> => {

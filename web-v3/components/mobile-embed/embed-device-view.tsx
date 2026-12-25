@@ -6,16 +6,14 @@
 //     online/offline/E2EE + host/platform summary, clickable E2eeLockBadge, "+ New conversation",
 //     and Settings gear button that opens the NATIVE device settings Sheet).
 //   - Zero Web `<DeviceSettingsDialog />` and zero duplicate native top-bar actions (`chrome.actions: []`).
-//   - All 7 tabs: Overview (Agents + Persistent Projects + Recent Conversations), Conversations
+//   - All 6 tabs: Overview (Agents + Persistent Projects + Recent Conversations), Conversations
 //     (search filter, project filter chip, Recent/Manual sort, grouped sessions), Terminals, Files,
-//     Previews, Logs, and Status (live host load).
+//     Previews, and Logs.
 //   - Unpaired encrypted device (`route.paired === false` or `e2e_not_paired`) renders a clean
 //     pairing prompt delegating to `bridge.navPairDevice(deviceId)`.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  ArchiveIcon,
-  ArchiveRestoreIcon,
   ChevronRightIcon,
   EllipsisIcon,
   FolderIcon,
@@ -31,7 +29,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
@@ -42,7 +39,6 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceAgents } from "@/components/workbench/device-agents"
-import { DeviceLoadPanel } from "@/components/workbench/device-load-panel"
 import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { resolveDeviceColor, SessionStatusIndicator } from "@/components/workbench/device-status"
@@ -67,6 +63,7 @@ import {
   agentLabel,
   buildProjectGroups,
   explicitProjectCwdSet,
+  filterVisibleSessions,
   formatProjectDisplayName,
   isTemporarySession,
   matchesQuery,
@@ -79,7 +76,7 @@ import {
 } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
-const DEVICE_TABS = ["overview", "conversations", "terminals", "files", "previews", "logs", "status"] as const
+const DEVICE_TABS = ["overview", "conversations", "terminals", "files", "previews", "logs"] as const
 type DeviceTab = (typeof DEVICE_TABS)[number]
 
 const EMPTY_PROJECT_RECORDS: ProjectRecordView[] = []
@@ -175,7 +172,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     ensureDeviceProject,
     updateDeviceProject,
     reorderDeviceProject,
-    deleteDeviceProject,
     reorderDeviceSession,
     updateDeviceAppearance,
   } = useWorkbench()
@@ -192,10 +188,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   const [filter, setFilter] = useState("")
   const [cwdFilter, setCwdFilter] = useState<string | null>(null)
   const [allProjects, setAllProjects] = useState(false)
-  const [archivedProjects, setArchivedProjects] = useState<ProjectRecordView[]>([])
-  const [archivedOpen, setArchivedOpen] = useState(false)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
-  const [deletingProject, setDeletingProject] = useState<DeviceProjectGroup | null>(null)
   const [rawSessions, setRawSessions] = useState<SessionSummary[]>([])
   const [sessionsLoaded, setSessionsLoaded] = useState(false)
   const [sessionsErrorCode, setSessionsErrorCode] = useState<string | null>(null)
@@ -227,7 +220,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   const { device, tunnelDevice, info, reload, tunnelManager } = useDevice(deviceId)
   const isShared = Boolean(device && isSharedDevice(device))
   const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
-  const activeTab: DeviceTab = isShared && (tab === "logs" || tab === "status") ? "overview" : tab
+  const activeTab: DeviceTab = isShared && tab === "logs" ? "overview" : tab
   const status = info.status
   const settings = info.settings
   const tunnelError = info.error
@@ -324,19 +317,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     }
   }, [effectiveDevice, isUnpaired, online, tunnelManager])
 
-  const loadArchivedProjects = useCallback(async () => {
-    if (!tunnelManager || !effectiveDevice || !online || isUnpaired) {
-      setArchivedProjects([])
-      return
-    }
-    try {
-      const res = await tunnelManager.listProjects(effectiveDevice, true)
-      setArchivedProjects(res.projects.filter((p) => p.archived))
-    } catch {
-      // Keep last known archived list.
-    }
-  }, [effectiveDevice, isUnpaired, online, tunnelManager])
-
   useEffect(() => {
     if (!deviceId || isUnpaired) return
     let alive = true
@@ -344,12 +324,11 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       if (!alive) return
       void loadSessions()
       void refreshDeviceProjects(deviceId)
-      void loadArchivedProjects()
     })
     return () => {
       alive = false
     }
-  }, [deviceId, isUnpaired, loadArchivedProjects, loadSessions, refreshDeviceProjects])
+  }, [deviceId, isUnpaired, loadSessions, refreshDeviceProjects])
 
   const deviceAgents = useDeviceAgents({
     tunnelManager,
@@ -364,10 +343,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
 
   const sortMode: SortMode = settings?.sort_mode === "manual" ? "manual" : "recent"
   const emptyPins = useMemo(() => new Set<string>(), [])
-  const deviceSessions = useMemo(
-    () => sortDeviceSessions(rawSessions, sortMode, emptyPins),
-    [rawSessions, sortMode, emptyPins]
-  )
 
   const projectRecords = useMemo(
     () => deviceProjectsMap[deviceId] ?? EMPTY_PROJECT_RECORDS,
@@ -381,10 +356,42 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   )
   const tempContext = useTemporarySessionContext(deviceIds, extraAgentEntries)
 
+  const deviceSessions = useMemo(
+    () =>
+      sortDeviceSessions(
+        filterVisibleSessions(rawSessions, deviceProjectsMap, { tempContext, localPins: emptyPins }),
+        sortMode,
+        emptyPins
+      ),
+    [deviceProjectsMap, emptyPins, rawSessions, sortMode, tempContext]
+  )
+
   const projectGroups = useMemo(
     () => buildProjectGroups(deviceId, deviceSessions, projectRecords, sortMode, emptyPins, tempContext),
     [deviceId, deviceSessions, projectRecords, sortMode, emptyPins, tempContext]
   )
+
+  const pinnedFromHiddenProjects = useMemo(() => {
+    const groupedIds = new Set<string>()
+    for (const g of projectGroups) {
+      for (const s of g.sessions) groupedIds.add(s.id)
+    }
+    const explicitManualCwds = explicitProjectCwdSet(projectRecords)
+    return deviceSessions.filter(
+      (s) =>
+        Boolean(s.pinned) &&
+        !groupedIds.has(s.id) &&
+        !isTemporarySession(s, tempContext, explicitManualCwds)
+    )
+  }, [deviceSessions, projectGroups, projectRecords, tempContext])
+
+  const filteredPinnedFromHidden = useMemo(() => {
+    if (cwdFilter) return []
+    if (!filter.trim()) return pinnedFromHiddenProjects
+    return pinnedFromHiddenProjects.filter((s) =>
+      matchesQuery(filter, s.title, s.agent, agentLabel(s.agent), s.cwd)
+    )
+  }, [cwdFilter, filter, pinnedFromHiddenProjects])
 
   const temporarySessions = useMemo(() => {
     const explicitManualCwds = explicitProjectCwdSet(projectRecords)
@@ -459,11 +466,10 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       deviceAgents.search(),
       loadSessions(),
       refreshDeviceProjects(deviceId),
-      loadArchivedProjects(),
     ]).finally(() => {
       setRefreshingAll(false)
     })
-  }, [deviceAgents, deviceId, loadArchivedProjects, loadSessions, refreshDeviceProjects, reload])
+  }, [deviceAgents, deviceId, loadSessions, refreshDeviceProjects, reload])
 
   const commitName = () => {
     if (cancelNameEditRef.current) {
@@ -579,6 +585,30 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     }
   }
 
+  const hideProject = async (p: DeviceProjectGroup) => {
+    try {
+      const id = await ensureProjectId(p)
+      const wasPinned = Boolean(p.pinned)
+      await updateDeviceProject(deviceId, id, { pinned: false, archived: true })
+      if (normalizedCwdFilter === p.cwd) setCwdFilter(null)
+      toast.success(t("projects.hiddenToast"), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void updateDeviceProject(deviceId, id, {
+              archived: false,
+              ...(wasPinned ? { pinned: true } : {}),
+            })
+              .then(() => toast.success(t("device.unhiddenToast")))
+              .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+          },
+        },
+      })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const displayProjectName = (p: DeviceProjectGroup) =>
     formatProjectDisplayName(p.cwd, p.name, t("newConv.homeDirectory"))
 
@@ -605,17 +635,8 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     }
     options.push(
       { id: "copy_path", label: t("panel.copyPath"), symbol: "doc.on.doc" },
-      { id: "archive", label: t("projects.archive"), symbol: "archivebox", disabled: !online }
+      { id: "hide", label: t("projects.hide"), symbol: "eye.slash", disabled: !online }
     )
-    if (p.id) {
-      options.push({
-        id: "delete",
-        label: t("projects.delete"),
-        symbol: "trash",
-        destructive: true,
-        disabled: !online,
-      })
-    }
 
     void nativeMenu({ title: pName, options }, bridge).then((selected) => {
       if (!selected) return
@@ -646,14 +667,8 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       } else if (selected === "copy_path") {
         bridge.copy(p.cwd)
         toast.success(t("common.copied"))
-      } else if (selected === "archive") {
-        void call(async () => {
-          const id = await ensureProjectId(p)
-          await updateDeviceProject(deviceId, id, { archived: true })
-          await loadArchivedProjects()
-        }, t("common.saved"))
-      } else if (selected === "delete") {
-        setDeletingProject(p)
+      } else if (selected === "hide") {
+        void hideProject(p)
       }
     })
   }
@@ -862,7 +877,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
             <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>
             {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
-            {!isShared && <TabsTrigger value="status">{t("device.tabStatus")}</TabsTrigger>}
           </TabsList>
 
           {/* 1. Overview: Agents + Persistent Projects + Recent Conversations */}
@@ -1014,60 +1028,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                   )}
                 </>
               )}
-
-              {archivedProjects.length > 0 && (
-                <div className="mt-3">
-                  <button
-                    type="button"
-                    aria-expanded={archivedOpen}
-                    onClick={() => setArchivedOpen((v) => !v)}
-                    className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                  >
-                    <ChevronRightIcon
-                      className={cn("size-3.5 transition-transform", archivedOpen && "rotate-90")}
-                    />
-                    <ArchiveIcon className="size-3.5" />
-                    <span>{t("projects.archivedSection", { count: archivedProjects.length })}</span>
-                  </button>
-                  {archivedOpen && (
-                    <div className="mt-1.5 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
-                      {archivedProjects.map((ap) => {
-                        const apName =
-                          tildePath(ap.cwd) === "~" && ap.name === "~" ? t("newConv.homeDirectory") : ap.name
-                        return (
-                          <div
-                            key={ap.id}
-                            className="flex min-w-0 items-center gap-3 rounded-xl bg-card px-3 py-2.5 opacity-80"
-                          >
-                            <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-medium text-foreground">{apName}</p>
-                              <p className="truncate font-mono text-xs text-muted-foreground" title={ap.cwd}>
-                                {tildePath(ap.cwd)}
-                              </p>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              disabled={!online}
-                              onClick={() =>
-                                void call(async () => {
-                                  await updateDeviceProject(deviceId, ap.id, { archived: false })
-                                  await loadArchivedProjects()
-                                }, t("common.saved"))
-                              }
-                            >
-                              <ArchiveRestoreIcon className="size-3.5" />
-                              {t("projects.restore")}
-                            </Button>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
             </section>
 
             {/* Recent Conversations */}
@@ -1167,7 +1127,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               </Button>
             </div>
 
-            {filteredGroups.length === 0 && filteredTemporarySessions.length === 0 ? (
+            {filteredGroups.length === 0 && filteredTemporarySessions.length === 0 && filteredPinnedFromHidden.length === 0 ? (
               activeTunnelError && deviceSessions.length === 0 ? (
                 <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
                   <p>{t("devices.conversationsUnavailable")}</p>
@@ -1188,6 +1148,33 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               )
             ) : (
               <>
+                {filteredPinnedFromHidden.length > 0 && (
+                  <section className="pt-2">
+                    <SectionLabel>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PinIcon className="size-3.5 shrink-0" />
+                        <span>{t("shell.navPinned")}</span>
+                        <span className="font-normal tabular-nums opacity-70">
+                          · {filteredPinnedFromHidden.length}
+                        </span>
+                      </span>
+                    </SectionLabel>
+                    <div className="flex flex-col">
+                      {filteredPinnedFromHidden.map((s) => (
+                        <EmbedSessionRow
+                          key={s.id}
+                          s={s}
+                          pinned
+                          onOpen={() => {
+                            bridge.haptic("light")
+                            bridge.navOpenSession(deviceId, s.id)
+                          }}
+                          onMore={() => openSessionActionMenu(s)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
                 {filteredGroups.map((p) => {
                   const pName = displayProjectName(p)
                   return (
@@ -1322,19 +1309,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
               <DeviceLogsPanel tunnelManager={tunnelManager} device={effectiveDevice} online={online} />
             </TabsContent>
           )}
-
-          {/* 7. Status: live host load */}
-          {!isShared && (
-            <TabsContent value="status" className="mt-6 flex min-w-0 max-w-full flex-col">
-              <DeviceLoadPanel
-                key={deviceId}
-                tunnelManager={tunnelManager}
-                device={effectiveDevice}
-                online={online && !activeTunnelError}
-                active={activeTab === "status"}
-              />
-            </TabsContent>
-          )}
         </Tabs>
       )}
 
@@ -1357,26 +1331,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           }}
         />
       )}
-
-      <ConfirmDialog
-        open={Boolean(deletingProject)}
-        onOpenChange={(open) => {
-          if (!open) setDeletingProject(null)
-        }}
-        title={t("projects.deleteConfirmTitle", {
-          name: deletingProject ? displayProjectName(deletingProject) : "",
-        })}
-        description={t("projects.deleteConfirmDesc")}
-        confirmLabel={t("projects.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        onConfirm={async () => {
-          if (!deletingProject?.id) return
-          const targetId = deletingProject.id
-          setDeletingProject(null)
-          await call(() => deleteDeviceProject(deviceId, targetId), t("common.saved"))
-        }}
-      />
     </main>
   )
 }

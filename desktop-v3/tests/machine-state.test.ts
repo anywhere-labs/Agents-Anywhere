@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { DEFAULT_DESKTOP_CHANNEL, getDesktopChannelProfile } from "../src/main/channel.js";
 import {
   desktopInstallation,
   desktopV3InstallPath,
@@ -175,7 +176,8 @@ test("MachineStateStore creates connector-runtime.json on first launch, is idemp
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "aa-v3-machine-state-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const file = machineStatePath(home);
-  assert.equal(file, path.join(home, ".agents-anywhere", "connector-runtime.json"));
+  const expectedDotDir = getDesktopChannelProfile(DEFAULT_DESKTOP_CHANNEL).dotDirName;
+  assert.equal(file, path.join(home, expectedDotDir, "connector-runtime.json"));
   const store = new MachineStateStore(file);
 
   const installation = desktopInstallation({
@@ -357,7 +359,8 @@ test("MachineStateStore writes v3 desktop-v3.json with silentLaunchArgs, is idem
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const runtimeFile = machineStatePath(home);
   const v3File = desktopV3InstallPath(home);
-  assert.equal(v3File, path.join(home, ".agents-anywhere", "desktop-v3.json"));
+  const expectedDotDir = getDesktopChannelProfile(DEFAULT_DESKTOP_CHANNEL).dotDirName;
+  assert.equal(v3File, path.join(home, expectedDotDir, "desktop-v3.json"));
 
   // Create a fake packaged executable (and .app bundle layout on macOS).
   const packagedAppRoot =

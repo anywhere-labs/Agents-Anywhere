@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "protocol": "aa-v3/sas",
+  "spec": "docs/v3/next-architecture-proposal.md#19-跨设备-sas-配对协议加密模式",
+  "framing": {
+    "description": "Every domain tag and variable-length UTF-8 string field is framed as uint32be(utf8_byte_length) || utf8_bytes. Fixed-length 32-byte public keys and nonces are appended verbatim as raw 32 bytes with no length prefix.",
+    "hash": "SHA-256",
+    "commit": {
+      "domain_tag": "aa-v3/sas/commit",
+      "fields": [
+        { "name": "domain_tag", "encoding": "u32be_len_prefixed_utf8", "value": "aa-v3/sas/commit" },
+        { "name": "device_id", "encoding": "u32be_len_prefixed_utf8" },
+        { "name": "pairing_id", "encoding": "u32be_len_prefixed_utf8" },
+        { "name": "client_pub", "encoding": "raw_32_bytes" },
+        { "name": "nonce_c", "encoding": "raw_32_bytes" }
+      ],
+      "output": "32-byte SHA-256 digest (transmitted as unpadded base64url)"
+    },
+    "sas_code": {
+      "domain_tag": "aa-v3/sas/code",
+      "fields": [
+        { "name": "domain_tag", "encoding": "u32be_len_prefixed_utf8", "value": "aa-v3/sas/code" },
+        { "name": "device_id", "encoding": "u32be_len_prefixed_utf8" },
+        { "name": "pairing_id", "encoding": "u32be_len_prefixed_utf8" },
+        { "name": "client_pub", "encoding": "raw_32_bytes" },
+        { "name": "device_pub", "encoding": "raw_32_bytes" },
+        { "name": "nonce_c", "encoding": "raw_32_bytes" },
+        { "name": "nonce_d", "encoding": "raw_32_bytes" }
+      ],
+      "bit_extraction": "First 40 bits (bytes 0..4, big-endian) split into eight 5-bit unsigned integers",
+      "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+      "format": "XXXX-XXXX"
+    }
+  },
+  "vectors": [
+    {
+      "name": "standard-ascii",
+      "description": "Standard ASCII device_id and pairing_id with distinct sequential 32-byte keys and nonces.",
+      "device_id": "dev-550e8400-e29b-41d4-a716-446655440000",
+      "pairing_id": "pair-0194f1a0-7b2c-7000-8000-000000000001",
+      "client_pub_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "client_pub_base64url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "device_pub_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "device_pub_base64url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+      "nonce_c_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "nonce_c_base64url": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "nonce_d_hex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "nonce_d_base64url": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+      "commit_hex": "c01fea6c08796b94fd5053b0f969f2574a7d9ec76176b5f066782f373ed39f78",
+      "commit_base64url": "wB_qbAh5a5T9UFOw-WnyV0p9nsdhdrXwZngvNz7Tn3g",
+      "sas_code": "S3ZN-05XV",
+      "sas_code_normalized": "S3ZN05XV"
+    },
+    {
+      "name": "utf8-multibyte",
+      "description": "Multi-byte UTF-8 characters (CJK, Greek, 4-byte emoji) verifying uint32be length prefix counts UTF-8 bytes rather than UTF-16 code units.",
+      "device_id": "设备-α-🖥️",
+      "pairing_id": "配对-β-🔑",
+      "client_pub_hex": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+      "client_pub_base64url": "oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A",
+      "device_pub_hex": "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0",
+      "device_pub_base64url": "sbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9A",
+      "nonce_c_hex": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+      "nonce_c_base64url": "wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A",
+      "nonce_d_hex": "d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0",
+      "nonce_d_base64url": "0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5ufo6err7O3u7_A",
+      "commit_hex": "9f56a08c44dd54433e2c3337e6ed1d62e483562b729553ddfcc47cd6c4d8a9c8",
+      "commit_base64url": "n1agjETdVEM-LDM35u0dYuSDVitylVPd_MR81sTYqcg",
+      "sas_code": "2KX9-MBQ5",
+      "sas_code_normalized": "2KX9MBQ5"
+    },
+    {
+      "name": "boundary-collision-a",
+      "description": "First half of boundary-collision pair (device_id=\"ab\", pairing_id=\"cd\") sharing identical keys/nonces with boundary-collision-b.",
+      "device_id": "ab",
+      "pairing_id": "cd",
+      "client_pub_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "client_pub_base64url": "ERERERERERERERERERERERERERERERERERERERERERE",
+      "device_pub_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "device_pub_base64url": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+      "nonce_c_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "nonce_c_base64url": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "nonce_d_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+      "nonce_d_base64url": "REREREREREREREREREREREREREREREREREREREREREQ",
+      "commit_hex": "ec827a2213d44a9ccf30d3591007cb0e2a9fb81520cb499f288c719310644b85",
+      "commit_base64url": "7IJ6IhPUSpzPMNNZEAfLDiqfuBUgy0mfKIxxkxBkS4U",
+      "sas_code": "JENM-6BT0",
+      "sas_code_normalized": "JENM6BT0"
+    },
+    {
+      "name": "boundary-collision-b",
+      "description": "Second half of boundary-collision pair (device_id=\"a\", pairing_id=\"bcd\"); must produce a distinct commit and SAS code from boundary-collision-a despite identical raw concatenation \"abcd\".",
+      "device_id": "a",
+      "pairing_id": "bcd",
+      "client_pub_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "client_pub_base64url": "ERERERERERERERERERERERERERERERERERERERERERE",
+      "device_pub_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "device_pub_base64url": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+      "nonce_c_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "nonce_c_base64url": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "nonce_d_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+      "nonce_d_base64url": "REREREREREREREREREREREREREREREREREREREREREQ",
+      "commit_hex": "e5c2e71763babcce3ff5d363af4c0d72135bc52914ec99c695b7bf3ded3160fb",
+      "commit_base64url": "5cLnF2O6vM4_9dNjr0wNchNbxSkU7JnGlbe_Pe0xYPs",
+      "sas_code": "4B95-J49Y",
+      "sas_code_normalized": "4B95J49Y"
+    }
+  ]
+}

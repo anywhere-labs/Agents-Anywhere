@@ -3,11 +3,16 @@
 import { createContext, useContext } from 'react'
 import type { ControlsConfig } from 'streamdown'
 import type { SlotSnapshot, SlotWatchEvent } from '@/lib/aap/web-client'
+import type { AppNavRoute } from '@/lib/nav-links'
 import type { Session } from '@/lib/types/v3'
 import type { ComposerMention } from '@/lib/workbench/composer-mentions'
 
-/** `drive`: a `drive:/…` reference from a reply (assistant-and-files-proposal §6.3); the web app opens its drive page. */
-export type OpenTarget = { kind: 'url'; url: string } | { kind: 'file'; path: string; line?: number } | { kind: 'drive'; ref: string }
+/** `drive`: a `drive:/…` reference from a reply (assistant-and-files-proposal §6.3); `app_route`: validated `aa://…` / app route. */
+export type OpenTarget =
+  | { kind: 'url'; url: string }
+  | { kind: 'file'; path: string; line?: number }
+  | { kind: 'drive'; ref: string }
+  | { kind: 'app_route'; route: AppNavRoute }
 
 export interface ThreadEnv {
   /** The reader's account name: answers by them read "你". */
@@ -23,6 +28,11 @@ export interface ThreadEnv {
     authorUserId?: string,
     authorName?: string
   ) => string | null
+  /**
+   * True when a user message originated from another user (collaborator on an owned device, or the device owner /
+   * another collaborator on a shared device). Collaborator messages align on the left edge instead of the right.
+   */
+  isOtherUser?: (author?: string, authorUserId?: string) => boolean
   /** `host`: the native app draws the approval buttons (its dock); the thread only marks the waiting call. */
   approvals: 'inline' | 'host'
   reduceMotion: boolean
@@ -52,6 +62,8 @@ export interface ThreadEnv {
   /** Ask for the last reply again: the host resends the prompt `message_id` (a rewind with the same text). */
   regenerate?: (message_id: string) => void
   fork?: (message_id: string) => void
+  /** Open the host's Export Context flow (offered on the last completed turn). */
+  exportContext?: () => void
   /** Optional AAP v0.1 slot reader/watcher for expanding Subagent timeline slots live. */
   getSlot?: (slotId: string) => Promise<SlotSnapshot>
   watchSlot?: (slotId: string, signal?: AbortSignal) => AsyncIterable<SlotWatchEvent>

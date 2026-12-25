@@ -253,12 +253,14 @@ final class ConversationModel {
     var isUploadingAttachment = false
     var isReloading = false
     var isCompacting = false
+    var isContinuingWithProvider = false
     var errorBanner: String?
     var isAtBottom = true
     var onSessionTitleChanged: ((String?) -> Void)?
     private var commandsFetchTask: Task<Void, Never>?
     private var fetchedCommands: [AAPCommand]?
     var onNotice: ((String, String) -> Void)?
+    var onOpenContinuedSession: ((String) -> Void)?
     var onLiveActivityRelevantChange: (() -> Void)?
 
     let draft = ComposerDraft()
@@ -336,6 +338,15 @@ final class ConversationModel {
         return sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer"
     }
 
+    /// True when the session's recorded model provider is not configured in the agent (e.g. Codex).
+    var isProviderUnavailable: Bool {
+        session?.isProviderUnavailable ?? false
+    }
+
+    var providerLock: AAPProviderLock? {
+        session?.providerLock
+    }
+
     /// Running (`turn_running`) and pending approvals (`waiting_interaction`) are NOT read-only states.
     /// A session is read-only only when `send` is unsupported or another client holds the writer lock.
     var isSessionReadOnly: Bool {
@@ -380,6 +391,17 @@ final class ConversationModel {
         }
         return true
     }
+
+    var canEditSelections: Bool {
+        guard !isSessionReadOnly, !isStaleOffline else { return false }
+        if let cap = session?.capabilities["set_selections"] {
+            return cap.isAvailable
+        }
+        return true
+    }
+
+    var selectionErrorMessage: String?
+    private var selectionUpdateSeq: UInt64 = 0
 
     var canCompact: Bool {
         guard !isSessionReadOnly, !isCompacting else { return false }
@@ -459,7 +481,8 @@ final class ConversationModel {
             guard isStreamLive, let snapAt = lastSnapshotReceivedAt, let resumeAt = lastForegroundResumeAt else {
                 return false
             }
-            return snapAt >= resumeAt
+            // Avoid `Date.>=` (weak-imported via `@backDeployed(before: iOS 27.2)` in Xcode 27.3 SDK; crashes on early iOS 27.2 betas).
+            return snapAt.timeIntervalSinceReferenceDate >= resumeAt.timeIntervalSinceReferenceDate
         }()
 
         if deviceTunnelPruned {
@@ -621,8 +644,15 @@ final class ConversationModel {
         return true
     }
 
-    private func withFreshTunnelRetry<T: Sendable>(_ operation: @Sendable (AAPSessionsClient) async throws -> T) async throws -> T {
-        try await appModel.tunnels.withAAPSessions(for: deviceID, operation: operation)
+    private func withFreshTunnelRetry<T: Sendable>(
+        preDispatchOnly: Bool = false,
+        _ operation: @Sendable (AAPSessionsClient) async throws -> T
+    ) async throws -> T {
+        try await appModel.tunnels.withAAPSessions(
+            for: deviceID,
+            preDispatchOnly: preDispatchOnly,
+            operation: operation
+        )
     }
 
     private func fetchCommandsLazilyIfNeeded() {
@@ -981,15 +1011,16 @@ final class ConversationModel {
 
             let finalParts = parts
             let targetSessionID = sessionID
+            let clientMsgID = UUID().uuidString
             appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: targetSessionID)
-            _ = try await withFreshTunnelRetry { sessions in
-                try await sessions.send(
-                    sessionID: targetSessionID,
-                    parts: finalParts,
-                    command: turnCommand,
-                    delivery: effectiveDelivery
-                )
-            }
+            _ = try await appModel.tunnels.sendSessionMessage(
+                deviceID: deviceID,
+                sessionID: targetSessionID,
+                clientMsgID: clientMsgID,
+                parts: finalParts,
+                command: turnCommand,
+                delivery: effectiveDelivery
+            )
             if !wasPrecleared {
                 draft.clear()
             }
@@ -1012,9 +1043,12 @@ final class ConversationModel {
         errorBanner = nil
         defer { isSending = false }
         do {
-            let notice = try await withFreshTunnelRetry { sessions in
-                try await sessions.runCommand(sessionID: sessionID, commandID: command.id, args: args)
-            }
+            let notice = try await appModel.tunnels.runSessionCommand(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                commandID: command.id,
+                args: args
+            )
             onNotice?(notice ?? "已执行 /\(command.name)", "success")
             return true
         } catch {
@@ -1029,9 +1063,44 @@ final class ConversationModel {
         errorBanner = nil
         defer { isCompacting = false }
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let notice = try await sessions.runCommand(sessionID: sessionID, commandID: "compact", args: instructions)
+            let notice = try await appModel.tunnels.runSessionCommand(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                commandID: "compact",
+                args: instructions
+            )
             onNotice?(notice ?? "正在压缩上下文…", "info")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func continueWithProvider(providerID: String, providerName: String) async {
+        guard !isContinuingWithProvider else { return }
+        isContinuingWithProvider = true
+        errorBanner = nil
+        defer { isContinuingWithProvider = false }
+        do {
+            let res = try await appModel.tunnels.runSessionAction(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                actionID: "continue_with_provider",
+                input: providerID
+            )
+            if let createdRaw = res.objectValue?["created_session"],
+               let data = try? JSONEncoder().encode(createdRaw),
+               let createdSession = try? JSONDecoder().decode(AAPSession.self, from: data),
+               !createdSession.id.isEmpty {
+                appModel.prependSession(createdSession, deviceID: deviceID)
+                appModel.refreshSessionLists()
+                onNotice?("已使用 \(providerName) 创建续聊", "success")
+                onOpenContinuedSession?(createdSession.id)
+            } else if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
+                      !createdID.isEmpty {
+                appModel.refreshSessionLists()
+                onNotice?("已使用 \(providerName) 创建续聊", "success")
+                onOpenContinuedSession?(createdID)
+            }
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1043,8 +1112,11 @@ final class ConversationModel {
         errorBanner = nil
         defer { isReloading = false }
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let res = try await sessions.runAction(sessionID: sessionID, actionID: "reload")
+            let res = try await appModel.tunnels.runSessionAction(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                actionID: "reload"
+            )
             let notice = res["notice"]?.stringValue
             start()
             appModel.refreshSessionLists()
@@ -1057,9 +1129,7 @@ final class ConversationModel {
     func interrupt() async {
         appModel.markSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
-            try await withFreshTunnelRetry { sessions in
-                try await sessions.interrupt(sessionID: sessionID)
-            }
+            try await appModel.tunnels.interruptSession(deviceID: deviceID, sessionID: sessionID)
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1081,9 +1151,12 @@ final class ConversationModel {
     @discardableResult
     func promoteQueued(queueID: String, mode: String) async -> Bool {
         do {
-            _ = try await withFreshTunnelRetry { sessions in
-                try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
-            }
+            _ = try await appModel.tunnels.promoteQueuedMessage(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                queueID: queueID,
+                mode: mode
+            )
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -1134,29 +1207,44 @@ final class ConversationModel {
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
         appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
-            _ = try await withFreshTunnelRetry { sessions in
-                try await sessions.interact(
-                    sessionID: sessionID,
-                    interactionID: interactionID,
-                    actionID: actionID,
-                    input: input
-                )
-            }
+            _ = try await appModel.tunnels.interactSession(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                interactionID: interactionID,
+                actionID: actionID,
+                input: input
+            )
         } catch {
             errorBanner = error.localizedDescription
         }
     }
 
     func updateSelection(id: String, value: JSONValue) async {
+        guard canEditSelections else { return }
+        selectionUpdateSeq &+= 1
+        let seq = selectionUpdateSeq
+        selectionErrorMessage = nil
+        let previousSelections = session?.selections
+        if var s = session {
+            s.selections = ComposerSelectionDiff.withPicks(s.selections, picks: [id: value])
+            session = s
+        }
         do {
             let updated = try await withFreshTunnelRetry { sessions in
                 try await sessions.setSelections(sessionID: sessionID, values: [id: value])
             }
+            guard selectionUpdateSeq == seq else { return }
             if var s = session {
                 s.selections = updated
                 session = s
             }
         } catch {
+            guard selectionUpdateSeq == seq else { return }
+            if let previousSelections, var s = session {
+                s.selections = previousSelections
+                session = s
+            }
+            selectionErrorMessage = error.localizedDescription
             errorBanner = error.localizedDescription
         }
     }
@@ -1200,8 +1288,9 @@ final class ConversationModel {
 
     func deleteSession() async -> Bool {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            try await sessions.delete(sessionID: sessionID)
+            try await withFreshTunnelRetry { sessions in
+                try await sessions.delete(sessionID: sessionID)
+            }
             Self.draftStore.clear(for: draftKey)
             return true
         } catch {
@@ -1212,8 +1301,10 @@ final class ConversationModel {
 
     func forkSession() async -> AAPSession? {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            return try await sessions.fork(sessionID: sessionID)
+            return try await appModel.tunnels.forkSession(
+                deviceID: deviceID,
+                sessionID: sessionID
+            )
         } catch {
             errorBanner = error.localizedDescription
             return nil

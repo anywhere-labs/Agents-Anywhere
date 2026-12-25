@@ -1,3 +1,18 @@
+"""Immutable `ControlSettings` and subsystem configuration dataclasses parsed from
+`AA_CONTROL_*` environment variables.
+
+Invariants (fail-closed startup security wall):
+- Refuses empty, short (<16 chars), or placeholder `AA_CONTROL_SECRET` and refuses wildcard
+  `*` in `AA_CONTROL_CORS_ORIGINS` (since `CORSMiddleware` enables `allow_credentials=True`).
+- `AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1` is honored ONLY when `public_origin` is loopback.
+- `auth_mode="oidc"` strictly requires complete `oidc_auth` configuration.
+
+Gotchas:
+- Secret fields must use `field(repr=False)` to avoid leaking in logs; `_read_secret_env`
+  supports both file paths and inline values (with PEM newline unescaping).
+- Legacy `AGENT_SERVER_*` fallback env vars remain for migration compatibility.
+"""
+
 from __future__ import annotations
 
 import json
@@ -13,9 +28,11 @@ from aa_control.core.assistant import (
     DEFAULT_MAX_SSE_CONNECTIONS_PER_USER,
     DEFAULT_SSE_HEARTBEAT_SECONDS,
     DEFAULT_TOKENS_CLIENT_ID,
+    DEFAULT_TOKENS_DEVICE_CLIENT_ID,
     DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS,
     DEFAULT_TOKENS_URL,
 )
+from aa_control.core.channel import DEFAULT_SERVER_CHANNEL, ServerChannel, resolve_server_channel
 from aa_control.core.drive import DAY_SECONDS, MIB, DrivePolicyDefaults
 from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
 from aa_control.core.oidc import ALLOWED_OIDC_ALGORITHMS, DEFAULT_OIDC_ALGORITHMS
@@ -59,6 +76,16 @@ class RouterEndpoint:
             if cleaned and cleaned not in seen:
                 seen.append(cleaned)
         return tuple(seen)
+
+
+@dataclass(frozen=True)
+class RouterJwtConfig:
+    """Optional offline Ed25519 JWT signing config for stateless MeshCall Router auth."""
+
+    private_key: str = field(repr=False)
+    issuer: str = "aa-control"
+    kid: str = "k1"
+    audience: str | None = "meshcall"
 
 
 @dataclass(frozen=True)
@@ -257,6 +284,7 @@ class TokensAnywhereConfig:
     base_url: str = DEFAULT_TOKENS_URL
     allowed_urls: tuple[str, ...] = ()
     client_id: str = DEFAULT_TOKENS_CLIENT_ID
+    device_client_id: str = DEFAULT_TOKENS_DEVICE_CLIENT_ID
     client_secret: str | None = field(default=None, repr=False)
     refresh_interval_seconds: int = DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS
     encryption_secret: str | None = field(default=None, repr=False)
@@ -284,6 +312,10 @@ class TokensAnywhereConfig:
         if not cleaned_client:
             raise ValueError("Tokens Anywhere client_id must be non-empty")
         object.__setattr__(self, "client_id", cleaned_client)
+        cleaned_device_client = self.device_client_id.strip()
+        if not cleaned_device_client:
+            raise ValueError("Tokens Anywhere device_client_id must be non-empty")
+        object.__setattr__(self, "device_client_id", cleaned_device_client)
         if self.refresh_interval_seconds < 60:
             raise ValueError("Tokens Anywhere refresh_interval_seconds must be >= 60")
 
@@ -478,7 +510,9 @@ class ControlSettings:
     secret_key: str = field(repr=False)
     public_origin: str = "http://127.0.0.1:8080"
     web_origin: str | None = None
+    channel: ServerChannel = DEFAULT_SERVER_CHANNEL
     routers: tuple[RouterEndpoint, ...] = ()
+    router_jwt: RouterJwtConfig | None = None
     auth_mode: AuthMode = "local"
     oidc_auth: OidcAuthConfig | None = None
     default_entitlements: EntitlementMap = field(default_factory=dict)
@@ -495,8 +529,8 @@ class ControlSettings:
     device_flow_ttl_seconds: int = 600
     device_flow_poll_interval_seconds: int = 1
     device_flow_min_poll_interval_seconds: float = 0.5
-    client_router_token_ttl_seconds: int = 4 * 3600
-    device_router_token_ttl_seconds: int = 7 * 24 * 3600
+    client_router_token_ttl_seconds: int = 30 * 60
+    device_router_token_ttl_seconds: int = 30 * 60
     tunnel_ttl_seconds: int = 4 * 3600
     presence_ttl_seconds: int = 45
     normal_digest_cache_ttl_seconds: int = 3600
@@ -522,6 +556,8 @@ class ControlSettings:
     privacy_url: str | None = None
 
     def __post_init__(self) -> None:
+        if self.channel not in ("release", "alpha"):
+            raise ValueError(f"unsupported channel: {self.channel!r} (expected 'release' or 'alpha')")
         if self.auth_mode not in ("local", "oidc"):
             raise ValueError(f"unsupported auth_mode: {self.auth_mode!r} (expected 'local' or 'oidc')")
         if self.auth_mode == "oidc" and self.oidc_auth is None:
@@ -560,6 +596,7 @@ class ControlSettings:
         )
         public_origin = os.environ.get("AA_CONTROL_PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/")
         web_origin = os.environ.get("AA_CONTROL_WEB_ORIGIN", "").strip().rstrip("/") or None
+        channel = resolve_server_channel(os.environ.get("AA_CONTROL_CHANNEL"))
         allow_insecure_defaults = _env_bool("AA_CONTROL_ALLOW_INSECURE_DEFAULTS", default=False)
         raw_secret = (os.environ.get("AA_CONTROL_SECRET") or os.environ.get("AGENT_SERVER_SECRET") or "").strip()
         if not raw_secret or raw_secret.lower() in INSECURE_SECRET_PLACEHOLDERS or len(raw_secret) < MIN_CONTROL_SECRET_LENGTH:
@@ -604,13 +641,24 @@ class ControlSettings:
                 "configure explicit origin(s) or set AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1 for local dev"
             )
         oauth_provider = _parse_oauth_provider_env()
+        router_jwt_key = os.environ.get("AA_CONTROL_ROUTER_JWT_PRIVATE_KEY", "").strip()
+        router_jwt: RouterJwtConfig | None = None
+        if router_jwt_key:
+            router_jwt = RouterJwtConfig(
+                private_key=router_jwt_key,
+                issuer=os.environ.get("AA_CONTROL_ROUTER_JWT_ISSUER", "aa-control").strip() or "aa-control",
+                kid=os.environ.get("AA_CONTROL_ROUTER_JWT_KID", "k1").strip() or "k1",
+                audience=os.environ.get("AA_CONTROL_ROUTER_JWT_AUDIENCE", "meshcall").strip() or None,
+            )
         return cls(
             database_url=db_url,
             redis_url=redis_url,
             secret_key=secret_key,
             public_origin=public_origin,
             web_origin=web_origin,
+            channel=channel,
             routers=routers,
+            router_jwt=router_jwt,
             auth_mode=auth_mode,
             oidc_auth=oidc_auth,
             default_entitlements=default_entitlements,
@@ -627,8 +675,12 @@ class ControlSettings:
             device_flow_ttl_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_TTL", "600")),
             device_flow_poll_interval_seconds=int(os.environ.get("AA_CONTROL_DEVICE_FLOW_INTERVAL", "1")),
             device_flow_min_poll_interval_seconds=float(os.environ.get("AA_CONTROL_DEVICE_FLOW_MIN_INTERVAL", "0.5")),
-            client_router_token_ttl_seconds=int(os.environ.get("AA_CONTROL_CLIENT_ROUTER_TOKEN_TTL", str(4 * 3600))),
-            device_router_token_ttl_seconds=int(os.environ.get("AA_CONTROL_DEVICE_ROUTER_TOKEN_TTL", str(7 * 24 * 3600))),
+            client_router_token_ttl_seconds=max(
+                60, int(os.environ.get("AA_CONTROL_CLIENT_ROUTER_TOKEN_TTL", str(30 * 60)))
+            ),
+            device_router_token_ttl_seconds=max(
+                60, int(os.environ.get("AA_CONTROL_DEVICE_ROUTER_TOKEN_TTL", str(30 * 60)))
+            ),
             tunnel_ttl_seconds=int(os.environ.get("AA_CONTROL_TUNNEL_TTL", str(4 * 3600))),
             presence_ttl_seconds=int(os.environ.get("AA_CONTROL_PRESENCE_TTL", "45")),
             normal_digest_cache_ttl_seconds=int(os.environ.get("AA_CONTROL_DIGEST_CACHE_TTL", "3600")),
@@ -769,6 +821,9 @@ def _parse_assistant_env() -> AssistantConfig:
         base_url=base_url,
         allowed_urls=allowed_urls,
         client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID),
+        device_client_id=os.environ.get(
+            "AA_CONTROL_TOKENS_DEVICE_CLIENT_ID", DEFAULT_TOKENS_DEVICE_CLIENT_ID
+        ),
         client_secret=os.environ.get("AA_CONTROL_TOKENS_CLIENT_SECRET") or None,
         refresh_interval_seconds=max(60, refresh_days * DAY_SECONDS),
         encryption_secret=os.environ.get("AA_CONTROL_TOKENS_ENCRYPTION_SECRET") or None,

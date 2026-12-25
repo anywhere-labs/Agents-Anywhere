@@ -239,7 +239,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               },
               {
                 title: "Turn on remote access when ready",
-                body: "Open the bottom-left menu and click **Sign in** to connect to the official cloud or your self-hosted server. The first time you bring this computer online, choose **Standard Protection** or **End-to-End Encryption** (you can switch anytime in Device Settings).",
+                body: "Open the bottom-left menu and click **Sign in** to connect to the official cloud or your self-hosted server. If you launch Desktop from a web sign-in link, Desktop always pauses locally to confirm the target account and server address first (clearly flagging unofficial servers). The first time you bring this computer online, choose **Standard Protection** or **End-to-End Encryption** (you can switch anytime in Device Settings).",
               },
               {
                 title: "Headless Linux server: connect with anywhere-cli",
@@ -260,8 +260,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "Sign in on your phone with a QR code",
-            text: "When Desktop is already signed in, open the bottom-left account menu and choose **Mobile QR Sign-In** (or open **Settings › Account & Cloud › Account**). Scan the code with your phone to sign in without typing server URLs or passwords.",
+            title: "Sign in on your phone with a QR code (requires 3.0.0+)",
+            text: "When Desktop is already signed in, open **Mobile Connect › Scan to Sign In** from the sidebar (or choose **Mobile QR Sign-In** in the bottom-left account menu) and scan with **Agents Anywhere 3.0.0 or later** to sign in without typing server URLs or passwords. Running an older app or hitting scan errors? See [QR Sign-In & v2 Upgrade Troubleshooting](/help/mobile#troubleshooting).",
           },
           {
             type: "prose",
@@ -276,7 +276,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "mobile",
     title: "iOS & Android Apps",
     description:
-      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, QR code sign-in, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
+      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, installing 3.0, QR code sign-in and v2 upgrade troubleshooting, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
     keywords: [
       "ios",
       "ipad",
@@ -286,63 +286,176 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "foldable",
       "liquid glass",
       "qr sign-in",
+      "older version",
+      "v2",
+      "3.0",
+      "testflight",
+      "app store",
+      "system camera",
+      "invalid qr",
+      "404",
+      "troubleshooting",
       "push",
+      "notification permission",
       "dynamic island",
       "live activities",
+      "encrypted",
+      "todo",
+      "download",
+      "tables",
+      "copy table",
       "background",
       "split view",
     ],
     sections: [
       {
         id: "requirements",
-        title: "Supported Devices & OS Requirements",
-        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements"],
+        title: "Supported Devices, OS Requirements & How to Install",
+        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements", "testflight", "app store", "3.0"],
         blocks: [
           {
             type: "prose",
-            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation:",
+            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation. Connecting to a 3.0 computer or cloud account requires **version 3.0.0 or later**:",
           },
           {
             type: "table",
-            head: ["Platform", "Minimum OS", "Native Highlights"],
+            head: ["Platform", "Minimum OS", "Native Highlights & Installation"],
             rows: [
               [
                 "**iOS / iPadOS**",
                 "**iOS 26.0** or later",
-                "Native Liquid Glass chrome & haptics, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view",
+                "Native Liquid Glass chrome, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view; install the latest 3.0 release via **TestFlight** (the App Store listing is still legacy v2)",
               ],
               [
                 "**Android**",
                 "**Android 10 (API 29)** or later",
-                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view",
+                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view; install the latest official APK from the download page with in-app updates",
               ],
             ],
+          },
+          {
+            type: "callout",
+            title: "Quickest way to download or connect your phone",
+            text: "Open **Mobile Connect** in the Desktop or Web sidebar for one-click **Scan to Sign In** and **Scan to Download**. Scanning the download code with your phone's built-in Camera automatically detects iPhone, iPad, or Android and shows the right 3.0 installer.",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-connect-dark.png",
+            srcLight: "/help/img/mobile-connect-light.png",
+            alt: "Mobile Connect page with Scan to Sign In and Scan to Download buttons",
+            caption: "Open Mobile Connect from the sidebar anytime to sign in by QR code or download the latest 3.0 mobile app.",
+            aspect: "wide",
           },
         ],
       },
       {
         id: "sign-in-and-pairing",
         title: "QR Code Sign-In & End-to-End Pairing",
-        keywords: ["qr code", "sign in", "verified app", "green lock", "pairing"],
+        keywords: ["qr code", "sign in", "3.0", "system camera", "downloaded", "verified app", "green lock", "pairing"],
         blocks: [
           {
             type: "prose",
-            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session:",
+            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session (make sure your phone has **version 3.0.0 or later** installed):",
           },
           {
             type: "steps",
             items: [
               {
                 title: "Open “Mobile QR Sign-In” on Desktop or Web",
-                body: "Open the bottom-left account menu and choose **Mobile QR Sign-In** (or go to **Settings (⌘,) › Account & Cloud › Account**) to display a one-time QR code.",
+                body: "Open **Mobile Connect › Scan to Sign In** in the sidebar (or choose **Mobile QR Sign-In** in the bottom-left account menu / **Settings (⌘,) › Account & Cloud › Account**) to display a one-time login QR code.",
               },
               {
-                title: "Scan from your phone and confirm",
-                body: "Scan the code with the iOS or Android app and tap confirm on Desktop—no typing server addresses or passwords.",
+                title: "Need 3.0 or still on an older app? Download with your phone's Camera first",
+                body: "Click **Download Latest Version (3.0.0+)** in the warning card to open the stacked download dialog. Scan that download code using **your phone's built-in Camera app** (not an older Agents Anywhere scanner) to install the latest release, then click **I've Downloaded It** to return straight to the login QR code underneath.",
+              },
+              {
+                title: "Scan from Agents Anywhere 3.0 and approve on Desktop",
+                body: "Open **Agents Anywhere 3.0** on your phone, tap **Scan QR Code** on the sign-in screen, point at the login QR code, and click **Approve Sign-In** on Desktop—no typing server addresses or passwords.",
               },
               {
                 title: "Verify once for End-to-End Encrypted computers",
                 body: "Native iOS and Android apps are recognized as **Verified Apps (green lock)**. The first time you open an encrypted computer, verify the 8-character security code on that computer to approve the connection.",
+              },
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-login-qr-dark.png",
+            srcLight: "/help/img/mobile-login-qr-light.png",
+            alt: "Mobile QR sign-in dialog showing the 3.0.0+ requirement and older-version troubleshooting card",
+            caption: "Step 1 dialog: displays the one-time login QR code with a clear warning card if your phone still runs an older v2 app.",
+            aspect: "dialog",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/mobile-download-qr-dark.png",
+            srcLight: "/help/img/mobile-download-qr-light.png",
+            alt: "Stacked download dialog instructing users to scan with their phone's system Camera and click I've Downloaded It",
+            caption: "Step 2 stacked download dialog: scan with your phone's built-in Camera to install 3.0.0+, then click I've Downloaded It to return directly to the login QR code.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "troubleshooting",
+        title: "QR Sign-In & Upgrading From v2: Troubleshooting",
+        keywords: [
+          "troubleshooting",
+          "older version",
+          "v2",
+          "invalid qr",
+          "not a mobile login qr code",
+          "404",
+          "request failed",
+          "no response",
+          "system camera",
+          "wechat",
+          "testflight",
+          "app store",
+          "forgot password",
+          "no email",
+          "expired",
+          "lan",
+        ],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere 3.0 introduces a new mobile app and account system, so older v2 apps and accounts created before December 2026 cannot be mixed with 3.0. Match what you see on screen below to fix it right away:",
+          },
+          {
+            type: "faq",
+            items: [
+              {
+                question: "My phone says “This is not an Agents Anywhere mobile login QR code” or “invalid QR code”",
+                answer:
+                  "Your phone still has an older v2 app installed (for example, from an earlier App Store or APK download), which does not recognize 3.0 sign-in QR codes. Click **Download Latest Version (3.0.0+)** in the sign-in dialog, then scan the new download QR code using **your phone's built-in Camera app** (not the old app's scanner). On iPhone / iPad, install the latest 3.0 release via **TestFlight** (the App Store version is still legacy v2 and cannot pair with 3.0); on Android, download and install the latest APK right over the old app. Once installed, click **I've Downloaded It** and scan the login QR code again from the new app.",
+                defaultOpen: true,
+              },
+              {
+                question: "Scanning fails with “request failed / 404 / cannot connect,” or the computer screen never reacts",
+                answer:
+                  "This usually happens with an older v2 Android app—it still calls legacy endpoints that are no longer active, so the phone errors out while the computer stays stuck on the QR screen. Click **Download Latest Version (3.0.0+)**, scan the download QR code with your phone's built-in Camera to install version 3.0.0 or later over the old app, and scan again from the new app.",
+                defaultOpen: true,
+              },
+              {
+                question: "Scanning the login QR code with my phone's Camera or WeChat only shows gibberish text",
+                answer:
+                  "The two QR codes use different scanners: the **login QR code** must be scanned from **inside Agents Anywhere 3.0** (tap **Scan QR Code** on the app's sign-in screen); your system Camera or WeChat only displays the raw data text and won't open anything. If you haven't installed 3.0 yet, click **Download Latest Version (3.0.0+)** first, scan the **download QR code** with your built-in Camera to install the app, then use the app's scanner on the login QR code.",
+              },
+              {
+                question: "Scanning the download QR code inside the old Agents Anywhere app says it's invalid",
+                answer:
+                  "The download QR code is a website link, while the in-app scanner only reads sign-in codes and cannot open web pages. Switch back to your phone's home screen and scan the download QR code with your **built-in Camera app** (or WeChat) to open the download page in your browser.",
+              },
+              {
+                question: "Desktop says my account doesn't exist, or “Forgot password” never sends a verification email",
+                answer:
+                  "Agents Anywhere 3.0 uses a new account system, so legacy accounts registered before December 2026 are retired—they cannot sign in and won't receive password reset emails. Sign in with a phone verification code or a third-party provider to create a new account automatically, or click **Create account** to register with email, then scan to sign in on your 3.0 mobile app with that new account.",
+              },
+              {
+                question: "I'm already on 3.0, but the QR code expired—or I want to connect over Wi-Fi without signing in",
+                answer:
+                  "Login QR codes expire after a few minutes for security; click **Refresh QR Code** on your computer to generate a fresh one. If you prefer not to sign in to a cloud account and only want to control a computer on the same Wi-Fi or Tailscale network, don't scan the cloud login code—open **Device Settings › Local Direct** on your computer and tap **Use on Local Network** at the bottom of the mobile sign-in screen to scan the local pairing code instead.",
               },
             ],
           },
@@ -370,39 +483,41 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "notifications-and-live",
         title: "Notifications, Live Activities & Background Limits",
-        keywords: ["notifications", "push permission", "dynamic island", "live activities", "ongoing notification", "background", "battery", "shared notifications"],
+        keywords: ["notifications", "push permission", "auto prompt", "dynamic island", "live activities", "push-to-start", "multi-session", "agent questions", "silent", "todo", "encrypted", "ongoing notification", "background", "battery", "shared notifications", "local direct"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Enable push notifications**: Allow notifications after sign-in so you hear right away when an agent finishes a long task, hits an error, or waits for command approval. Manually stopping a turn stays silent instead of firing an extra completion alert.",
-              "**Opt-in shared device alerts**: Notifications for shared devices start off to prevent noise; turn on **Receive shared & collaborator notifications** under **Settings › Notifications** if you want alerts for shared computers.",
-              "**iOS Dynamic Island & Lock Screen Live Activities**: On iPhone, pin an active conversation to a **Live Activity** so you can glance at task progress or pending approvals on your Lock Screen and Dynamic Island without unlocking.",
-              "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
-              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets.",
+              "**Agent questions & distinct consecutive approvals**: You'll hear right away when an agent finishes a long task, hits an error, requests approval, or asks a non-blocking **Agent question**. Non-blocking **Agent questions** stay silent by default without pausing execution; back-to-back approvals in the same conversation each notify independently without cooldown collapse; duplicates, reconnects, history replays, and forked sessions never re-trigger old alerts; and manually stopping a turn stays quiet.",
+              "**Independent channels, synced categories & foreground rules**: Delivery toggles for Desktop native alerts, browser alerts, offline Web Push, and iOS/Android push stay independent. When signed in, your category preferences—approvals, **Agent questions**, completions, errors, sound, and opt-in **Shared & collaborator alerts** (off by default)—sync automatically across clients. The conversation currently open in the foreground always stays quiet, while other conversations follow **Only when in background**.",
+              "**Multi-session iOS Dynamic Island & Push-to-Start**: iPhone Live Activities track multiple running conversations in the background (showing up to 3 rows plus an overflow count, prioritized as Pinned › Approval needed › Agent question › Recently opened › Running) with live **to-do progress**. Even when you pin one chat, an approval or question in another chat shows a temporary alert focus while keeping your pinned progress intact, and tapping jumps straight to the right conversation. On **iOS 17.2 and later**, starting a task on your computer or browser can automatically launch the Live Activity on your iPhone even if the app wasn't open (**Push-to-Start**). Finishing or stopping one chat keeps other running tasks on the island until the last one ends, and manual stops dismiss silently.",
+              "**Android multi-task live updates**: On Android, multiple active conversations each maintain their own live progress notification in the shade, and tapping any notification jumps directly to that exact computer and chat without disturbing other running tasks.",
+              "**End-to-End Encryption privacy & local-network alerts**: Cloud push alerts from **End-to-End Encrypted** computers never carry conversation titles, question text, agent names, or to-do progress—only generic prompts—and iPhone Live Activities simply display **“Encrypted”** and open the device view. Over [Local Direct](/help/local-direct) or offline Desktop mode, alerts are delivered directly on your client without touching any cloud server.",
             ],
           },
           {
             type: "callout",
             title: "How background connections work on mobile",
-            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts wake you when tasks finish or need approval, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
+            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts and Live Activities deliver completions, agent questions, to-do updates, and approval prompts while you're away, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
           },
         ],
       },
       {
         id: "tablet-and-layout",
-        title: "Split View, Touch Files & In-App Updates",
-        keywords: ["ipad", "tablet", "foldable", "split view", "pinch zoom", "terminal", "new folder", "hdr", "updates", "help center"],
+        title: "Split View, File Downloads, Wide Tables & In-App Updates",
+        keywords: ["ipad", "tablet", "foldable", "split view", "download", "10 mb", "tables", "copy table", "sidebar drawer", "pinch zoom", "terminal", "new folder", "hdr", "updates", "help center"],
         blocks: [
           {
             type: "prose",
-            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout alongside touch-first file and update features:",
+            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout alongside touch-first file download, table, and update features:",
           },
           {
             type: "bullets",
             items: [
               "**Adaptive split view**: On iPad, Android tablets, and unfolded foldables, the sidebar device/project list and active conversation stay visible side by side for effortless multitasking.",
-              "**Touch-friendly files, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts photos to a widely compatible format on upload so every agent reads them reliably.",
+              "**Direct workspace file downloads**: Tap **Download** in the iOS or Android file list or file preview to fetch files up to **10 MB** directly from your computer and open the system share or save sheet—no manual Cloud Drive upload needed.",
+              "**One-tap table copy & swipe-friendly wide tables**: Wide tables in conversations and Markdown previews scroll smoothly sideways and offer a one-tap **Copy** button. Swiping back toward the first column yields cleanly to horizontal scrolling so it doesn't accidentally pull open the sidebar drawer.",
+              "**Pinch-to-zoom images, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts photos to a widely compatible format on upload so every agent reads them reliably.",
               "**In-app updates & Help Center**: Mobile apps automatically check for new releases (with direct in-app APK download and install on Android direct builds) and open this Help Center directly from Settings.",
             ],
           },
@@ -472,7 +587,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "this-app",
         title: "This App (Client-Local)",
-        keywords: ["theme", "language", "startup", "notifications", "detail", "queue", "steer", "developer", "about"],
+        keywords: ["theme", "language", "startup", "notifications", "detail", "queue", "steer", "developer", "about", "software updates", "unofficial server", "update source"],
         blocks: [
           {
             type: "prose",
@@ -482,10 +597,10 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar and window translucency, moving newly active chats to the top on send, **Show feature tips** on the New Conversation screen (plus **Restore hidden tips**), Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
-              "**Notifications**: Completion and approval alerts, notification sounds, web/system push settings, and opt-in **Receive shared & collaborator notifications** (off by default; manual stops stay silent).",
+              "**Notifications**: Local system/browser delivery toggles, **Only when in background** (the currently open conversation always stays quiet), and an independent offline Web Push switch. Category rules—approvals, **Agent questions** (silent by default), completions, errors, sound, and opt-in **Shared & collaborator alerts**—sync across devices when signed in while still working locally offline or over LAN (manual stops stay silent).",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
               "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
-              "**About**: App version, Desktop update check, release notes, and open-source notices.",
+              "**About & software updates**: App version, Desktop update checks, release notes, and open-source notices. When connected to the official cloud, Desktop trusts only the built-in official update channel; when connected to a self-hosted server that provides a custom update source, **Download updates automatically** stays off by default until you explicitly confirm trusting that server, and update dialogs clearly label the source origin.",
             ],
           },
         ],
@@ -1030,13 +1145,16 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "grey lock",
       "green lock",
       "collaborators",
+      "external link",
+      "unofficial server",
+      "update source",
     ],
     actions: [{ href: "/help/security", label: "Security & pairing guide", variant: "outline" }],
     sections: [
       {
         id: "what-we-protect",
         title: "What We Protect",
-        keywords: ["protection scope", "e2ee", "standard protection", "sync encryption", "access boundaries"],
+        keywords: ["protection scope", "e2ee", "standard protection", "sync encryption", "access boundaries", "external link", "update source", "unofficial server"],
         blocks: [
           {
             type: "prose",
@@ -1048,6 +1166,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Conversations and code stay local**: Under both Standard Protection and End-to-End Encryption, your conversation contents, repositories, and local files remain on your own work computers and are never stored in the cloud.",
               "**Transport and end-to-end encryption**: Standard Protection encrypts every connection in transit; turning on **End-to-End Encryption** restricts access to devices you approve with an 8-character security code, so the server never obtains session titles, folder names, contents, or files; and **Local Direct** peer-to-peer connections on your local network also enforce end-to-end encryption without passing through any cloud server.",
               "**Optional Sync Encryption (PIN)**: If you sync Model Gateway profiles or Orches history across devices, you can set a passphrase under **Settings › Account & Cloud › Sync Encryption (PIN)** so not even the server can read the encrypted cloud copy.",
+              "**Desktop external sign-in confirmation & update source trust**: External links that wake up Desktop to sign in always stop on a local confirmation screen showing the target account and server address (clearly flagging unofficial servers). When connected to the official cloud, Desktop only trusts the built-in official update channel; on self-hosted servers offering custom updates, background auto-downloads stay off by default until you explicitly trust them.",
               "**Scoped access and instant revocation**: Encrypted computers let you remove any approved device immediately, and device sharing prevents collaborators from changing device settings, viewing logs, or editing your model configs.",
             ],
           },
@@ -1083,8 +1202,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ],
               [
                 "**Mobile push delivery services** (Apple push and vendor push channels)",
-                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption**, alerts contain only generic text with no titles or previews.",
-                "Turn on **End-to-End Encryption** on sensitive computers so alerts automatically strip details, or disable push notifications under **Settings › Notifications**.",
+                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and multi-session Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption** (including approvals, agent questions, and Push-to-Start), alerts contain only generic text with no titles, question details, or to-do counts, and iPhone Live Activities simply display “Encrypted” and open the device view.",
+                "Turn on **End-to-End Encryption** on sensitive computers so alerts and Live Activities automatically hide details, or disable push notifications under **Settings › Notifications**.",
               ],
               [
                 "**Web app host server** (only when using a browser)",
@@ -1127,6 +1246,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Safeguard your sync passphrase and account sign-in**: We can't recover a forgotten **Sync Encryption (PIN)** passphrase. Use a strong password and protect your sign-in email or single sign-on account.",
               "**Clean up old devices, collaborators, and external grants**: After replacing a phone, using a temporary browser, or wrapping up a shared project, remove old entries under **Device Settings › Remote & Encryption**, **Device Settings › Sharing**, and **Settings › Authorized Apps**.",
               "**Review high-impact approvals and public Drive links**: Check destructive commands before approving them, and only create public Cloud Drive download links for files you're comfortable sharing—then revoke links once no longer needed.",
+              "**Verify external sign-in links and custom update sources**: When an external link opens Desktop to sign in, check the target account and server address before continuing. On self-hosted servers, enable automatic downloads or install custom updates only if you trust the server operator.",
             ],
           },
         ],
@@ -1532,7 +1652,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     title: "Workspace, Files & Shortcuts",
     description:
       "This chapter covers day-to-day workbench tools: organizing projects, recovering hidden chats, queuing or steering running turns, previewing files and images, terminals, Port Previews, Cloud Drive, and keyboard shortcuts.",
-    keywords: ["workspace", "projects", "hide", "restore", "queue", "steer", "preview", "image", "zoom", "terminal", "port preview", "drive", "shortcuts"],
+    keywords: ["workspace", "projects", "hide", "restore", "queue", "steer", "preview", "image", "zoom", "tables", "terminal", "right-click", "paste", "port preview", "drive", "shortcuts"],
     sections: [
       {
         id: "projects-and-hide",
@@ -1577,13 +1697,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "side-panel-and-drive",
         title: "Files, Image Zoom, Terminals, Previews & Drive",
-        keywords: ["files", "git", "image", "trackpad", "pinch", "terminal", "port preview", "cloud drive"],
+        keywords: ["files", "git", "image", "trackpad", "pinch", "tables", "copy table", "terminal", "right-click", "paste", "Ctrl+Shift+V", "Shift+Insert", "port preview", "cloud drive"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones.",
-              "**Persistent terminals**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile.",
+              "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones, and wide tables in chats or Markdown previews support smooth horizontal scrolling with one-tap **Copy**.",
+              "**Persistent terminals & smart right-click**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile. Right-click with text selected to **copy immediately**, right-click on empty space to **paste directly**, or hold `Shift + Right-Click` to open the context menu. On Windows and Linux, paste with `Ctrl+Shift+V` or `Shift+Insert` (`Ctrl+V` stays reserved for terminal programs).",
               "**Port Previews**: When an agent starts a local web server (such as `localhost:3000`), open **Port Previews** to create a temporary preview link you can test from your phone or another computer.",
               "**Cloud Drive & revocable download links**: Large attachments and build outputs can live in **Cloud Drive**, with a **Transfers** tab for upload and download progress. For non-encrypted files, click **Copy Download Link** to create a time-limited link (1 hour, 24 hours, or 7 days; up to 10 active links per account; revocable anytime). Check storage and retention limits under **Settings › Account & Cloud › Account**.",
             ],
@@ -1601,7 +1721,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "shortcuts",
         title: "Keyboard Shortcuts",
-        keywords: ["shortcuts", "hotkeys", "cmd+k", "cmd+b", "esc"],
+        keywords: ["shortcuts", "hotkeys", "cmd+k", "cmd+b", "esc", "Ctrl+Shift+V", "Shift+Insert", "right-click", "terminal paste"],
         blocks: [
           {
             type: "prose",
@@ -1621,6 +1741,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ["`Esc`", "Stop the active turn"],
               ["`@` / `/`", "Reference a chat, project, computer, or file / open slash commands"],
               ["`⌘V`", "Paste screenshots or files directly as attachments"],
+              ["`Ctrl+Shift+V` / `Shift+Insert`", "Paste in the terminal on Windows / Linux (`Ctrl+V` stays reserved for terminal programs)"],
+              ["`Right-Click` / `Shift + Right-Click`", "Smart terminal copy/paste (copy selection or paste) / open terminal context menu"],
             ],
           },
         ],

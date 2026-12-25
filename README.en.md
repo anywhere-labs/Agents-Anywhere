@@ -16,16 +16,13 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/3.0.0-beta.9.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.9-222222?style=flat" alt="Release v3.0.0-beta.9"></a>
+  <a href="docs/releases/3.0.1.md"><img src="https://img.shields.io/badge/release-v3.0.1-222222?style=flat" alt="Release v3.0.1"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
   <a href="docker/README.en.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
 Install the desktop app or run `anywhere-cli` on your work machines to drive your coding agents from macOS, Windows, Linux, iOS, iPadOS, Android, and Web—reviewing plans, approving actions, and inspecting files and terminals from anywhere. Every task executes locally on your own hardware; see [Security and privacy](#security-and-privacy).
-
-> [!NOTE]
-> **v3 is launching soon**: v2 is our previous generation and the official website still serves v2 for now. To try **v3** early (Desktop installers, Android APK, and CLI), download the latest pre-release directly from [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases) (join [TestFlight](https://testflight.apple.com/join/GKGaut99) for iOS / iPadOS, or open [v3.agents-anywhere.com](https://v3.agents-anywhere.com) in your browser).
 <!-- /aa:block -->
 
 <!-- aa:block id="readme.agents" -->
@@ -112,22 +109,22 @@ For example, mention `@windows-pc` or `@ios-refactor` inside a Claude Code chat 
 
 Sign in to our official cloud service (or your self-hosted server) for the complete cross-device experience—continuing seamlessly across desktop, phone, tablet, and browser with push alerts, Dynamic Island Live Activities, synced Model Gateway profiles, Cloud Drive transfers, and Device Sharing. Desktop also works offline locally and supports **Local Direct** pairing over the same Wi-Fi or Tailscale network.
 
-**Open Web directly:** visit [v3.agents-anywhere.com](https://v3.agents-anywhere.com) (the website download page still serves legacy v2 for now; to try **v3** early on Desktop or Android, grab the latest pre-release from [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases), or join [TestFlight](https://testflight.apple.com/join/GKGaut99) on iOS / iPadOS).
+**Open Web directly:** visit [v3.agents-anywhere.com](https://v3.agents-anywhere.com), or download the native v3 clients below.
 
 | Platform | Get the client |
 | --- | --- |
-| **macOS** | [GitHub Releases (Apple Silicon / Intel)](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [Download page](https://www.agents-anywhere.com/en/download) |
-| **Windows** | [GitHub Releases (x64 installer)](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [Download page](https://www.agents-anywhere.com/en/download) |
+| **macOS** | [Download page](https://www.agents-anywhere.com/en/download) · [GitHub Releases (Apple Silicon / Intel)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
+| **Windows** | [Download page](https://www.agents-anywhere.com/en/download) · [GitHub Releases (x64 installer)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Linux** | [GitHub Releases (x64 / arm64)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
-| **iOS / iPadOS** | [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) · [TestFlight (v3 beta)](https://testflight.apple.com/join/GKGaut99) |
-| **Android** | [GitHub Releases (APK)](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [Download page](https://www.agents-anywhere.com/en/download) |
+| **iOS / iPadOS** | [TestFlight (recommended, v3.0)](https://testflight.apple.com/join/GKGaut99) · [App Store (legacy v2)](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) |
+| **Android** | [Download page](https://www.agents-anywhere.com/en/download) · [GitHub Releases (APK)](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
 | **Web** | [Open Web (v3)](https://v3.agents-anywhere.com) |
-| **CLI / Headless Linux** | `npm install -g anywhere-cli@beta` (includes `anywhere-cli` and `orches`; see [Connector v3 docs](connector-v3/README.md)) |
+| **CLI / Headless Linux** | `npm install -g anywhere-cli` (includes `anywhere-cli` and `orches`; see [Connector v3 docs](connector-v3/README.md)) |
 
 **Headless Linux / CLI quick start** (Node.js ≥ 22.5):
 
 ```bash
-npm install -g anywhere-cli@beta
+npm install -g anywhere-cli
 anywhere-cli login          # Sign in via browser/QR (add --server https://<domain> for self-hosted)
 anywhere-cli serve          # Connect this host to your workbench; see connector-v3/README.md
 ```
@@ -139,10 +136,10 @@ anywhere-cli serve          # Connect this host to your workbench; see connector
 
 - **macOS**: Apple Silicon / Intel, signed and notarized, with silent in-app updates.
 - **Windows**: x64 desktop workbench (with managed local Connector and one-click `anywhere-cli` / `orches` PATH installation) and silent in-place updates.
-- **Linux / headless servers**: Node.js ≥ 22.5; install with `npm install -g anywhere-cli@beta` and connect via `anywhere-cli serve`.
-- **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; try v3 builds on TestFlight.
+- **Linux / headless servers**: Node.js ≥ 22.5; install with `npm install -g anywhere-cli` and connect via `anywhere-cli serve`.
+- **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; install the latest 3.0 release via **TestFlight** (the App Store listing is still legacy v2 and cannot pair with 3.0).
 - **Android**: Native Jetpack Compose app for phones, tablets, and foldables (Android 10+ / API 29+), with in-app update checking and verified direct-APK upgrades.
-- **Release tracks & v2 archive**: `main` tracks v3; the latest pre-release is [v3.0.0-beta.9](docs/releases/3.0.0-beta.9.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x source and docs have been archived under `_deprecated/v2/`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
+- **Release tracks & v2 archive**: `main` tracks v3; the latest stable release is [v3.0.0](docs/releases/3.0.0.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x source and docs have been archived under `_deprecated/v2/`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
 
 </details>
 <!-- /aa:block -->

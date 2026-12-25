@@ -177,4 +177,134 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert "drive_share_links" in set(inspect(conn).get_table_names())
 
+        # Incremental v3_11 -> v3_12 -> v3_11 -> head check (assistant_conversations tombstones).
+        command.downgrade(cfg, "v3_11")
+        asst_cols_v3_11 = {col["name"] for col in inspect(conn).get_columns("assistant_conversations")}
+        assert "deleted" not in asst_cols_v3_11
+        assert "deleted_at" not in asst_cols_v3_11
+
+        # Insert an existing user + live assistant conversation before upgrading to v3_12
+        # to verify Expand-First migration preserves existing rows with deleted=0, deleted_at=NULL.
+        conn.execute(
+            text(
+                "INSERT INTO users (id, password_hash, role, disabled, display_name, created_at, updated_at) "
+                "VALUES ('u_mig_12', 'h', 'member', 0, 'Mig', '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO assistant_conversations "
+                "(user_id, conversation_id, encrypted, title, updated_at, content_hash, device, size_bytes, server_updated_at) "
+                "VALUES ('u_mig_12', 'conv_pre_12', 0, 'Pre-v3_12', 1700000000000, 'h_pre', 'web-1', 12, '2026-12-19T00:00:00Z')"
+            )
+        )
+        conn.commit()
+
+        command.upgrade(cfg, "v3_12")
+        asst_cols_v3_12 = {col["name"] for col in inspect(conn).get_columns("assistant_conversations")}
+        assert {"deleted", "deleted_at"} <= asst_cols_v3_12
+        migrated_row = conn.execute(
+            text(
+                "SELECT deleted, deleted_at, title FROM assistant_conversations "
+                "WHERE user_id = 'u_mig_12' AND conversation_id = 'conv_pre_12'"
+            )
+        ).first()
+        assert migrated_row == (0, None, "Pre-v3_12")
+
+        command.downgrade(cfg, "v3_11")
+        asst_cols_after_down = {col["name"] for col in inspect(conn).get_columns("assistant_conversations")}
+        assert "deleted" not in asst_cols_after_down
+        assert "deleted_at" not in asst_cols_after_down
+
+        command.upgrade(cfg, "head")
+        assert {"deleted", "deleted_at"} <= {
+            col["name"] for col in inspect(conn).get_columns("assistant_conversations")
+        }
+
+        # Incremental v3_12 -> v3_13 -> v3_12 -> head check (per-category notification preferences on users).
+        new_pref_cols = {
+            "notify_on_approval",
+            "notify_on_question",
+            "notify_on_complete",
+            "notify_on_error",
+            "notify_sound",
+        }
+        command.downgrade(cfg, "v3_12")
+        assert new_pref_cols.isdisjoint({col["name"] for col in inspect(conn).get_columns("users")})
+
+        command.upgrade(cfg, "v3_13")
+        assert new_pref_cols <= {col["name"] for col in inspect(conn).get_columns("users")}
+        migrated_prefs = conn.execute(
+            text(
+                "SELECT notify_on_approval, notify_on_question, notify_on_complete, "
+                "notify_on_error, notify_sound FROM users WHERE id = 'u_mig_12'"
+            )
+        ).first()
+        assert migrated_prefs == (1, 1, 1, 1, 1)
+
+        command.downgrade(cfg, "v3_12")
+        assert new_pref_cols.isdisjoint({col["name"] for col in inspect(conn).get_columns("users")})
+
+        command.upgrade(cfg, "head")
+        assert new_pref_cols <= {col["name"] for col in inspect(conn).get_columns("users")}
+
+        # Incremental v3_13 -> v3_14 -> v3_13 -> head check (anonymous telemetry tables).
+        command.downgrade(cfg, "v3_13")
+        tables_v3_13 = set(inspect(conn).get_table_names())
+        assert "telemetry_daily_metrics" not in tables_v3_13
+        assert "telemetry_daily_anon_seen" not in tables_v3_13
+
+        command.upgrade(cfg, "v3_14")
+        tables_v3_14 = set(inspect(conn).get_table_names())
+        assert {"telemetry_daily_metrics", "telemetry_daily_anon_seen"} <= tables_v3_14
+        metric_cols = {col["name"] for col in inspect(conn).get_columns("telemetry_daily_metrics")}
+        assert {
+            "bucket_date",
+            "channel",
+            "platform",
+            "app_version",
+            "event_name",
+            "dim_key",
+            "event_count",
+            "unique_devices",
+            "updated_at",
+        } <= metric_cols
+        seen_cols = {col["name"] for col in inspect(conn).get_columns("telemetry_daily_anon_seen")}
+        assert {"bucket_date", "metric_hash", "anon_hash"} <= seen_cols
+
+        command.downgrade(cfg, "v3_13")
+        tables_after_down_14 = set(inspect(conn).get_table_names())
+        assert "telemetry_daily_metrics" not in tables_after_down_14
+        assert "telemetry_daily_anon_seen" not in tables_after_down_14
+
+        command.upgrade(cfg, "head")
+        assert {"telemetry_daily_metrics", "telemetry_daily_anon_seen"} <= set(
+            inspect(conn).get_table_names()
+        )
+
+        # Incremental v3_14 -> v3_15 -> v3_14 -> head check (clients.push_token_version Expand-First column).
+        command.downgrade(cfg, "v3_14")
+        assert "push_token_version" not in {col["name"] for col in inspect(conn).get_columns("clients")}
+        conn.execute(
+            text(
+                "INSERT INTO clients (id, user_id, platform, label, push_token, created_at, last_seen_at) "
+                "VALUES ('cli_pre_15', 'u_mig_12', 'web', 'Chrome', '{\"endpoint\":\"https://p.test/1\"}', "
+                "'2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')"
+            )
+        )
+        conn.commit()
+
+        command.upgrade(cfg, "v3_15")
+        assert "push_token_version" in {col["name"] for col in inspect(conn).get_columns("clients")}
+        migrated_client = conn.execute(
+            text("SELECT push_token, push_token_version FROM clients WHERE id = 'cli_pre_15'")
+        ).first()
+        assert migrated_client == ('{"endpoint":"https://p.test/1"}', None)
+
+        command.downgrade(cfg, "v3_14")
+        assert "push_token_version" not in {col["name"] for col in inspect(conn).get_columns("clients")}
+
+        command.upgrade(cfg, "head")
+        assert "push_token_version" in {col["name"] for col in inspect(conn).get_columns("clients")}
+
     sync_engine.dispose()

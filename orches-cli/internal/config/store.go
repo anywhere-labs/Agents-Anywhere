@@ -1,3 +1,18 @@
+// Package config manages local JSON state inside Connector's `dataDir` (`orches-config.json`,
+// `orches-mcp-auth.json`, `orches-cache.json`) and read-only discovery readers for Connector's
+// `local-mcp.json` and `local-admin.json`.
+//
+// Invariants:
+//   - Stable short handles (`s1`, `s2`, ...) allocate monotonically via `next_handle_seq`, key
+//     persistently by composite `(device_id, session_id)` so cross-device identical session IDs
+//     never collide, and serialize cross-process updates via `<dataDir>/orches-cache.json.lock`.
+//   - Credential/config files are written atomically with `0600` permissions; lookup caches are
+//     bounded (`pruneSessionsCache`) and best-effort (never fail a user command on write error,
+//     and never return an unconfirmed newly-allocated handle when persistence fails).
+//
+// Gotchas:
+//   - `LocalAdminDiscovery` and `LocalMcpDiscovery` JSON keys are shared with
+//     `connector-v3/src/storage/lock.ts` and must remain backward-compatible.
 package config
 
 import (
@@ -10,11 +25,18 @@ import (
 )
 
 const (
-	DeviceCacheTTLMs  = 30_000
-	SessionCacheTTLMs = 30 * 60_000
-	LastListTTLMs     = 15 * 60_000
-	MaxCachedSessions = 200
+	LookupCacheVersion = 2
+	DeviceCacheTTLMs   = 30_000
+	SessionCacheTTLMs  = 30 * 60_000
+	LastListTTLMs      = 15 * 60_000
+	MaxCachedSessions  = 200
 )
+
+// SessionCacheKey returns the canonical composite cache key for a (deviceID, sessionID) pair.
+// Uses NUL (\x00) as delimiter so colons in composite session IDs (`codex:abc`) or UUIDs never collide.
+func SessionCacheKey(deviceID, sessionID string) string {
+	return deviceID + "\x00" + sessionID
+}
 
 // OrchesConfig is persisted in <dataDir>/orches-config.json (shared with TS CLI).
 type OrchesConfig struct {
@@ -72,6 +94,7 @@ type CachedDeviceEntry struct {
 
 // CachedSessionDevice records session ownership, metadata, and stable short handle (`s1`, `s2`, ...).
 type CachedSessionDevice struct {
+	SessionID   string `json:"session_id,omitempty"`
 	DeviceID    string `json:"device_id"`
 	DeviceName  string `json:"device_name,omitempty"`
 	Title       string `json:"title,omitempty"`
@@ -118,7 +141,8 @@ type SessionCacheUpsert struct {
 	Agent      string
 }
 
-// LookupCache is persisted in <dataDir>/orches-cache.json (v1 additive schema shared with TS CLI).
+// LookupCache is persisted in <dataDir>/orches-cache.json (v2 composite-keyed schema shared with TS CLI,
+// backward-compatible with legacy v1 bare-sessionId caches).
 type LookupCache struct {
 	V                int                            `json:"v"`
 	DevicesMode      string                         `json:"devices_mode,omitempty"`
@@ -262,28 +286,79 @@ func ReadLocalAdminDiscovery(dataDir string) *LocalAdminDiscovery {
 	return &d
 }
 
+func normalizeLookupCache(c *LookupCache) {
+	c.V = LookupCacheVersion
+	normalized := make(map[string]CachedSessionDevice, len(c.Sessions))
+	for rawKey, entry := range c.Sessions {
+		devID := strings.TrimSpace(entry.DeviceID)
+		sid := strings.TrimSpace(entry.SessionID)
+		if idx := strings.IndexByte(rawKey, 0); idx >= 0 {
+			if devID == "" {
+				devID = strings.TrimSpace(rawKey[:idx])
+			}
+			if sid == "" {
+				sid = strings.TrimSpace(rawKey[idx+1:])
+			}
+		} else if sid == "" {
+			// Legacy v1 cache keyed by bare sessionId.
+			sid = strings.TrimSpace(rawKey)
+		}
+		if devID == "" || sid == "" {
+			continue
+		}
+		entry.DeviceID = devID
+		entry.SessionID = sid
+		canonKey := SessionCacheKey(devID, sid)
+		if prev, exists := normalized[canonKey]; exists {
+			newer, older := prev, entry
+			if entry.UpdatedAtMs >= prev.UpdatedAtMs {
+				newer, older = entry, prev
+			}
+			if newer.Handle == "" {
+				newer.Handle = older.Handle
+			}
+			if newer.DeviceName == "" {
+				newer.DeviceName = older.DeviceName
+			}
+			if newer.Title == "" {
+				newer.Title = older.Title
+			}
+			if newer.Agent == "" {
+				newer.Agent = older.Agent
+			}
+			normalized[canonKey] = newer
+		} else {
+			normalized[canonKey] = entry
+		}
+	}
+	c.Sessions = normalized
+}
+
 func ReadLookupCache(dataDir string) LookupCache {
 	raw, err := os.ReadFile(filepath.Join(dataDir, OrchesCacheFile))
 	if err != nil {
-		return LookupCache{V: 1, Sessions: map[string]CachedSessionDevice{}}
+		return LookupCache{V: LookupCacheVersion, Sessions: map[string]CachedSessionDevice{}}
 	}
 	var c LookupCache
-	if err := json.Unmarshal(raw, &c); err != nil || c.V != 1 {
-		return LookupCache{V: 1, Sessions: map[string]CachedSessionDevice{}}
+	if err := json.Unmarshal(raw, &c); err != nil || (c.V != 1 && c.V != LookupCacheVersion) {
+		return LookupCache{V: LookupCacheVersion, Sessions: map[string]CachedSessionDevice{}}
 	}
-	if c.Sessions == nil {
-		c.Sessions = map[string]CachedSessionDevice{}
-	}
+	normalizeLookupCache(&c)
 	return c
 }
 
 func SaveDevicesCache(dataDir string, mode string, devices []CachedDeviceEntry) {
-	c := ReadLookupCache(dataDir)
-	c.V = 1
-	c.DevicesMode = mode
-	c.DevicesFetchedMs = time.Now().UnixMilli()
-	c.Devices = devices
-	writeLookupCacheQuiet(dataDir, c)
+	_ = withLookupCacheLock(dataDir, func(lock *cacheFileLock) error {
+		c := ReadLookupCache(dataDir)
+		c.V = LookupCacheVersion
+		c.DevicesMode = mode
+		c.DevicesFetchedMs = time.Now().UnixMilli()
+		c.Devices = devices
+		if !lock.stillOwned() {
+			return errCacheLockLost
+		}
+		return writeLookupCache(dataDir, c)
+	})
 }
 
 func GetFreshDevicesCache(dataDir string, mode string) ([]CachedDeviceEntry, bool) {
@@ -340,6 +415,13 @@ func ensureNextHandleSeq(c *LookupCache) {
 			maxSeq = seq
 		}
 	}
+	if c.LastList != nil {
+		for _, it := range c.LastList.Items {
+			if seq := parseHandleSeq(it.Handle); seq > maxSeq {
+				maxSeq = seq
+			}
+		}
+	}
 	if maxSeq < 0 {
 		maxSeq = 0
 	}
@@ -360,12 +442,31 @@ func deviceNameFromCache(c *LookupCache, devID string) string {
 	return ""
 }
 
-func upsertSessionIntoCache(c *LookupCache, item SessionCacheUpsert, now int64) CachedSessionDevice {
-	existing := c.Sessions[item.SessionID]
-	entry := existing
-	if item.DeviceID != "" {
-		entry.DeviceID = item.DeviceID
+func handleUsedByOtherSession(c *LookupCache, selfKey string, handle string, now int64) bool {
+	want := strings.ToLower(strings.TrimSpace(handle))
+	if want == "" {
+		return false
 	}
+	for k, entry := range c.Sessions {
+		if k == selfKey {
+			continue
+		}
+		if now-entry.UpdatedAtMs > SessionCacheTTLMs {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(entry.Handle)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func upsertSessionIntoCache(c *LookupCache, item SessionCacheUpsert, now int64) CachedSessionDevice {
+	key := SessionCacheKey(item.DeviceID, item.SessionID)
+	existing := c.Sessions[key]
+	entry := existing
+	entry.SessionID = item.SessionID
+	entry.DeviceID = item.DeviceID
 	if item.DeviceName != "" {
 		entry.DeviceName = item.DeviceName
 	} else if entry.DeviceName == "" && entry.DeviceID != "" {
@@ -377,13 +478,13 @@ func upsertSessionIntoCache(c *LookupCache, item SessionCacheUpsert, now int64) 
 	if item.Agent != "" {
 		entry.Agent = item.Agent
 	}
-	if entry.Handle == "" {
+	if entry.Handle == "" || handleUsedByOtherSession(c, key, entry.Handle, now) {
 		ensureNextHandleSeq(c)
 		entry.Handle = "s" + itoaPositive(c.NextHandleSeq)
 		c.NextHandleSeq++
 	}
 	entry.UpdatedAtMs = now
-	c.Sessions[item.SessionID] = entry
+	c.Sessions[key] = entry
 	return entry
 }
 
@@ -402,134 +503,244 @@ func itoaPositive(n int) string {
 }
 
 func pruneSessionsCache(c *LookupCache, now int64) {
-	for sid, entry := range c.Sessions {
+	for key, entry := range c.Sessions {
 		if now-entry.UpdatedAtMs > SessionCacheTTLMs {
-			delete(c.Sessions, sid)
+			delete(c.Sessions, key)
 		}
 	}
 	if len(c.Sessions) > MaxCachedSessions {
 		type pair struct {
-			sid string
+			key string
 			ts  int64
 		}
 		all := make([]pair, 0, len(c.Sessions))
-		for sid, entry := range c.Sessions {
-			all = append(all, pair{sid: sid, ts: entry.UpdatedAtMs})
+		for key, entry := range c.Sessions {
+			all = append(all, pair{key: key, ts: entry.UpdatedAtMs})
 		}
-		sort.Slice(all, func(i, j int) bool { return all[i].ts > all[j].ts })
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].ts != all[j].ts {
+				return all[i].ts > all[j].ts
+			}
+			return all[i].key < all[j].key
+		})
 		trimmed := make(map[string]CachedSessionDevice, MaxCachedSessions)
 		for _, p := range all[:MaxCachedSessions] {
-			trimmed[p.sid] = c.Sessions[p.sid]
+			trimmed[p.key] = c.Sessions[p.key]
 		}
-		if c.LastSession != nil {
-			if entry, ok := c.Sessions[c.LastSession.SessionID]; ok {
-				trimmed[c.LastSession.SessionID] = entry
+		if c.LastSession != nil && c.LastSession.DeviceID != "" && c.LastSession.SessionID != "" {
+			lastKey := SessionCacheKey(c.LastSession.DeviceID, c.LastSession.SessionID)
+			if entry, ok := c.Sessions[lastKey]; ok {
+				trimmed[lastKey] = entry
 			}
 		}
 		c.Sessions = trimmed
 	}
 }
 
-// UpsertSessionsCache persists session metadata and returns assigned stable handles in input order.
+func confirmedPersistedHandle(c *LookupCache, deviceID string, sessionID string, now int64) string {
+	key := SessionCacheKey(deviceID, sessionID)
+	existing, ok := c.Sessions[key]
+	if !ok || existing.Handle == "" || now-existing.UpdatedAtMs > SessionCacheTTLMs {
+		return ""
+	}
+	if handleUsedByOtherSession(c, key, existing.Handle, now) {
+		return ""
+	}
+	return existing.Handle
+}
+
+// UpsertSessionsCache persists session metadata under a cross-process lock and returns confirmed
+// stable handles in input order. If locking or persistence fails, unconfirmed newly-allocated
+// handles are cleared to "" so callers fall back to full IDs.
 func UpsertSessionsCache(dataDir string, items []SessionCacheUpsert) []string {
 	if len(items) == 0 {
 		return nil
 	}
-	c := ReadLookupCache(dataDir)
-	c.V = 1
-	now := time.Now().UnixMilli()
 	handles := make([]string, len(items))
-	for i, item := range items {
-		if item.SessionID == "" || item.DeviceID == "" {
-			continue
+	confirmed := make([]string, len(items))
+	err := withLookupCacheLock(dataDir, func(lock *cacheFileLock) error {
+		c := ReadLookupCache(dataDir)
+		c.V = LookupCacheVersion
+		now := time.Now().UnixMilli()
+		for i, item := range items {
+			if item.SessionID == "" || item.DeviceID == "" {
+				continue
+			}
+			confirmed[i] = confirmedPersistedHandle(&c, item.DeviceID, item.SessionID, now)
+			entry := upsertSessionIntoCache(&c, item, now)
+			handles[i] = entry.Handle
 		}
-		entry := upsertSessionIntoCache(&c, item, now)
-		handles[i] = entry.Handle
+		pruneSessionsCache(&c, now)
+		if !lock.stillOwned() {
+			return errCacheLockLost
+		}
+		return writeLookupCache(dataDir, c)
+	})
+	if err != nil {
+		return confirmed
 	}
-	pruneSessionsCache(&c, now)
-	writeLookupCacheQuiet(dataDir, c)
 	return handles
 }
 
-// RecordSessionList upserts all listed sessions, records their 1-based list indices, and returns assigned handles.
+// RecordSessionList upserts all listed sessions under a cross-process lock, records their
+// 1-based list indices, and returns confirmed assigned handles. Unconfirmed new handles are
+// suppressed if persistence fails.
 func RecordSessionList(dataDir string, offset int, items []SessionCacheUpsert) []string {
-	c := ReadLookupCache(dataDir)
-	c.V = 1
-	now := time.Now().UnixMilli()
 	handles := make([]string, len(items))
-	listItems := make([]CachedListEntry, 0, len(items))
-	for i, item := range items {
-		if item.SessionID == "" || item.DeviceID == "" {
-			continue
+	confirmed := make([]string, len(items))
+	err := withLookupCacheLock(dataDir, func(lock *cacheFileLock) error {
+		c := ReadLookupCache(dataDir)
+		c.V = LookupCacheVersion
+		now := time.Now().UnixMilli()
+		listItems := make([]CachedListEntry, 0, len(items))
+		for i, item := range items {
+			if item.SessionID == "" || item.DeviceID == "" {
+				continue
+			}
+			confirmed[i] = confirmedPersistedHandle(&c, item.DeviceID, item.SessionID, now)
+			entry := upsertSessionIntoCache(&c, item, now)
+			handles[i] = entry.Handle
+			listItems = append(listItems, CachedListEntry{
+				Index:      offset + i + 1,
+				SessionID:  item.SessionID,
+				DeviceID:   entry.DeviceID,
+				DeviceName: entry.DeviceName,
+				Title:      entry.Title,
+				Agent:      entry.Agent,
+				Handle:     entry.Handle,
+			})
 		}
-		entry := upsertSessionIntoCache(&c, item, now)
-		handles[i] = entry.Handle
-		listItems = append(listItems, CachedListEntry{
-			Index:      offset + i + 1,
-			SessionID:  item.SessionID,
-			DeviceID:   entry.DeviceID,
-			DeviceName: entry.DeviceName,
-			Title:      entry.Title,
-			Agent:      entry.Agent,
-			Handle:     entry.Handle,
-		})
+		c.LastList = &CachedSessionList{
+			UpdatedAtMs: now,
+			Offset:      offset,
+			Items:       listItems,
+		}
+		pruneSessionsCache(&c, now)
+		if !lock.stillOwned() {
+			return errCacheLockLost
+		}
+		return writeLookupCache(dataDir, c)
+	})
+	if err != nil {
+		return confirmed
 	}
-	c.LastList = &CachedSessionList{
-		UpdatedAtMs: now,
-		Offset:      offset,
-		Items:       listItems,
-	}
-	pruneSessionsCache(&c, now)
-	writeLookupCacheQuiet(dataDir, c)
 	return handles
 }
 
-// RecordLastSession upserts a session and updates `last_session`, returning the saved entry with its stable handle.
+// RecordLastSession upserts a session and updates `last_session` under a cross-process lock,
+// returning the saved entry with its confirmed stable handle. If persistence fails, any
+// unconfirmed newly-allocated handle is omitted (Handle == "").
 func RecordLastSession(dataDir string, item SessionCacheUpsert) CachedSessionRef {
 	if item.SessionID == "" || item.DeviceID == "" {
 		return CachedSessionRef{}
 	}
-	c := ReadLookupCache(dataDir)
-	c.V = 1
 	now := time.Now().UnixMilli()
-	entry := upsertSessionIntoCache(&c, item, now)
-	ref := CachedSessionRef{
+	var savedRef CachedSessionRef
+	fallbackRef := CachedSessionRef{
 		SessionID:   item.SessionID,
-		DeviceID:    entry.DeviceID,
-		DeviceName:  entry.DeviceName,
-		Title:       entry.Title,
-		Agent:       entry.Agent,
-		Handle:      entry.Handle,
+		DeviceID:    item.DeviceID,
+		DeviceName:  item.DeviceName,
+		Title:       item.Title,
+		Agent:       item.Agent,
 		UpdatedAtMs: now,
 	}
-	c.LastSession = &ref
-	pruneSessionsCache(&c, now)
-	writeLookupCacheQuiet(dataDir, c)
-	return ref
+	err := withLookupCacheLock(dataDir, func(lock *cacheFileLock) error {
+		c := ReadLookupCache(dataDir)
+		c.V = LookupCacheVersion
+		now = time.Now().UnixMilli()
+		prevConfirmed := confirmedPersistedHandle(&c, item.DeviceID, item.SessionID, now)
+		entry := upsertSessionIntoCache(&c, item, now)
+		savedRef = CachedSessionRef{
+			SessionID:   item.SessionID,
+			DeviceID:    entry.DeviceID,
+			DeviceName:  entry.DeviceName,
+			Title:       entry.Title,
+			Agent:       entry.Agent,
+			Handle:      entry.Handle,
+			UpdatedAtMs: now,
+		}
+		fallbackRef = savedRef
+		fallbackRef.Handle = prevConfirmed
+		c.LastSession = &savedRef
+		pruneSessionsCache(&c, now)
+		if !lock.stillOwned() {
+			return errCacheLockLost
+		}
+		return writeLookupCache(dataDir, c)
+	})
+	if err != nil {
+		return fallbackRef
+	}
+	return savedRef
 }
 
-func LookupCachedSession(dataDir string, sessionID string) (CachedSessionRef, bool) {
-	c := ReadLookupCache(dataDir)
-	entry, ok := c.Sessions[sessionID]
-	if !ok || entry.DeviceID == "" {
-		return CachedSessionRef{}, false
-	}
-	if time.Now().UnixMilli()-entry.UpdatedAtMs > SessionCacheTTLMs {
-		return CachedSessionRef{}, false
-	}
+func cachedEntryToRef(c *LookupCache, entry CachedSessionDevice) CachedSessionRef {
 	devName := entry.DeviceName
 	if devName == "" {
-		devName = deviceNameFromCache(&c, entry.DeviceID)
+		devName = deviceNameFromCache(c, entry.DeviceID)
 	}
 	return CachedSessionRef{
-		SessionID:   sessionID,
+		SessionID:   entry.SessionID,
 		DeviceID:    entry.DeviceID,
 		DeviceName:  devName,
 		Title:       entry.Title,
 		Agent:       entry.Agent,
 		Handle:      entry.Handle,
 		UpdatedAtMs: entry.UpdatedAtMs,
-	}, true
+	}
+}
+
+// LookupCachedSessionOnDevice looks up a cached session bound to a specific (deviceID, sessionID) pair.
+func LookupCachedSessionOnDevice(dataDir string, deviceID string, sessionID string) (CachedSessionRef, bool) {
+	if deviceID == "" || sessionID == "" {
+		return CachedSessionRef{}, false
+	}
+	c := ReadLookupCache(dataDir)
+	entry, ok := c.Sessions[SessionCacheKey(deviceID, sessionID)]
+	if !ok || entry.DeviceID == "" || entry.SessionID == "" {
+		return CachedSessionRef{}, false
+	}
+	if time.Now().UnixMilli()-entry.UpdatedAtMs > SessionCacheTTLMs {
+		return CachedSessionRef{}, false
+	}
+	return cachedEntryToRef(&c, entry), true
+}
+
+// LookupCachedSessionsByID returns all unexpired cached entries matching a bare sessionID across devices.
+func LookupCachedSessionsByID(dataDir string, sessionID string) []CachedSessionRef {
+	if sessionID == "" {
+		return nil
+	}
+	c := ReadLookupCache(dataDir)
+	now := time.Now().UnixMilli()
+	var matches []CachedSessionRef
+	for _, entry := range c.Sessions {
+		if entry.DeviceID == "" || entry.SessionID != sessionID {
+			continue
+		}
+		if now-entry.UpdatedAtMs > SessionCacheTTLMs {
+			continue
+		}
+		matches = append(matches, cachedEntryToRef(&c, entry))
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].UpdatedAtMs != matches[j].UpdatedAtMs {
+			return matches[i].UpdatedAtMs > matches[j].UpdatedAtMs
+		}
+		return matches[i].DeviceID < matches[j].DeviceID
+	})
+	return matches
+}
+
+// LookupCachedSession returns the cached session for a bare sessionID ONLY when unambiguous
+// across devices (exactly 1 fresh cached match). Callers needing ambiguity diagnostics should
+// use LookupCachedSessionsByID or LookupCachedSessionOnDevice.
+func LookupCachedSession(dataDir string, sessionID string) (CachedSessionRef, bool) {
+	matches := LookupCachedSessionsByID(dataDir, sessionID)
+	if len(matches) != 1 {
+		return CachedSessionRef{}, false
+	}
+	return matches[0], true
 }
 
 func LookupCachedSessionDevice(dataDir string, sessionID string) (string, bool) {
@@ -547,27 +758,25 @@ func LookupSessionByHandle(dataDir string, handle string) (CachedSessionRef, boo
 	}
 	c := ReadLookupCache(dataDir)
 	now := time.Now().UnixMilli()
-	for sid, entry := range c.Sessions {
+	var bestKey string
+	var best CachedSessionDevice
+	found := false
+	for key, entry := range c.Sessions {
 		if now-entry.UpdatedAtMs > SessionCacheTTLMs {
 			continue
 		}
-		if strings.ToLower(entry.Handle) == want && entry.DeviceID != "" {
-			devName := entry.DeviceName
-			if devName == "" {
-				devName = deviceNameFromCache(&c, entry.DeviceID)
+		if strings.ToLower(strings.TrimSpace(entry.Handle)) == want && entry.DeviceID != "" && entry.SessionID != "" {
+			if !found || entry.UpdatedAtMs > best.UpdatedAtMs || (entry.UpdatedAtMs == best.UpdatedAtMs && key < bestKey) {
+				bestKey = key
+				best = entry
+				found = true
 			}
-			return CachedSessionRef{
-				SessionID:   sid,
-				DeviceID:    entry.DeviceID,
-				DeviceName:  devName,
-				Title:       entry.Title,
-				Agent:       entry.Agent,
-				Handle:      entry.Handle,
-				UpdatedAtMs: entry.UpdatedAtMs,
-			}, true
 		}
 	}
-	return CachedSessionRef{}, false
+	if !found {
+		return CachedSessionRef{}, false
+	}
+	return cachedEntryToRef(&c, best), true
 }
 
 func LookupSessionByListIndex(dataDir string, index int) (CachedSessionRef, bool) {
@@ -587,7 +796,7 @@ func LookupSessionByListIndex(dataDir string, index int) (CachedSessionRef, bool
 			handle := it.Handle
 			title := it.Title
 			agent := it.Agent
-			if cached, ok := c.Sessions[it.SessionID]; ok {
+			if cached, ok := c.Sessions[SessionCacheKey(it.DeviceID, it.SessionID)]; ok {
 				if handle == "" {
 					handle = cached.Handle
 				}
@@ -624,7 +833,7 @@ func LookupLastSession(dataDir string) (CachedSessionRef, bool) {
 		return CachedSessionRef{}, false
 	}
 	ref := *c.LastSession
-	if cached, ok := c.Sessions[ref.SessionID]; ok {
+	if cached, ok := c.Sessions[SessionCacheKey(ref.DeviceID, ref.SessionID)]; ok {
 		if ref.Handle == "" {
 			ref.Handle = cached.Handle
 		}
@@ -649,25 +858,21 @@ func ListFreshCachedSessions(dataDir string) []CachedSessionRef {
 	c := ReadLookupCache(dataDir)
 	now := time.Now().UnixMilli()
 	out := make([]CachedSessionRef, 0, len(c.Sessions))
-	for sid, entry := range c.Sessions {
-		if entry.DeviceID == "" || now-entry.UpdatedAtMs > SessionCacheTTLMs {
+	for _, entry := range c.Sessions {
+		if entry.DeviceID == "" || entry.SessionID == "" || now-entry.UpdatedAtMs > SessionCacheTTLMs {
 			continue
 		}
-		devName := entry.DeviceName
-		if devName == "" {
-			devName = deviceNameFromCache(&c, entry.DeviceID)
-		}
-		out = append(out, CachedSessionRef{
-			SessionID:   sid,
-			DeviceID:    entry.DeviceID,
-			DeviceName:  devName,
-			Title:       entry.Title,
-			Agent:       entry.Agent,
-			Handle:      entry.Handle,
-			UpdatedAtMs: entry.UpdatedAtMs,
-		})
+		out = append(out, cachedEntryToRef(&c, entry))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAtMs > out[j].UpdatedAtMs })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAtMs != out[j].UpdatedAtMs {
+			return out[i].UpdatedAtMs > out[j].UpdatedAtMs
+		}
+		if out[i].DeviceID != out[j].DeviceID {
+			return out[i].DeviceID < out[j].DeviceID
+		}
+		return out[i].SessionID < out[j].SessionID
+	})
 	return out
 }
 
@@ -677,13 +882,23 @@ func LookupCachedDeviceName(dataDir string, deviceID string) string {
 }
 
 func ClearLookupCache(dataDir string) {
-	_ = os.Remove(filepath.Join(dataDir, OrchesCacheFile))
-}
-
-func writeLookupCacheQuiet(dataDir string, c LookupCache) {
-	data, err := json.Marshal(c)
-	if err != nil {
+	cachePath := filepath.Join(dataDir, OrchesCacheFile)
+	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
 		return
 	}
-	_ = WriteAtomicFile(filepath.Join(dataDir, OrchesCacheFile), data, 0o600)
+	err := withLookupCacheLock(dataDir, func(_ *cacheFileLock) error {
+		return os.Remove(cachePath)
+	})
+	if err != nil {
+		_ = os.Remove(cachePath)
+	}
+}
+
+func writeLookupCache(dataDir string, c LookupCache) error {
+	c.V = LookupCacheVersion
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return WriteAtomicFile(filepath.Join(dataDir, OrchesCacheFile), data, 0o600)
 }

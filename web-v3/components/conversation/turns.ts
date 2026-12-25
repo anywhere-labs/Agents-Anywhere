@@ -10,6 +10,8 @@ export interface TurnData {
   items: Message[]
   /** Outgoing (optimistic) message: not pushed back yet. */
   outgoing?: boolean
+  /** Keys (`client_msg_id ?? id`) of optimistic steered user messages merged into `items`. */
+  outgoingSteers?: ReadonlySet<string>
   /** The steps of the subagents in this turn, by subagent part id. */
   sub: Map<string, AssistantMessage[]>
   /** The turn's first position (`seq`), for the window (store.trimHead). */
@@ -44,7 +46,22 @@ export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: 
     if (last && turnId === m.turn_id) last.items.push(m)
     else turns.push({ key: `t-${m.turn_id}`, user: null, items: [m], sub: EMPTY_SUBAGENT_STEPS, firstSeq: m.seq })
   }
-  for (const o of outgoing) turns.push({ key: o.client_msg_id ?? o.id, user: o, items: [], outgoing: true, sub: EMPTY_SUBAGENT_STEPS, firstSeq: o.seq })
+  for (const o of outgoing) {
+    if (o.steered && turns.length) {
+      const target = turns[turns.length - 1]
+      target.items.push(o)
+      const key = o.client_msg_id ?? o.id
+      if (!target.outgoingSteers) {
+        target.outgoingSteers = new Set([key])
+      } else {
+        const nextSet = new Set(target.outgoingSteers)
+        nextSet.add(key)
+        target.outgoingSteers = nextSet
+      }
+    } else {
+      turns.push({ key: o.client_msg_id ?? o.id, user: o, items: [], outgoing: true, sub: EMPTY_SUBAGENT_STEPS, firstSeq: o.seq })
+    }
+  }
   for (const t of turns)
     for (const m of t.items) {
       const p = m.role === 'assistant' ? m.parts[0] : null
@@ -57,6 +74,13 @@ export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: 
 }
 
 const sameList = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i])
+
+const sameStringSet = (a?: ReadonlySet<string>, b?: ReadonlySet<string>) => {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const v of a) if (!b.has(v)) return false
+  return true
+}
 
 const sameSubMap = (a: Map<string, AssistantMessage[]>, b: Map<string, AssistantMessage[]>) => {
   if (a === b) return true
@@ -88,6 +112,7 @@ export class TurnCache {
         p &&
         p.user === t.user &&
         p.outgoing === t.outgoing &&
+        sameStringSet(p.outgoingSteers, t.outgoingSteers) &&
         sameList(p.items, t.items) &&
         subEqual
       const kept = same ? p : subEqual && p ? { ...t, sub: p.sub } : t
@@ -106,7 +131,7 @@ export type Segment =
   | { kind: 'steps'; key: string; steps: Step[] }
   | { kind: 'text'; key: string; message: AssistantMessage; text: string }
   | { kind: 'compaction'; key: string; message: AssistantMessage }
-  | { kind: 'steer'; key: string; message: UserMessage }
+  | { kind: 'steer'; key: string; message: UserMessage; outgoing?: boolean }
 
 const isStep = (m: AssistantMessage): m is Step => ['thinking', 'tool', 'subagent', 'plan'].includes(m.parts[0].type)
 
@@ -114,27 +139,48 @@ const isStep = (m: AssistantMessage): m is Step => ['thinking', 'tool', 'subagen
  * A reply in order, as Effi Cloud draws it: what the agent says (text, a compaction) as it is, and every stretch of
  * steps between two of those (thinking, tools, subagents, the plan) as one group. Permission requests are drawn by the tool step they belong to.
  */
-export function segmentsOf(items: Message[]): Segment[] {
+export function segmentsOf(items: Message[], outgoingSteers?: ReadonlySet<string>): Segment[] {
   const out: Segment[] = []
+  let pendingStepKey: string | null = null
   for (const m of items) {
     if (m.role === 'user') {
-      out.push({ kind: 'steer', key: m.id, message: m })
+      pendingStepKey = null
+      const key = m.client_msg_id ?? m.id
+      out.push({
+        kind: 'steer',
+        key,
+        message: m,
+        ...(outgoingSteers?.has(key) ? { outgoing: true } : {}),
+      })
       continue
     }
     const part = m.parts[0]
     if (part.type === 'text') {
-      if (part.text.trim() || !m.done) out.push({ kind: 'text', key: m.id, message: m, text: part.text })
+      if (part.text.trim() || !m.done) {
+        pendingStepKey = null
+        out.push({ kind: 'text', key: m.id, message: m, text: part.text })
+      }
       continue
     }
     if (part.type === 'compaction') {
+      pendingStepKey = null
       out.push({ kind: 'compaction', key: m.id, message: m })
       continue
     }
     if (!isStep(m)) continue
+    // Preserve the initial step's id as the group's stable key even if a leading thinking block
+    // finishes empty (`done: true` with blank text), preventing an unnecessary StepGroup remount.
+    if (pendingStepKey === null && out[out.length - 1]?.kind !== 'steps') {
+      pendingStepKey = m.id
+    }
     if (part.type === 'thinking' && !part.text.trim() && m.done) continue
     const last = out[out.length - 1]
-    if (last?.kind === 'steps') last.steps.push(m)
-    else out.push({ kind: 'steps', key: m.id, steps: [m] })
+    if (last?.kind === 'steps') {
+      last.steps.push(m)
+    } else {
+      out.push({ kind: 'steps', key: pendingStepKey ?? m.id, steps: [m] })
+      pendingStepKey = null
+    }
   }
   return out
 }

@@ -1,7 +1,30 @@
+/*
+ * Connection pool & route multiplexer for cloud tunnels (normal + Noise_IK E2EE), direct LAN
+ * Noise_IK tunnels, and 1-hop relayed `LanRelayedMeshCallRpc` views (zero duplicate sockets).
+ *
+ * Invariants:
+ * - Anti-downgrade: locally pinned (`requireE2ee`) or `"encrypted"`-hinted devices are ONLY reached
+ *   over `Noise_IK_25519_AESGCM_SHA256` with the pinned `device_pub`; `isClientRevokedError` never
+ *   silently clears a pin when `mode_hint == "normal"` (downgrade) or on mismatched public key.
+ * - Single-flight open: concurrent callers coalesce behind a per-device `CompletableDeferred`
+ *   guarded by a monotonic `generation` counter outside caller cancellation scope so cancelling
+ *   caller #1 never aborts caller #2's handshake; proactive renewal opens new before closing old.
+ *
+ * Gotchas:
+ * - Never retry app-level `client_revoked` / `client_not_paired` / `agent_auth_required`.
+ * - Invalidating a relayed view (`<hostTunnelId>:relay:<peerId>`) delegates to the jump-host tunnel;
+ *   `DeviceBusinessServices` allowlist gates WebView `rpc.unary` / `rpc.stream.open`.
+ */
 package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.aap.AapAgentsClient
+import dev.agentsanywhere.v3.core.aap.AapCommandInvocation
+import dev.agentsanywhere.v3.core.aap.AapContentPart
+import dev.agentsanywhere.v3.core.aap.AapCreateSessionResponse
 import dev.agentsanywhere.v3.core.aap.AapRawWatchEnvelope
+import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
+import dev.agentsanywhere.v3.core.aap.AapSendResult
+import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsClient
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.generated.AgentsClient
@@ -53,6 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
@@ -106,6 +131,128 @@ object DeviceBusinessServices {
     )
 
     fun isAllowed(service: String): Boolean = service in allowed
+
+    private val idempotentMethodsByService: Map<String, Set<String>> = mapOf(
+        "aap.v1.Agents" to setOf(
+            "get_agents",
+            "inspect_context",
+        ),
+        "aap.v1.Sessions" to setOf(
+            "get_sessions",
+            "get_session",
+            "get_snapshot",
+            "get_timeline",
+            "get_commands",
+            "get_slot",
+            "rename",
+            "delete",
+            "cancel_queued",
+            "set_selections",
+        ),
+        "aa.v3.Device" to setOf(
+            "info",
+            "list_projects",
+            "ensure_project",
+            "update_project",
+            "reorder_project",
+            "delete_project",
+            "update_settings",
+            "set_session_pinned",
+            "reorder_session",
+            "mark_session_read",
+            "set_session_layout",
+            "update_session_tab",
+            "close_session_tabs",
+            "reorder_session_tabs",
+            "rename_session",
+            "set_session_archived",
+            "export_session_context",
+            "fs_list",
+            "fs_search",
+            "fs_stat",
+            "fs_read",
+            "git_status",
+            "git_diff",
+            "get_update_state",
+            "check_update",
+            "get_orches_setup_status",
+            "lan_list_peers",
+            "lan_set_peer_relay",
+            "lan_get_info",
+            "lan_list_paired_clients",
+            "list_paired_clients",
+        ),
+        "aa.v3.Agents" to setOf(
+            "list",
+            "get_config",
+            "get_settings",
+            "auth_status",
+            "subscription_usage",
+            "check_updates",
+            "probe_models",
+            "list_providers",
+            "list_provider_bindings",
+            "list_agent_configs",
+            "inspect_agent_config",
+            "list_local_profiles",
+            "diff_agent_config",
+        ),
+        "aa.v3.Logs" to setOf(
+            "list",
+            "read",
+            "tail",
+            "get",
+            "query",
+        ),
+        "aa.v3.Previews" to setOf(
+            "list",
+            "list_ports",
+            "get",
+        ),
+        "aa.v3.Terminals" to setOf(
+            "list",
+            "get",
+            "read_output",
+            "resize",
+        ),
+    )
+
+    /**
+     * Single source of truth for whether a generic unary device RPC is safe to auto-retry after
+     * transport dispatch on [UnavailableException] (1:1 aligned with iOS
+     * `DeviceBusinessServices.isPostDispatchRetrySafe`). Defaults to `false` (pre-dispatch retry
+     * only) so non-idempotent mutations (`aap.v1.Sessions/interact`, `interrupt`, `fork`, `create`,
+     * `run_command`, `promote_queued`, `Terminals/create`, `Terminals/exec_command`,
+     * `Agents/install`, `Agents/update`, `Device/fs_write`, `Device/fs_mkdir`, `Previews/open`,
+     * etc.) are never blindly executed twice.
+     */
+    fun isPostDispatchRetrySafe(
+        service: String,
+        method: String,
+        payload: JsonElement? = null,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): Boolean {
+        if (options.idempotent || !options.idempotencyKey.isNullOrBlank()) {
+            return true
+        }
+        val obj = payload as? JsonObject
+        if (service == AapSessionsClient.SERVICE_NAME) {
+            if (method == "send") {
+                val clientMsgId = (obj?.get("client_msg_id") as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                return !clientMsgId.isNullOrBlank()
+            }
+            if (method == "run_action") {
+                val actionId = (obj?.get("action_id") as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    .orEmpty()
+                return DeviceTunnelPool.isIdempotentAapSessionAction(actionId)
+            }
+        }
+        return idempotentMethodsByService[service]?.contains(method) == true
+    }
 }
 
 /**
@@ -135,6 +282,7 @@ class DeviceTunnelPool(
     private val lanHttpClient: LanHttpClient? = null,
     private val lanProber: LanEndpointProber? = null,
     private val lanMeshHttpClient: OkHttpClient? = null,
+    private val onConnectionResult: ((connection: String, outcome: String, latencyMs: Long, error: Throwable?) -> Unit)? = null,
 ) {
     data class PooledTunnel(
         val id: String = UUID.randomUUID().toString(),
@@ -165,6 +313,11 @@ class DeviceTunnelPool(
     private val pubKeyHints = ConcurrentHashMap<String, String>()
     private val verifyingPairingDevices = ConcurrentHashMap.newKeySet<String>()
     private val clientRevokedListeners = CopyOnWriteArraySet<(String) -> Unit>()
+    private val reportedRelayedTunnelIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** Test-only override to supply deterministic fake [PooledTunnel] instances without real sockets. */
+    @Volatile
+    internal var tunnelOpenerForTest: (suspend (String) -> PooledTunnel)? = null
 
     /**
      * Subscribes to remote client-revocation events detected on encrypted tunnels
@@ -246,37 +399,56 @@ class DeviceTunnelPool(
     suspend fun tunnel(deviceId: String, forceRefresh: Boolean = false): PooledTunnel {
         val route = lanRouteResolver?.resolve(deviceId)
         if (route is LanDeviceRoute.Relayed) {
-            val hostId = route.entry.relayHostDeviceId
-            val hostRoute = lanRouteResolver.resolve(hostId)
-            if (hostRoute is LanDeviceRoute.Relayed) {
-                throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' cannot itself be a relayed device (lan_relay_hop_limit)")
-            }
-            if (route.entry.viaCloud) {
-                if (hostRoute != null) {
-                    throw PermissionDeniedException("Strict 1-hop limit: cloud-relayed jump host '$hostId' must be a direct owned cloud device (lan_relay_hop_limit)")
+            val startMs = nowMs()
+            try {
+                val hostId = route.entry.relayHostDeviceId
+                val hostRoute = lanRouteResolver.resolve(hostId)
+                if (hostRoute is LanDeviceRoute.Relayed) {
+                    throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' cannot itself be a relayed device (lan_relay_hop_limit)")
                 }
-            } else if (hostRoute !is LanDeviceRoute.Direct) {
-                throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' must be a directly connected LAN device (lan_relay_hop_limit)")
+                if (route.entry.viaCloud) {
+                    if (hostRoute != null) {
+                        throw PermissionDeniedException("Strict 1-hop limit: cloud-relayed jump host '$hostId' must be a direct owned cloud device (lan_relay_hop_limit)")
+                    }
+                } else if (hostRoute !is LanDeviceRoute.Direct) {
+                    throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' must be a directly connected LAN device (lan_relay_hop_limit)")
+                }
+                val hostTunnel = tunnel(hostId, forceRefresh = forceRefresh)
+                val relayedId = "${hostTunnel.id}:relay:$deviceId"
+                if (reportedRelayedTunnelIds.size > 256) {
+                    reportedRelayedTunnelIds.clear()
+                }
+                if (reportedRelayedTunnelIds.add(relayedId)) {
+                    runCatching {
+                        onConnectionResult?.invoke("lan_relay", "ok", (nowMs() - startMs).coerceAtLeast(0L), null)
+                    }
+                }
+                return PooledTunnel(
+                    id = relayedId,
+                    rpc = LanRelayedMeshCallRpc(
+                        hostRpc = hostTunnel.rpc,
+                        relayHostDeviceId = hostId,
+                        peerDeviceId = deviceId,
+                    ),
+                    info = DeviceTunnelInfo(
+                        deviceId = deviceId,
+                        encrypted = true,
+                        tunnelId = "relay:${hostTunnel.info.tunnelId}",
+                        expiresAtMs = hostTunnel.info.expiresAtMs,
+                        pinnedPub = route.entry.e2ePublicKey,
+                        isLan = true,
+                        relayedViaHostId = hostId,
+                    ),
+                    closableMesh = null,
+                )
+            } catch (err: Throwable) {
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    runCatching {
+                        onConnectionResult?.invoke("lan_relay", "error", (nowMs() - startMs).coerceAtLeast(0L), err)
+                    }
+                }
+                throw err
             }
-            val hostTunnel = tunnel(hostId, forceRefresh = forceRefresh)
-            return PooledTunnel(
-                id = "${hostTunnel.id}:relay:$deviceId",
-                rpc = LanRelayedMeshCallRpc(
-                    hostRpc = hostTunnel.rpc,
-                    relayHostDeviceId = hostId,
-                    peerDeviceId = deviceId,
-                ),
-                info = DeviceTunnelInfo(
-                    deviceId = deviceId,
-                    encrypted = true,
-                    tunnelId = "relay:${hostTunnel.info.tunnelId}",
-                    expiresAtMs = hostTunnel.info.expiresAtMs,
-                    pinnedPub = route.entry.e2ePublicKey,
-                    isLan = true,
-                    relayedViaHostId = hostId,
-                ),
-                closableMesh = null,
-            )
         }
 
         val deferredToAwait: Deferred<PooledTunnel> = stateMutex.withLock {
@@ -364,10 +536,31 @@ class DeviceTunnelPool(
     }
 
     private suspend fun openTunnelNetwork(deviceId: String): PooledTunnel {
+        tunnelOpenerForTest?.let { return it(deviceId) }
         val lanRoute = lanRouteResolver?.resolve(deviceId)
-        if (lanRoute is LanDeviceRoute.Direct) {
-            return openDirectLanTunnel(lanRoute.record)
+        val connectionKind = if (lanRoute is LanDeviceRoute.Direct) "lan" else "cloud"
+        val startMs = nowMs()
+        return try {
+            val opened = if (lanRoute is LanDeviceRoute.Direct) {
+                openDirectLanTunnel(lanRoute.record)
+            } else {
+                openCloudTunnel(deviceId)
+            }
+            runCatching {
+                onConnectionResult?.invoke(connectionKind, "ok", (nowMs() - startMs).coerceAtLeast(0L), null)
+            }
+            opened
+        } catch (err: Throwable) {
+            if (err !is kotlinx.coroutines.CancellationException) {
+                runCatching {
+                    onConnectionResult?.invoke(connectionKind, "error", (nowMs() - startMs).coerceAtLeast(0L), err)
+                }
+            }
+            throw err
         }
+    }
+
+    private suspend fun openCloudTunnel(deviceId: String): PooledTunnel {
 
         val pinned = trustStore.record(deviceId)
         val hintMode = modeHints[deviceId]
@@ -650,7 +843,14 @@ class DeviceTunnelPool(
             } else {
                 isRefreshableTunnelError(err, first)
             }
-            if (!retry) handlePossibleRevocation(deviceId, first, err)
+            if (!retry) {
+                // Evict dead pooled socket on post-dispatch transport failures even when we must NOT
+                // re-execute a non-idempotent operation, so subsequent calls open a fresh tunnel.
+                if (preDispatchOnly && isRefreshableTunnelError(err, first)) {
+                    invalidate(deviceId, ifMatching = first.id)
+                }
+                handlePossibleRevocation(deviceId, first, err)
+            }
             invalidate(deviceId, ifMatching = first.id)
             val fresh = tunnel(deviceId)
             try {
@@ -674,20 +874,171 @@ class DeviceTunnelPool(
         operation(AapSessionsClient(pooled.rpc.withOptions(clientCallOptions()), deviceId))
     }
 
-    suspend fun <T> withDeviceClient(deviceId: String, operation: suspend (DeviceClient) -> T): T =
-        withTunnel(deviceId) { pooled ->
-            operation(DeviceClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    /**
+     * Single source of truth for sending a chat message over `aap.v1.Sessions/send`:
+     * generates ONE stable `clientMsgId` BEFORE entering the tunnel retry closure so any retry
+     * across `unavailable` reuses the exact same `client_msg_id` and hits Connector deduplication.
+     */
+    suspend fun sendAapMessage(
+        deviceId: String,
+        sessionId: String,
+        parts: List<AapContentPart>,
+        delivery: String? = null,
+        command: AapCommandInvocation? = null,
+        slotId: String? = null,
+        clientMsgId: String = UUID.randomUUID().toString(),
+    ): AapSendResult {
+        val stableClientMsgId = clientMsgId.ifBlank { UUID.randomUUID().toString() }
+        return withAapSessions(deviceId, preDispatchOnly = false) { sessions ->
+            sessions.send(
+                sessionId = sessionId,
+                parts = parts,
+                delivery = delivery,
+                command = command,
+                slotId = slotId,
+                clientMsgId = stableClientMsgId,
+            )
         }
+    }
 
-    suspend fun <T> withAgentsClient(deviceId: String, operation: suspend (AgentsClient) -> T): T =
-        withTunnel(deviceId) { pooled ->
-            operation(AgentsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    /**
+     * Single source of truth for `aap.v1.Sessions/create`:
+     * strictly `preDispatchOnly = true`, and pins a single stable `clientRequestId` (and
+     * `initialClientMsgId` when `initialParts` is present) across any confirmed pre-dispatch retry.
+     */
+    suspend fun createAapSession(
+        deviceId: String,
+        agent: String? = null,
+        cwd: String? = null,
+        title: String? = null,
+        selections: Map<String, AapSelectionUpdate>? = null,
+        initialParts: List<AapContentPart>? = null,
+        clientRequestId: String = UUID.randomUUID().toString(),
+        initialClientMsgId: String? = if (!initialParts.isNullOrEmpty()) UUID.randomUUID().toString() else null,
+    ): AapCreateSessionResponse {
+        val stableRequestId = clientRequestId.ifBlank { UUID.randomUUID().toString() }
+        val stableInitialMsgId = if (!initialParts.isNullOrEmpty()) {
+            initialClientMsgId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        } else {
+            null
         }
+        return withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+            sessions.create(
+                agent = agent,
+                cwd = cwd,
+                title = title,
+                selections = selections,
+                initialParts = initialParts,
+                clientRequestId = stableRequestId,
+                initialClientMsgId = stableInitialMsgId,
+            )
+        }
+    }
 
-    suspend fun <T> withTerminalsClient(deviceId: String, operation: suspend (TerminalsClient) -> T): T =
-        withTunnel(deviceId) { pooled ->
-            operation(TerminalsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
-        }
+    /**
+     * Non-idempotent `aap.v1.Sessions/fork` lacks an idempotency key: strictly `preDispatchOnly = true`
+     * so post-dispatch `unavailable` never creates duplicate forked conversations.
+     */
+    suspend fun forkAapSession(
+        deviceId: String,
+        sessionId: String,
+        uptoTurnId: String? = null,
+        title: String? = null,
+    ): AapSession = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.fork(sessionId = sessionId, uptoTurnId = uptoTurnId, title = title)
+    }
+
+    /**
+     * Centralized retry policy for `aap.v1.Sessions/run_action`:
+     * only explicitly idempotent actions (e.g. `"reload"`) retry post-dispatch `unavailable`;
+     * session-creating or mutating actions like `"continue_with_provider"` and `"compact"` use
+     * `preDispatchOnly = true` to avoid duplicate execution.
+     */
+    suspend fun runAapSessionAction(
+        deviceId: String,
+        sessionId: String,
+        actionId: String,
+        input: String? = null,
+        idempotent: Boolean = isIdempotentAapSessionAction(actionId),
+    ): JsonElement = withAapSessions(deviceId, preDispatchOnly = !idempotent) { sessions ->
+        sessions.runAction(sessionId = sessionId, actionId = actionId, input = input)
+    }
+
+    /** Non-idempotent `aap.v1.Sessions/run_command`: strictly `preDispatchOnly = true`. */
+    suspend fun runAapSessionCommand(
+        deviceId: String,
+        sessionId: String,
+        commandId: String,
+        args: String? = null,
+    ): String? = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.runCommand(sessionId = sessionId, commandId = commandId, args = args)
+    }
+
+    /** Non-idempotent `aap.v1.Sessions/promote_queued`: strictly `preDispatchOnly = true`. */
+    suspend fun promoteQueuedAapMessage(
+        deviceId: String,
+        sessionId: String,
+        queueId: String,
+        mode: String = "steer",
+    ): AapSendResult = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.promoteQueued(sessionId = sessionId, queueId = queueId, mode = mode)
+    }
+
+    /** Non-idempotent `aap.v1.Sessions/interact`: strictly `preDispatchOnly = true`. */
+    suspend fun interactAapSession(
+        deviceId: String,
+        sessionId: String,
+        interactionId: String,
+        actionId: String,
+        input: JsonElement? = null,
+    ): Boolean = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.interact(
+            sessionId = sessionId,
+            interactionId = interactionId,
+            actionId = actionId,
+            input = input,
+        )
+    }
+
+    /**
+     * Session-ID-only `aap.v1.Sessions/interrupt`: strictly `preDispatchOnly = true`.
+     * Retrying after an ambiguous post-dispatch disconnect could interrupt a newly started
+     * subsequent/queued turn if the original stop request had already succeeded on the device.
+     */
+    suspend fun interruptAapSession(
+        deviceId: String,
+        sessionId: String,
+        slotId: String? = null,
+    ) = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.interrupt(
+            sessionId = sessionId,
+            slotId = slotId,
+        )
+    }
+
+    suspend fun <T> withDeviceClient(
+        deviceId: String,
+        preDispatchOnly: Boolean = false,
+        operation: suspend (DeviceClient) -> T,
+    ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
+        operation(DeviceClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    }
+
+    suspend fun <T> withAgentsClient(
+        deviceId: String,
+        preDispatchOnly: Boolean = false,
+        operation: suspend (AgentsClient) -> T,
+    ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
+        operation(AgentsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    }
+
+    suspend fun <T> withTerminalsClient(
+        deviceId: String,
+        preDispatchOnly: Boolean = false,
+        operation: suspend (TerminalsClient) -> T,
+    ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
+        operation(TerminalsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    }
 
     // ── Direct Typed Accessors (prefer `with*` for unary calls; streams use these directly) ──
 
@@ -787,7 +1138,8 @@ class DeviceTunnelPool(
             }
         }
         val callOpts = if (baseOpts.instance == null) baseOpts.withInstance(deviceId) else baseOpts
-        return withTunnel(deviceId) { pooled ->
+        val preDispatchOnly = isPreDispatchOnlyUnary(service, method, payload, callOpts)
+        return withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
             pooled.rpc.unary(service, method, payload, callOpts)
         }
     }
@@ -928,6 +1280,7 @@ class DeviceTunnelPool(
             opening.clear()
             entries = pool.values.toList()
             pool.clear()
+            reportedRelayedTunnelIds.clear()
         }
         for (entry in entries) {
             runCatching { entry.close() }
@@ -973,12 +1326,32 @@ class DeviceTunnelPool(
         const val MAX_USER_NAME_LENGTH = 64
         private const val TUNNEL_FRESH_MARGIN_MS = 60_000L
 
-        /** Errors guaranteed to happen before the server ever received the RPC (safe for `sessions.create`). */
+        /** Errors guaranteed to happen before the server ever received the RPC (safe for non-idempotent writes). */
         fun isPreDispatchTunnelError(err: Throwable): Boolean = when (err) {
             is UnauthenticatedException ->
                 err.source == "router" || (err.source == null && err.reason != "client_revoked" && err.reason != "client_not_paired")
             is UnavailableException -> err.message?.contains("client is closed", ignoreCase = true) == true
             else -> false
         }
+
+        /** Single source of truth for whether an `aap.v1.Sessions/run_action` action is safe to retry post-dispatch. */
+        fun isIdempotentAapSessionAction(actionId: String): Boolean = actionId == "reload"
+
+        /**
+         * Single source of truth for whether a bridged unary RPC must restrict retries to confirmed
+         * pre-dispatch tunnel errors (`preDispatchOnly = true`). Safe by default across all 7
+         * device services via [DeviceBusinessServices.isPostDispatchRetrySafe].
+         */
+        fun isPreDispatchOnlyUnary(
+            service: String,
+            method: String,
+            payload: JsonElement,
+            options: CallOptions = CallOptions.DEFAULT,
+        ): Boolean = !DeviceBusinessServices.isPostDispatchRetrySafe(
+            service = service,
+            method = method,
+            payload = payload,
+            options = options,
+        )
     }
 }

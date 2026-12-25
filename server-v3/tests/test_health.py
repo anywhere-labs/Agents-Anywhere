@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from aa_control.core.config import DesktopUpdateConfig, parse_desktop_update_env
+from aa_control.core.config import DesktopUpdateConfig, PreviewConfig, parse_desktop_update_env
 
 
 async def test_root_redirects_browsers_to_the_web_workbench(http_client) -> None:
@@ -65,6 +65,25 @@ async def test_auth_config_exposes_effective_web_origin(app, http_client) -> Non
 async def test_healthz_reports_version(http_client) -> None:
     body = (await http_client.get("/healthz")).json()
     assert body["ok"] is True and body["version"]
+    assert isinstance(body["previews_enabled"], bool)
+
+
+async def test_healthz_reports_previews_enabled(app, http_client) -> None:
+    app.state.settings = dataclasses.replace(
+        app.state.settings,
+        previews=PreviewConfig(enabled=False),
+    )
+    assert (await http_client.get("/healthz")).json()["previews_enabled"] is False
+
+    app.state.settings = dataclasses.replace(
+        app.state.settings,
+        previews=PreviewConfig(
+            enabled=True,
+            domain="preview.example.test",
+            frp_server_addr="frps.example.test:7000",
+        ),
+    )
+    assert (await http_client.get("/healthz")).json()["previews_enabled"] is True
 
 
 async def test_healthz_announces_the_desktop_release(app, http_client) -> None:

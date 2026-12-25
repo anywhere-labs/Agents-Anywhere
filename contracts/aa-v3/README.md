@@ -10,6 +10,10 @@ Single-source-of-truth JSON contracts and deterministic test vectors shared acro
 | `device-palette.json` | 16-swatch semantic device color order, notification hex values & primary-8 UTF-16 `* 31` hash fallback vectors | `server-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `composer-mentions-vectors.json` | Self-contained `@[label](#rN)` + `<aa-refs>` prompt compile & parse golden vectors | `web-v3`, `ios-v3`, `android-v3` |
 | `lan-tunnel-proof-vectors.json` | Local Direct (LAN Mode) `Noise_IK` tunnel proof & anti-replay verification vectors (added in LAN Mode) | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `export-context-stops.json` | Smart adaptive turn-count slider stops & ~50% midpoint default stop selection for session context export | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `nav-links.json` | Canonical `aa://` in-app navigation links & safe route allowlist vectors | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `notifications-and-live-activity.json` | Canonical 7 notification event types, stable `event_id` dedup, channel routing, multi-session Live Activity priority & `alert_focus`, and E2EE/collaborator redaction vectors | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `telemetry.json` | Product Improvement Program (anonymous telemetry & diagnostics) event whitelist, built-in agent/error-code allowlists, bucket boundaries, monthly rotating anon ID rules & env opt-out vectors | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 
 ## Updating a Contract
 

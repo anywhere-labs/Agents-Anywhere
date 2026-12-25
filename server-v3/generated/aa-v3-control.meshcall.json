@@ -3048,9 +3048,13 @@
                 },
                 "event_type": {
                   "enum": [
+                    "started",
+                    "progress",
                     "approval",
+                    "question",
                     "activity",
-                    "error"
+                    "error",
+                    "interrupted"
                   ],
                   "title": "Event Type",
                   "type": "string"
@@ -3118,6 +3122,114 @@
                   ],
                   "default": null,
                   "title": "Actor Role"
+                },
+                "todo_done": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Todo Done"
+                },
+                "todo_total": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Todo Total"
+                },
+                "detail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Detail"
+                },
+                "event_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Event Id"
+                },
+                "interaction_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Interaction Id"
+                },
+                "interaction_role": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Interaction Role"
+                },
+                "blocking": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Blocking"
+                },
+                "agent_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Agent Name"
+                },
+                "session_title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Session Title"
                 }
               },
               "required": [
@@ -3135,7 +3247,16 @@
             "agent_id",
             "title",
             "body",
-            "actor_role"
+            "actor_role",
+            "todo_done",
+            "todo_total",
+            "detail",
+            "event_id",
+            "interaction_id",
+            "interaction_role",
+            "blocking",
+            "agent_name",
+            "session_title"
           ],
           "response": {
             "module": "aa_control.core.models",

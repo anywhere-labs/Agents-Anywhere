@@ -32,19 +32,25 @@ import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassBadgePill
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.AlertButtonRole
+import dev.anywherelabs.uikit.GlassAlertActionButton
+import dev.anywherelabs.uikit.GlassAlertDialog
+import dev.anywherelabs.uikit.GlassAlertTextField
+import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.launch
 
 private sealed interface ShareAcceptUiState {
@@ -65,19 +71,20 @@ fun ShareAcceptSheet(
     state: AppState,
     token: String?,
 ) {
-    AASheet(
+    ModalSheet(
         visible = token != null,
         onDismiss = { state.dismissShareAcceptSheet() },
         allowsLarge = true,
         initialLarge = true,
     ) {
-        val currentToken = token ?: return@AASheet
-        val c = AA.colors
+        val currentToken = token ?: return@ModalSheet
+        val c = UIKit.colors
         val scope = rememberCoroutineScope()
         val signedInUser = (state.authState as? AuthState.SignedIn)?.user
 
         var uiState by remember(currentToken) { mutableStateOf<ShareAcceptUiState>(ShareAcceptUiState.Checking) }
         var accepting by remember(currentToken) { mutableStateOf(false) }
+        var confirmAccountSwitchToken by remember(currentToken) { mutableStateOf<String?>(null) }
 
         LaunchedEffect(currentToken, signedInUser?.id) {
             if (signedInUser == null) {
@@ -111,8 +118,8 @@ fun ShareAcceptSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASpinner(24.dp)
-                        AAText("正在核验共享邀请…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                        UIKitSpinner(24.dp)
+                        UIKitText("正在核验共享邀请…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     }
                 }
 
@@ -125,7 +132,7 @@ fun ShareAcceptSheet(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .background(c.sheetCard)
                             .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -135,17 +142,17 @@ fun ShareAcceptSheet(
                             Modifier.size(52.dp).clip(CircleShape).background(c.groupedFill),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol("Users", size = 24.dp, tint = c.label)
+                            UIKitSymbol("Users", size = 24.dp, tint = c.label)
                         }
-                        AAText(p.deviceName, font = AAFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
-                        AAText("由 $owner 共享 · 邀请你协作使用这台设备", font = AAFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
+                        UIKitText(p.deviceName, font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
+                        UIKitText("由 $owner 共享 · 邀请你协作使用这台设备", font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ShareInfoTag(formatSharePlatform(p.devicePlatform))
-                            ShareInfoTag(if (p.devicePresence == "online") "在线" else "离线")
-                            ShareInfoTag(if (isEncrypted) "端到端加密" else "标准保护")
+                            GlassBadgePill(formatSharePlatform(p.devicePlatform))
+                            GlassBadgePill(if (p.devicePresence == "online") "在线" else "离线")
+                            GlassBadgePill(if (isEncrypted) "端到端加密" else "标准保护")
                         }
                     }
 
@@ -153,7 +160,7 @@ fun ShareAcceptSheet(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .background(c.sheetCard)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -173,10 +180,10 @@ fun ShareAcceptSheet(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AASymbol("Lock", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
-                            AAText(
+                            UIKitSymbol("Lock", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+                            UIKitText(
                                 "这台电脑已开启端到端加密。接受后，你需要在侧边栏点击该设备发起配对，并请对方在电脑上核对 8 位安全码。",
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 color = c.label,
                                 modifier = Modifier.weight(1f),
                             )
@@ -195,27 +202,35 @@ fun ShareAcceptSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText("将加入当前账号", font = AAFonts.caption, color = c.secondaryLabel)
-                                AAText(
+                                UIKitText("将加入当前账号", font = UIKitFonts.caption, color = c.secondaryLabel)
+                                UIKitText(
                                     signedInUser.label,
-                                    font = AAFonts.subheadline,
+                                    font = UIKitFonts.subheadline,
                                     weight = 500,
                                     color = c.label,
                                     maxLines = 1,
                                 )
                                 signedInUser.email?.takeIf { it.isNotBlank() && it != signedInUser.label }?.let { email ->
-                                    AAText(email, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText(email, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                 }
                             }
-                            AAText(
-                                "切换账号",
-                                font = AAFonts.subheadline,
-                                weight = 500,
-                                color = c.label,
-                                modifier = Modifier.pressable(Press.Dim, enabled = !accepting) {
-                                    state.switchAccountForShareInvite(cur.token)
-                                },
-                            )
+                            Box(
+                                Modifier
+                                    .clip(ContinuousCapsule)
+                                    .background(c.groupedFill)
+                                    .pressable(Press.Dim, enabled = !accepting, label = "切换账号") {
+                                        confirmAccountSwitchToken = cur.token
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                UIKitText(
+                                    "切换账号",
+                                    font = UIKitFonts.footnote,
+                                    weight = 600,
+                                    color = c.label,
+                                )
+                            }
                         }
                     }
 
@@ -260,7 +275,7 @@ fun ShareAcceptSheet(
                             title = "暂不加入",
                             enabled = !accepting,
                             height = 44.dp,
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { state.dismissShareAcceptSheet() },
                         )
@@ -271,7 +286,7 @@ fun ShareAcceptSheet(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .background(c.sheetCard)
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -281,16 +296,16 @@ fun ShareAcceptSheet(
                             Modifier.size(52.dp).clip(CircleShape).background(c.green.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol("Check", size = 24.dp, tint = c.green)
+                            UIKitSymbol("Check", size = 24.dp, tint = c.green)
                         }
-                        AAText("已加入「${cur.deviceName}」", font = AAFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
-                        AAText(
+                        UIKitText("已加入「${cur.deviceName}」", font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
+                        UIKitText(
                             if (cur.requiresHostPairing) {
                                 "这台加密设备已加入侧边栏。打开设备后发起配对，请对方核对 8 位安全码即可连接。"
                             } else {
                                 "这台设备已出现在侧边栏的工作设备列表中。"
                             },
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             align = TextAlign.Center,
                         )
@@ -314,7 +329,7 @@ fun ShareAcceptSheet(
                         GlassButton(
                             title = "返回工作台",
                             height = 44.dp,
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { state.dismissShareAcceptSheet() },
                         )
@@ -325,7 +340,7 @@ fun ShareAcceptSheet(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .background(c.sheetCard)
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -335,10 +350,10 @@ fun ShareAcceptSheet(
                             Modifier.size(52.dp).clip(CircleShape).background(c.orange.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol("ShieldAlert", size = 24.dp, tint = c.orange)
+                            UIKitSymbol("ShieldAlert", size = 24.dp, tint = c.orange)
                         }
-                        AAText("无法使用此邀请链接", font = AAFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
-                        AAText(cur.message, font = AAFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
+                        UIKitText("无法使用此邀请链接", font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
+                        UIKitText(cur.message, font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (cur.allowAccountSwitch) {
@@ -347,13 +362,13 @@ fun ShareAcceptSheet(
                                 prominent = true,
                                 height = 48.dp,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { state.switchAccountForShareInvite(currentToken) },
+                                onClick = { confirmAccountSwitchToken = currentToken },
                             )
                         }
                         GlassButton(
                             title = "关闭",
                             height = 44.dp,
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { state.dismissShareAcceptSheet() },
                         )
@@ -361,6 +376,20 @@ fun ShareAcceptSheet(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+
+        confirmAccountSwitchToken?.let { switchToken ->
+            GlassConfirmDialog(
+                title = "切换账号？",
+                message = "将退出当前账号并前往登录页，以便使用其他账号接受此共享邀请。你的电脑代码和历史对话不会受影响。",
+                confirmLabel = "退出并切换",
+                destructive = true,
+                onDismiss = { confirmAccountSwitchToken = null },
+                onConfirm = {
+                    confirmAccountSwitchToken = null
+                    state.switchAccountForShareInvite(switchToken)
+                },
+            )
         }
     }
 }
@@ -373,33 +402,33 @@ fun PasteShareInviteDialog(
     onParsed: (token: String, serverOrigin: String?) -> Unit,
 ) {
     if (!visible) return
-    val c = AA.colors
+    val c = UIKit.colors
     var rawLink by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AALiquidAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
-        AAText("接受设备共享邀请", font = AAFonts.headline, color = c.label)
-        AAText("粘贴对方发来的共享链接（/share/accept），即可核验并加入该设备。", font = AAFonts.subheadline, color = c.secondaryLabel)
-        AAAlertTextField(
+    GlassAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
+        UIKitText("接受设备共享邀请", font = UIKitFonts.headline, color = c.label)
+        UIKitText("粘贴对方发来的设备共享链接，即可核验并加入该设备。", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+        GlassAlertTextField(
             value = rawLink,
-            placeholder = "https://.../share/accept#token=...",
+            placeholder = "粘贴共享邀请链接",
             onValueChange = {
                 rawLink = it
                 error = null
             },
         )
         if (error != null) {
-            AAText(error!!, font = AAFonts.caption, color = c.red)
+            UIKitText(error!!, font = UIKitFonts.caption, color = c.red)
         }
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AAAlertActionButton(
+            GlassAlertActionButton(
                 title = "取消",
                 role = AlertButtonRole.Cancel,
                 modifier = Modifier.weight(1f),
                 onClick = onDismiss,
             )
-            AAAlertActionButton(
+            GlassAlertActionButton(
                 title = "继续",
                 role = AlertButtonRole.Primary,
                 modifier = Modifier.weight(1f),
@@ -409,7 +438,7 @@ fun PasteShareInviteDialog(
                     if (parsed != null) {
                         onParsed(parsed.token, parsed.serverOrigin)
                     } else {
-                        error = "无法识别此链接，请确认已复制完整的 /share/accept 共享链接。"
+                        error = "无法识别此链接，请确认已复制完整的共享邀请链接。"
                     }
                 },
             )
@@ -418,27 +447,14 @@ fun PasteShareInviteDialog(
 }
 
 @Composable
-private fun ShareInfoTag(text: String) {
-    val c = AA.colors
-    Box(
-        Modifier
-            .clip(ContinuousCapsule)
-            .background(c.groupedFill)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    ) {
-        AAText(text, font = AAFonts.caption, weight = 500, color = c.secondaryLabel)
-    }
-}
-
-@Composable
 private fun ShareScopeBullet(symbol: String, tint: Color, text: String) {
-    val c = AA.colors
+    val c = UIKit.colors
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        AASymbol(symbol, size = 15.dp, tint = tint, modifier = Modifier.padding(top = 2.dp))
-        AAText(text, font = AAFonts.footnote, color = c.label, modifier = Modifier.weight(1f))
+        UIKitSymbol(symbol, size = 15.dp, tint = tint, modifier = Modifier.padding(top = 2.dp))
+        UIKitText(text, font = UIKitFonts.footnote, color = c.label, modifier = Modifier.weight(1f))
     }
 }
 
@@ -459,7 +475,7 @@ private fun mapShareInviteError(err: Throwable): Pair<String, Boolean> {
             "share_invite_exhausted" -> "此邀请链接已达到使用上限，请向设备所有者重新获取。" to false
             "share_invite_not_found" -> "找不到此邀请链接，请检查链接是否完整。" to false
             else -> if (err.isNotFound) {
-                "找不到此邀请链接，请检查链接是否完整（或确认服务端已升级至支持设备共享的版本）。" to false
+                "找不到此邀请链接，请检查链接是否完整或向设备所有者重新获取。" to false
             } else {
                 (err.message.ifBlank { "无法使用此邀请链接。" }) to false
             }

@@ -16,6 +16,7 @@ import {
   compareSemver,
   parseChangelogDocument,
   parseSemver,
+  resolveChangelogDir,
   runGenerator,
 } from "../scripts/generate-changelog.mjs"
 
@@ -151,7 +152,7 @@ describe("compile-time structured changelog pipeline", () => {
     const webRoot = process.cwd()
     const pkg = JSON.parse(fs.readFileSync(path.join(webRoot, "package.json"), "utf8")) as { version: string }
     const res = runGenerator({
-      changelogDir: path.resolve(webRoot, "..", "changelog"),
+      changelogDir: resolveChangelogDir(webRoot),
       localVersion: pkg.version,
       outputPath: path.join(webRoot, "lib/generated/changelog.ts"),
       check: true,

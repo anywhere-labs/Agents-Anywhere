@@ -6,9 +6,10 @@ import { describe, expect, it } from "vitest"
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("Orches pages, workspace, side panel & settings polish contracts", () => {
-  it("polishes OrchesCliLanding with mobile top blur, animated FAQ, uninstall confirm, and zero flicker", () => {
+  it("polishes OrchesCliLanding with desktop top blur (yielding mobile to CollapsedNavBar), animated FAQ, uninstall confirm, and zero flicker", () => {
     const src = fs.readFileSync(path.join(ROOT, "components/orches/orches-cli-landing.tsx"), "utf8")
-    expect(src).toContain('<ProgressiveBlur direction="top" className="z-10" />')
+    expect(src).toContain('<ProgressiveBlur direction="top" variant="regular" className="z-10 hidden md:block" />')
+    expect(src).toContain('data-soft-edge-scroller=""')
     expect(src).toContain("hasDesktopCli && cliLoading")
     expect(src).toContain("confirmUninstallCli")
     expect(src).toContain("aa-changelog-details")
@@ -22,6 +23,11 @@ describe("Orches pages, workspace, side panel & settings polish contracts", () =
     expect(src).not.toContain("assistantFooterOffDesc")
     expect(src).not.toContain('openSettings("orches")')
     expect(src).toContain('openSettings("developer")')
+    // EmbedOrchesView wraps OrchesCliLanding in `.aa-mobile-embed-page`, which already applies
+    // `--aa-inset-top`, `--aa-inset-bottom`, and 20px/24px horizontal safe-area gutters.
+    // Re-applying `--aa-inset-top` inside OrchesCliLanding doubles the top blank gap on iOS & Android.
+    expect(src).not.toContain("pt-[calc(var(--aa-inset-top")
+    expect(src).toContain('Array.isArray(cliStatus?.skillTargets)')
 
     const devSrc = fs.readFileSync(path.join(ROOT, "components/workbench/settings-developer.tsx"), "utf8")
     expect(devSrc).toContain("orchesAssistantEnabled")

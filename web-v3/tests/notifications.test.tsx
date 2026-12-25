@@ -38,10 +38,12 @@ describe("notifications core logic & settings", () => {
     expect(resolveNotificationPrefs(undefined)).toEqual({
       enabled: true,
       onApproval: true,
+      onQuestion: true,
       onComplete: true,
       onError: true,
       notifySharedActivity: false,
       sound: true,
+      questionSound: false,
       onlyWhenBackground: true,
       webPushEnabled: false,
     })
@@ -49,17 +51,21 @@ describe("notifications core logic & settings", () => {
     expect(
       resolveNotificationPrefs({
         notificationsEnabled: false,
+        notifyOnQuestion: false,
         notifySharedActivity: true,
         notifySound: false,
+        notifyQuestionSound: true,
         webPushEnabled: true,
       })
     ).toEqual({
       enabled: false,
       onApproval: true,
+      onQuestion: false,
       onComplete: true,
       onError: true,
       notifySharedActivity: true,
       sound: false,
+      questionSound: true,
       onlyWhenBackground: true,
       webPushEnabled: true,
     })
@@ -82,7 +88,7 @@ describe("notifications core logic & settings", () => {
   it("applies master toggle, event filters, and background/focused-view suppression cleanly", () => {
     const base = resolveNotificationPrefs(undefined)
 
-    // Suppressed when focused and viewing the exact same conversation
+    // Suppressed when focused and viewing the exact same conversation (even if onlyWhenBackground is false)
     expect(
       shouldDeliverClientNotification({
         prefs: base,
@@ -91,11 +97,27 @@ describe("notifications core logic & settings", () => {
         isViewingTarget: true,
       })
     ).toBe(false)
-
-    // Delivered when focused on a different view
     expect(
       shouldDeliverClientNotification({
-        prefs: base,
+        prefs: { ...base, onlyWhenBackground: false },
+        kind: "error",
+        isWindowFocused: true,
+        isViewingTarget: true,
+      })
+    ).toBe(false)
+
+    // Viewing a DIFFERENT conversation in foreground honors onlyWhenBackground
+    expect(
+      shouldDeliverClientNotification({
+        prefs: base, // onlyWhenBackground: true
+        kind: "approval",
+        isWindowFocused: true,
+        isViewingTarget: false,
+      })
+    ).toBe(false)
+    expect(
+      shouldDeliverClientNotification({
+        prefs: { ...base, onlyWhenBackground: false },
         kind: "approval",
         isWindowFocused: true,
         isViewingTarget: false,
@@ -112,21 +134,19 @@ describe("notifications core logic & settings", () => {
       })
     ).toBe(true)
 
-    // Delivered in foreground when onlyWhenBackground is disabled
-    expect(
-      shouldDeliverClientNotification({
-        prefs: { ...base, onlyWhenBackground: false },
-        kind: "error",
-        isWindowFocused: true,
-        isViewingTarget: true,
-      })
-    ).toBe(true)
-
     // Per-event & master off guards
     expect(
       shouldDeliverClientNotification({
         prefs: { ...base, onComplete: false },
         kind: "complete",
+        isWindowFocused: false,
+        isViewingTarget: false,
+      })
+    ).toBe(false)
+    expect(
+      shouldDeliverClientNotification({
+        prefs: { ...base, onQuestion: false },
+        kind: "question",
         isWindowFocused: false,
         isViewingTarget: false,
       })

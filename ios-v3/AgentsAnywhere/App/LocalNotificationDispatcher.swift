@@ -15,15 +15,29 @@ enum LocalNotificationDispatcher {
         encryptedDevice: Bool,
         agentID: String?,
         deviceColor: String?,
+        eventID: String? = nil,
+        interactionID: String? = nil,
+        interactionRole: String? = nil,
+        blocking: Bool? = nil,
         soundEnabled: Bool = true,
         forceForegroundBanner: Bool = false,
         style: NotificationDecorationStyle = .automatic
     ) async throws {
+        let lowerEvent = eventType.lowercased()
+        let isSilent = !soundEnabled
         let mutable = UNMutableNotificationContent()
-        mutable.title = encryptedDevice ? "Agents Anywhere" : title
-        mutable.body = encryptedDevice ? "加密设备有新动态，请打开应用查看。" : body
-        if soundEnabled {
+        mutable.title = encryptedDevice ? E2EENotificationRedaction.pushTitle : title
+        mutable.body = encryptedDevice ? E2EENotificationRedaction.genericAlert(for: lowerEvent) : body
+        if !isSilent {
             mutable.sound = .default
+        }
+        switch lowerEvent {
+        case "approval", "error":
+            mutable.interruptionLevel = .timeSensitive
+        case "question":
+            mutable.interruptionLevel = .passive
+        default:
+            mutable.interruptionLevel = .active
         }
         let threadID = (!encryptedDevice && sessionID != nil)
             ? "session:\(sessionID!)"
@@ -32,20 +46,38 @@ enum LocalNotificationDispatcher {
 
         var aaDict: [String: Any] = [
             "v": 1,
-            "event_type": eventType,
+            "event_type": lowerEvent,
             "device_id": deviceID,
             "encrypted": encryptedDevice,
         ]
+        if isSilent {
+            aaDict["silent"] = true
+        }
+        if let eventID, !eventID.isEmpty {
+            aaDict["event_id"] = eventID
+        }
         if !encryptedDevice, let sessionID {
             aaDict["session_id"] = sessionID
         }
         if !encryptedDevice, let agentID {
             aaDict["agent_id"] = agentID
         }
+        if !encryptedDevice, let interactionID, !interactionID.isEmpty {
+            aaDict["interaction_id"] = interactionID
+        }
+        if !encryptedDevice, let interactionRole, !interactionRole.isEmpty {
+            aaDict["interaction_role"] = interactionRole
+        }
+        if !encryptedDevice, let blocking {
+            aaDict["blocking"] = blocking
+        }
         if let deviceColor {
             aaDict["device_color"] = deviceColor
         }
-        var userInfo: [String: Any] = ["aa": aaDict]
+        var userInfo: [String: Any] = [
+            "aa": aaDict,
+            "aa_local_dispatched": true,
+        ]
         if forceForegroundBanner {
             userInfo["aa_preview_banner"] = true
         }
@@ -57,7 +89,8 @@ enum LocalNotificationDispatcher {
             deviceColor: deviceColor
         )
         let decorated = NotificationContentDecorator.decorate(mutable, spec: spec, style: style)
-        let requestID = "aa-local-\(eventType)-\(UUID().uuidString)"
+        let requestID = eventID.map { "aa-local-\(NotificationEventID.sha256Hex($0).prefix(16))" }
+            ?? "aa-local-\(lowerEvent)-\(UUID().uuidString)"
         let request = UNNotificationRequest(identifier: requestID, content: decorated, trigger: nil)
         try await UNUserNotificationCenter.current().add(request)
     }
@@ -74,7 +107,7 @@ enum LocalNotificationDispatcher {
         let targetDevice = model.devices.first(where: { $0.presence == "online" }) ?? model.devices.first
         let deviceID = targetDevice?.id ?? "dev_mac_studio"
         let deviceName = targetDevice?.name ?? "Mac Studio"
-        let encrypted = targetDevice?.modeHint == "encrypted"
+        let encrypted = model.shouldRedactLocalNotification(for: deviceID)
         let resolvedColor = DevicePalette.resolve(deviceID: deviceID, customColorID: targetDevice?.color).id
         let sampleSession = model.mergedSessions.first(where: { $0.deviceID == deviceID }) ?? model.mergedSessions.first
         let agentID = encrypted ? nil : (sampleSession?.agent ?? "claude")

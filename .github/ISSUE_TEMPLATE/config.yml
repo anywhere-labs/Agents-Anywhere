@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全漏洞私密上报 / Security Vulnerability
+    url: https://github.com/anywhere-labs/Agents-Anywhere/security/advisories/new
+    about: 切勿在公开 Issue 中披露安全漏洞，请使用 GitHub 私密安全通告上报。 / Please do not disclose security vulnerabilities in public issues; report them privately via GitHub Security Advisories.
+  - name: 使用指南与帮助中心 / Documentation & Help Center
+    url: https://agents-anywhere.com/help
+    about: 查看配置说明、常见问题与各端使用指南。 / Browse setup guides, FAQs, and client documentation.

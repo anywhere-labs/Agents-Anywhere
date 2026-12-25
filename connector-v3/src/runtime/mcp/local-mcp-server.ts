@@ -26,6 +26,12 @@ import readline from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
 import type { SelectionValue } from "@anywhere-labs/aap";
+import {
+  DEFAULT_APP_CHANNEL,
+  getChannelProfile,
+  resolveChannel,
+  type ResolveChannelOptions,
+} from "../../common/channel.js";
 import { resolveAliasedIdempotencyKey } from "../../common/idempotency-cache.js";
 import { writeAtomicFileSync } from "../../common/paths.js";
 import type { DeviceMode } from "../../contracts/timeline-types.js";
@@ -43,7 +49,11 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { StateDb } from "../../storage/state-db.js";
 
 export const LOCAL_MCP_DISCOVERY_FILE = "local-mcp.json";
-export const DEFAULT_LOCAL_MCP_PORT = 18940;
+export const DEFAULT_LOCAL_MCP_PORT = getChannelProfile(DEFAULT_APP_CHANNEL).defaultLocalMcpPort;
+
+export function resolveDefaultLocalMcpPort(opts?: ResolveChannelOptions): number {
+  return getChannelProfile(resolveChannel(opts)).defaultLocalMcpPort;
+}
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 
 export const LOCAL_MCP_SERVER_INSTRUCTIONS =

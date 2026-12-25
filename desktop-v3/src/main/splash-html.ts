@@ -3,6 +3,7 @@
  * unit tests can validate markup, theme colors, proportions, and reduced-motion rules in Node).
  */
 
+import { getDesktopChannelProfile } from "./channel.js";
 import { resolveWindowChromeColors } from "./window-chrome.js";
 
 /**
@@ -17,16 +18,28 @@ export const SPLASH_WORDMARK = {
 
 export const SPLASH_FADE_MS = 220;
 
-export function buildSplashOverlayHtml(isDark: boolean): string {
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;")
+    .replace(/"/gu, "&quot;");
+}
+
+export function buildSplashOverlayHtml(
+  isDark: boolean,
+  appName: string = getDesktopChannelProfile().appName,
+): string {
   const chrome = resolveWindowChromeColors(isDark);
   const bg = chrome.bg;
   const fg = chrome.symbolColor;
+  const safeAppName = escapeHtmlAttr(appName);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
-<title>Agents Anywhere</title>
+<title>${safeAppName}</title>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -74,8 +87,8 @@ export function buildSplashOverlayHtml(isDark: boolean): string {
 </style>
 </head>
 <body>
-  <main class="splash" role="status" aria-label="Agents Anywhere">
-    <svg class="wordmark" viewBox="${SPLASH_WORDMARK.viewBox}" role="img" aria-label="Agents Anywhere">
+  <main class="splash" role="status" aria-label="${safeAppName}">
+    <svg class="wordmark" viewBox="${SPLASH_WORDMARK.viewBox}" role="img" aria-label="${safeAppName}">
       <path d="${SPLASH_WORDMARK.path}" />
     </svg>
   </main>
@@ -83,6 +96,9 @@ export function buildSplashOverlayHtml(isDark: boolean): string {
 </html>`;
 }
 
-export function buildSplashOverlayDataUrl(isDark: boolean): string {
-  return `data:text/html;charset=utf-8,${encodeURIComponent(buildSplashOverlayHtml(isDark))}`;
+export function buildSplashOverlayDataUrl(
+  isDark: boolean,
+  appName: string = getDesktopChannelProfile().appName,
+): string {
+  return `data:text/html;charset=utf-8,${encodeURIComponent(buildSplashOverlayHtml(isDark, appName))}`;
 }

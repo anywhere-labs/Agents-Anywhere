@@ -861,7 +861,7 @@ export class PreviewManager {
       throw new PreviewError("previews_unavailable", "preview control API is not configured");
     }
     const entry = this.previews.get(previewId);
-    if (!entry) {
+    if (!entry || entry.closing) {
       throw new PreviewError("preview_not_found", `preview not found: ${previewId}`);
     }
     if (
@@ -888,6 +888,10 @@ export class PreviewManager {
       );
     }
 
+    if (this.disposed || entry.closing || this.previews.get(previewId) !== entry) {
+      throw new PreviewError("preview_not_found", `preview not found: ${previewId}`);
+    }
+
     entry.info = {
       ...entry.info,
       visibility: updated.visibility ?? options.visibility ?? entry.info.visibility,
@@ -911,7 +915,7 @@ export class PreviewManager {
 
   async close(previewId: string): Promise<void> {
     const entry = this.previews.get(previewId);
-    if (!entry) {
+    if (!entry || entry.closing) {
       throw new PreviewError("preview_not_found", `preview not found: ${previewId}`);
     }
     entry.closing = true;

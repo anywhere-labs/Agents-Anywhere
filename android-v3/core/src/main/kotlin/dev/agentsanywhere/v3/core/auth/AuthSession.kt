@@ -107,7 +107,7 @@ class AuthSession(
         return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
     }
 
-    suspend fun startOidc(serverUrl: String, redirectUri: String = DEFAULT_OIDC_REDIRECT_URI): OAuthStartResponse {
+    suspend fun startOidc(serverUrl: String, redirectUri: String = defaultOidcRedirectUri): OAuthStartResponse {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         return httpClientFactory(normalized).oauthStart(redirectUri)
     }
@@ -116,7 +116,7 @@ class AuthSession(
         serverUrl: String,
         code: String,
         state: String,
-        redirectUri: String = DEFAULT_OIDC_REDIRECT_URI,
+        redirectUri: String = defaultOidcRedirectUri,
     ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
@@ -388,6 +388,8 @@ class AuthSession(
     companion object {
         const val DEFAULT_STORAGE_KEY = "aa.v3.auth.session"
         const val DEFAULT_OIDC_REDIRECT_URI = "agents-anywhere://auth/callback"
+        val defaultOidcRedirectUri: String
+            get() = dev.agentsanywhere.v3.core.AppChannelConfig.current.oidcRedirectUri
         private const val CLIENT_ID_PREFIX = "aa.v3.client_id."
         private const val FRESH_MARGIN_MS = 60_000L
 

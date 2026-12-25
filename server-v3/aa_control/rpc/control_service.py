@@ -1,3 +1,21 @@
+"""`@service("aa.v3.Control")` MeshCall RPC adapter translating Router principals
+(`user:<uid>/client:<cid>` vs `device:<did>`), marshaling calls onto the FastAPI app event
+loop, and mapping `ControlError` to structured `MeshCallError` codes.
+
+Invariants:
+- `_translate_error` maps `DeviceOfflineError` to `"device_offline"` (NEVER `"unavailable"`)
+  so routine calls to offline devices cannot trip `meshcall-router`'s circuit breaker on
+  `aa.v3.Control`.
+- `mark_shutting_down()` prevents graceful worker shutdown from flapping devices offline.
+- `_stream_on_app_loop` uses a bounded 128-item drop-oldest queue and cancels the app-loop
+  pump on consumer disconnect.
+
+Gotchas:
+- MeshCall's serving worker may run on a separate event loop from FastAPI/SQLAlchemy/Redis:
+  every DB or Redis call MUST marshal via `_on_app_loop` / `_stream_on_app_loop`.
+- Changing any RPC signature requires `MESHCALL_STRICT=1 uv run python scripts/export_contracts.py`.
+"""
+
 import asyncio
 import contextlib
 import secrets
@@ -552,6 +570,15 @@ class ControlRpcService:
         title: str | None = None,
         body: str | None = None,
         actor_role: Literal["owner", "collaborator"] | None = None,
+        todo_done: int | None = None,
+        todo_total: int | None = None,
+        detail: str | None = None,
+        event_id: str | None = None,
+        interaction_id: str | None = None,
+        interaction_role: str | None = None,
+        blocking: bool | None = None,
+        agent_name: str | None = None,
+        session_title: str | None = None,
     ) -> PushNotificationAck:
         """Enqueue a push notification for the device owner (strips content for encrypted devices)."""
         device = _require_device(ctx)
@@ -561,9 +588,18 @@ class ControlRpcService:
                 event_type=event_type,
                 session_id=session_id,
                 agent_id=agent_id,
+                agent_name=agent_name,
+                session_title=session_title,
                 title=title,
                 body=body,
                 actor_role=actor_role,
+                todo_done=todo_done,
+                todo_total=todo_total,
+                detail=detail,
+                event_id=event_id,
+                interaction_id=interaction_id,
+                interaction_role=interaction_role,
+                blocking=blocking,
             )
             return await self._on_app_loop(
                 self._push.notify_from_device(

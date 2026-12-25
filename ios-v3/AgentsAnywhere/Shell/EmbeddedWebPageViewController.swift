@@ -346,6 +346,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
             self?.updateDeviceTerminalExtraKeys()
         }
+        terminalBridge.onTerminalAttached = { [weak self] in
+            self?.model.recordTelemetryFeature(.terminal)
+        }
         bindBridge()
         observeAppModelDevices()
 
@@ -391,10 +394,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var lastSyncedDeviceRoutePaired: Bool?
     private var lastSyncedDeviceRouteTrustRevision: UInt64 = 0
     private var lastSyncedDeviceRouteLanRevision: UInt64 = 0
+    private var lastSyncedOrchesDevices: [ListDevicesResponseDeviceRecord] = []
+    private var lastSyncedOrchesTrustRevision: UInt64 = 0
+    private var lastSyncedOrchesLanRevision: UInt64 = 0
+    private var lastSyncedChatRouteKey: String?
+    private var lastSyncedChatRouteIsShared: Bool?
+    private var lastSyncedChatRouteOwnerName: String?
     private var lastConversationTrustRevision: UInt64 = 0
 
     private func encodedDevicesJSON() -> JSONValue? {
         model.devicesJsonForBridge()
+    }
+
+    private func pairedDeviceIDsForBridge() -> [String] {
+        model.devices.filter { model.isDevicePaired($0.id) }.map(\.id)
     }
 
     private func observeAppModelDevices() {
@@ -432,29 +445,83 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func syncActiveDeviceRouteIfNeeded() {
-        guard case .device(let deviceID) = currentDestination else { return }
-        let device = model.devices.first(where: { $0.id == deviceID })
-        let isEncrypted = device?.modeHint == "encrypted"
-        let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
-        let trustRev = model.trustRevision
-        let lanRev = model.lanRevision
-        guard device != lastSyncedDeviceRouteRecord
-            || paired != lastSyncedDeviceRoutePaired
-            || trustRev != lastSyncedDeviceRouteTrustRevision
-            || lanRev != lastSyncedDeviceRouteLanRevision
-        else { return }
-        lastSyncedDeviceRouteRecord = device
-        lastSyncedDeviceRoutePaired = paired
-        lastSyncedDeviceRouteTrustRevision = trustRev
-        lastSyncedDeviceRouteLanRevision = lanRev
-        webHost.send(.chromeRoute(BridgeRoute(
-            kind: "device",
-            deviceID: deviceID,
-            encrypted: isEncrypted,
-            paired: paired,
-            userID: model.currentUser?.id,
-            devices: encodedDevicesJSON()
-        )))
+        switch currentDestination {
+        case .conversation(let deviceID, let sessionID):
+            let device = model.devices.first(where: { $0.id == deviceID })
+            let routeKey = "\(deviceID):\(sessionID)"
+            let isShared: Bool? = device?.isShared
+            let ownerName: String? = isShared == true ? device?.ownerDisplayName : nil
+            guard routeKey != lastSyncedChatRouteKey
+                || isShared != lastSyncedChatRouteIsShared
+                || ownerName != lastSyncedChatRouteOwnerName
+            else { return }
+            lastSyncedChatRouteKey = routeKey
+            lastSyncedChatRouteIsShared = isShared
+            lastSyncedChatRouteOwnerName = ownerName
+            let isEncrypted = device?.modeHint == "encrypted"
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "chat",
+                deviceID: deviceID,
+                sessionID: sessionID,
+                encrypted: isEncrypted,
+                paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
+                me: model.currentUser?.label,
+                userID: model.currentUser?.id,
+                isShared: isShared,
+                sharedOwnerName: ownerName
+            )))
+            return
+        case .device(let deviceID):
+            let device = model.devices.first(where: { $0.id == deviceID })
+            let isEncrypted = device?.modeHint == "encrypted"
+            let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+            let trustRev = model.trustRevision
+            let lanRev = model.lanRevision
+            guard device != lastSyncedDeviceRouteRecord
+                || paired != lastSyncedDeviceRoutePaired
+                || trustRev != lastSyncedDeviceRouteTrustRevision
+                || lanRev != lastSyncedDeviceRouteLanRevision
+            else { return }
+            lastSyncedDeviceRouteRecord = device
+            lastSyncedDeviceRoutePaired = paired
+            lastSyncedDeviceRouteTrustRevision = trustRev
+            lastSyncedDeviceRouteLanRevision = lanRev
+            let requestedTab: String?
+            if let pending = model.pendingDeviceTab, pending.deviceID == deviceID {
+                requestedTab = pending.tab
+                model.pendingDeviceTab = nil
+            } else {
+                requestedTab = nil
+            }
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "device",
+                deviceID: deviceID,
+                tab: requestedTab,
+                encrypted: isEncrypted,
+                paired: paired,
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON()
+            )))
+        case .orches:
+            let devicesSnapshot = model.devices
+            let trustRev = model.trustRevision
+            let lanRev = model.lanRevision
+            guard devicesSnapshot != lastSyncedOrchesDevices
+                || trustRev != lastSyncedOrchesTrustRevision
+                || lanRev != lastSyncedOrchesLanRevision
+            else { return }
+            lastSyncedOrchesDevices = devicesSnapshot
+            lastSyncedOrchesTrustRevision = trustRev
+            lastSyncedOrchesLanRevision = lanRev
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "orches",
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON(),
+                pairedDeviceIDs: pairedDeviceIDsForBridge()
+            )))
+        default:
+            return
+        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -526,7 +593,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 sv.topEdgeEffect.isHidden = false
                 setContentScrollView(sv, for: .top)
             }
-        case .device, .drive:
+        case .device, .drive, .orches:
             syncNavigationBarHidden(isChromeModalOpen)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
@@ -582,6 +649,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.dynamicSubtitle = nil
             self.dynamicActions = []
             self.isChromeModalOpen = false
+            self.webHost.resetHorizontalGestureLock()
             self.terminalBridge.detachAll()
             for task in activeStreams.values { task.cancel() }
             activeStreams.removeAll()
@@ -589,6 +657,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         switch destination {
         case .newSession(let deviceID, let agentID, let cwd):
+            webHost.resetHorizontalGestureLock()
             teardownConversationChrome()
             setWebViewCoveredByNativeCanvas(true)
             showNewSessionCanvas(true)
@@ -605,6 +674,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             let device = model.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
+            let isShared: Bool? = device?.isShared
+            let ownerName: String? = isShared == true ? device?.ownerDisplayName : nil
+            lastSyncedChatRouteKey = "\(deviceID):\(sessionID)"
+            lastSyncedChatRouteIsShared = isShared
+            lastSyncedChatRouteOwnerName = ownerName
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "chat",
                 deviceID: deviceID,
@@ -612,7 +686,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 encrypted: isEncrypted,
                 paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
                 me: model.currentUser?.label,
-                userID: model.currentUser?.id
+                userID: model.currentUser?.id,
+                isShared: isShared,
+                sharedOwnerName: ownerName
             )))
 
         case .device(let deviceID):
@@ -625,9 +701,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastSyncedDeviceRouteRecord = device
             lastSyncedDeviceRoutePaired = paired
             lastSyncedDeviceRouteTrustRevision = model.trustRevision
+            let requestedTab: String?
+            if let pending = model.pendingDeviceTab, pending.deviceID == deviceID {
+                requestedTab = pending.tab
+                model.pendingDeviceTab = nil
+            } else {
+                requestedTab = nil
+            }
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "device",
                 deviceID: deviceID,
+                tab: requestedTab,
                 encrypted: isEncrypted,
                 paired: paired,
                 userID: model.currentUser?.id,
@@ -639,6 +723,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             showNewSessionCanvas(false)
             setWebViewCoveredByNativeCanvas(false)
             webHost.send(.chromeRoute(BridgeRoute(kind: "drive", path: path)))
+
+        case .orches:
+            teardownConversationChrome()
+            showNewSessionCanvas(false)
+            setWebViewCoveredByNativeCanvas(false)
+            lastSyncedOrchesDevices = model.devices
+            lastSyncedOrchesTrustRevision = model.trustRevision
+            lastSyncedOrchesLanRevision = model.lanRevision
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "orches",
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON(),
+                pairedDeviceIDs: pairedDeviceIDsForBridge()
+            )))
         }
 
         updateDeviceRecoveryBanner()
@@ -659,7 +757,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         switch currentDestination {
         case .newSession:
             return
-        case .conversation, .device, .drive:
+        case .conversation, .device, .drive, .orches:
             break
         }
         if let rawScroll = ProcessInfo.processInfo.environment["AA_DEBUG_SCROLL_Y"],
@@ -738,6 +836,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         conv.onNotice = { [weak self] message, tone in
             self?.overlays.presentToast(message: message, tone: tone)
         }
+        conv.onOpenContinuedSession = { [weak self] newSessionID in
+            guard let self else { return }
+            self.model.destination = .conversation(deviceID: deviceID, sessionID: newSessionID)
+            self.configure(for: self.model.destination)
+        }
         conv.onLiveActivityRelevantChange = { [weak self] in
             self?.model.syncLiveActivity()
         }
@@ -767,10 +870,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 if let sv = self.webView?.scrollView, sv.isDecelerating || sv.isDragging {
                     sv.setContentOffset(sv.contentOffset, animated: false)
                 }
-                if self.webHost.dynamicBottomInset > 0, self.webHost.isWithinDirectSmoothScrollRange {
-                    self.webHost.scrollToBottomIncludingDynamicInset(animated: true)
-                }
-                self.webHost.send(.scroll(to: "bottom"))
+                self.webHost.scrollToBottom(forSend: false)
             },
             onOpenURL: { [weak self] url in
                 self?.overlays.presentSafari(urlString: url.absoluteString)
@@ -1021,23 +1121,29 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     expectExpandedComposer: false
                 )
                 let directSmooth = self.webHost.isWithinDirectSmoothScrollRange
-                self.webHost.applyDynamicBottomInset(
-                    targetDynamic,
-                    duration: 0.25,
-                    curveOptions: .curveEaseOut,
-                    allowOffsetFollow: true,
-                    forceScrollToBottom: directSmooth
-                )
-                if !directSmooth {
-                    self.webHost.send(.scroll(to: "bottom"))
+                if directSmooth {
+                    self.webHost.applyDynamicBottomInset(
+                        targetDynamic,
+                        duration: 0.25,
+                        curveOptions: .curveEaseOut,
+                        allowOffsetFollow: true,
+                        forceScrollToBottom: true,
+                        onSettled: { [weak self] in
+                            self?.webHost.handoffSendFollowToJSIfActive()
+                        }
+                    )
                 } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
-                        guard let self, self.webHost.isFollowingSendToBottom else { return }
-                        self.webHost.send(.scroll(to: "bottom"))
-                    }
+                    self.webHost.applyDynamicBottomInset(
+                        targetDynamic,
+                        duration: 0.25,
+                        curveOptions: .curveEaseOut,
+                        allowOffsetFollow: true,
+                        forceScrollToBottom: false
+                    )
+                    self.webHost.scrollToBottom(forSend: true)
                 }
             } else if !self.webHost.isWithinDirectSmoothScrollRange {
-                self.webHost.send(.scroll(to: "bottom"))
+                self.webHost.scrollToBottom(forSend: true)
             }
 
             let succeeded = await conv.send(
@@ -1176,6 +1282,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             )
 
             syncRightBarItems([driveUploadBarItem, driveNewFolderBarItem], on: navigationItem)
+
+        case .orches:
+            syncTitleView(leadingTitleView, on: navigationItem)
+            if headerModel.title != "Orches" { headerModel.title = "Orches" }
+            headerModel.subtitle = nil
+            headerModel.status = nil
+            headerModel.showsIdentityMark = false
+            syncRightBarItems(nil, on: navigationItem)
         }
     }
 
@@ -1366,6 +1480,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             guard let self, let conv = self.conversationModel else { return }
             Task {
                 if let forked = await conv.forkSession() {
+                    self.model.prependSession(forked, deviceID: deviceID, forkedFromSessionID: sessionID)
                     self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
                     self.configure(for: self.model.destination)
                 }
@@ -1407,9 +1522,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 device: device,
                 conversation: self.conversationModel,
                 summary: summary,
-                enabled: self.model.liveActivitiesEnabled
+                enabled: self.model.liveActivitiesEnabled,
+                isLanDirect: self.model.isLanDirectOrLanOnly(deviceID)
             )
             let nowPinned = self.model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
+            if !nowPinned
+                || self.conversationModel?.isStreaming == true
+                || self.conversationModel?.isWaitingInteraction == true
+                || summary?.hasPendingNonBlockingQuestion == true
+            {
+                self.model.syncLiveActivity()
+            }
             self.overlays.presentToast(
                 message: nowPinned ? "已固定到灵动岛" : "已取消固定灵动岛",
                 tone: "info"
@@ -1444,7 +1567,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             title: "导出上下文",
             image: AppSymbolImage.named("file.output", pointSize: 18)
         ) { [weak self] _ in
-            self?.presentExportContextSheet(deviceID: deviceID)
+            self?.presentExportContextSheet(deviceID: deviceID, sessionID: sessionID)
         }
 
         let exportJSONAction = UIAction(
@@ -1504,13 +1627,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         present(host, animated: true)
     }
 
-    private func presentExportContextSheet(deviceID: String) {
+    private func presentExportContextSheet(deviceID: String, sessionID: String) {
+        model.recordTelemetryFeature(.exportContext)
         editorController.finishEditing()
-        let deviceName = model.devices.first(where: { $0.id == deviceID })?.name
         let sheet = ExportContextSheet(
-            snapshot: conversationModel?.latestRawSnapshot,
-            session: conversationModel?.session,
-            deviceName: deviceName,
+            deviceID: deviceID,
+            sessionID: sessionID,
+            tunnels: model.tunnels,
             onCopyMarkdown: { [weak self] artifact in
                 UIPasteboard.general.string = artifact.content
                 self?.overlays.presentToast(message: "已复制上下文（约 \(artifact.estimatedTokens) tokens）", tone: "success")
@@ -1644,6 +1767,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentPanelSheet(_ request: PanelSheetRequest) {
+        model.recordTelemetryPanelTab(request.initialTab)
         // Create the auxiliary panel WebView on demand and tear it down immediately on dismiss so we never
         // keep a second 3-process WebKit stack (WebContent + GPU + Networking, ~92 MiB) burning RAM/wakeups
         // in the background while the user is only chatting.
@@ -1776,7 +1900,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             keyboardOverlap: Double(currentKeyboardOverlap),
             composerExpanded: metrics.composerExpanded,
             isDraftEmptySingleLine: isDraftEmptySingleLine,
-            hasUpperDockOrBlocking: hasUpperDockOrBlocking
+            hasUpperDockOrBlocking: hasUpperDockOrBlocking,
+            hasBlockingInteraction: metrics.hasBlockingInteraction,
+            blockingDockHeight: metrics.blockingDockHeight.map { Double($0) }
         )
         if collapsedChanged {
             scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
@@ -1791,7 +1917,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         observeBottomBarBaselinesIfNeeded()
         let conv = conversationModel
         let metrics = bottomBarMetrics
-        let hasBlocking = metrics?.hasBlockingInteraction ?? false
+        let measuredHasBlocking = metrics?.hasBlockingInteraction ?? false
+        let hasBlocking = (conv?.hasBlockingInteraction ?? false) || measuredHasBlocking
         let hasUpperDockOrBlocking =
             hasBlocking ||
             !(conv?.interactions.isEmpty ?? true) ||
@@ -1804,7 +1931,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             measuredComposerExpanded: metrics?.composerExpanded ?? (conv?.draft.isExpanded ?? false),
             hasUpperDockOrBlocking: hasUpperDockOrBlocking,
             hasBlockingInteraction: hasBlocking,
-            expectExpandedComposer: expectExpandedComposer
+            expectExpandedComposer: expectExpandedComposer,
+            measuredHasBlockingInteraction: measuredHasBlocking,
+            measuredBlockingDockHeight: metrics?.blockingDockHeight.map { Double($0) }
         )
         return CGFloat(dynamic)
     }
@@ -1853,12 +1982,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         let animating = duration > 0
+        let isKeyboardSpring = curveRaw == 7
         isKeyboardAnimating = animating
-        webHost.isKeyboardTransitioning = animating
+        if animating {
+            webHost.beginKeyboardTransition()
+        } else {
+            webHost.endKeyboardTransitionFlagOnly()
+        }
         insetSyncTask?.cancel()
 
         if animating {
-            let watchdogDelayMs = Int(((duration + 0.25) * 1000).rounded())
+            let watchdogDelayMs = DynamicBottomInsetScrollPlanner.recommendedKeyboardWatchdogMs(
+                duration: duration,
+                isKeyboardSpring: isKeyboardSpring
+            )
             keyboardAnimatingWatchdogTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(watchdogDelayMs))
                 guard let self, !Task.isCancelled, self.isKeyboardAnimating else { return }
@@ -1885,7 +2022,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             duration: duration,
             curveOptions: curveOptions,
             allowOffsetFollow: true,
-            forceScrollToBottom: forceScrollToBottom
+            forceScrollToBottom: forceScrollToBottom,
+            isKeyboardSpring: isKeyboardSpring
         )
     }
 
@@ -1901,16 +2039,24 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             return
         }
         // Reconcile any residual difference between predicted and actual settled bar height.
+        // When a residual animation is needed, run `refreshEndButtonAfterKeyboardTransition()` inside
+        // its completion callback so it never races or cancels the reconciliation on the same frame.
         let settledDynamic = computeConversationDynamicBottomInset(keyboardOverlap: currentKeyboardOverlap)
         if abs(settledDynamic - webHost.dynamicBottomInset) >= 2 {
+            let forceBottom = webHost.isFollowingSendToBottom && webHost.isWithinDirectSmoothScrollRange
             webHost.applyDynamicBottomInset(
                 settledDynamic,
                 duration: 0.14,
                 curveOptions: .curveEaseOut,
-                allowOffsetFollow: true
+                allowOffsetFollow: true,
+                forceScrollToBottom: forceBottom,
+                onSettled: { [weak self] in
+                    self?.webHost.refreshEndButtonAfterKeyboardTransition()
+                }
             )
+        } else {
+            webHost.refreshEndButtonAfterKeyboardTransition()
         }
-        webHost.refreshEndButtonAfterKeyboardTransition()
     }
 
     private func syncConversationDynamicBottomInset(
@@ -2101,6 +2247,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         webHost.onProcessTerminated = { [weak self] in
+            self?.model.recordTelemetryClientError(module: .webview, errorCode: "webview_crash")
             self?.conversationModel?.replaySnapshotToWebView()
         }
 
@@ -2145,6 +2292,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.isChromeModalOpen = open
             self.updateTopScrollEdgeMode()
 
+        case .chromeGestureLock:
+            break
+
         case .aapLoadOlder(_, _, let beforeSeq, let epoch):
             guard let conv = conversationModel else { return }
             Task { await conv.loadOlder(beforeTurnSeq: beforeSeq, requestedEpoch: epoch) }
@@ -2178,6 +2328,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 ))
             }
 
+        case .navDownloadFile(let deviceID, let path, let filename):
+            let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: activeConversationCwd())
+            overlays.downloadAndShareFile(
+                deviceID: deviceID,
+                path: resolvedPath,
+                suggestedFilename: filename
+            )
+
         case .navOpenPanel(let tab, let path, let slotID, let terminalID):
             if let deviceID = activeDeviceID() {
                 let resolvedPath = path.map { SidebarTree.resolveDevicePath($0, cwd: activeConversationCwd()) }
@@ -2191,7 +2349,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 ))
             }
 
-        case .navOpenPreview(let urlString), .navOpenLink(let urlString):
+        case .navOpenPreview(let urlString):
+            model.recordTelemetryFeature(.portPreview)
+            overlays.presentSafari(urlString: urlString)
+
+        case .navOpenLink(let urlString):
             overlays.presentSafari(urlString: urlString)
 
         case .navOpenDrive(let refOrPath):
@@ -2222,6 +2384,42 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             if let dev = model.devices.first(where: { $0.id == deviceID }) {
                 model.pairingDeviceTarget = dev
+            }
+
+        case .navExportContext(let deviceID, let sessionID):
+            guard case .conversation(let activeDeviceID, let activeSessionID) = model.destination,
+                  activeDeviceID == deviceID,
+                  activeSessionID == sessionID,
+                  presentedViewController == nil
+            else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            presentExportContextSheet(deviceID: deviceID, sessionID: sessionID)
+
+        case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            switch kind {
+            case "device":
+                guard let deviceID, !deviceID.isEmpty else { return }
+                if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
+                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
+                    return
+                }
+                if let validTab = AppModel.validatedDeviceTab(tab) {
+                    model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                }
+                model.destination = .device(deviceID: deviceID)
+                configure(for: model.destination)
+            case "orches":
+                model.destination = .orches
+                configure(for: model.destination)
+            case "settings":
+                model.pendingSettingsSection = section
+                model.showingSettings = true
+            case "help":
+                let url = model.helpCenterURL(slug: slug)
+                overlays.presentSafari(urlString: url.absoluteString)
+            default:
+                break
             }
 
         case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive, let anchor):
@@ -2299,7 +2497,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         switch currentDestination {
         case .conversation(let d, _), .device(let d): return d
         case .newSession(let d, _, _): return d
-        case .drive: return nil
+        case .drive, .orches: return nil
         }
     }
 

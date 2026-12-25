@@ -9,10 +9,97 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 
-export function resolveConnectorDataDir(env: NodeJS.ProcessEnv = process.env): string {
-  const explicit = env.AA_CONNECTOR_DATA_DIR?.trim() || env.AA_DESKTOP_CONNECTOR_DATA_DIR?.trim();
+import {
+  getDesktopChannelProfile,
+  resolveDesktopChannel,
+  type DesktopChannel,
+} from "./channel.js";
+
+function resolveSiblingPackageDir(appRoot: string, stableName: string, alphaName: string): string {
+  const parent = path.resolve(appRoot, "..");
+  const isAlphaLayout =
+    path.basename(appRoot).endsWith("-alpha") || path.basename(parent) === "alpha";
+  if (isAlphaLayout) {
+    const alphaDir = path.join(parent, alphaName);
+    if (existsSync(alphaDir)) return alphaDir;
+  }
+  return path.join(parent, stableName);
+}
+
+function sameFsPath(a: string, b: string): boolean {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === "win32" ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
+function oppositeChannelDefaultDataDir(channel: DesktopChannel, homeDir: string = os.homedir()): string {
+  const other: DesktopChannel = channel === "alpha" ? "release" : "alpha";
+  return path.join(homeDir, getDesktopChannelProfile(other).dotDirName, "connector-v3");
+}
+
+function isOppositeChannelBundlePath(rawPath: string, channel: DesktopChannel): boolean {
+  const norm = rawPath.replace(/\\/g, "/").toLowerCase();
+  if (channel === "alpha") {
+    return (
+      norm.includes("/agents anywhere.app/") ||
+      norm.includes("/agents anywhere/") ||
+      norm.includes("/.agents-anywhere/")
+    );
+  }
+  return (
+    norm.includes("/agents anywhere alpha.app/") ||
+    norm.includes("/agents anywhere alpha/") ||
+    norm.includes("/.agents-anywhere-alpha/")
+  );
+}
+
+/**
+ * Strips inherited environment variables that belong to the opposite channel (e.g. launching
+ * Agents Anywhere Alpha from a terminal or coding agent spawned by Stable Desktop/Connector,
+ * which inherits Stable's `AA_CONNECTOR_DATA_DIR`, `AA_FRPC_BIN`, `AA_LOCAL_MCP_PORT`, etc.).
+ */
+export function sanitizeCrossChannelEnv(
+  env: NodeJS.ProcessEnv,
+  channel: DesktopChannel,
+  homeDir: string = os.homedir(),
+): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...env };
+  const other: DesktopChannel = channel === "alpha" ? "release" : "alpha";
+  const otherProfile = getDesktopChannelProfile(other);
+  const otherDataDir = oppositeChannelDefaultDataDir(channel, homeDir);
+
+  if (clean.AA_CONNECTOR_DATA_DIR?.trim() && sameFsPath(clean.AA_CONNECTOR_DATA_DIR, otherDataDir)) {
+    delete clean.AA_CONNECTOR_DATA_DIR;
+  }
+  if (clean.AA_LOCAL_MCP_PORT?.trim() === String(otherProfile.defaultLocalMcpPort)) {
+    delete clean.AA_LOCAL_MCP_PORT;
+  }
+  for (const key of ["AA_FRPC_BIN", "AA_ORCHES_BIN", "AA_CODEX_BRIDGE_BIN", "AA_CONNECTOR_CLI_ENTRY", "AA_CONNECTOR_EXEC_PATH"] as const) {
+    const val = clean[key]?.trim();
+    if (val && isOppositeChannelBundlePath(val, channel)) {
+      delete clean[key];
+    }
+  }
+  return clean;
+}
+
+export function resolveConnectorDataDir(
+  env: NodeJS.ProcessEnv = process.env,
+  channel?: DesktopChannel,
+): string {
+  const resolvedChannel = channel ?? resolveDesktopChannel([], env);
+  const channelSpecific =
+    resolvedChannel === "alpha" ? env.AA_ALPHA_CONNECTOR_DATA_DIR?.trim() : undefined;
+  const desktopExplicit = env.AA_DESKTOP_CONNECTOR_DATA_DIR?.trim();
+  const explicit = channelSpecific || desktopExplicit;
   if (explicit) return path.resolve(explicit);
-  return path.join(os.homedir(), ".agents-anywhere", "connector-v3");
+
+  const generic = env.AA_CONNECTOR_DATA_DIR?.trim();
+  if (generic && !sameFsPath(generic, oppositeChannelDefaultDataDir(resolvedChannel))) {
+    return path.resolve(generic);
+  }
+  const dotDirName = getDesktopChannelProfile(resolvedChannel).dotDirName;
+  return path.join(os.homedir(), dotDirName, "connector-v3");
 }
 
 export function resolveWebRoot(appRoot: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -36,8 +123,9 @@ export function resolveConnectorEntry(options: {
   }
   const bundled = path.join(options.appRoot, "build", "connector", "desktop-entry.mjs");
   if (existsSync(bundled)) return bundled;
-  // Dev fallback: run sibling connector-v3 compiled CLI directly.
-  return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
+  // Dev fallback: run sibling connector-v3 (or connector-alpha) compiled CLI directly.
+  const connectorDir = resolveSiblingPackageDir(options.appRoot, "connector-v3", "connector-alpha");
+  return path.join(connectorDir, "dist", "src", "cli.js");
 }
 
 /**
@@ -62,7 +150,8 @@ export function resolveConnectorCliEntry(options: {
   }
   const bundled = path.join(options.appRoot, "build", "connector", "cli-entry.mjs");
   if (existsSync(bundled)) return bundled;
-  return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
+  const connectorDir = resolveSiblingPackageDir(options.appRoot, "connector-v3", "connector-alpha");
+  return path.join(connectorDir, "dist", "src", "cli.js");
 }
 
 /**
@@ -123,7 +212,45 @@ export function resolveBundledOrchesBinPath(options: {
     : [
         path.join(options.appRoot, "build", "connector", "bin", archBin),
         path.join(options.appRoot, "build", "connector", "bin", plainBin),
-        path.resolve(options.appRoot, "..", "orches-cli", "bin", plainBin),
+        path.join(resolveSiblingPackageDir(options.appRoot, "orches-cli", "orches-cli-alpha"), "bin", plainBin),
+      ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Resolves the bundled native Go `codex-bridge` binary (`connector/bin/codex-bridge-<platform>-<arch>[.exe]`).
+ * Returns `null` when unavailable so Codex desktop bridge integration reports unavailable gracefully.
+ */
+export function resolveBundledCodexBridgeBinPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = options.env ?? process.env;
+  if (env.AA_CODEX_BRIDGE_BIN?.trim()) {
+    const explicit = path.resolve(env.AA_CODEX_BRIDGE_BIN.trim());
+    if (existsSync(explicit)) return explicit;
+  }
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const ext = platform === "win32" ? ".exe" : "";
+  const archBin = `codex-bridge-${platform}-${arch}${ext}`;
+  const plainBin = `codex-bridge${ext}`;
+  const candidates = options.isPackaged
+    ? [
+        path.join(options.resourcesPath, "connector", "bin", archBin),
+        path.join(options.resourcesPath, "connector", "bin", plainBin),
+      ]
+    : [
+        path.join(options.appRoot, "build", "connector", "bin", archBin),
+        path.join(options.appRoot, "build", "connector", "bin", plainBin),
+        path.join(resolveSiblingPackageDir(options.appRoot, "codex-bridge", "codex-bridge-alpha"), "bin", plainBin),
       ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;

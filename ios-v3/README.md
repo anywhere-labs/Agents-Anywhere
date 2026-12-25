@@ -12,14 +12,19 @@
   - `Auth/`：Local 账号密码 + OIDC 授权码交换 + `/push/config` + `/push/token` + 严格相对路径 HTTP 代理（401 单飞刷新）。
   - `AAP/`：AAP v0.1 轻量原生元数据解码 + 原始 JSON 帧透传（`AAPRawWatchEnvelope`）。
   - `Mesh/`：Control Plane 自动换票、`DeviceTunnelPool`（每设备单隧道覆盖 7 个业务服务、纯 `Noise_IK` 防降级）、`SessionMerger`（`recent` / `manual`）、`AttachmentTransfer`（≤10 MiB 内联 + >10 MiB 云盘直传 + 一次性 AES-256-GCM 密封）。
-  - `Push/`：`PushCoordinator`（按服务端 `/push/config` 动态在直连 APNs 与 JPush 间切换；加密设备推送强制剥离 `session_id`）。
-  - `Bridge/`：`aa.native/3` 双向桥接协议、16ms 合批队列与精确错误码映射（`BridgeErrorMapper`）。
+  - `LAN/`：本地直连加密证明（`LanCrypto`）、端点并发探测（`LanEndpointProber`）、配对协调器、LAN 设备存储与严格单跳中转（`LanRelayRPC`）。
+  - `Composer/`：`ComposerLogic`、`ComposerMentions`（跨端 `@` 引用与 `<aa-refs>`）、`ImageCompatibility`（HDR / >8-bit / HEIC / RAW 兼容归一化）与 `InteractionDockLogic`。
+  - `Sharing/`、`Cache/`、`Updates/`：设备共享协作者模型、本地缓存与订阅额度存储、基于 GitHub Releases Atom + StoreKit 2 `AppTransaction` 的合规更新检查（`AppUpdateChecker`）。
+  - `Push/`：`PushCoordinator`（按服务端 `/push/config` 动态在直连 APNs 与 JPush 间切换；加密设备推送强制剥离 `session_id`）、`SessionNotificationPolicy`（15s 手动打断抑制）与灵动岛模型。
+  - `Bridge/`：`aa.native/3` 双向桥接协议、16ms 合批队列、精确错误码映射、`SidebarDrawerGesturePolicy` 与 `DynamicBottomInsetScrollPlanner`。
 - `AgentsAnywhere/` — iOS / iPadOS 原生壳层：
+  - `App/`：`AgentsAnywhereApp`、`AppDelegate`、`AppModel` / `AppModel+LAN`、`LiveActivityCoordinator`、`LocalNotificationDispatcher`、`JPushAdapter`。
   - `Shell/`：标志性卡片式侧滑抽屉（`ShellViewController`，iPad 自动切换分栏；手势隔离绝不抢占 WebView 横滚）、原生液态玻璃侧边栏（`SidebarView`）、通用嵌入页容器（`EmbeddedWebPageViewController`）。
-  - `Conversation/`：原生 `ApprovalDock`、IME 安全的 `NativeComposerEditor`（`UITextView`）+ `ChatComposer`、`ChromeLayerView`（仅拦截控件区域触摸）、`ConversationPanelSheet`（懒加载辅助 `WKWebView` + 终端扩展键栏 + QuickLook）。
+  - `Conversation/`（含 `Composer/`）：原生 `ApprovalDock`、IME 安全的 `NativeComposerEditor`（`UITextView`）+ `ChatComposer`、`DocumentPickerView`、`ChromeLayerView`、`ConversationPanelSheet`（懒加载辅助 `WKWebView` + 终端扩展键栏 + QuickLook）。
   - `Terminal/`：`TerminalStreamBridge`（真 `aa.v3.Terminals/attach` 全双工流）与 `TerminalExtraKeysBar`。
-  - `Views/`：原生登录（Local + OIDC `ASWebAuthenticationSession`）、SAS 8 位安全码配对、设置、新建对话 Sheet、全屏手势图片查看器（`ImageViewerViewController`）。
-  - `Web/`：防套壳 `NativeWebViewHost`（首帧注入主题/安全区/零闪白 + Jetsam 自动恢复）、`StaticBundleSchemeHandler`（`aa-app://app/` + 严格 `connect-src 'none'` CSP）、`NativeOverlayCoordinator`（原生接管 confirm/menu/prompt/toast/QuickLook/Safari）。
+  - `Views/`、`LAN/`、`Components/`、`Resources/`：原生登录/配对/设置/新建对话/图片查看器、`LanBonjourBrowser`、共享液态玻璃原语组件与静态资源。
+  - `Web/`：`WebViewPool.swift`（含防套壳 `NativeWebViewHost` 与 Jetsam 恢复）、`StaticBundleSchemeHandler`（`aa-app://app/` + 严格 `connect-src 'none'` CSP）、`NativeOverlayCoordinator`（原生接管 confirm/menu/prompt/toast/QuickLook/10 MB 分段下载/Safari）。
+- `LiveActivityExtension/` & `NotificationServiceExtension/` — 灵动岛与推送通知扩展目标。
 
 ## 环境准备与运行
 

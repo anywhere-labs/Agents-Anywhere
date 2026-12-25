@@ -1,3 +1,18 @@
+/**
+ * Cross-language (Node + Python, `contracts/local-machine/2.0`) short-transaction advisory file
+ * lock (`<file>.lock.json`) backed by an ephemeral loopback TCP lease server.
+ *
+ * Invariants:
+ * - Binds OS-assigned `127.0.0.1:0` so Windows excluded port ranges never break acquisition and
+ *   process crashes automatically release the lease port.
+ * - Contenders verify liveness by connecting and expecting the exact random `token\n` (200ms
+ *   timeout); lock release verifies `current.token === token` before `rm` to prevent deleting
+ *   a successor's lock.
+ *
+ * Gotchas:
+ * - `readRecordSettled` retries brief partial reads (5x10ms); the loopback socket ONLY emits the
+ *   lease token and closes—never repurpose it as an RPC endpoint.
+ */
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { connect, createServer, type AddressInfo } from "node:net";

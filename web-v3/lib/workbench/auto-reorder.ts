@@ -1,3 +1,16 @@
+/**
+ * Pure planner (`planAutoReorderOnSend`) and best-effort executor (`applyAutoReorderOnSend`)
+ * for bubbling active conversations and projects to the top of manual-ordered lists on send.
+ *
+ * Invariants:
+ * - Strict no-op unless `sortMode === "manual"` (never silently flips a `"recent"` device).
+ * - Preserves both Connector `pinned` and browser `localPins` partitions without crossing
+ *   pinned/unpinned boundaries; execution failures are logged and swallowed so sending never fails.
+ *
+ * Gotchas:
+ * - Unregistered projects must be materialized via `ensureDeviceProject` before calling
+ *   `reorderDeviceProject`, guarding against `targetId === nextId`.
+ */
 import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import {
   buildProjectGroups,

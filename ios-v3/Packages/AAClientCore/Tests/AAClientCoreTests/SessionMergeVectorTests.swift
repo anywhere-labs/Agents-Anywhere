@@ -355,3 +355,221 @@ private func repoRootURL() -> URL {
     #expect(raceMerger.mergedSessions().first?.title == "正式标题")
     #expect(raceMerger.slices["dev-1"]?.sessions.first?.title == "正式标题")
 }
+
+@Test("SessionMerger.mergedSessions comparator is strictly transitive when mixing ranked and missing sortKey pinned sessions")
+func sessionMergerStrictTransitivityWithMixedSortKeys() {
+    let a = MergedSessionItem(
+        id: "A",
+        title: "Pinned Early Ranked F",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/work",
+        state: "idle",
+        pinned: true,
+        sortKey: "F",
+        updatedAt: "2026-12-01T00:00:00Z"
+    )
+    let b = MergedSessionItem(
+        id: "B",
+        title: "Pinned Late Ranked V",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/work",
+        state: "idle",
+        pinned: true,
+        sortKey: "V",
+        updatedAt: "2026-12-18T00:00:00Z"
+    )
+    let c = MergedSessionItem(
+        id: "C",
+        title: "Pinned Legacy No SortKey",
+        agent: "codex",
+        deviceID: "dev-2",
+        cwd: "/work",
+        state: "idle",
+        pinned: true,
+        sortKey: nil,
+        updatedAt: "2026-12-10T00:00:00Z"
+    )
+    let permutations: [[MergedSessionItem]] = [
+        [a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a],
+    ]
+    for perm in permutations {
+        let merger = SessionMerger(initialCache: ["d": DeviceSessionSlice(projects: [], sessions: perm)])
+        #expect(merger.mergedSessions(sortMode: .recent).map(\.id) == ["A", "B", "C"])
+        #expect(merger.mergedSessions(sortMode: .manual).map(\.id) == ["A", "B", "C"])
+    }
+}
+
+@Test("SessionMerger optimistic pin, read, rename, and remove survive re-sorting and unrelated watch updates before watch confirmation")
+func sessionMergerOptimisticMutationsSurviveResortAndWatchUpdates() throws {
+    var merger = SessionMerger()
+    let s1 = MergedSessionItem(
+        id: "claude:1",
+        title: "Old Title",
+        agent: "claude",
+        deviceID: "dev-1",
+        cwd: "/repo",
+        state: "idle",
+        unread: true,
+        pinned: false,
+        sortKey: "b0",
+        updatedAt: "2026-12-18T10:00:00Z"
+    )
+    let s2 = MergedSessionItem(
+        id: "codex:2",
+        title: "Newer Unpinned",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/repo",
+        state: "idle",
+        unread: true,
+        pinned: false,
+        sortKey: "a0",
+        updatedAt: "2026-12-19T12:00:00Z"
+    )
+    merger.apply(SessionMergeEvent(
+        source: .clientTunnel,
+        deviceID: "dev-1",
+        status: "ok",
+        value: DeviceSessionSlice(projects: ["/repo"], sessions: [s1, s2])
+    ))
+    #expect(merger.mergedSessions(sortMode: .recent).map(\.id) == ["codex:2", "claude:1"])
+
+    // Optimistic pin + mark-read + rename routed through SessionMerger.
+    let rawPinToken = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "claude:1", pinned: true)
+    let rawReadToken = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "claude:1", unread: false)
+    let rawRenameToken = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "claude:1", title: "Renamed Live")
+    let pinToken = try #require(rawPinToken)
+    let readToken = try #require(rawReadToken)
+    let renameToken = try #require(rawRenameToken)
+
+    // Pin immediately promotes `claude:1` ahead of `codex:2` in BOTH `.recent` and `.manual` sort modes!
+    for mode in [SessionSortMode.recent, .manual, .recent] {
+        let list = merger.mergedSessions(sortMode: mode)
+        #expect(list.map(\.id) == ["claude:1", "codex:2"])
+        let updated = try #require(list.first)
+        #expect(updated.pinned == true)
+        #expect(updated.unread == false)
+        #expect(updated.title == "Renamed Live")
+    }
+
+    // An unrelated watch event on `codex:2` MUST NOT drop pending optimistic state on `claude:1`.
+    let s2Updated = AAPSession(
+        id: "codex:2",
+        agent: AAPAgentRef(id: "codex"),
+        title: "Other Session Updated",
+        cwd: "/repo",
+        status: "running",
+        createdAt: "2026-12-19T10:00:00Z",
+        updatedAt: "2026-12-19T12:05:00Z"
+    )
+    merger.applyWatchEvent(deviceID: "dev-1", event: AAPSessionsWatchEvent(type: "session_upsert", session: s2Updated))
+    let afterWatch = merger.mergedSessions(sortMode: .manual)
+    #expect(afterWatch.map(\.id) == ["claude:1", "codex:2"])
+    #expect(afterWatch[0].pinned == true)
+    #expect(afterWatch[0].unread == false)
+    #expect(afterWatch[0].title == "Renamed Live")
+    #expect(afterWatch[1].title == "Other Session Updated")
+
+    // Commit writes optimistic fields into the underlying slice cleanly.
+    merger.commitOptimisticPatch(pinToken)
+    merger.commitOptimisticPatch(readToken)
+    merger.commitOptimisticPatch(renameToken)
+    let afterCommit = try #require(merger.slices["dev-1"]?.sessions.first(where: { $0.id == "claude:1" }))
+    #expect(afterCommit.pinned == true)
+    #expect(afterCommit.unread == false)
+    #expect(afterCommit.title == "Renamed Live")
+
+    // `removeSession` removes from merger so re-sort never resurrects deleted session.
+    _ = merger.removeSession(deviceID: "dev-1", sessionID: "codex:2")
+    #expect(merger.mergedSessions(sortMode: .recent).map(\.id) == ["claude:1"])
+    #expect(merger.mergedSessions(sortMode: .manual).map(\.id) == ["claude:1"])
+}
+
+@Test("SessionMerger optimistic failure rollback reverts only the failed field without clobbering concurrent mutations, title previews, or watch updates")
+func sessionMergerOptimisticRollbackIsScopedAndPreservesConcurrentState() throws {
+    var merger = SessionMerger()
+    let raw = MergedSessionItem(
+        id: "codex:1",
+        title: "Untitled session",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/repo",
+        state: "running",
+        unread: true,
+        pinned: false,
+        updatedAt: "2026-12-19T10:00:00Z"
+    )
+    let other = MergedSessionItem(
+        id: "claude:2",
+        title: "Keep Me",
+        agent: "claude",
+        deviceID: "dev-1",
+        cwd: "/repo",
+        state: "idle",
+        unread: true,
+        pinned: false,
+        updatedAt: "2026-12-19T09:00:00Z"
+    )
+    merger.apply(SessionMergeEvent(
+        source: .clientTunnel,
+        deviceID: "dev-1",
+        status: "ok",
+        value: DeviceSessionSlice(projects: ["/repo"], sessions: [other])
+    ))
+    merger.prependSession(raw, previewTitle: "本地首句预览")
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.title == "本地首句预览")
+
+    // 1. Concurrent optimistic rename + pin on `codex:1`, plus markRead on `claude:2`.
+    let rawRename = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "codex:1", title: "User Custom Title")
+    let rawPin1 = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "codex:1", pinned: true)
+    let rawOtherRead = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "claude:2", unread: false)
+    let renameToken = try #require(rawRename)
+    let pinToken1 = try #require(rawPin1)
+    let otherReadToken = try #require(rawOtherRead)
+
+    // Optimistic rename overrides local preview while pending.
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.title == "User Custom Title")
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.pinned == true)
+
+    // 2. Rename RPC fails -> rollback restores the local preview title WITHOUT clobbering `pinned == true` or `claude:2`!
+    merger.rollbackOptimisticPatch(renameToken)
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.title == "本地首句预览")
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.pinned == true)
+    #expect(merger.session(deviceID: "dev-1", sessionID: "claude:2")?.unread == false)
+
+    // 3. Rapid double toggle on `pinned`: user immediately unpins (`pinToken2`) while `pinToken1` is still in flight;
+    //    when `pinToken1` fails and rolls back, it MUST NOT clobber `pinToken2`!
+    let rawPin2 = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "codex:1", pinned: false)
+    let pinToken2 = try #require(rawPin2)
+    merger.rollbackOptimisticPatch(pinToken1)
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.pinned == false)
+    merger.commitOptimisticPatch(pinToken2)
+
+    // 4. Newer watch update updates `claude:2` while `otherReadToken` is pending, then `otherReadToken` fails ->
+    //    watch title/state stays intact while `unread` cleanly reverts to server's `unread == true`.
+    let watchOther = AAPSession(
+        id: "claude:2",
+        agent: AAPAgentRef(id: "claude"),
+        title: "Watch Updated Title",
+        cwd: "/repo",
+        status: "running",
+        createdAt: "2026-12-19T09:00:00Z",
+        updatedAt: "2026-12-19T11:00:00Z",
+        ext: ["aa/unread": .bool(true)]
+    )
+    merger.applyWatchEvent(deviceID: "dev-1", event: AAPSessionsWatchEvent(type: "session_upsert", session: watchOther))
+    merger.rollbackOptimisticPatch(otherReadToken)
+    let resolvedOther = try #require(merger.session(deviceID: "dev-1", sessionID: "claude:2"))
+    #expect(resolvedOther.title == "Watch Updated Title")
+    #expect(resolvedOther.state == "running")
+    #expect(resolvedOther.unread == true)
+
+    // 5. Successful rename commit clears any placeholder `titlePreview` permanently.
+    let rawRenameOk = merger.beginOptimisticPatch(deviceID: "dev-1", sessionID: "codex:1", title: "Committed Title")
+    let renameOk = try #require(rawRenameOk)
+    merger.commitOptimisticPatch(renameOk)
+    #expect(merger.session(deviceID: "dev-1", sessionID: "codex:1")?.title == "Committed Title")
+    #expect(merger.mergedSessions(sortMode: .manual).first(where: { $0.id == "codex:1" })?.title == "Committed Title")
+}

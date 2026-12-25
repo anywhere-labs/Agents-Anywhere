@@ -1,0 +1,168 @@
+{
+  "name": "@anywhere-labs/aa-desktop-v3",
+  "productName": "Agents Anywhere Alpha",
+  "private": true,
+  "version": "3.0.1",
+  "description": "Agents Anywhere v3 Desktop: Electron host shell, managed/attached connector-v3 supervisor, app://aa/ workbench protocol and OS keychain bridge",
+  "homepage": "https://agents-anywhere.com",
+  "packageManager": "yarn@4.6.0",
+  "type": "module",
+  "main": "dist/src/main/main.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "contracts:generate": "node scripts/sync-contracts.mjs generate",
+    "contracts:check": "node scripts/sync-contracts.mjs check",
+    "build:info": "node scripts/write-build-info.mjs",
+    "build:main": "node scripts/write-build-info.mjs && node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "build:connector": "node scripts/bundle-connector.mjs",
+    "build:web": "node scripts/build-web.mjs",
+    "build": "yarn build:main && yarn build:web && yarn build:connector",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "yarn build:main && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ai-failure-reporter.mjs --test-reporter-destination=stdout dist/tests/*.test.js",
+    "check": "yarn contracts:check && yarn typecheck && yarn test",
+    "dev": "node scripts/dev.mjs",
+    "start": "yarn build:main && electron .",
+    "package": "yarn build && electron-builder --publish never",
+    "package:dir": "yarn build && electron-builder --dir --publish never",
+    "dist": "node scripts/dist-desktop.mjs",
+    "dist:mac": "node scripts/dist-desktop.mjs mac",
+    "dist:win": "node scripts/dist-desktop.mjs win",
+    "dist:linux": "node scripts/dist-desktop.mjs linux"
+  },
+  "dependencies": {
+    "cordis": "4.0.0-rc.16",
+    "electron-updater": "6.8.11",
+    "meshcall": "0.5.4"
+  },
+  "optionalDependencies": {
+    "@corsair-dev/frpc-darwin-arm64": "0.1.117",
+    "@corsair-dev/frpc-darwin-x64": "0.1.117",
+    "@corsair-dev/frpc-linux-arm64": "0.1.117",
+    "@corsair-dev/frpc-linux-x64": "0.1.117",
+    "@corsair-dev/frpc-win32-arm64": "0.1.117",
+    "@corsair-dev/frpc-win32-x64": "0.1.117"
+  },
+  "devDependencies": {
+    "@electron/notarize": "^2.5.0",
+    "@types/node": "^22.15.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3"
+  },
+  "build": {
+    "appId": "dev.agentsanywhere.desktop.v3.alpha",
+    "productName": "Agents Anywhere Alpha",
+    "artifactName": "AgentsAnywhereAlpha-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/src/**",
+      "dist/generated/**",
+      "!dist/**/*.map",
+      "!node_modules/meshcall-router-*/**",
+      "!node_modules/@corsair-dev/frpc-*/**",
+      "build/web/**",
+      "build/build-info.json",
+      "resources/icon.png",
+      "resources/trayTemplate.png",
+      "resources/trayTemplate@2x.png",
+      "resources/tray-dark.png",
+      "resources/tray-light.png",
+      "config.json",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/connector",
+        "to": "connector",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/icon.png",
+        "to": "resources/icon.png"
+      },
+      {
+        "from": "resources/icon.ico",
+        "to": "resources/icon.ico"
+      },
+      {
+        "from": "resources/trayTemplate.png",
+        "to": "resources/trayTemplate.png"
+      },
+      {
+        "from": "resources/trayTemplate@2x.png",
+        "to": "resources/trayTemplate@2x.png"
+      },
+      {
+        "from": "resources/tray-dark.png",
+        "to": "resources/tray-dark.png"
+      },
+      {
+        "from": "resources/tray-light.png",
+        "to": "resources/tray-light.png"
+      }
+    ],
+    "protocols": [
+      {
+        "name": "Agents Anywhere Alpha",
+        "schemes": [
+          "dev.agentsanywhere.desktop.v3.alpha"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "resources/AppIcon.icon",
+      "hardenedRuntime": true,
+      "timestamp": "http://timestamp.apple.com/ts01",
+      "entitlements": "resources/entitlements.mac.plist",
+      "entitlementsInherit": "resources/entitlements.mac.plist",
+      "gatekeeperAssess": false,
+      "notarize": false,
+      "x64ArchFiles": "Contents/Resources/{connector/bin/orches-darwin-*,connector/bin/codex-bridge-darwin-*,connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
+      "signIgnore": [
+        "\\.(?:pak|dat|bin|nib|icns|ico|png|asar|wasm|pyc|pickle|whl)$"
+      ],
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "executableName": "agents-anywhere-alpha",
+      "maintainer": "Anywhere Labs <dev@agents-anywhere.com>",
+      "icon": "resources/icon.png",
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://alpha.agents-anywhere.com/api/download/v3/update",
+        "channel": "alpha"
+      }
+    ],
+    "afterPack": "scripts/after-pack.cjs"
+  },
+  "author": {
+    "name": "Anywhere Labs"
+  }
+}

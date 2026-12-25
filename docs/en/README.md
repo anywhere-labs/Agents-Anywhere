@@ -1,7 +1,7 @@
 <!-- aa:block id="docs-index.header" -->
 # Agents Anywhere v3 Developer & AI Coding Tool Documentation (English)
 
-> [简体中文文档](../zh-CN/README.md) · Current mainline version: **`3.0.0-beta.9`** ([Release Notes](../releases/3.0.0-beta.9.md) · [Changelog](../../CHANGELOG.md))
+> [简体中文文档](../zh-CN/README.md) · Current mainline version: **`3.0.1`** ([Release Notes](../releases/3.0.1.md) · [Changelog](../../CHANGELOG.md))
 
 This documentation suite is written for **experienced developers and AI coding agents**: high factual density, crisp architectural boundaries, contract/RPC/HTTP indexes, source maps, and known engineering gotchas—so you don't have to read the whole codebase to diagnose or modify a subsystem. End-user prose lives inside the in-app Help Center (`/help`, source under `web-v3/lib/help/`).
 <!-- /aa:block -->
@@ -11,7 +11,7 @@ This documentation suite is written for **experienced developers and AI coding a
 
 | Who You Are / Task | Start Here (In Order) |
 | --- | --- |
-| **New engineer / AI coding agent onboarding** | 1. [AGENTS.md](../../AGENTS.md) (repo guardrails & v3 backward-compatibility redlines)<br>2. [Full-Stack Architecture Reference](architecture.md) (3-Mesh topology, Auth/E2EE, 19 agents, Model Gateway, cross-client parity)<br>3. [Protocols & Contracts Index](protocols-and-contracts.md) (145+18 RPCs, 95 HTTP paths, 6 SSOT vector contracts, DB migration chain)<br>4. [Development & Gotchas Guide](development.md) (source directory maps, build/test commands, codegen sync chain, hard-won traps) |
+| **New engineer / AI coding agent onboarding** | 1. [AGENTS.md](../../AGENTS.md) (repo guardrails & v3 backward-compatibility redlines)<br>2. [Full-Stack Architecture Reference](architecture.md) (3-Mesh topology, Auth/E2EE, 19 agents, Model Gateway, cross-client parity)<br>3. [Micro-Design Decisions & Invariants](design-decisions.md) (Dual SQLite, native direct-write config, E2EE zero-plaintext, streaming stability, Desktop trust & WebView M139/M144)<br>4. [Protocols & Contracts Index](protocols-and-contracts.md) (145+18 RPCs, 95 HTTP paths, 6 SSOT vector contracts, DB migration chain)<br>5. [Development & Gotchas Guide](development.md) (source directory maps, build/test commands, codegen sync chain, hard-won traps) |
 | **Looking up env vars, ports, schemes, or local files** | [Environment Variables, Ports & Local Artifacts](env-and-ports.md) |
 | **Integrating Orches / MCP orchestration** | [Orches & MCP Reference](orches-and-mcp.md) · [Orches CLI](../../orches-cli/README.md) |
 | **Working on LAN Direct, Mobile Bridge, or Desktop Discovery** | [LAN Mode Spec (zh)](../v3/lan-mode-spec.md) · [Mobile Bridge `aa.native/3` (zh)](../v3/mobile-bridge-v3.md) · [Desktop Install Contract (zh)](../v3/desktop-install.md) · [Session Titles (zh)](../v3/session-titles.md) |
@@ -24,13 +24,13 @@ This documentation suite is written for **experienced developers and AI coding a
 
 | Directory / Repo | Role | Entry Docs |
 | --- | --- | --- |
-| `connector-v3/` | Work-machine host daemon + `anywhere-cli` (TS / Node ≥ 22.5 / SQLite / 3-Mesh) | [connector-v3/README.md](../../connector-v3/README.md) |
-| `server-v3/` | Control plane backend (Python 3.12 / FastAPI / PostgreSQL / Redis / Alembic) | [server-v3/README.md](../../server-v3/README.md) |
-| `web-v3/` | Workbench frontend + Desktop static export + Mobile embed bundle (Next.js 16 / React 19) | [web-v3/README.md](../../web-v3/README.md) · [web-v3/AGENTS.md](../../web-v3/AGENTS.md) |
-| `desktop-v3/` | Electron desktop host shell (managed/attached Connector, Keychain, `app://aa/`, Deep Links) | [desktop-v3/README.md](../../desktop-v3/README.md) |
-| `ios-v3/` | Native Swift 6 / SwiftUI Liquid Glass app (iOS / iPadOS 26.0+, `AAClientCore`) | [ios-v3/README.md](../../ios-v3/README.md) |
-| `android-v3/` | Native Kotlin / Jetpack Compose Liquid Glass app (Android 10+ / `:core`) | [android-v3/README.md](../../android-v3/README.md) |
-| `orches-cli/` | Zero-dependency Go orchestration CLI (5 ms loopback hot path, short handles, idempotent sends) | [orches-cli/README.md](../../orches-cli/README.md) |
+| `connector-v3/` | Work-machine host daemon + `anywhere-cli` (TS / Node ≥ 22.5 / SQLite / 3-Mesh) | [connector-v3/README.md](../../connector-v3/README.md) · [AGENTS.md](../../connector-v3/AGENTS.md) |
+| `server-v3/` | Control plane backend (Python 3.12 / FastAPI / PostgreSQL / Redis / Alembic) | [server-v3/README.md](../../server-v3/README.md) · [AGENTS.md](../../server-v3/AGENTS.md) |
+| `web-v3/` | Workbench frontend + Desktop static export + Mobile embed bundle (Next.js 16 / React 19) | [web-v3/README.md](../../web-v3/README.md) · [AGENTS.md](../../web-v3/AGENTS.md) |
+| `desktop-v3/` | Electron desktop host shell (managed/attached Connector, Keychain, `app://aa/`, Deep Links) | [desktop-v3/README.md](../../desktop-v3/README.md) · [AGENTS.md](../../desktop-v3/AGENTS.md) |
+| `ios-v3/` | Native Swift 6 / SwiftUI Liquid Glass app (iOS / iPadOS 26.0+, `AAClientCore`) | [ios-v3/README.md](../../ios-v3/README.md) · [AGENTS.md](../../ios-v3/AGENTS.md) |
+| `android-v3/` | Native Kotlin / Jetpack Compose Liquid Glass app (Android 10+ / `:core`) | [android-v3/README.md](../../android-v3/README.md) · [AGENTS.md](../../android-v3/AGENTS.md) |
+| `orches-cli/` | Zero-dependency Go orchestration CLI (5 ms loopback hot path, short handles, idempotent sends) | [orches-cli/README.md](../../orches-cli/README.md) · [AGENTS.md](../../orches-cli/AGENTS.md) |
 | `contracts/aa-v3/` | 6 cross-stack SSOT JSON contracts & deterministic test vectors | [contracts/aa-v3/README.md](../../contracts/aa-v3/README.md) |
 | `vendor/aap/` | 6 vendored upstream AAP / adapter tarballs (source in `anywhere-agent-protocol`) | [vendor/aap/README.md](../../vendor/aap/README.md) |
 | External repos | Open Agent Protocol / DeepSeek Harness bridge plugin | [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol) · [`dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge) |

@@ -1,0 +1,1045 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  ALPHA_ANDROID_PROPERTIES,
+  ALPHA_IOS_XCCONFIG,
+  MANIFEST_REL_PATH,
+  MODULE_MAP,
+  MODULE_NAMES,
+  PROTECTED_IDENTITY_FILES,
+  bootstrapAlpha,
+  checkIdentities,
+  computeDiff,
+  computeStatus,
+  isIgnoredPath,
+  promoteAlpha,
+  pullStable,
+  readManifest,
+  writeManifest,
+} from "./alpha-sync.mjs";
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT_PATH = path.join(THIS_DIR, "alpha-sync.mjs");
+
+function git(cwd, args) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function writeFile(root, relPath, content, mode = null) {
+  const full = path.join(root, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, "utf8");
+  if (mode !== null) fs.chmodSync(full, mode);
+}
+
+function readFile(root, relPath) {
+  return fs.readFileSync(path.join(root, relPath), "utf8");
+}
+
+function runCliProc(cwd, args) {
+  return spawnSync(process.execPath, [SCRIPT_PATH, "--repo-root", cwd, ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+/**
+ * Create a realistic temporary git repository containing all 9 Stable modules
+ * with all identity files, runtime channel lookup tables, and sample source files.
+ */
+function createFixtureRepo(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-alpha-sync-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  git(dir, ["init", "-b", "main"]);
+  git(dir, ["config", "user.name", "AA Test"]);
+  git(dir, ["config", "user.email", "test@agents-anywhere.local"]);
+
+  // 1. connector-v3
+  writeFile(
+    dir,
+    "connector-v3/src/common/channel.ts",
+    [
+      'export type AppChannel = "stable" | "alpha";',
+      'export const DEFAULT_APP_CHANNEL: AppChannel = "stable";',
+      "export function getChannelDataDirName(ch: AppChannel): string {",
+      '  return ch === "alpha" ? ".agents-anywhere-alpha" : ".agents-anywhere";',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFile(
+    dir,
+    "connector-v3/package.json",
+    `${JSON.stringify(
+      {
+        name: "@anywhere-labs/aa-connector-v3",
+        version: "3.0.0-beta.11",
+        dependencies: {
+          "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+          meshcall: "^0.5.2",
+        },
+        resolutions: {
+          "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFile(
+    dir,
+    "connector-v3/src/runtime/worker.ts",
+    [
+      "// Line 1: header",
+      "export const WORKER_NAME = 'default';",
+      "// Line 3: middle",
+      "export const WORKER_TIMEOUT_MS = 5000;",
+      "// Line 5: footer",
+      "export const WORKER_RETRY = 3;",
+      "",
+    ].join("\n"),
+  );
+  writeFile(dir, "connector-v3/scripts/run.sh", "#!/usr/bin/env bash\necho ok\n", 0o755);
+  // Transient/ignored artifacts that MUST NOT be copied into alpha/
+  writeFile(dir, "connector-v3/node_modules/foo/index.js", "module.exports = 1;\n");
+  writeFile(dir, "connector-v3/dist/index.js", "console.log('built');\n");
+  writeFile(dir, "connector-v3/yarn.lock", "# lock\n");
+  writeFile(dir, "connector-v3/debug.log", "noisy log\n");
+
+  // 2. server-v3
+  writeFile(
+    dir,
+    "server-v3/aa_control/core/channel.py",
+    [
+      "from typing import Literal",
+      'DEFAULT_SERVER_CHANNEL: Literal["stable", "alpha"] = "stable"',
+      "",
+    ].join("\n"),
+  );
+  writeFile(dir, "server-v3/aa_control/api/health.py", 'def health() -> str:\n    return "ok"\n');
+  writeFile(dir, "server-v3/.venv/bin/python", "fake\n");
+  writeFile(dir, "server-v3/uv.lock", "lock\n");
+
+  // 3. web-v3
+  writeFile(
+    dir,
+    "web-v3/lib/channel.ts",
+    [
+      'export type WebChannel = "stable" | "alpha";',
+      'export const DEFAULT_WEB_CHANNEL: WebChannel = "stable";',
+      'export const DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control";',
+      'export const DEFAULT_DESKTOP_DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3";',
+      "export const CLOUD_URLS_BY_CHANNEL = {",
+      '  stable: "https://v3.agents-anywhere.com/api/control",',
+      '  alpha: "https://alpha.agents-anywhere.com/api/control",',
+      "} as const;",
+      "",
+    ].join("\n"),
+  );
+  writeFile(
+    dir,
+    "web-v3/package.json",
+    `${JSON.stringify(
+      {
+        name: "@anywhere-labs/web-v3",
+        version: "3.0.0-beta.11",
+        dependencies: {
+          "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+          react: "19.3.0",
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFile(dir, "web-v3/components/banner.tsx", "export function Banner() { return 'v3'; }\n");
+  writeFile(dir, "web-v3/.next/cache.json", "{}\n");
+  writeFile(dir, "web-v3/out-mobile/index.html", "<html></html>\n");
+
+  // 4. desktop-v3
+  writeFile(
+    dir,
+    "desktop-v3/src/main/channel.ts",
+    'export const DEFAULT_DESKTOP_CHANNEL = "stable";\n',
+  );
+  writeFile(
+    dir,
+    "desktop-v3/package.json",
+    `${JSON.stringify(
+      {
+        name: "@anywhere-labs/aa-desktop-v3",
+        productName: "Agents Anywhere",
+        version: "3.0.0-beta.11",
+        build: {
+          appId: "dev.agentsanywhere.desktop.v3",
+          productName: "Agents Anywhere",
+          artifactName: "AgentsAnywhere-${version}-${os}-${arch}.${ext}",
+          protocols: [
+            {
+              name: "Agents Anywhere",
+              schemes: ["dev.agentsanywhere.desktop.v3"],
+            },
+          ],
+          linux: {
+            executableName: "agents-anywhere",
+            category: "Development",
+          },
+          publish: [
+            {
+              provider: "generic",
+              url: "https://www.agents-anywhere.com/api/download/v3/update",
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFile(
+    dir,
+    "desktop-v3/config.json",
+    `${JSON.stringify(
+      {
+        defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+        updates: {
+          feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+          prereleaseFeedUrl: "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+          downloadUrls: {
+            darwin: "https://www.agents-anywhere.com/api/download/v3/mac/latest?from=update",
+            win32: "https://www.agents-anywhere.com/api/download/v3/windows/latest?from=update",
+            linux: "https://www.agents-anywhere.com/api/download/v3/linux/latest?from=update",
+          },
+          healthTimeoutMs: 10000,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFile(dir, "desktop-v3/src/main/window.ts", "export const WIDTH = 1280;\n");
+  writeFile(dir, "desktop-v3/release/out.dmg", "binary\n");
+
+  // 5. ios-v3
+  writeFile(
+    dir,
+    "ios-v3/Config/Channel.xcconfig",
+    [
+      "// iOS channel defaults",
+      "AA_APP_CHANNEL = stable",
+      "AA_BUNDLE_ID_PREFIX = com.agentsanywhere.app",
+      "AA_APP_DISPLAY_NAME = Agents Anywhere",
+      "AA_NOTIF_EXT_DISPLAY_NAME = Agents Anywhere Notifications",
+      "AA_LA_EXT_DISPLAY_NAME = Agents Anywhere Live Activity",
+      "AA_URL_SCHEME = agents-anywhere",
+      "AA_APP_GROUP_ID = group.com.agentsanywhere.app",
+      "AA_DEFAULT_SERVER_URL = https:/$()/v3.agents-anywhere.com/api/control",
+      "",
+    ].join("\n"),
+  );
+  writeFile(dir, "ios-v3/Config/LocalSigning.xcconfig", "DEVELOPMENT_TEAM = SECRET\n");
+  writeFile(dir, "ios-v3/Vendor/meshcall-swift/Package.swift", "// vendor\n");
+  writeFile(dir, "ios-v3/AgentsAnywhere/App.swift", "struct App {}\n");
+
+  // 6. android-v3
+  writeFile(
+    dir,
+    "android-v3/channel.properties",
+    [
+      "# Android channel defaults",
+      "aa.channel=stable",
+      "aa.applicationId=dev.agentsanywhere.v3",
+      "aa.appName=Agents Anywhere",
+      "aa.urlScheme=agents-anywhere",
+      "aa.defaultServerUrl=https://v3.agents-anywhere.com/api/control",
+      "aa.jpushChannel=default",
+      "aa.lanServiceType=_agents-anywhere._tcp.",
+      "",
+    ].join("\n"),
+  );
+  // Real Android source file under app/src/release/ MUST be synced (not ignored!)
+  writeFile(
+    dir,
+    "android-v3/app/src/release/java/dev/agentsanywhere/v3/ReleaseHook.kt",
+    "object ReleaseHook\n",
+  );
+  // Top-level release/ and web-embed/ MUST be ignored
+  writeFile(dir, "android-v3/release/app.apk", "apk\n");
+  writeFile(dir, "android-v3/app/src/main/assets/web-embed/index.html", "<html>embed</html>\n");
+  writeFile(dir, "android-v3/local.properties", "sdk.dir=/tmp/sdk\n");
+
+  // 7. orches-cli
+  writeFile(
+    dir,
+    "orches-cli/internal/config/channel.go",
+    [
+      "package config",
+      "",
+      'const DefaultChannel = "stable"',
+      "",
+    ].join("\n"),
+  );
+  writeFile(dir, "orches-cli/cmd/orches/main.go", "package main\nfunc main() {}\n");
+
+  // 8. codex-bridge
+  writeFile(
+    dir,
+    "codex-bridge/go.mod",
+    "module github.com/anywhere-labs/anywhere-agent-protocol/adapters/codex/bridge\n\ngo 1.24\n",
+  );
+  writeFile(dir, "codex-bridge/main.go", "package main\nfunc main() {}\n");
+  writeFile(dir, "codex-bridge/bin/codex-bridge", "binary\n");
+
+  // 9. contracts
+  writeFile(dir, "contracts/aa-v3/sas-vectors.json", '{"version":1}\n');
+
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "initial stable fixture"]);
+  return dir;
+}
+
+test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rules respect Android app/src/release", () => {
+  assert.deepEqual(MODULE_NAMES, [
+    "connector",
+    "server",
+    "web",
+    "desktop",
+    "ios",
+    "android",
+    "orches",
+    "codex-bridge",
+    "contracts",
+  ]);
+  assert.equal(MODULE_MAP.connector.stable, "connector-v3");
+  assert.equal(MODULE_MAP.connector.alpha, "alpha/connector-alpha");
+  assert.equal(MODULE_MAP["codex-bridge"].stable, "codex-bridge");
+  assert.equal(MODULE_MAP["codex-bridge"].alpha, "alpha/codex-bridge-alpha");
+  assert.equal(MODULE_MAP.contracts.alpha, "alpha/contracts");
+  assert.ok(PROTECTED_IDENTITY_FILES.connector.includes("src/common/channel.ts"));
+  assert.ok(PROTECTED_IDENTITY_FILES.ios.includes("Config/Channel.xcconfig"));
+  assert.ok(PROTECTED_IDENTITY_FILES.android.includes("channel.properties"));
+  assert.ok(PROTECTED_IDENTITY_FILES.orches.includes("internal/config/channel.go"));
+  assert.deepEqual(PROTECTED_IDENTITY_FILES["codex-bridge"], []);
+
+  // Ignore rules precision check
+  assert.equal(isIgnoredPath("android", "release/app.apk"), true);
+  assert.equal(isIgnoredPath("android", "app/src/release/java/ReleaseHook.kt"), false);
+  assert.equal(isIgnoredPath("android", "app/src/main/assets/web-embed/index.html"), true);
+  assert.equal(isIgnoredPath("ios", "Config/LocalSigning.xcconfig"), true);
+  assert.equal(isIgnoredPath("ios", "Vendor/meshcall-swift/Package.swift"), true);
+  assert.equal(isIgnoredPath("connector", "node_modules/pkg/index.js"), true);
+  assert.equal(isIgnoredPath("web", "out-mobile/index.html"), true);
+  assert.equal(isIgnoredPath("server", ".venv/bin/python"), true);
+  assert.equal(isIgnoredPath("connector", "foo.log"), true);
+  assert.equal(isIgnoredPath("codex-bridge", "bin/codex-bridge"), true);
+  assert.equal(isIgnoredPath("codex-bridge", "main.go"), false);
+});
+
+test("bootstrap creates complete alpha mirror, applies all Alpha identity overlays, skips build artifacts, and writes manifest", (t) => {
+  const dir = createFixtureRepo(t);
+  const headSha = git(dir, ["rev-parse", "HEAD"]);
+
+  // Before bootstrap, check passes on clean Stable repo (alpha not yet materialized)
+  const preCheck = checkIdentities({ repoRoot: dir });
+  assert.equal(preCheck.ok, true, preCheck.errors.join("\n"));
+  assert.equal(preCheck.alphaMaterialized, false);
+
+  const boot = bootstrapAlpha({ repoRoot: dir });
+  assert.equal(boot.manifest.schema_version, 1);
+  assert.equal(boot.manifest.base_commit, headSha);
+  assert.equal(fs.existsSync(path.join(dir, MANIFEST_REL_PATH)), true);
+
+  // Verify build/transient artifacts were NOT copied
+  assert.equal(fs.existsSync(path.join(dir, "alpha/connector-alpha/node_modules")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/connector-alpha/dist")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/connector-alpha/yarn.lock")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/connector-alpha/debug.log")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/server-alpha/.venv")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/web-alpha/.next")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/web-alpha/out-mobile")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/desktop-alpha/release")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/ios-alpha/Vendor")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/ios-alpha/Config/LocalSigning.xcconfig")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/android-alpha/release")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/android-alpha/local.properties")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/android-alpha/app/src/main/assets/web-embed")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/codex-bridge-alpha/bin")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/codex-bridge-alpha/main.go")), true);
+
+  // Verify tracked Android source under app/src/release/ WAS copied and exec bit preserved
+  assert.equal(
+    fs.existsSync(path.join(dir, "alpha/android-alpha/app/src/release/java/dev/agentsanywhere/v3/ReleaseHook.kt")),
+    true,
+  );
+  const runShMode = fs.statSync(path.join(dir, "alpha/connector-alpha/scripts/run.sh")).mode & 0o111;
+  assert.notEqual(runShMode, 0, "executable mode bit should be preserved");
+
+  // Verify EVERY Alpha identity overlay
+  assert.match(readFile(dir, "alpha/connector-alpha/src/common/channel.ts"), /DEFAULT_APP_CHANNEL[^=]*=\s*"alpha"/);
+  assert.match(readFile(dir, "alpha/connector-alpha/package.json"), /file:\.\.\/\.\.\/vendor\/aap\//);
+  assert.doesNotMatch(readFile(dir, "alpha/connector-alpha/package.json"), /file:\.\.\/vendor\/aap\//);
+  assert.match(readFile(dir, "alpha/server-alpha/aa_control/core/channel.py"), /DEFAULT_SERVER_CHANNEL[^=]*=\s*"alpha"/);
+
+  const webCh = readFile(dir, "alpha/web-alpha/lib/channel.ts");
+  assert.match(webCh, /DEFAULT_WEB_CHANNEL[^=]*=\s*"alpha"/);
+  assert.match(webCh, /DEFAULT_CLOUD_SERVER_URL[^=]*=\s*"https:\/\/alpha\.agents-anywhere\.com\/api\/control"/);
+  assert.match(webCh, /DEFAULT_DESKTOP_DEEP_LINK_SCHEME[^=]*=\s*"dev\.agentsanywhere\.desktop\.v3\.alpha"/);
+  assert.match(readFile(dir, "alpha/web-alpha/package.json"), /file:\.\.\/\.\.\/vendor\/aap\//);
+
+  assert.match(readFile(dir, "alpha/desktop-alpha/src/main/channel.ts"), /DEFAULT_DESKTOP_CHANNEL[^=]*=\s*"alpha"/);
+  const dskPkg = JSON.parse(readFile(dir, "alpha/desktop-alpha/package.json"));
+  assert.equal(dskPkg.productName, "Agents Anywhere Alpha");
+  assert.equal(dskPkg.build.appId, "dev.agentsanywhere.desktop.v3.alpha");
+  assert.equal(dskPkg.build.productName, "Agents Anywhere Alpha");
+  assert.equal(dskPkg.build.artifactName, "AgentsAnywhereAlpha-${version}-${os}-${arch}.${ext}");
+  assert.deepEqual(dskPkg.build.protocols[0], {
+    name: "Agents Anywhere Alpha",
+    schemes: ["dev.agentsanywhere.desktop.v3.alpha"],
+  });
+  assert.equal(dskPkg.build.linux.executableName, "agents-anywhere-alpha");
+  assert.equal(dskPkg.build.publish[0].channel, "alpha");
+  assert.match(dskPkg.build.publish[0].url, /alpha\.agents-anywhere\.com/);
+
+  const dskCfg = JSON.parse(readFile(dir, "alpha/desktop-alpha/config.json"));
+  assert.equal(dskCfg.defaultControlUrl, "https://alpha.agents-anywhere.com/api/control");
+  assert.match(dskCfg.updates.feedUrl, /alpha\.agents-anywhere\.com/);
+
+  const iosCfg = readFile(dir, "alpha/ios-alpha/Config/Channel.xcconfig");
+  for (const [k, v] of Object.entries(ALPHA_IOS_XCCONFIG)) {
+    assert.ok(iosCfg.includes(`${k} = ${v}`), `missing ${k} = ${v} in iOS xcconfig`);
+  }
+
+  const androidProps = readFile(dir, "alpha/android-alpha/channel.properties");
+  for (const [k, v] of Object.entries(ALPHA_ANDROID_PROPERTIES)) {
+    assert.ok(androidProps.includes(`${k}=${v}`), `missing ${k}=${v} in Android channel.properties`);
+  }
+
+  assert.match(readFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go"), /const DefaultChannel = "alpha"/);
+
+  // Re-bootstrap without --force must refuse
+  assert.throws(() => bootstrapAlpha({ repoRoot: dir }), /Pass --force/);
+
+  // Check must pass completely after bootstrap!
+  const postCheck = checkIdentities({ repoRoot: dir });
+  assert.equal(postCheck.ok, true, postCheck.errors.join("\n"));
+  assert.equal(postCheck.alphaMaterialized, true);
+  assert.ok(postCheck.checkedAlpha.length >= 11);
+});
+
+test("status classifies unchanged, alpha-only, stable-only, both-modified and ignores protected identity files", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Immediately after bootstrap -> zero diffs (protected identity files ignored!)
+  const clean = computeStatus({ repoRoot: dir });
+  assert.equal(clean.counts["alpha-only"], 0);
+  assert.equal(clean.counts["stable-only"], 0);
+  assert.equal(clean.counts["both-modified"], 0);
+  assert.ok(clean.counts.unchanged > 0);
+
+  // Edit protected identity files on alpha -> still zero diffs
+  writeFile(dir, "alpha/desktop-alpha/src/main/channel.ts", 'export const DEFAULT_DESKTOP_CHANNEL = "alpha"; // note\n');
+
+  // Create one of each classification
+  writeFile(dir, "alpha/web-alpha/components/banner.tsx", "export function Banner() { return 'alpha-ui'; }\n");
+  writeFile(dir, "alpha/web-alpha/components/new-alpha.tsx", "export const NEW = true;\n");
+  writeFile(dir, "server-v3/aa_control/api/health.py", 'def health() -> str:\n    return "ok-stable"\n');
+  writeFile(
+    dir,
+    "connector-v3/src/runtime/worker.ts",
+    readFile(dir, "connector-v3/src/runtime/worker.ts").replace("default", "stable-worker"),
+  );
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/runtime/worker.ts",
+    readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts").replace("WORKER_RETRY = 3", "WORKER_RETRY = 5"),
+  );
+
+  const st = computeStatus({ repoRoot: dir });
+  const byKey = new Map(st.entries.map((e) => [`${e.module}/${e.relPath}`, e]));
+
+  assert.equal(byKey.get("web/components/banner.tsx")?.state, "alpha-only");
+  assert.equal(byKey.get("web/components/banner.tsx")?.detail, "modified");
+  assert.equal(byKey.get("web/components/new-alpha.tsx")?.state, "alpha-only");
+  assert.equal(byKey.get("web/components/new-alpha.tsx")?.detail, "added");
+  assert.equal(byKey.get("server/aa_control/api/health.py")?.state, "stable-only");
+  assert.equal(byKey.get("connector/src/runtime/worker.ts")?.state, "both-modified");
+  assert.equal(byKey.has("desktop/src/main/channel.ts"), false);
+
+  // diff excludes protected identity files and displays functional changes
+  const diffOut = computeDiff({ repoRoot: dir });
+  assert.match(diffOut, /alpha-ui/);
+  assert.doesNotMatch(diffOut, /DEFAULT_DESKTOP_CHANNEL/);
+});
+
+test("promote fast-forwards alpha-only changes, 3-way merges concurrent non-overlapping edits cleanly, and protects Stable identity files", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // 1. Alpha-only edit + new file
+  writeFile(dir, "alpha/web-alpha/components/banner.tsx", "export function Banner() { return 'alpha-banner'; }\n");
+  writeFile(dir, "alpha/contracts/aa-v3/new-contract.json", '{"ok":true}\n');
+
+  // 2. Concurrent NON-OVERLAPPING edits in connector/src/runtime/worker.ts
+  writeFile(
+    dir,
+    "connector-v3/src/runtime/worker.ts",
+    readFile(dir, "connector-v3/src/runtime/worker.ts").replace("WORKER_NAME = 'default'", "WORKER_NAME = 'stable-fix'"),
+  );
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/runtime/worker.ts",
+    readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts").replace("WORKER_RETRY = 3", "WORKER_RETRY = 9"),
+  );
+
+  // 3. Dry-run must NOT mutate Stable
+  const dryRes = promoteAlpha({ repoRoot: dir, dryRun: true });
+  assert.equal(dryRes.fastForwarded.length, 2);
+  assert.equal(dryRes.mergedClean.length, 1);
+  assert.match(readFile(dir, "web-v3/components/banner.tsx"), /return 'v3'/);
+
+  // 4. Real promote
+  const res = promoteAlpha({ repoRoot: dir });
+  assert.equal(res.conflicts.length, 0);
+  assert.equal(res.fastForwarded.length, 2);
+  assert.equal(res.mergedClean.length, 1);
+
+  // Verify fast-forwarded files
+  assert.match(readFile(dir, "web-v3/components/banner.tsx"), /alpha-banner/);
+  assert.equal(readFile(dir, "contracts/aa-v3/new-contract.json"), '{"ok":true}\n');
+
+  // Verify 3-way merged file preserved BOTH Stable's fix AND Alpha's addition!
+  const mergedWorker = readFile(dir, "connector-v3/src/runtime/worker.ts");
+  assert.match(mergedWorker, /WORKER_NAME = 'stable-fix'/);
+  assert.match(mergedWorker, /WORKER_RETRY = 9/);
+  assert.doesNotMatch(mergedWorker, /<<<<<<<|=======|>>>>>>>/);
+
+  // Verify Stable identity files were NEVER touched (even when explicitly targeted!)
+  const explicitProt = promoteAlpha({
+    repoRoot: dir,
+    modules: ["ios"],
+    file: "Config/Channel.xcconfig",
+  });
+  assert.equal(explicitProt.skippedProtected.length, 1);
+  assert.match(readFile(dir, "ios-v3/Config/Channel.xcconfig"), /AA_APP_CHANNEL = stable/);
+
+  // Verify LCA manifest math: status now reports worker.ts as `stable-only`, and pulling brings stable-fix into alpha cleanly!
+  const afterPromoteStatus = computeStatus({ repoRoot: dir, modules: ["connector"] });
+  const workerStatus = afterPromoteStatus.entries.find((e) => e.relPath === "src/runtime/worker.ts");
+  assert.equal(workerStatus?.state, "stable-only");
+
+  const pullRes = pullStable({ repoRoot: dir, modules: ["connector"] });
+  assert.equal(pullRes.conflicts.length, 0);
+  assert.equal(pullRes.fastForwarded.length, 1);
+  assert.equal(
+    readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts"),
+    readFile(dir, "connector-v3/src/runtime/worker.ts"),
+  );
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("promote surfaces conflict markers with exit code 2 on overlapping edits and does NOT update manifest for conflicted file", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  const manifestBefore = readManifest(dir);
+  const origWorkerEntry = manifestBefore.modules.connector.files["src/runtime/worker.ts"];
+
+  // Overlapping edits on the exact same line (WORKER_TIMEOUT_MS)
+  writeFile(
+    dir,
+    "connector-v3/src/runtime/worker.ts",
+    readFile(dir, "connector-v3/src/runtime/worker.ts").replace("WORKER_TIMEOUT_MS = 5000", "WORKER_TIMEOUT_MS = 7000"),
+  );
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/runtime/worker.ts",
+    readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts").replace("WORKER_TIMEOUT_MS = 5000", "WORKER_TIMEOUT_MS = 9999"),
+  );
+  // Plus a clean alpha-only edit in another file to prove clean files still sync while conflicted file does not update manifest
+  writeFile(dir, "alpha/web-alpha/components/banner.tsx", "export function Banner() { return 'clean-other'; }\n");
+
+  const proc = runCliProc(dir, ["promote"]);
+  assert.equal(proc.status, 2, `expected exit code 2 on conflict, got ${proc.status}\nstderr=${proc.stderr}`);
+  assert.match(proc.stdout, /CONFLICT/);
+  assert.match(proc.stdout, /connector-v3\/src\/runtime\/worker\.ts/);
+
+  // Stable worker.ts MUST contain conflict markers with labels `stable` and `alpha`
+  const conflicted = readFile(dir, "connector-v3/src/runtime/worker.ts");
+  assert.match(conflicted, /<<<<<<< stable/);
+  assert.match(conflicted, /WORKER_TIMEOUT_MS = 7000/);
+  assert.match(conflicted, /=======/);
+  assert.match(conflicted, /WORKER_TIMEOUT_MS = 9999/);
+  assert.match(conflicted, />>>>>>> alpha/);
+
+  // Manifest entry for conflicted file MUST remain unchanged!
+  const manifestAfter = readManifest(dir);
+  assert.deepEqual(manifestAfter.modules.connector.files["src/runtime/worker.ts"], origWorkerEntry);
+  // While the clean file synced properly
+  assert.match(readFile(dir, "web-v3/components/banner.tsx"), /clean-other/);
+});
+
+test("3-way merge falls back cleanly to base_commit via git show when base_git_blob is unavailable", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Simulate a fresh clone where the loose blob SHA is absent, leaving only base_commit
+  const manifest = readManifest(dir);
+  manifest.modules.connector.files["src/runtime/worker.ts"].base_git_blob =
+    "0000000000000000000000000000000000000000";
+  writeManifest(dir, manifest);
+
+  writeFile(
+    dir,
+    "connector-v3/src/runtime/worker.ts",
+    readFile(dir, "connector-v3/src/runtime/worker.ts").replace("WORKER_NAME = 'default'", "WORKER_NAME = 'from-stable'"),
+  );
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/runtime/worker.ts",
+    readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts").replace("WORKER_RETRY = 3", "WORKER_RETRY = 11"),
+  );
+
+  const res = promoteAlpha({ repoRoot: dir, modules: ["connector"] });
+  assert.equal(res.conflicts.length, 0);
+  assert.equal(res.mergedClean.length, 1);
+  assert.equal(res.mergedClean[0].baseSource, "base-commit");
+
+  const merged = readFile(dir, "connector-v3/src/runtime/worker.ts");
+  assert.match(merged, /WORKER_NAME = 'from-stable'/);
+  assert.match(merged, /WORKER_RETRY = 11/);
+});
+
+test("pull syncs Stable fixes into Alpha (including 3-way merge) without touching Alpha identity files", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Stable fix + new Stable file + Stable identity edit (must NOT touch Alpha identity!)
+  writeFile(dir, "server-v3/aa_control/api/health.py", 'def health() -> str:\n    return "ok-v3.1"\n');
+  writeFile(dir, "server-v3/aa_control/api/ready.py", 'def ready() -> bool:\n    return True\n');
+  writeFile(
+    dir,
+    "desktop-v3/config.json",
+    readFile(dir, "desktop-v3/config.json").replace("10000", "15000"),
+  );
+
+  // Concurrent non-overlapping edits on worker.ts
+  writeFile(
+    dir,
+    "connector-v3/src/runtime/worker.ts",
+    readFile(dir, "connector-v3/src/runtime/worker.ts").replace("WORKER_NAME = 'default'", "WORKER_NAME = 'stable-v2'"),
+  );
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/runtime/worker.ts",
+    readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts").replace("WORKER_RETRY = 3", "WORKER_RETRY = 42"),
+  );
+
+  const res = pullStable({ repoRoot: dir });
+  assert.equal(res.conflicts.length, 0);
+  assert.equal(res.fastForwarded.length, 2);
+  assert.equal(res.mergedClean.length, 1);
+
+  assert.match(readFile(dir, "alpha/server-alpha/aa_control/api/health.py"), /ok-v3\.1/);
+  assert.match(readFile(dir, "alpha/server-alpha/aa_control/api/ready.py"), /return True/);
+
+  const alphaWorker = readFile(dir, "alpha/connector-alpha/src/runtime/worker.ts");
+  assert.match(alphaWorker, /WORKER_NAME = 'stable-v2'/);
+  assert.match(alphaWorker, /WORKER_RETRY = 42/);
+
+  // Alpha desktop config.json MUST retain alpha URLs and NOT be overwritten by Stable config.json!
+  const alphaCfg = JSON.parse(readFile(dir, "alpha/desktop-alpha/config.json"));
+  assert.equal(alphaCfg.defaultControlUrl, "https://alpha.agents-anywhere.com/api/control");
+  assert.equal(alphaCfg.updates.healthTimeoutMs, 10000);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("connector/package.json dependency changes skip by default with hint and safely reverse-rewrite vendor paths with --allow-deps", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Add a new dependency inside alpha/connector-alpha/package.json
+  const alphaPkg = JSON.parse(readFile(dir, "alpha/connector-alpha/package.json"));
+  alphaPkg.dependencies.zod = "^4.0.0";
+  writeFile(dir, "alpha/connector-alpha/package.json", `${JSON.stringify(alphaPkg, null, 2)}\n`);
+
+  // Without --allow-deps: skipped with clear hint, Stable untouched
+  const defaultPromote = promoteAlpha({ repoRoot: dir, modules: ["connector"] });
+  assert.equal(defaultPromote.skippedProtected.length, 1);
+  assert.match(defaultPromote.skippedProtected[0].message, /--allow-deps/);
+  assert.equal(JSON.parse(readFile(dir, "connector-v3/package.json")).dependencies.zod, undefined);
+
+  // With --allow-deps: zod promoted cleanly while Stable keeps `file:../vendor/aap/`!
+  const depsPromote = promoteAlpha({ repoRoot: dir, modules: ["connector"], allowDeps: true });
+  assert.equal(depsPromote.conflicts.length, 0);
+  assert.equal(depsPromote.fastForwarded.length, 1);
+
+  const stablePkgRaw = readFile(dir, "connector-v3/package.json");
+  const stablePkg = JSON.parse(stablePkgRaw);
+  assert.equal(stablePkg.dependencies.zod, "^4.0.0");
+  assert.equal(stablePkg.dependencies["@anywhere-labs/aap"], "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz");
+  assert.doesNotMatch(stablePkgRaw, /file:\.\.\/\.\.\/vendor\/aap\//);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("delete propagation requires --delete flag", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  fs.unlinkSync(path.join(dir, "alpha/contracts/aa-v3/sas-vectors.json"));
+
+  // Without --delete: Stable file preserved
+  const noDel = promoteAlpha({ repoRoot: dir, modules: ["contracts"] });
+  assert.equal(noDel.deleted.length, 0);
+  assert.equal(noDel.skippedDeletes.length, 1);
+  assert.equal(fs.existsSync(path.join(dir, "contracts/aa-v3/sas-vectors.json")), true);
+
+  // With --delete: Stable file deleted and manifest entry pruned
+  const withDel = promoteAlpha({ repoRoot: dir, modules: ["contracts"], allowDelete: true });
+  assert.equal(withDel.deleted.length, 1);
+  assert.equal(fs.existsSync(path.join(dir, "contracts/aa-v3/sas-vectors.json")), false);
+  assert.equal(readManifest(dir).modules.contracts.files["aa-v3/sas-vectors.json"], undefined);
+});
+
+test("check fails if Alpha identity leaks into Stable, if Alpha identity reverts, or if manifest is corrupted", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Baseline valid check via CLI exits 0
+  assert.equal(runCliProc(dir, ["check"]).status, 0);
+
+  // 1. Leak alpha URL into Stable web-v3/lib/channel.ts default constant
+  const origWebCh = readFile(dir, "web-v3/lib/channel.ts");
+  writeFile(
+    dir,
+    "web-v3/lib/channel.ts",
+    origWebCh.replace(
+      'DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control"',
+      'DEFAULT_CLOUD_SERVER_URL = "https://alpha.agents-anywhere.com/api/control"',
+    ),
+  );
+  const leakWeb = checkIdentities({ repoRoot: dir });
+  assert.equal(leakWeb.ok, false);
+  assert.ok(leakWeb.errors.some((e) => e.includes("web-v3/lib/channel.ts")));
+  assert.equal(runCliProc(dir, ["check"]).status, 1);
+  writeFile(dir, "web-v3/lib/channel.ts", origWebCh);
+
+  // 2. Leak alpha appId into Stable desktop-v3/package.json
+  const origDskPkg = readFile(dir, "desktop-v3/package.json");
+  writeFile(
+    dir,
+    "desktop-v3/package.json",
+    origDskPkg.replace("dev.agentsanywhere.desktop.v3", "dev.agentsanywhere.desktop.v3.alpha"),
+  );
+  const leakDsk = checkIdentities({ repoRoot: dir });
+  assert.equal(leakDsk.ok, false);
+  assert.ok(leakDsk.errors.some((e) => e.includes("desktop-v3/package.json")));
+  writeFile(dir, "desktop-v3/package.json", origDskPkg);
+
+  // 3. Leak alpha bundle id into Stable ios-v3/Config/Channel.xcconfig
+  const origIos = readFile(dir, "ios-v3/Config/Channel.xcconfig");
+  writeFile(
+    dir,
+    "ios-v3/Config/Channel.xcconfig",
+    origIos.replace("com.agentsanywhere.app", "com.agentsanywhere.app.alpha"),
+  );
+  const leakIos = checkIdentities({ repoRoot: dir });
+  assert.equal(leakIos.ok, false);
+  assert.ok(leakIos.errors.some((e) => e.includes("ios-v3/Config/Channel.xcconfig")));
+  writeFile(dir, "ios-v3/Config/Channel.xcconfig", origIos);
+
+  // 4. Revert Alpha android channel.properties back to stable
+  const origAlphaAndroid = readFile(dir, "alpha/android-alpha/channel.properties");
+  writeFile(
+    dir,
+    "alpha/android-alpha/channel.properties",
+    origAlphaAndroid.replace("dev.agentsanywhere.v3.alpha", "dev.agentsanywhere.v3"),
+  );
+  const badAlpha = checkIdentities({ repoRoot: dir });
+  assert.equal(badAlpha.ok, false);
+  assert.ok(badAlpha.errors.some((e) => e.includes("alpha/android-alpha/channel.properties")));
+  writeFile(dir, "alpha/android-alpha/channel.properties", origAlphaAndroid);
+
+  // 5. Corrupt manifest JSON
+  const origManifest = readFile(dir, MANIFEST_REL_PATH);
+  writeFile(dir, MANIFEST_REL_PATH, "{broken json");
+  const badManifest = checkIdentities({ repoRoot: dir });
+  assert.equal(badManifest.ok, false);
+  assert.ok(badManifest.errors.some((e) => e.includes(MANIFEST_REL_PATH)));
+  writeFile(dir, MANIFEST_REL_PATH, origManifest);
+
+  // Restored -> passes again!
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("pull --allow-deps syncs Stable web/package.json dependency changes while keeping Alpha vendor/aap path", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  const stablePkg = JSON.parse(readFile(dir, "web-v3/package.json"));
+  stablePkg.dependencies.clsx = "^2.1.1";
+  writeFile(dir, "web-v3/package.json", `${JSON.stringify(stablePkg, null, 2)}\n`);
+
+  const res = pullStable({ repoRoot: dir, modules: ["web"], allowDeps: true });
+  assert.equal(res.conflicts.length, 0);
+  assert.equal(res.fastForwarded.length, 1);
+
+  const alphaPkgRaw = readFile(dir, "alpha/web-alpha/package.json");
+  const alphaPkg = JSON.parse(alphaPkgRaw);
+  assert.equal(alphaPkg.dependencies.clsx, "^2.1.1");
+  assert.equal(alphaPkg.dependencies["@anywhere-labs/aap"], "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz");
+  assert.doesNotMatch(alphaPkgRaw, /file:\.\.\/vendor\/aap\//);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("promote reports binary-conflict with exit code 2 without corrupting Stable or updating manifest", (t) => {
+  const dir = createFixtureRepo(t);
+  fs.writeFileSync(path.join(dir, "web-v3/icon.bin"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-m", "add binary"]);
+  bootstrapAlpha({ repoRoot: dir });
+
+  const beforeManifest = readManifest(dir).modules.web.files["icon.bin"];
+  const stableBin = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x02]);
+  const alphaBin = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x03]);
+  fs.writeFileSync(path.join(dir, "web-v3/icon.bin"), stableBin);
+  fs.writeFileSync(path.join(dir, "alpha/web-alpha/icon.bin"), alphaBin);
+
+  const proc = runCliProc(dir, ["promote", "--module", "web"]);
+  assert.equal(proc.status, 2);
+  assert.match(proc.stdout, /binary-conflict/);
+  assert.deepEqual(fs.readFileSync(path.join(dir, "web-v3/icon.bin")), stableBin);
+  assert.deepEqual(readManifest(dir).modules.web.files["icon.bin"], beforeManifest);
+});
+
+test("CLI apply-identity restores reverted Alpha identities and status --json emits valid JSON", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Revert an Alpha identity file -> check fails
+  writeFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go", 'package config\n\nconst DefaultChannel = "stable"\n');
+  assert.equal(runCliProc(dir, ["check"]).status, 1);
+
+  // apply-identity restores it -> check passes
+  const applyRes = runCliProc(dir, ["apply-identity", "--module", "orches"]);
+  assert.equal(applyRes.status, 0);
+  assert.match(readFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go"), /const DefaultChannel = "alpha"/);
+  assert.equal(runCliProc(dir, ["check"]).status, 0);
+
+  // status --json returns structured counts
+  writeFile(dir, "alpha/web-alpha/components/banner.tsx", "export function Banner() { return 'json-test'; }\n");
+  const statusProc = runCliProc(dir, ["status", "--module", "web", "--json"]);
+  assert.equal(statusProc.status, 0);
+  const parsed = JSON.parse(statusProc.stdout);
+  assert.equal(parsed.counts["alpha-only"], 1);
+  assert.equal(parsed.entries.find((e) => e.relPath === "components/banner.tsx")?.state, "alpha-only");
+});
+
+test("CLI --help exits 0 and prints subcommands", (t) => {
+  const dir = createFixtureRepo(t);
+  const res = runCliProc(dir, ["--help"]);
+  assert.equal(res.status, 0);
+  assert.match(res.stdout, /bootstrap/);
+  assert.match(res.stdout, /promote/);
+  assert.match(res.stdout, /pull/);
+  assert.match(res.stdout, /check/);
+});
+
+test("status ignores local .artifacts screenshots under web-v3", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+  writeFile(dir, "web-v3/embed/.artifacts/sample-dark.png", "fake-png");
+  const statusProc = runCliProc(dir, ["status", "--module", "web", "--json"]);
+  assert.equal(statusProc.status, 0);
+  const parsed = JSON.parse(statusProc.stdout);
+  assert.equal(parsed.counts["stable-only"], 0);
+  assert.equal(parsed.counts["alpha-only"], 0);
+});
+
+test("codex-bridge supports bidirectional status, promote, and pull without leaking binaries", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Alpha-only edit in codex-bridge-alpha promotes cleanly into codex-bridge
+  writeFile(dir, "alpha/codex-bridge-alpha/main.go", "package main\n// alpha fix\nfunc main() {}\n");
+  const alphaStatus = computeStatus({ repoRoot: dir, modules: ["codex-bridge"] });
+  assert.equal(alphaStatus.counts["alpha-only"], 1);
+  assert.equal(alphaStatus.counts.unchanged, 1);
+
+  const promoted = promoteAlpha({ repoRoot: dir, modules: ["codex-bridge"] });
+  assert.equal(promoted.conflicts.length, 0);
+  assert.equal(promoted.fastForwarded.length, 1);
+  assert.match(readFile(dir, "codex-bridge/main.go"), /alpha fix/);
+
+  // Stable-only edit in codex-bridge pulls cleanly into alpha/codex-bridge-alpha
+  writeFile(dir, "codex-bridge/main.go", "package main\n// alpha fix\n// stable follow-up\nfunc main() {}\n");
+  const pulled = pullStable({ repoRoot: dir, modules: ["codex-bridge"] });
+  assert.equal(pulled.conflicts.length, 0);
+  assert.equal(pulled.fastForwarded.length, 1);
+  assert.match(readFile(dir, "alpha/codex-bridge-alpha/main.go"), /stable follow-up/);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+function extractWorkflowPathsScript(workflowRelPath) {
+  const repoRoot = path.resolve(THIS_DIR, "..");
+  const yml = fs.readFileSync(path.join(repoRoot, workflowRelPath), "utf8");
+  const match = /id:\s*paths[\s\S]*?run:\s*\|\r?\n([\s\S]*?)\r?\n\s{2}[a-zA-Z0-9_-]+:/m.exec(yml);
+  assert.ok(match, `failed to extract paths step bash script from ${workflowRelPath}`);
+  const lines = match[1].split(/\r?\n/);
+  const minIndent = Math.min(
+    ...lines.filter((l) => l.trim().length > 0).map((l) => /^ */.exec(l)[0].length),
+  );
+  return {
+    yml,
+    script: lines.map((l) => l.slice(minIndent)).join("\n"),
+  };
+}
+
+function runWorkflowPathSelector(t, workflowRelPath, changedRelPaths, materializedDirs = []) {
+  const { script } = extractWorkflowPathsScript(workflowRelPath);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-wf-paths-"));
+  const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), "aa-wf-tmp-"));
+  const githubOutput = path.join(runnerTemp, "github_output");
+  t.after(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(runnerTemp, { recursive: true, force: true });
+  });
+
+  git(workDir, ["init", "-b", "main"]);
+  git(workDir, ["config", "user.name", "AA Test"]);
+  git(workDir, ["config", "user.email", "test@agents-anywhere.local"]);
+  writeFile(workDir, "README.md", "base\n");
+  for (const d of materializedDirs) {
+    fs.mkdirSync(path.join(workDir, d), { recursive: true });
+  }
+  git(workDir, ["add", "."]);
+  git(workDir, ["commit", "-m", "base"]);
+  const baseSha = git(workDir, ["rev-parse", "HEAD"]);
+
+  for (const rel of changedRelPaths) {
+    writeFile(workDir, rel, `changed ${rel}\n`);
+  }
+  git(workDir, ["add", "."]);
+  git(workDir, ["commit", "-m", "change"]);
+  const headSha = git(workDir, ["rev-parse", "HEAD"]);
+
+  // Replace `git fetch --no-tags --depth=1 origin "$BASE_SHA"` with a no-op because commits are local.
+  const runnableScript = script.replace(/git fetch --no-tags --depth=1 origin "\$BASE_SHA"/g, ":");
+  fs.writeFileSync(githubOutput, "", "utf8");
+  const res = spawnSync("bash", ["-euo", "pipefail", "-c", runnableScript], {
+    cwd: workDir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GITHUB_EVENT_NAME: "pull_request",
+      CHECK_SCOPE: "all",
+      BASE_SHA: baseSha,
+      GITHUB_SHA: headSha,
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_OUTPUT: githubOutput,
+    },
+  });
+  assert.equal(res.status, 0, `path selector failed for ${workflowRelPath}:\n${res.stderr}\n${res.stdout}`);
+
+  const outputs = {};
+  for (const line of fs.readFileSync(githubOutput, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) outputs[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
+  }
+  return outputs;
+}
+
+test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha jobs accurately", (t) => {
+  const ciOnlyBridge = runWorkflowPathSelector(t, ".github/workflows/ci.yml", ["codex-bridge/main.go"]);
+  assert.equal(ciOnlyBridge.codex_bridge, "true");
+  assert.equal(ciOnlyBridge.orches_cli, "false");
+  assert.equal(ciOnlyBridge.connector_v3, "false");
+  assert.equal(ciOnlyBridge.web_v3, "false");
+  assert.equal(ciOnlyBridge.desktop_v3, "false");
+  assert.equal(ciOnlyBridge.server_v3, "false");
+  assert.equal(ciOnlyBridge.android_v3, "false");
+  assert.equal(ciOnlyBridge.docs, "false");
+
+  const ciOnlyAndroid = runWorkflowPathSelector(t, ".github/workflows/ci.yml", [
+    "android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/Foo.kt",
+  ]);
+  assert.equal(ciOnlyAndroid.android_v3, "true");
+  assert.equal(ciOnlyAndroid.web_v3, "false");
+
+  const ciAlphaBridge = runWorkflowPathSelector(t, ".github/workflows/ci.yml", [
+    "alpha/codex-bridge-alpha/main.go",
+  ]);
+  assert.equal(ciAlphaBridge.codex_bridge, "false");
+
+  const alphaMaterialized = [
+    "alpha/connector-alpha",
+    "alpha/web-alpha",
+    "alpha/desktop-alpha",
+    "alpha/server-alpha",
+    "alpha/android-alpha",
+    "alpha/orches-cli-alpha",
+    "alpha/codex-bridge-alpha",
+    "alpha/ios-alpha",
+  ];
+  const alphaOnlyBridge = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["alpha/codex-bridge-alpha/main.go"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaOnlyBridge.codex_bridge_alpha, "true");
+  assert.equal(alphaOnlyBridge.orches_cli_alpha, "false");
+  assert.equal(alphaOnlyBridge.connector_alpha, "false");
+  assert.equal(alphaOnlyBridge.web_alpha, "false");
+  assert.equal(alphaOnlyBridge.desktop_alpha, "false");
+  assert.equal(alphaOnlyBridge.server_alpha, "false");
+  assert.equal(alphaOnlyBridge.android_alpha, "false");
+  assert.equal(alphaOnlyBridge.ios_alpha, "false");
+
+  const alphaOnlyAndroid = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["alpha/android-alpha/core/src/test/kotlin/dev/agentsanywhere/v3/core/FooTest.kt"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaOnlyAndroid.android_alpha, "true");
+  assert.equal(alphaOnlyAndroid.web_alpha, "false");
+
+  const alphaStableBridge = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["codex-bridge/main.go"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaStableBridge.codex_bridge_alpha, "false");
+
+  // Confirm both workflows define Go vet + race test jobs bound to their bridge directory
+  const ciYml = extractWorkflowPathsScript(".github/workflows/ci.yml").yml;
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*if:\s*needs\.changes\.outputs\.codex_bridge == 'true'/);
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*working-directory:\s*codex-bridge/);
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*go vet \.\.\.|\n  codex-bridge:\n[\s\S]*go vet \.\/\.\.\./);
+  assert.match(ciYml, /\n  codex-bridge:\n[\s\S]*go test -race/);
+
+  const alphaCiYml = extractWorkflowPathsScript(".github/workflows/alpha-ci.yml").yml;
+  assert.match(
+    alphaCiYml,
+    /\n  codex-bridge-alpha:\n[\s\S]*if:\s*needs\.changes\.outputs\.codex_bridge_alpha == 'true'/,
+  );
+  assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*working-directory:\s*alpha\/codex-bridge-alpha/);
+  assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go vet \.\/\.\.\./);
+  assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go test -race/);
+});

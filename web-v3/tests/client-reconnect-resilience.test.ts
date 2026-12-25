@@ -410,3 +410,294 @@ describe("legacy watch_slots / get_slots backward compatibility", () => {
     expect(afterAbort.done).toBe(true)
   })
 })
+
+describe("DeviceTunnelManager safe tunnel-refresh retry rules (P1-7)", () => {
+  const device = { id: "dev_p1_7", name: "Mac", mode_hint: "normal" as const, presence: "online" as const }
+
+  function installRefreshedLocalProvider(
+    freshMesh: Record<string, unknown>,
+    onRefresh: () => void
+  ): {
+    manager: DeviceTunnelManager
+    pool: Map<string, unknown>
+  } {
+    const manager = new DeviceTunnelManager("acct_1", null)
+    const pool = (manager as unknown as { pool: Map<string, unknown> }).pool
+    // Stub openTunnelForDevice(device, true, failedPooled) to simulate opening a fresh tunnel #2
+    // without dialing a real WebSocket while exercising the real `withRefresh` + `device-api` + generated client path.
+    const origOpen = (
+      manager as unknown as {
+        openTunnelForDevice: (d: unknown, force?: boolean, failed?: unknown) => Promise<unknown>
+      }
+    ).openTunnelForDevice.bind(manager)
+    ;(
+      manager as unknown as {
+        openTunnelForDevice: (d: unknown, force?: boolean, failed?: unknown) => Promise<unknown>
+      }
+    ).openTunnelForDevice = async (d, force, failed) => {
+      if (force) {
+        onRefresh()
+        const fresh = {
+          deviceId: device.id,
+          mode: "normal",
+          tunnelId: "tun_fresh_2",
+          expiresAtMs: Date.now() + 3600_000,
+          mesh: freshMesh,
+        }
+        pool.set(device.id, fresh)
+        return fresh
+      }
+      return origOpen(d, force, failed)
+    }
+    return { manager, pool }
+  }
+
+  it("never replays Terminals.create after dispatch when remaining TTL <= 5s and first reply drops", async () => {
+    const createInvocations: Array<{ tunnel: string; request: unknown }> = []
+    let refreshedCount = 0
+    let staleClosed = false
+
+    const makeTerminalPayload = (id: string) => ({
+      id,
+      title: "Shell",
+      cwd: "/repo",
+      shell: "/bin/sh",
+      cols: 80,
+      rows: 24,
+      mode: "pty",
+      owner: "user",
+      status: "running",
+      created_at: "2026-12-21T00:00:00Z",
+      seq: 1,
+    })
+
+    const freshMesh = {
+      unary: async (_service: string, method: string, request: unknown) => {
+        if (method === "create") {
+          createInvocations.push({ tunnel: "fresh", request })
+          return makeTerminalPayload("term_dup")
+        }
+        throw new Error(`unexpected fresh call: ${method}`)
+      },
+      close: async () => undefined,
+    }
+
+    const { manager, pool } = installRefreshedLocalProvider(freshMesh, () => {
+      refreshedCount += 1
+    })
+
+    const staleMesh = {
+      unary: async (service: string, method: string, request: unknown) => {
+        if (service === "aa.v3.Terminals" && method === "create") {
+          // Server executes side-effecting process spawn, then network drops the reply.
+          createInvocations.push({ tunnel: "stale", request })
+          throw new UnavailableError("Connection was lost", { retryable: true })
+        }
+        throw new Error(`unexpected stale call: ${service}.${method}`)
+      },
+      close: async () => {
+        staleClosed = true
+      },
+    }
+    pool.set(device.id, {
+      deviceId: device.id,
+      mode: "normal",
+      tunnelId: "tun_expiring_1",
+      expiresAtMs: Date.now() + 5_000,
+      mesh: staleMesh,
+    })
+
+    await expect(
+      manager.createTerminal(device, { shell: "/bin/sh", args: ["-c", "echo once"], cwd: "/repo" })
+    ).rejects.toThrow(UnavailableError)
+
+    expect(createInvocations).toHaveLength(1)
+    expect(createInvocations[0]?.tunnel).toBe("stale")
+    expect(refreshedCount).toBe(0)
+    expect(pool.has(device.id)).toBe(false)
+    expect(staleClosed).toBe(true)
+  })
+
+  it("never replays Device.fs_write after dispatch when remaining TTL <= 5s and reply drops", async () => {
+    let writeCount = 0
+    let refreshedCount = 0
+
+    const freshMesh = {
+      unary: async () => {
+        writeCount += 1
+        return { path: "/repo/a.txt", size_bytes: 2, mtime: "2026-12-21T00:00:00Z", sha256: "abc" }
+      },
+      close: async () => undefined,
+    }
+    const { manager, pool } = installRefreshedLocalProvider(freshMesh, () => {
+      refreshedCount += 1
+    })
+
+    pool.set(device.id, {
+      deviceId: device.id,
+      mode: "normal",
+      tunnelId: "tun_expiring_write",
+      expiresAtMs: Date.now() + 4_000,
+      mesh: {
+        unary: async () => {
+          writeCount += 1
+          throw new UnavailableError("Connection was lost", { retryable: true })
+        },
+        close: async () => undefined,
+      },
+    })
+
+    await expect(manager.writeFile(device, "/repo/a.txt", "hi")).rejects.toThrow(UnavailableError)
+    expect(writeCount).toBe(1)
+    expect(refreshedCount).toBe(0)
+    expect(pool.has(device.id)).toBe(false)
+  })
+
+  it("allows Terminals.create to refresh and retry when failed BEFORE dispatch (HTTP 401 handshake refusal)", async () => {
+    let staleAttempts = 0
+    let freshAttempts = 0
+    let refreshedCount = 0
+
+    const freshMesh = {
+      unary: async (_service: string, method: string) => {
+        if (method === "create") {
+          freshAttempts += 1
+          return {
+            id: "term_ok",
+            title: "Shell",
+            cwd: "/repo",
+            shell: "/bin/sh",
+            cols: 80,
+            rows: 24,
+            mode: "pty",
+            owner: "user",
+            status: "running",
+            created_at: "2026-12-21T00:00:00Z",
+            seq: 1,
+          }
+        }
+        throw new Error(`unexpected ${method}`)
+      },
+      close: async () => undefined,
+    }
+    const { manager, pool } = installRefreshedLocalProvider(freshMesh, () => {
+      refreshedCount += 1
+    })
+
+    pool.set(device.id, {
+      deviceId: device.id,
+      mode: "normal",
+      tunnelId: "tun_401",
+      expiresAtMs: Date.now() + 5_000,
+      mesh: {
+        unary: async () => {
+          staleAttempts += 1
+          throw new UnauthenticatedError("The Router refused the credentials (HTTP 401)", {
+            details: { source: "router" },
+          })
+        },
+        close: async () => undefined,
+      },
+    })
+
+    const created = await manager.createTerminal(device, { cwd: "/repo" })
+    expect(created.id).toBe("term_ok")
+    expect(staleAttempts).toBe(1)
+    expect(freshAttempts).toBe(1)
+    expect(refreshedCount).toBe(1)
+  })
+
+  it("still refreshes and retries read-only RPCs (Terminals.list, Device.info) when remaining TTL <= 5s", async () => {
+    let listAttempts = 0
+    let refreshedCount = 0
+
+    const freshMesh = {
+      unary: async (_service: string, method: string) => {
+        if (method === "list") {
+          listAttempts += 1
+          return { terminals: [] }
+        }
+        throw new Error(`unexpected ${method}`)
+      },
+      close: async () => undefined,
+    }
+    const { manager, pool } = installRefreshedLocalProvider(freshMesh, () => {
+      refreshedCount += 1
+    })
+
+    pool.set(device.id, {
+      deviceId: device.id,
+      mode: "normal",
+      tunnelId: "tun_expiring_read",
+      expiresAtMs: Date.now() + 5_000,
+      mesh: {
+        unary: async () => {
+          listAttempts += 1
+          throw new UnavailableError("Connection was lost", { retryable: true })
+        },
+        close: async () => undefined,
+      },
+    })
+
+    const res = await manager.listTerminals(device)
+    expect(res.terminals).toEqual([])
+    expect(listAttempts).toBe(2)
+    expect(refreshedCount).toBe(1)
+  })
+
+  it("preserves a fixed client_request_id across tunnel-refresh retries on createSession", async () => {
+    const seenRequestIds: string[] = []
+    let refreshedCount = 0
+
+    const sessionPayload = {
+      id: "claude:s1",
+      agent: { id: "claude", title: "Claude Code" },
+      title: "New",
+      cwd: "/repo",
+      status: "running",
+      created_at: "2026-12-21T00:00:00Z",
+      updated_at: "2026-12-21T00:00:00Z",
+      capabilities: {},
+      selections: [],
+      commands: [],
+      actions: [],
+      ext: {},
+    }
+
+    const freshMesh = {
+      unary: async (_service: string, _method: string, request: Record<string, unknown>) => {
+        seenRequestIds.push(String(request.client_request_id))
+        return { session: sessionPayload }
+      },
+      close: async () => undefined,
+    }
+    const { manager, pool } = installRefreshedLocalProvider(freshMesh, () => {
+      refreshedCount += 1
+    })
+
+    pool.set(device.id, {
+      deviceId: device.id,
+      mode: "normal",
+      tunnelId: "tun_expiring_create_session",
+      expiresAtMs: Date.now() + 5_000,
+      mesh: {
+        unary: async (_service: string, _method: string, request: Record<string, unknown>) => {
+          seenRequestIds.push(String(request.client_request_id))
+          throw new UnavailableError("Connection was lost", { retryable: true })
+        },
+        close: async () => undefined,
+      },
+    })
+
+    const created = await manager.createSession(device, {
+      agent: "claude",
+      cwd: "/repo",
+      initial_send: { client_msg_id: "cmsg_fixed_1", content: "hi" },
+    })
+    expect(created.id).toBe("claude:s1")
+    expect(refreshedCount).toBe(1)
+    expect(seenRequestIds).toHaveLength(2)
+    expect(seenRequestIds[0]).toBe(seenRequestIds[1])
+    expect(seenRequestIds[0]).toMatch(/^req_/)
+  })
+})

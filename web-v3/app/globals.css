@@ -308,7 +308,7 @@
 }
 
 @layer components {
-  /* Dual-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
+  /* Three-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
   [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
     --soft-edge-halo-mask: var(--soft-edge-halo-mask-light);
   }
@@ -323,6 +323,81 @@
 
   .dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
     --soft-edge-scrim: var(--soft-edge-scrim-dark);
+  }
+
+  /* Pure gradient fallback when backdrop-filter is unsupported by the rendering engine. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    [data-slot="progressive-blur"] [data-soft-edge-layer="fine"],
+    [data-slot="progressive-blur"] [data-soft-edge-layer="core"],
+    [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+      display: none;
+    }
+
+    [data-slot="progressive-blur"][data-direction="top"] [data-soft-edge-layer="scrim"] {
+      --soft-edge-scrim: var(--soft-edge-scrim-fallback-light, var(--soft-edge-scrim-light));
+    }
+
+    .dark [data-slot="progressive-blur"][data-direction="top"] [data-soft-edge-layer="scrim"] {
+      --soft-edge-scrim: var(--soft-edge-scrim-fallback-dark, var(--soft-edge-scrim-dark));
+    }
+  }
+
+  /* Keep the first line crisp at scrollTop = 0 and smoothly activate the soft edge over 0..16px of scroll.
+     Opacity animates on each sibling layer directly (never on their parent) so intermediate opacity < 1
+     never establishes a Backdrop Root that suppresses backdrop-filter during the fade-in. */
+  @keyframes aa-soft-edge-reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @supports ((animation-timeline: scroll()) and (animation-range: 0px 16px) and (timeline-scope: --aa-soft-edge-scroll)) {
+    [data-soft-edge-scroll-scope] {
+      timeline-scope: --aa-soft-edge-scroll;
+    }
+
+    [data-soft-edge-scroller][data-soft-edge-scroller-active="true"] {
+      scroll-timeline: --aa-soft-edge-scroll block;
+    }
+
+    [data-soft-edge-scroll-scope]
+      [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"]
+      [data-soft-edge-layer] {
+      opacity: 0;
+      animation: aa-soft-edge-reveal linear both;
+      animation-timeline: --aa-soft-edge-scroll;
+      animation-range: 0px 16px;
+    }
+
+    /* Respect reduced-motion preferences by switching cleanly between crisp (scrollTop = 0) and active (>= 1px)
+       without continuous opacity ramping. */
+    @media (prefers-reduced-motion: reduce) {
+      [data-soft-edge-scroll-scope]
+        [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"]
+        [data-soft-edge-layer] {
+        animation-timing-function: steps(1, end);
+        animation-range: 0px 1px;
+      }
+    }
+
+    /* Reset stale finished timeline state whenever this blur root's owned scroller shrinks to non-scrollable,
+       switches to a short list, or is removed (scoped to the blur root itself so nested scopes never clash). */
+    [data-soft-edge-scroll-scope]
+      [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"][data-soft-edge-scrollable="false"]
+      [data-soft-edge-layer] {
+      animation: none;
+      opacity: 0;
+    }
+  }
+
+  [data-soft-edge-scroll-scope]
+    [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"][data-scroll-reveal-js="true"]
+    [data-soft-edge-layer] {
+    animation: none;
+    opacity: var(--soft-edge-reveal, 1);
   }
 }
 
@@ -502,7 +577,9 @@
     [class*="rounded-full"],
     [data-slot="button"]:not([data-multiline]),
     [data-slot="input"],
-    [data-slot="input-group"]:not(:has(textarea)),
+    [data-slot="input-group"]:not(
+      :has(textarea, [contenteditable="true"], [data-composer-editor], [data-align="block-start"], [data-align="block-end"])
+    ),
     [data-slot="badge"],
     [data-slot="switch"],
     [data-slot="switch-thumb"],
@@ -515,6 +592,22 @@
     [data-slot="radio-group-indicator"]
   ) {
     corner-shape: round;
+  }
+
+  /* Higher specificity than `:where([class*="rounded-"])` so dynamically toggling
+     `rounded-full` <-> `rounded-3xl` on single-line user message pills never lags or
+     inherits `superellipse(1.35)` during scroll/re-paint in Chromium. */
+  [data-user-bubble-shape="pill"] {
+    corner-shape: round;
+  }
+
+  /* Composer outer shell: concentric with the 32px (`r=16px`) circular send/+ buttons inset by 8px + 1px border.
+     Circular fallback uses 25px (`16 + 8 + 1`); with `superellipse(1.35)` (`n ≈ 2.55`), the shallower diagonal cut
+     (`0.3369 * R` vs circular `0.4142 * R`) reaches optical concentricity (`7.8px` diagonal vs `8px` straight edges)
+     at `--radius-card` (`31.2px`). */
+  [data-composer-shell] {
+    border-radius: var(--radius-card);
+    corner-shape: superellipse(1.35);
   }
 }
 
@@ -559,9 +652,102 @@ html[data-language-pending] body {
 .aa-md > :first-child {
   margin-top: 0;
 }
-.aa-md :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) {
+/* Markdown tables: single-surface hairline rhythm, readable CJK/English wrapping,
+   and smooth horizontal scroll without vertical scroll-chain traps (Android WebView >= M144). */
+.aa-md [data-slot="markdown-table-scroll"] {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.aa-md [data-streamdown="table"] {
+  border-color: var(--border);
+}
+
+.aa-md [data-streamdown="table-header"] {
+  background-color: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+
+.dark .aa-md [data-streamdown="table-header"] {
+  background-color: var(--card);
+}
+
+.aa-md [data-streamdown="table-header-cell"] {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  font-size: 0.8125em;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--foreground);
+  vertical-align: bottom;
+  padding: 0.5625rem 0.875rem;
+  min-width: 4rem;
+  max-width: 24rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.aa-md [data-streamdown="table-cell"] {
   font-size: 0.875em;
-  line-height: 1.6;
+  line-height: 1.55;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  padding: 0.5625rem 0.875rem;
+  min-width: 4rem;
+  max-width: 24rem;
+}
+
+.aa-md :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) :is(code, a) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (hover: hover) {
+  .aa-md [data-streamdown="table-body"] [data-streamdown="table-row"]:hover {
+    background-color: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  }
+}
+
+/* Narrow phone & mobile embed table ergonomics */
+@media (max-width: 639px) {
+  .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-header-cell"] {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    padding: 0.5rem 0.75rem;
+    min-width: 4.25rem;
+    max-width: 14.5rem;
+  }
+
+  .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-cell"] {
+    font-size: 0.84375rem;
+    line-height: 1.55;
+    padding: 0.55rem 0.75rem;
+    min-width: 4.25rem;
+    max-width: 14.5rem;
+  }
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table"] {
+  border-color: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-header-cell"] {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  padding: 0.5rem 0.75rem;
+  min-width: 4.25rem;
+  max-width: 14.5rem;
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-cell"] {
+  font-size: 0.84375rem;
+  line-height: 1.55;
+  padding: 0.55rem 0.75rem;
+  min-width: 4.25rem;
+  max-width: 14.5rem;
 }
 
 /* Desktop Electron frameless window drag regions & macOS traffic-light safe insets */
@@ -1407,6 +1593,11 @@ html[data-mobile-embed="true"] body {
   overflow-wrap: break-word;
 }
 
+/* Native iOS / Android shells own the top soft-edge chrome; suppress Web top blur inside mobile embed. */
+html[data-mobile-embed="true"] [data-slot="progressive-blur"][data-direction="top"] {
+  display: none;
+}
+
 html[data-mobile-embed="true"] button,
 html[data-mobile-embed="true"] a,
 html[data-mobile-embed="true"] [role="button"],
@@ -1500,10 +1691,9 @@ html[data-mobile-embed="true"] [data-slot="dialog-content"]:not([data-phone-full
   ) !important;
 }
 
-/* Softer iOS-native corner radius on user message bubbles matching the 24pt Liquid Glass composer. */
-html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot="bubble-content"] {
-  border-radius: 20px;
-}
+/* User message bubble radii (single-line pill `rounded-full` + multi-line `rounded-3xl` with
+   `corner-shape: superellipse(1.35)`) are owned directly by `thread.tsx` across all platforms
+   so mobile embed matches the 24pt Liquid Glass composer without overriding pill/collaborator shapes. */
 
 /* Compositor-only left-to-right metallic shimmer sweep for mobile WebView embed:
    `tw-shimmer` animates `background-position` with `background-clip: text`, which is non-compositable
@@ -1666,6 +1856,14 @@ html[data-mobile-embed="true"] .animate-spin {
     touch-action: pan-x pan-y;
   }
 
+  /* Inline Markdown tables scroll horizontally only; keep vertical scroll chaining open so
+     Android System WebView 144+ never traps vertical sheet drags that begin over a table. */
+  .aa-mobile-embed-sheet [data-slot="markdown-table-scroll"] {
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    touch-action: pan-x pan-y;
+  }
+
   .aa-mobile-embed-root {
     min-height: 100%;
     padding-top: var(--aa-inset-top, 0px);
@@ -1762,5 +1960,25 @@ progress.aa-install-progress::-moz-progress-bar {
   }
   to {
     translate: 100cqi;
+  }
+}
+
+/* Native <details> smooth disclosure animation for the Product Improvement Program checklist. */
+details.aa-telemetry-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.aa-telemetry-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.aa-telemetry-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.24s;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
   }
 }

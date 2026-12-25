@@ -14,12 +14,13 @@ Zero-dependency native Go CLI for Agents Anywhere cross-device agent orchestrati
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/orches/main.go` | Binary entrypoint (`--version`, CLI dispatch) |
-| `internal/cli/app.go` | Top-level command routing (`devices`, `agents`, `projects`, `sessions`, `files`, `drive`, `shell`, `terminals`, `approve`, `status`, `auth`) |
-| `internal/cli/commands_sessions.go` | Session list/read/create/send/wait/stop, short-handle persistence, implicit target resolution, auto idempotency keys |
-| `internal/cli/commands_io.go` | File list/search/read/write, Cloud Drive list/save, one-shot `shell`, persistent PTY `terminals` |
-| `internal/cli/resolver.go` | Short handle (`s1`), row index (`2`), prefix, and unique-title session/device resolution |
-| `internal/config/` | Reads `~/.agents-anywhere/connector-v3/{local-mcp.json,orches-mcp-auth.json,orches-cache.json}` (`AA_CONNECTOR_DATA_DIR` override) |
+| `cmd/orches/main.go` | Signal-aware binary entrypoint (`SIGINT`/`SIGTERM`, TTY detection, invokes `cli.Run`) |
+| `internal/cli/app.go` | Top-level command routing (`status`, `login`, `logout`, `use`, `devices`, `agents`, `projects`, `sessions`, `files`, `drive`, `exec`, `term`, `tools`, `call`, `skill`, `completion`, `version`) |
+| `internal/cli/args.go` | Zero-dep flag parser, `--` passthrough, typo suggestions, idempotency key validation/generation |
+| `internal/cli/commands_sessions.go` | Session list/read/create/send/wait/stop/approve, 55s wait slicing, short-handle persistence, implicit target resolution, auto idempotency keys |
+| `internal/cli/commands_io.go` | File list/search/read/write, Cloud Drive list/save, one-shot `exec`, persistent PTY `term`, raw `tools`/`call` |
+| `internal/cli/resolver.go` | Zero-RPC-first device & session resolver (implicit last, short handle `s1`, row index `2`, prefix, unique title; strict write disambiguation) |
+| `internal/config/` | Shared v1 JSON stores under `~/.agents-anywhere/connector-v3/` (`orches-config.json`, `orches-mcp-auth.json`, `orches-cache.json`, `local-mcp.json`, `local-admin.json`; `AA_CONNECTOR_DATA_DIR` override) |
 | `internal/mcp/` | Streamable HTTP MCP transport (local loopback bearer token vs cloud OAuth 2.1 bearer token with automatic refresh) |
 | `internal/format/` | Compact natural-language formatter + `--json` serializer |
 | `internal/skill/` | Embedded Agent Skill text (synced from `skills/agents-anywhere/` via `connector-v3/scripts/sync-orches-skill.mjs`) |
@@ -29,18 +30,18 @@ Zero-dependency native Go CLI for Agents Anywhere cross-device agent orchestrati
 
 ```bash
 orches status                                   # Verify local loopback & cloud MCP reachability
-orches devices list                             # Discover online normal-mode devices
-orches agents list --device <dev>               # List enabled agents & readiness
-orches projects list --device <dev>             # List registered project directories
-orches sessions list [--device <dev>] [--query <q>]  # Assigns short handles (s1, s2, ...)
+orches devices                                  # Discover online normal-mode devices
+orches agents [device]                          # List enabled agents & readiness
+orches projects [device]                        # List registered project directories
+orches sessions [--query <q>]                   # List sessions and assign short handles (s1, s2, ...)
 orches sessions read s1 [--max-turns 6]         # Bounded read (also supports index `2` or title)
-orches sessions create --device <dev> --agent codex --cwd <dir> --prompt-file prompt.md
+orches sessions create <dev> codex -C <dir> --prompt-file prompt.md
 orches sessions send [s1] --stdin [--delivery auto|steer|queue] [--client-msg-id <key>]
-orches sessions wait [s1] [--after-turn-seq N]  # Wait for idle / waiting / error / read_only
-orches approve <session> --action-id <id>       # Answer pending approval or structured prompt
-orches files read --device <dev> <path>         # Bounded text read (list/search/write also supported)
-orches shell --device <dev> --cwd <dir> -- <cmd>
-orches terminals open|read|write|close ...
+orches sessions wait [s1] [--after-turn N]      # Wait for idle / waiting / error / read_only
+orches sessions approve <session> --action <id> # Answer pending approval or structured prompt
+orches files read [device] <path>               # Bounded text read (ls/search/write also supported)
+orches exec [device] -C <dir> -- <cmd>          # One-shot command with exit-code propagation
+orches term ls|open|read|write|close ...        # Persistent interactive PTYs
 ```
 
 ## Build, Test & Skill Sync

@@ -40,6 +40,7 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
     allowLocalMcp: true,
     serviceProxy: { mode: "system", url: null, noProxy: null },
     terminalProxy: { mode: "system", url: null, noProxy: null },
+    telemetryEnabled: true,
   });
   db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600, deviceName: "My Mac", deviceColor: "blue" });
   assert.equal(db1.getSettings().deviceName, "My Mac");
@@ -57,16 +58,17 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
     db1.listProjects({ sortMode: "recent" }).map((p) => p.id),
     [p2.id, p3.id, p1.id],
   );
+  // Newly created projects prioritize at the top in manual mode (newest-created first: p3, p2, p1).
   assert.deepEqual(
     db1.listProjects({ sortMode: "manual" }).map((p) => p.id),
-    [p1.id, p2.id, p3.id],
+    [p3.id, p2.id, p1.id],
   );
 
-  // Move p3 between p1 and p2 in manual mode.
-  db1.reorderProject(p3.id, p1.id, p2.id);
+  // Move p3 between p2 and p1 in manual mode.
+  db1.reorderProject(p3.id, p2.id, p1.id);
   assert.deepEqual(
     db1.listProjects({ sortMode: "manual" }).map((p) => p.id),
-    [p1.id, p3.id, p2.id],
+    [p2.id, p3.id, p1.id],
   );
 
   // Pin p1 and ensure it stays above unpinned projects in both sort modes.
@@ -74,6 +76,24 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
   assert.equal(db1.listProjects({ sortMode: "recent" })[0]?.id, p1.id);
   assert.equal(db1.listProjects({ sortMode: "manual" })[0]?.id, p1.id);
   assert.throws(() => db1.reorderProject(p1.id, null, p2.id), RangeError);
+
+  // Unarchiving an archived project via ensureProjectForCwd brings it back to the top.
+  db1.updateProject(p3.id, { archived: true });
+  db1.ensureProjectForCwd("/tmp/proj-c", undefined, { unarchive: true, manual: true, insertAt: "start" });
+  assert.equal(db1.listProjects({ sortMode: "manual" }).filter((p) => !p.pinned)[0]?.id, p3.id);
+
+  // Historical auto-discovered project with an older updatedAt slots chronologically rather than jumping above newer projects.
+  const pOld = db1.ensureProjectForCwd("/tmp/proj-old", undefined, { updatedAt: "2026-12-01T00:00:00.000Z" });
+  const unpinnedManual = db1.listProjects({ sortMode: "manual" }).filter((p) => !p.pinned).map((p) => p.id);
+  assert.equal(unpinnedManual[0], p3.id);
+  assert.equal(unpinnedManual[unpinnedManual.length - 1], pOld.id);
+
+  // Newly pinned project goes to the top of the pinned partition.
+  db1.updateProject(p2.id, { pinned: true });
+  assert.deepEqual(
+    db1.listProjects({ sortMode: "manual" }).filter((p) => p.pinned).map((p) => p.id),
+    [p2.id, p1.id],
+  );
 
   db1.close();
 
@@ -473,11 +493,31 @@ test("StateDb inserts new sessions at start in manual mode, normalizes empty/old
 
   assert.deepEqual(
     db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "manual" }).map((s) => s.id),
-    [pinned.id, created.id, older.id, newerExisting.id],
+    [pinned.id, created.id, newerExisting.id, older.id],
   );
   assert.deepEqual(
     db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "recent" }).map((s) => s.id),
     [pinned.id, created.id, newerExisting.id, older.id],
+  );
+
+  // Newly discovered/re-enabled agent sessions insert chronologically by updated_at instead of sinking to the bottom.
+  const midDiscovered = db.upsertSessionMeta({
+    nativeSessionId: "codex-mid",
+    agentId: "codex",
+    cwd: "/tmp/proj",
+    title: "Mid Discovered",
+    updatedAt: "2026-12-02T12:00:00.000Z",
+  });
+  const newestDiscovered = db.upsertSessionMeta({
+    nativeSessionId: "codex-newest",
+    agentId: "codex",
+    cwd: "/tmp/proj",
+    title: "Newest External",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  });
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "manual" }).map((s) => s.id),
+    [pinned.id, newestDiscovered.id, created.id, newerExisting.id, midDiscovered.id, older.id],
   );
 
   // Identical updated_at ties are broken deterministically by id ASC.
@@ -499,4 +539,220 @@ test("StateDb inserts new sessions at start in manual mode, normalizes empty/old
     db.listSessionsMeta({ cwd: "/tmp/ties", sortMode: "recent" }).map((s) => s.id),
     [tieA.id, tieZ.id],
   );
+});
+
+test("StateDb startup migration repairs degenerated zzzzzzzz... tail sort_keys while preserving manual rows", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-v3-tail-repair-"));
+  const dbPath = path.join(dir, "state.db");
+  const db1 = new StateDb(dbPath);
+  const manualFirst = db1.upsertSessionMeta({
+    nativeSessionId: "manual-top",
+    agentId: "claude",
+    cwd: "/tmp/repair-proj",
+    title: "Manually kept at top",
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  });
+  const dec12 = db1.upsertSessionMeta({
+    nativeSessionId: "normal-dec12",
+    agentId: "claude",
+    cwd: "/tmp/repair-proj",
+    title: "Normal Dec 12",
+    updatedAt: "2026-12-12T00:00:00.000Z",
+  });
+  // Manually drag manualFirst ahead of dec12.
+  db1.reorderSession(manualFirst.id, null, dec12.id);
+  const sunkRecent = db1.upsertSessionMeta({
+    nativeSessionId: "codex-sunk-recent",
+    agentId: "codex",
+    cwd: "/tmp/repair-proj",
+    title: "Sunk Dec 17",
+    updatedAt: "2026-12-17T08:00:00.000Z",
+  });
+  const sunkOld = db1.upsertSessionMeta({
+    nativeSessionId: "codex-sunk-old",
+    agentId: "codex",
+    cwd: "/tmp/repair-proj",
+    title: "Sunk Dec 01",
+    updatedAt: "2026-12-01T08:00:00.000Z",
+  });
+  // Simulate pre-fix state.db: degenerated 90-char 'zzzz...' tail keys and migration not yet run.
+  const rawDb = (db1 as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+  rawDb.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run("z".repeat(90), sunkRecent.id);
+  rawDb.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run("z".repeat(91), sunkOld.id);
+  rawDb.prepare("DELETE FROM kv WHERE key = ?").run("migration:repair_tail_sort_keys_v1");
+  db1.close();
+
+  const db2 = new StateDb(dbPath);
+  const ids = db2.listSessionsMeta({ cwd: "/tmp/repair-proj", sortMode: "manual" }).map((s) => s.id);
+  // sunkRecent rescued to the top (Dec 17), manualFirst stays ahead of dec12, sunkOld stays at the bottom (Dec 01).
+  assert.deepEqual(ids, [sunkRecent.id, manualFirst.id, dec12.id, sunkOld.id]);
+  for (const s of db2.listSessionsMeta({ cwd: "/tmp/repair-proj", sortMode: "manual" })) {
+    assert.ok(!s.sort_key.startsWith("zzzzzzzz"), `expected repaired sort_key for ${s.id}, got ${s.sort_key}`);
+  }
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("StateDb startup migration repairs degenerated zzzzzzzz... tail project sort_keys while preserving manual rows", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-repair-proj-tail-"));
+  const db1 = new StateDb(dir);
+  const manualTop = db1.ensureProjectForCwd("/tmp/p-manual-top", "Manual Top", { manual: true, updatedAt: "2026-12-10T00:00:00.000Z" });
+  const dec12 = db1.ensureProjectForCwd("/tmp/p-dec12", "Dec 12", { manual: true, updatedAt: "2026-12-12T00:00:00.000Z" });
+  db1.reorderProject(manualTop.id, null, dec12.id);
+  const sunkRecent = db1.ensureProjectForCwd("/tmp/p-sunk-recent", "Sunk Recent", { updatedAt: "2026-12-18T08:00:00.000Z" });
+  const sunkOld = db1.ensureProjectForCwd("/tmp/p-sunk-old", "Sunk Old", { updatedAt: "2026-12-01T08:00:00.000Z" });
+  // Simulate a manually dragged project parked at the very end with a zzzzzzzz... tail key:
+  // migration MUST NOT move `manual = 1` rows!
+  const manualTail = db1.ensureProjectForCwd("/tmp/p-manual-tail", "Manual Tail", {
+    manual: true,
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  });
+
+  const rawDb = (db1 as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+  rawDb.prepare("UPDATE projects SET sort_key = ? WHERE id = ?").run("z".repeat(90), sunkRecent.id);
+  rawDb.prepare("UPDATE projects SET sort_key = ? WHERE id = ?").run("z".repeat(91), sunkOld.id);
+  rawDb.prepare("UPDATE projects SET sort_key = ? WHERE id = ?").run("z".repeat(92), manualTail.id);
+  rawDb.prepare("DELETE FROM kv WHERE key = ?").run("migration:repair_tail_project_sort_keys_v1");
+  db1.close();
+
+  const db2 = new StateDb(dir);
+  const rows = db2.listProjects({ sortMode: "manual" });
+  const ids = rows.map((p) => p.id);
+  // manualTail keeps its user-dragged tail position; sunkRecent is rescued to the top; sunkOld stays chronologically at bottom.
+  assert.equal(ids[0], sunkRecent.id);
+  assert.ok(ids.indexOf(manualTop.id) < ids.indexOf(dec12.id));
+  assert.equal(ids[ids.length - 1], manualTail.id, "manual=1 tail project must remain at the very end");
+  for (const p of rows) {
+    assert.ok(!p.sort_key.startsWith("zzzzzzzz"), `expected balanced non-degenerate sort_key for ${p.id}, got ${p.sort_key}`);
+  }
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("StateDb startup migration compacts 150 historical tail-appended projects to zero degenerate keys while keeping manual tail last", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-repair-150-proj-"));
+  const db1 = new StateDb(dir);
+  const createdIds: string[] = [];
+  // Create 150 projects with descending timestamps appended to the end (reproducing legacy pre-fix DBs where 103+ rows have zzzzzzzz... keys).
+  for (let i = 0; i < 150; i += 1) {
+    const day = String(150 - i).padStart(3, "0");
+    const rec = db1.ensureProjectForCwd(`/tmp/hist-${day}`, `Hist ${day}`, {
+      updatedAt: `2026-01-01T00:${String(Math.floor((150 - i) / 60)).padStart(2, "0")}:${String((150 - i) % 60).padStart(2, "0")}.000Z`,
+      insertAt: "end",
+    });
+    createdIds.push(rec.id);
+  }
+  // User manually drags a brand-new project to position #151 at the very tail.
+  const manualLast = db1.ensureProjectForCwd("/tmp/manual-last", "Manual Last", {
+    manual: true,
+    updatedAt: "2026-12-20T00:00:00.000Z",
+    insertAt: "end",
+  });
+  const beforeRows = db1.listProjects({ sortMode: "manual" });
+  const beforeDegenerate = beforeRows.filter((p) => p.sort_key.startsWith("zzzzzzzz")).length;
+  assert.ok(beforeDegenerate >= 100, `expected >=100 degenerate keys before migration, got ${beforeDegenerate}`);
+
+  const rawDb = (db1 as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+  rawDb.prepare("DELETE FROM kv WHERE key = ?").run("migration:repair_tail_project_sort_keys_v1");
+  db1.close();
+
+  const db2 = new StateDb(dir);
+  const afterRows = db2.listProjects({ sortMode: "manual" });
+  const afterDegenerate = afterRows.filter((p) => p.sort_key.startsWith("zzzzzzzz")).length;
+  assert.equal(afterDegenerate, 0, "migration must eliminate all degenerate zzzzzzzz... project keys");
+  assert.equal(afterRows.length, 151);
+  assert.equal(afterRows[afterRows.length - 1]?.id, manualLast.id, "manual tail project must stay at #151");
+  // Verify sort_keys are strictly increasing and unique across all 151 projects.
+  for (let i = 1; i < afterRows.length; i += 1) {
+    assert.ok(afterRows[i - 1]!.sort_key < afterRows[i]!.sort_key);
+  }
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("StateDb restore via updateProject/updateSessionMeta puts items at top with unique sort_keys and unpinning preserves true updated_at", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-restore-unpin-"));
+  const db = new StateDb(dir);
+  const pA = db.ensureProjectForCwd("/tmp/restore-a", "A", { updatedAt: "2026-12-01T01:00:00.000Z", insertAt: "start" });
+  const pB = db.ensureProjectForCwd("/tmp/restore-b", "B", { updatedAt: "2026-12-01T02:00:00.000Z", insertAt: "start" });
+  // Archive B, then create C (which takes midpoint(null, pA.sort_key)).
+  db.updateProject(pB.id, { archived: true });
+  const pC = db.ensureProjectForCwd("/tmp/restore-c", "C", { updatedAt: "2026-12-01T03:00:00.000Z", insertAt: "start" });
+  // Normal restore via updateProject(archived=false) must NOT collide with C's sort_key and must put B at #1.
+  const restoredB = db.updateProject(pB.id, { archived: false });
+  assert.ok(restoredB);
+  assert.notEqual(restoredB.sort_key, pC.sort_key);
+  assert.deepEqual(
+    db.listProjects({ sortMode: "manual" }).map((p) => p.id),
+    [pB.id, pC.id, pA.id],
+  );
+  assert.equal(db.listProjects({ sortMode: "recent" })[0]?.id, pB.id);
+
+  // Unpinning an older project must preserve its historical updated_at instead of bumping it to now.
+  const oldTime = "2026-01-01T00:00:00.000Z";
+  db.updateProject(pA.id, { updatedAt: oldTime });
+  db.updateProject(pA.id, { pinned: true });
+  const unpinnedA = db.updateProject(pA.id, { pinned: false });
+  assert.equal(unpinnedA?.updated_at, oldTime);
+  assert.equal(db.listProjects({ sortMode: "manual" }).at(-1)?.id, pA.id);
+  assert.equal(db.listProjects({ sortMode: "recent" }).at(-1)?.id, pA.id);
+
+  // Promoting a racing auto-created project moves manual=0 to top, but never touches manual=1.
+  const autoRace = db.ensureProjectForCwd("/tmp/auto-race", undefined, { updatedAt: "2026-02-01T00:00:00.000Z" });
+  assert.notEqual(db.listProjects({ sortMode: "manual" })[0]?.id, autoRace.id);
+  db.ensureProjectForCwd("/tmp/auto-race", undefined, {
+    updatedAt: "2026-12-20T00:00:00.000Z",
+    bumpUpdatedAt: true,
+    promoteAutoProject: true,
+  });
+  assert.equal(db.listProjects({ sortMode: "manual" })[0]?.id, autoRace.id);
+
+  // Restoring an archived session puts it at #1 in both manual and recent modes with a unique sort_key.
+  const s1 = db.upsertSessionMeta({
+    nativeSessionId: "s1",
+    agentId: "codex",
+    cwd: "/tmp/restore-b",
+    title: "Old Archived",
+    updatedAt: "2026-06-01T00:00:00.000Z",
+    insertAt: "start",
+  });
+  db.updateSessionMeta(s1.id, { archived: true });
+  const s2 = db.upsertSessionMeta({
+    nativeSessionId: "s2",
+    agentId: "codex",
+    cwd: "/tmp/restore-b",
+    title: "Newer Visible",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    insertAt: "start",
+  });
+  const restoredS1 = db.updateSessionMeta(s1.id, { archived: false });
+  assert.ok(restoredS1);
+  assert.notEqual(restoredS1.sort_key, s2.sort_key);
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/restore-b", sortMode: "manual" }).map((s) => s.id),
+    [s1.id, s2.id],
+  );
+  assert.equal(db.listSessionsMeta({ cwd: "/tmp/restore-b", sortMode: "recent" })[0]?.id, s1.id);
+
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("Codex forks recover the original native ID after restart without crossing agents", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  const session = { agentId: "codex", cwd: "/tmp", title: "Fork" };
+  db.upsertSessionMeta({ ...session, nativeSessionId: "branch", forkedFrom: "codex:parent:1" });
+  db.upsertSessionMeta({ ...session, nativeSessionId: "other", forkedFrom: "claude:parent:1" });
+  db.upsertSessionMeta({ ...session, nativeSessionId: "self", forkedFrom: "codex:self" });
+  db.close();
+
+  const reopened = new StateDb(dir);
+  t.after(() => reopened.close());
+  reopened.upsertSessionMeta({ ...session, nativeSessionId: "branch" });
+  assert.equal(reopened.getNativeForkParent("codex", "branch"), "parent:1");
+  assert.equal(reopened.getNativeForkParent("claude", "branch"), undefined);
+  assert.equal(reopened.getNativeForkParent("codex", "other"), undefined);
+  assert.equal(reopened.getNativeForkParent("codex", "self"), undefined);
+  assert.equal(reopened.getNativeForkParent("codex", "missing"), undefined);
 });

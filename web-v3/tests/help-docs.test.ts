@@ -108,6 +108,18 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(searchHelpContent("en", "Oh My Pi").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
     expect(searchHelpContent("zh-CN", "AES-256-GCM").some((h) => h.href.includes("/help/security"))).toBe(true)
     expect(searchHelpContent("en", "AES-256-GCM").some((h) => h.href.includes("/help/security"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "非官方服务").some((h) => h.href.includes("/help/security/boundary"))).toBe(true)
+    expect(searchHelpContent("en", "unofficial server").some((h) => h.href.includes("/help/security/boundary"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "Ctrl+Shift+V").some((h) => h.href.includes("/help/workspace"))).toBe(true)
+    expect(searchHelpContent("en", "Shift+Insert").some((h) => h.href.includes("/help/workspace"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "10 MB").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "copy table").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "已加密").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "Encrypted").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "旧版").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "TestFlight").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "TestFlight").some((h) => h.href.includes("/help/mobile"))).toBe(true)
+    expect(searchHelpContent("en", "invalid QR").some((h) => h.href.includes("/help/mobile"))).toBe(true)
   })
 
   it("keeps Settings HelpLearnMoreLink anchors valid and avoids known stale paths or jargon", () => {
@@ -124,6 +136,7 @@ describe("Help Center documentation completeness & contracts", () => {
       "components/workbench/agent-settings-dialog.tsx",
       "components/workbench/device-share-panel.tsx",
       "components/workbench/account-providers-settings.tsx",
+      "components/workbench/mobile-login-qr-dialog.tsx",
     ]
 
     let anchorCount = 0

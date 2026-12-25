@@ -45,6 +45,10 @@ export interface WorkbenchLocalPrefs {
   notificationsEnabled?: boolean
   /** Notify when an Agent session or Orches run awaits approval / confirmation (defaults to true). */
   notifyOnApproval?: boolean
+  /** Notify when an Agent asks a non-blocking question (defaults to true, silent by default). */
+  notifyOnQuestion?: boolean
+  /** Play notification sound for non-blocking Agent questions (defaults to false). */
+  notifyQuestionSound?: boolean
   /** Notify when a running turn finishes (defaults to true). */
   notifyOnComplete?: boolean
   /** Notify when an Agent session or Orches run fails with an error (defaults to true). */
@@ -191,10 +195,11 @@ export function toggleIn(list: string[], value: string, on?: boolean): string[] 
 }
 
 /**
- * Immediately persist any selection made on `/new` (device, agent, directory, or model/effort/permission config)
- * so the next visit defaults to the most recently picked options even if no conversation was created yet.
+ * Immediately persist navigation context picked on `/new` (device, agent, directory)
+ * so the next visit defaults to the same workspace context even if no conversation was created yet.
  * - `cwd`: `string` sets the directory for `deviceId`; `null` clears it (temporary / no project); `undefined` leaves it unchanged.
- * - `configPatch`: merges picked config options into `configByDeviceAgent[`${deviceId}:${agent}`]`.
+ * - Note: AAP session selections (model, thinking, permission mode) are intentionally NOT persisted in browser localStorage;
+ *   Connector's per-device `last_session_config` and live agent settings are the single source of truth.
  */
 export function rememberStartSelection(
   prev: LastStart | null,
@@ -202,10 +207,9 @@ export function rememberStartSelection(
     deviceId: string
     agent?: string | null
     cwd?: string | null
-    configPatch?: Record<string, SelectionValue>
   }
 ): LastStart {
-  const { deviceId, agent, cwd, configPatch } = patch
+  const { deviceId, agent, cwd } = patch
   const dirs = { ...(prev?.cwdByDevice ?? {}) }
   if (typeof cwd === "string" && cwd.length > 0) dirs[deviceId] = cwd
   else if (cwd === null) delete dirs[deviceId]
@@ -214,24 +218,12 @@ export function rememberStartSelection(
   if (agent) agentByDevice[deviceId] = agent
 
   const resolvedAgent = agent ?? agentByDevice[deviceId] ?? prev?.agent
-  let configByDeviceAgent = prev?.configByDeviceAgent
-  if (configPatch && Object.keys(configPatch).length > 0 && agent) {
-    const key = `${deviceId}:${agent}`
-    configByDeviceAgent = {
-      ...(prev?.configByDeviceAgent ?? {}),
-      [key]: {
-        ...(prev?.configByDeviceAgent?.[key] ?? {}),
-        ...configPatch,
-      },
-    }
-  }
 
   return {
     deviceId,
     ...(resolvedAgent ? { agent: resolvedAgent } : {}),
     agentByDevice,
     cwdByDevice: dirs,
-    ...(configByDeviceAgent ? { configByDeviceAgent } : {}),
   }
 }
 

@@ -56,7 +56,7 @@ import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import { getDesktopSingleDevice, resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
-import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
+import { applyDraftPick, changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
 import { isSharedDevice } from "@/lib/types/v3"
 import {
   agentLabel,
@@ -282,15 +282,16 @@ function NewConversationInner() {
   const loadingAgents = online && !info.status && !info.error
   const ready = Boolean(online && agent && tunnelManager && tunnelDevice)
 
-  // The agent, started as soon as it and the directory are chosen; its options, with the picks made here. The device
-  // reports them as its newest conversation with this agent was created, and recomputes dependent selections (such as
-  // model-specific thinking/effort levels) whenever the user picks a different model or option.
+  // The agent, started as soon as it and the directory are chosen; its options, with ephemeral picks made on this page.
+  // Remembered non-permission defaults come strictly from Connector's `last_session_config` (single source of truth),
+  // never from stale browser localStorage, while local picks recompute dependent options (e.g. model-specific effort).
   const agentKey = deviceId && agent ? `${deviceId}:${agent}` : null
-  const ownPicks = useMemo(
-    () => (agentKey ? (last?.configByDeviceAgent?.[agentKey] ?? EMPTY_PICKS) : EMPTY_PICKS),
-    [agentKey, last?.configByDeviceAgent]
-  )
-  const { state: prep, baselineConfig, retry: retryPrepare } = usePreparedAgent({
+  const [draftPicksState, setDraftPicksState] = useState<{
+    key: string | null
+    picks: Record<string, SelectionValue>
+  }>({ key: null, picks: EMPTY_PICKS })
+  const ownPicks = draftPicksState.key === agentKey ? draftPicksState.picks : EMPTY_PICKS
+  const { state: prep, baselineConfig, refreshing: prepRefreshing, retry: retryPrepare } = usePreparedAgent({
     tunnelManager,
     device: tunnelDevice,
     agent,
@@ -320,7 +321,18 @@ function NewConversationInner() {
     let created: string | null = null
     const fallbackText = command ? formatCommandInvocationText(command) : text
     try {
-      const prepared = prep.status === "ready" ? prep.prepared : null
+      let prepared = prep.status === "ready" ? prep.prepared : null
+      if (prepRefreshing && Object.keys(ownPicks).length > 0) {
+        try {
+          prepared = await tunnelManager.prepareSession(tunnelDevice, {
+            agent,
+            ...(cwd ? { cwd } : {}),
+            draft_selections: ownPicks,
+          })
+        } catch {
+          // Keep the last ready snapshot if the live refresh fails transiently.
+        }
+      }
       const config: Record<string, SelectionValue> = prepared
         ? changedPicks(baselineConfig ?? prepared.config, withPicks(prepared.config, ownPicks), ownPicks)
         : { ...ownPicks }
@@ -359,6 +371,7 @@ function NewConversationInner() {
         state: canSingleRpc ? "running" : "idle",
         unread: false,
         pinned: false,
+        ...(session.sort_key ? { sort_key: session.sort_key } : {}),
         updated_at: session.updated_at && session.updated_at > nowIso ? session.updated_at : nowIso,
       }, titleFromMessage(fallbackText))
       setPrefs((p) => ({
@@ -553,7 +566,11 @@ function NewConversationInner() {
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]" {...drop.handlers}>
+    <div
+      data-soft-edge-scroller=""
+      className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]"
+      {...drop.handlers}
+    >
       <DropOverlay show={drop.over} />
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 px-4 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(4.25rem,env(safe-area-inset-bottom,0px))] sm:px-6">
         <div className="space-y-1.5 text-center">
@@ -744,14 +761,14 @@ function NewConversationInner() {
           config={shownConfig}
           configLoading={prep.status === "starting"}
           onConfig={(id, value) => {
-            if (!deviceId || !agent) return
-            setPrefs((p) => ({
-              lastStart: rememberStartSelection(p.lastStart, {
-                deviceId,
-                agent,
-                configPatch: { [id]: value },
-              }),
-            }))
+            if (!agentKey) return
+            setDraftPicksState((prev) => {
+              const current = prev.key === agentKey ? prev.picks : EMPTY_PICKS
+              return {
+                key: agentKey,
+                picks: applyDraftPick(current, id, value, shownConfig),
+              }
+            })
           }}
           usageContext={{
             tunnelManager,

@@ -13,5 +13,9 @@
       "linux": "https://www.agents-anywhere.com/api/download/v3/linux/latest?from=update"
     },
     "healthTimeoutMs": 10000
+  },
+  "signing": {
+    "macTeamIds": [],
+    "winPublisherNames": []
   }
 }

@@ -1,3 +1,19 @@
+"""Account-level Portable Orches Assistant service: conversation sync, KEK/DEK key envelope
+lifecycle, user model providers CRUD, Tokens Anywhere secret storage/balance proxy, and
+multi-tab SSE event streaming.
+
+Invariants:
+- Encrypted conversations never store or expose plaintext `title`, `settings`, or `messages`
+  (`_meta_view` / `_detail_view` null them whenever `row.encrypted` is true).
+- Tokens Anywhere API keys are encrypted at rest via `encrypt_tokens_secret` and never
+  returned raw; SSE subscriptions enforce `max_sse_connections_per_user`.
+
+Gotchas:
+- Key envelope rotation increments `key_version` / `dek_epoch`; resetting encryption must
+  coordinate with `DriveService` encrypted assistant VFS artifacts. Keep wire fields optional
+  for older Web and mobile clients.
+"""
+
 from __future__ import annotations
 
 import json
@@ -33,14 +49,18 @@ from aa_control.core.errors import (
 from aa_control.core.models import (
     AssistantConversationDetail,
     AssistantConversationMeta,
+    AssistantConversationTombstone,
     AssistantEncryptionStatusResponse,
     AssistantKeyEnvelopeView,
     AssistantStreamEvent,
     AssistantTokensBalanceView,
+    AssistantTokensDevicePollView,
+    AssistantTokensDeviceStartView,
     AssistantTokensView,
     DeleteAssistantTokensResponse,
     ListAssistantConversationsResponse,
     ListUserProvidersResponse,
+    PollAssistantTokensDeviceRequest,
     ProfileEndpointView,
     ProfileModelEntryModel,
     PutAssistantConversationRequest,
@@ -49,6 +69,7 @@ from aa_control.core.models import (
     PutUserProviderRequest,
     ResetAssistantEncryptionRequest,
     ResetAssistantEncryptionResponse,
+    StartAssistantTokensDeviceRequest,
     TokensModelOverrides,
     UserProviderRecordView,
 )
@@ -64,6 +85,10 @@ from aa_control.infra.db.repositories import (
 from aa_control.infra.redis_store import AssistantEventSubscription, RedisControlStore
 from aa_control.infra.tokens_client import TokensAnywhereClientPort
 from aa_control.services.drive_service import DriveService
+from aa_control.services.tokens_device_flow import (
+    run_poll_tokens_device_flow,
+    run_start_tokens_device_flow,
+)
 
 
 def _meta_view(row: AssistantConversationMetaRow) -> AssistantConversationMeta:
@@ -165,9 +190,13 @@ class AssistantService:
     # ------------------------------------------------------------------
 
     async def list_conversations(self, user_id: str) -> ListAssistantConversationsResponse:
-        rows = await self._repo.list_assistant_conversations(user_id)
+        rows, tombstones = await self._repo.list_assistant_conversations_and_tombstones(user_id)
         return ListAssistantConversationsResponse(
             conversations=[_meta_view(r) for r in rows],
+            tombstones=[
+                AssistantConversationTombstone(id=t.conversation_id, deleted_at=t.deleted_at)
+                for t in tombstones
+            ],
             max_conversations=self._cfg.max_conversations,
             max_conversation_bytes=self._cfg.max_conversation_bytes,
         )
@@ -342,7 +371,12 @@ class AssistantService:
         device: str = "",
     ) -> None:
         cid = validate_conversation_id(conversation_id)
-        await self._repo.delete_assistant_conversation(user_id=user_id, conversation_id=cid)
+        clean_device = device[:64]
+        deleted_at = await self._repo.delete_assistant_conversation(
+            user_id=user_id,
+            conversation_id=cid,
+            device=clean_device,
+        )
         await self._redis.publish_assistant_event(
             user_id,
             AssistantStreamEvent(
@@ -351,8 +385,9 @@ class AssistantService:
                     "id": cid,
                     "hash": None,
                     "title": None,
-                    "device": device[:64],
+                    "device": clean_device,
                     "deleted": True,
+                    "deleted_at": deleted_at,
                 },
             ),
         )
@@ -623,9 +658,11 @@ class AssistantService:
         *,
         user_id: str,
         req: PutAssistantTokensRequest,
+        client_id: str | None = None,
     ) -> AssistantTokensView:
         key = validate_tokens_api_key(req.key)
         tokens_url = self._resolve_tokens_url(req.tokens_url)
+        effective_client_id = (client_id or self._cfg.tokens.client_id).strip() or self._cfg.tokens.client_id
         secret = self._tokens_secret()
         kh = hash_tokens_key(key)
         prefix = tokens_key_prefix(key)
@@ -642,6 +679,7 @@ class AssistantService:
             refresh_enc=refresh_enc,
             refreshed_at=now_ts,
             tokens_url=tokens_url,
+            client_id=effective_client_id,
         )
         if created:
             await self._repo.record_audit(
@@ -665,6 +703,7 @@ class AssistantService:
                     user_id=user_id,
                     refresh_enc=refresh_enc,
                     refreshed_at=now_ts,
+                    client_id=effective_client_id,
                 )
                 refreshed = await self._repo.get_assistant_tokens(user_id)
                 if refreshed is not None:
@@ -684,6 +723,7 @@ class AssistantService:
                 refresh_enc=refresh_enc,
                 refreshed_at=now_ts,
                 tokens_url=tokens_url,
+                client_id=effective_client_id,
             )
             await self._redis.publish_assistant_event(
                 user_id,
@@ -695,6 +735,47 @@ class AssistantService:
             return self._tokens_view(replaced, key=key, kept=False)
 
         return self._tokens_view(row, key=existing_key, kept=True)
+
+    async def start_tokens_device_flow(
+        self,
+        *,
+        req: StartAssistantTokensDeviceRequest,
+    ) -> AssistantTokensDeviceStartView:
+        tokens_url = self._resolve_tokens_url(req.tokens_url)
+        return await run_start_tokens_device_flow(
+            tokens_url=tokens_url,
+            device_client_id=self._cfg.tokens.device_client_id,
+            tokens_client=self._tokens_client,
+        )
+
+    async def poll_tokens_device_flow(
+        self,
+        *,
+        user_id: str,
+        req: PollAssistantTokensDeviceRequest,
+    ) -> AssistantTokensDevicePollView:
+        tokens_url = self._resolve_tokens_url(req.tokens_url)
+        secret = self._tokens_secret()
+
+        async def _persist(put_req: PutAssistantTokensRequest, cid: str) -> AssistantTokensView:
+            return await self.put_tokens(user_id=user_id, req=put_req, client_id=cid)
+
+        async def _cache_access(uid: str, access_token: str) -> None:
+            await self._redis.set_tokens_access_cache(
+                uid,
+                encrypt_tokens_secret(secret, access_token),
+            )
+
+        return await run_poll_tokens_device_flow(
+            user_id=user_id,
+            tokens_url=tokens_url,
+            device_code=req.device_code.strip(),
+            interval=req.interval,
+            device_client_id=self._cfg.tokens.device_client_id,
+            tokens_client=self._tokens_client,
+            persist_tokens=_persist,
+            cache_access_token=_cache_access,
+        )
 
     async def put_tokens_overrides(
         self,
@@ -797,6 +878,7 @@ class AssistantService:
                 await self._tokens_client.revoke_token(
                     token=refresh_token,
                     base_url=row.tokens_url or self._cfg.tokens.base_url,
+                    client_id=getattr(row, "client_id", None) or self._cfg.tokens.client_id,
                 )
 
         await self._repo.record_audit(
@@ -854,6 +936,7 @@ class AssistantService:
             result = await self._tokens_client.refresh_token(
                 refresh_token=raw_refresh,
                 base_url=fresh.tokens_url or self._cfg.tokens.base_url,
+                client_id=getattr(fresh, "client_id", None) or self._cfg.tokens.client_id,
             )
             if result.status == "refreshed" and result.refresh_token:
                 new_refresh_enc = encrypt_tokens_secret(secret, result.refresh_token)
@@ -934,6 +1017,7 @@ class AssistantService:
             result = await self._tokens_client.refresh_token(
                 refresh_token=raw_refresh,
                 base_url=target,
+                client_id=getattr(fresh, "client_id", None) or self._cfg.tokens.client_id,
             )
             if result.status == "refreshed" and result.refresh_token:
                 now_ts = int(time.time())

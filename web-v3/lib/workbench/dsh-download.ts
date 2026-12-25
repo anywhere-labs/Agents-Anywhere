@@ -21,11 +21,8 @@ export function detectDshPlatform(osHint?: string | null): DshClientPlatform {
   return "unknown"
 }
 
-/** Official direct download URL for DeepSeek Harness Desktop (falls back to dshdesktop.cn on Linux/unknown). */
-export function resolveDshDownloadUrl(osHint?: string | null): string {
-  const plat = detectDshPlatform(osHint)
-  if (plat === "macos") return DSH_DOWNLOAD_MAC_URL
-  if (plat === "windows") return DSH_DOWNLOAD_WINDOWS_URL
+/** Official download page for DeepSeek Harness Desktop (opens dshdesktop.cn so users pick their package). */
+export function resolveDshDownloadUrl(_osHint?: string | null): string {
   return DSH_WEBSITE_URL
 }
 

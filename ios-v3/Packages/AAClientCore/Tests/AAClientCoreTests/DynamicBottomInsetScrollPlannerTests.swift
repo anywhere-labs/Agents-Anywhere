@@ -487,4 +487,367 @@ struct DynamicBottomInsetScrollPlannerTests {
         )
         #expect(shortSend.targetOffsetY == nil)
     }
+
+    @Test("Blocking ApprovalDock arriving while keyboard is open transitions directly to dock height without dropping to 0pt")
+    func blockingApprovalAvoidsYoYoBounceDuringKeyboardDismiss() {
+        var model = ConversationBottomBarHeightModel()
+        model.observeRestingMeasurement(
+            barHeight: 66,
+            composerHeight: 66,
+            keyboardOverlap: 0,
+            composerExpanded: false,
+            isDraftEmptySingleLine: true,
+            hasUpperDockOrBlocking: false
+        )
+
+        // 1. Before any approval dock has ever rendered on this device: keyboard dismisses synchronously
+        //    on blocking approval arrival (`hasBlockingInteraction == true`, stale `measuredHasBlockingInteraction == false`).
+        //    Must predict `defaultBlockingDockHeight` (250 -> dynamic 184pt), NOT 0pt!
+        let firstApprovalDismiss = model.computeDynamicBottomInset(
+            safeBottom: 34,
+            keyboardOverlap: 0,
+            measuredBarHeight: 118,
+            measuredComposerHeight: 118,
+            measuredComposerExpanded: true,
+            hasUpperDockOrBlocking: true,
+            hasBlockingInteraction: true,
+            expectExpandedComposer: false,
+            measuredHasBlockingInteraction: false
+        )
+        #expect(firstApprovalDismiss == 184)
+
+        // 2. SwiftUI lays out the real ApprovalDock (260pt) -> model learns exact device baseline (260pt).
+        model.observeRestingMeasurement(
+            barHeight: 260,
+            composerHeight: nil,
+            keyboardOverlap: 0,
+            composerExpanded: false,
+            isDraftEmptySingleLine: true,
+            hasUpperDockOrBlocking: true,
+            hasBlockingInteraction: true,
+            blockingDockHeight: 260
+        )
+        #expect(model.resolvedBlockingDockHeight == 260)
+
+        // 3. Subsequent blocking approval arriving with keyboard open + queued tray (52pt overhead):
+        //    predicts exact `52 + 260 = 312pt` -> dynamic `246pt` with zero bounce!
+        let subsequentWithQueue = model.computeDynamicBottomInset(
+            safeBottom: 34,
+            keyboardOverlap: 0,
+            measuredBarHeight: 170,
+            measuredComposerHeight: 118,
+            measuredComposerExpanded: true,
+            hasUpperDockOrBlocking: true,
+            hasBlockingInteraction: true,
+            expectExpandedComposer: false,
+            measuredHasBlockingInteraction: false
+        )
+        #expect(subsequentWithQueue == 246)
+
+        // 4. Approval dismissed before SwiftUI re-measures composer (`hasBlocking == false`, stale `measuredHasBlocking == true`):
+        //    must NOT leak the disappearing 260pt ApprovalDock into `dockOverhead`!
+        let approvalClearedBeforeLayout = model.computeDynamicBottomInset(
+            safeBottom: 34,
+            keyboardOverlap: 0,
+            measuredBarHeight: 312,
+            measuredComposerHeight: nil,
+            measuredComposerExpanded: false,
+            hasUpperDockOrBlocking: true,
+            hasBlockingInteraction: false,
+            expectExpandedComposer: false,
+            measuredHasBlockingInteraction: true,
+            measuredBlockingDockHeight: 260
+        )
+        // Keeps only the 52pt queued tray overhead (`52 + 66 - 66 = 52`), not 260pt!
+        #expect(approvalClearedBeforeLayout == 52)
+    }
+
+    @Test("Keyboard spring JS suppression and watchdog delays cover full ~500ms system spring tail")
+    func keyboardSpringSuppressionCoversFullSpringTail() {
+        let springShrinkMs = DynamicBottomInsetScrollPlanner.recommendedJSSuppressIntentMs(
+            duration: 0.25,
+            isKeyboardSpring: true,
+            isShrinking: true
+        )
+        #expect(springShrinkMs >= 640)
+
+        let springGrowMs = DynamicBottomInsetScrollPlanner.recommendedJSSuppressIntentMs(
+            duration: 0.25,
+            isKeyboardSpring: true,
+            isShrinking: false
+        )
+        #expect(springGrowMs >= 620)
+
+        let easeOutShrinkMs = DynamicBottomInsetScrollPlanner.recommendedJSSuppressIntentMs(
+            duration: 0.18,
+            isKeyboardSpring: false,
+            isShrinking: true
+        )
+        #expect(easeOutShrinkMs == 320)
+
+        let springWatchdogMs = DynamicBottomInsetScrollPlanner.recommendedKeyboardWatchdogMs(
+            duration: 0.25,
+            isKeyboardSpring: true
+        )
+        #expect(springWatchdogMs >= 700)
+    }
+
+    @Test("NativeContentSizeFollowPolicy yields during keyboard transitions and avoids fighting JS once handed off")
+    func contentSizeFollowPolicySingleWriterDiscipline() {
+        // 1. Mid-keyboard-dismiss send bubble arrival: MUST yield (`.none`) so UIKit keyboard spring is never hijacked.
+        let duringKeyboard = NativeContentSizeFollowPolicy.evaluate(
+            previousContentHeight: 5000,
+            currentContentHeight: 5080,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4300,
+            dynamicBottomInset: 0,
+            isKeyboardTransitioning: true,
+            isUserInteracting: false,
+            isDecelerating: false,
+            isBottomFollowSuppressed: false,
+            isFollowingSend: true,
+            isSendFollowHandedOffToJS: false,
+            isJSScrollIntentSuppressed: true,
+            isWithinDirectSmoothScrollRange: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false
+        )
+        #expect(duringKeyboard == .none)
+
+        // 2. Normal streaming at `dynamicBottomInset == 0` AFTER handoff to JS and suppression expired:
+        //    MUST yield (`.none`) so native UIView.animate never fights JS `writeScrollTop`.
+        let afterHandoffAtRest = NativeContentSizeFollowPolicy.evaluate(
+            previousContentHeight: 5080,
+            currentContentHeight: 5110,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4280,
+            dynamicBottomInset: 0,
+            isKeyboardTransitioning: false,
+            isUserInteracting: false,
+            isDecelerating: false,
+            isBottomFollowSuppressed: false,
+            isFollowingSend: true,
+            isSendFollowHandedOffToJS: true,
+            isJSScrollIntentSuppressed: false,
+            isWithinDirectSmoothScrollRange: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false
+        )
+        #expect(afterHandoffAtRest == .none)
+
+        // 3. While JS is still suppressed during post-send settle (`isJSScrollIntentSuppressed == true`),
+        //    native smoothly follows the newly mounted user bubble.
+        let duringJSSuppression = NativeContentSizeFollowPolicy.evaluate(
+            previousContentHeight: 5000,
+            currentContentHeight: 5080,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4200,
+            dynamicBottomInset: 0,
+            isKeyboardTransitioning: false,
+            isUserInteracting: false,
+            isDecelerating: false,
+            isBottomFollowSuppressed: false,
+            isFollowingSend: true,
+            isSendFollowHandedOffToJS: false,
+            isJSScrollIntentSuppressed: true,
+            isWithinDirectSmoothScrollRange: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false
+        )
+        #expect(duringJSSuppression == .smoothRetarget(targetY: 4280, duration: 0.18))
+
+        // 4. Inside an active native overhang (`dynamicBottomInset == 194`, e.g., ApprovalDock or queued tray),
+        //    small streaming line wraps snap cleanly without stacking 0.20s animations.
+        let streamingInOverhang = NativeContentSizeFollowPolicy.evaluate(
+            previousContentHeight: 5000,
+            currentContentHeight: 5024,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4394,
+            dynamicBottomInset: 194,
+            isKeyboardTransitioning: false,
+            isUserInteracting: false,
+            isDecelerating: false,
+            isBottomFollowSuppressed: false,
+            isFollowingSend: true,
+            isSendFollowHandedOffToJS: true,
+            isJSScrollIntentSuppressed: false,
+            isWithinDirectSmoothScrollRange: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false
+        )
+        #expect(streamingInOverhang == .snap(targetY: 4418))
+    }
+
+    @Test("PostKeyboardTransitionPlanner catches up >320pt replies and separates retarget from JS handoff")
+    func postKeyboardTransitionHandlesLargeRepliesAndCleanHandoff() {
+        // 1. User sent a message and new bubble (+80pt) arrived during keyboard dismiss:
+        //    returns `.smoothCatchUpAndHandoffToJS` so `.scroll(to: "bottom")` runs ONLY in completion.
+        let sendCatchUp = PostKeyboardTransitionPlanner.evaluate(
+            contentHeight: 5080,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4200,
+            dynamicBottomInset: 0,
+            isUserInteracting: false,
+            isFollowingSend: true,
+            wasAnchoredAtBottomBeforeTransition: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false,
+            isWithinDirectSmoothScrollRange: true
+        )
+        #expect(sendCatchUp == .smoothCatchUpAndHandoffToJS(targetY: 4280, duration: 0.18, forSend: true))
+
+        // 2. User already landed at exact bottom after send -> immediate JS handoff with zero animation.
+        let sendLanded = PostKeyboardTransitionPlanner.evaluate(
+            contentHeight: 5000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4200,
+            dynamicBottomInset: 0,
+            isUserInteracting: false,
+            isFollowingSend: true,
+            wasAnchoredAtBottomBeforeTransition: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false,
+            isWithinDirectSmoothScrollRange: true
+        )
+        #expect(sendLanded == .handoffToJSImmediately)
+
+        // 3. Background resume / streaming grew content by 640pt (> old 320pt cap!) while user was anchored at bottom:
+        //    catches up smoothly instead of stranding user above the new reply.
+        let largeBackgroundReply = PostKeyboardTransitionPlanner.evaluate(
+            contentHeight: 5640,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 4200,
+            dynamicBottomInset: 0,
+            isUserInteracting: false,
+            isFollowingSend: false,
+            wasAnchoredAtBottomBeforeTransition: true,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false,
+            isWithinDirectSmoothScrollRange: true
+        )
+        #expect(largeBackgroundReply == .smoothCatchUpAndHandoffToJS(targetY: 4840, duration: 0.18, forSend: false))
+
+        // 4. User was NOT anchored at bottom before transition -> never yanks reading position.
+        let scrolledUpNoYank = PostKeyboardTransitionPlanner.evaluate(
+            contentHeight: 5640,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 2000,
+            dynamicBottomInset: 0,
+            isUserInteracting: false,
+            isFollowingSend: false,
+            wasAnchoredAtBottomBeforeTransition: false,
+            webReportedAtBottom: true,
+            showsScrollToBottom: false,
+            isWithinDirectSmoothScrollRange: true
+        )
+        #expect(scrolledUpNoYank == .none)
+
+        // 5. Sending while still > 3.5 viewports above bottom triggers long-range relay.
+        let sendFarUp = PostKeyboardTransitionPlanner.evaluate(
+            contentHeight: 12000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 500,
+            dynamicBottomInset: 194,
+            isUserInteracting: false,
+            isFollowingSend: true,
+            wasAnchoredAtBottomBeforeTransition: false,
+            webReportedAtBottom: false,
+            showsScrollToBottom: true,
+            isWithinDirectSmoothScrollRange: false
+        )
+        #expect(sendFarUp == .startLongRangeRelay(forSend: true))
+    }
+
+    @Test("LongRangeBottomRelayPlanner hands off smoothly from JS leap into keyboard/approval overhang")
+    func longRangeBottomRelayFinishesIntoDynamicOverhang() {
+        // 1. Far above bottom (10 screens up, keyboard open +354pt): wait for JS leap to hydrate bottom turns.
+        let waitingForLeap = LongRangeBottomRelayPlanner.evaluate(
+            contentHeight: 12000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 500,
+            dynamicBottomInset: 354,
+            isUserInteracting: false,
+            isKeyboardTransitioning: false,
+            isWithinDirectSmoothScrollRange: false,
+            hasJSStalled: false,
+            jsReportedAtBottom: false,
+            forSend: false
+        )
+        #expect(waitingForLeap == .waitForJS)
+
+        // 2. JS leaped and glided down to `webMaxY` (11200), hitting WebKit's ceiling 354pt short of `trueMaxY` (11554):
+        //    native takes over and smoothly glides the remaining 354pt into the overhang!
+        let finishIntoKeyboardOverhang = LongRangeBottomRelayPlanner.evaluate(
+            contentHeight: 12000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 11190,
+            dynamicBottomInset: 354,
+            isUserInteracting: false,
+            isKeyboardTransitioning: false,
+            isWithinDirectSmoothScrollRange: true,
+            hasJSStalled: false,
+            jsReportedAtBottom: false,
+            forSend: false
+        )
+        #expect(finishIntoKeyboardOverhang == .nativeFinishGlide(targetY: 11554, duration: 0.24))
+
+        // 3. ApprovalDock open (+194pt) and JS stalled mid-glide inside smooth range -> native finishes cleanly.
+        let finishIntoApprovalDock = LongRangeBottomRelayPlanner.evaluate(
+            contentHeight: 12000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 10900,
+            dynamicBottomInset: 194,
+            isUserInteracting: false,
+            isKeyboardTransitioning: false,
+            isWithinDirectSmoothScrollRange: true,
+            hasJSStalled: true,
+            jsReportedAtBottom: false,
+            forSend: true
+        )
+        #expect(finishIntoApprovalDock == .nativeFinishGlide(targetY: 11394, duration: 0.24))
+
+        // 4. Already landed at `trueMaxY` -> complete immediately.
+        let alreadyLanded = LongRangeBottomRelayPlanner.evaluate(
+            contentHeight: 12000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 11553,
+            dynamicBottomInset: 354,
+            isUserInteracting: false,
+            isKeyboardTransitioning: false,
+            isWithinDirectSmoothScrollRange: true,
+            hasJSStalled: false,
+            jsReportedAtBottom: true,
+            forSend: true
+        )
+        #expect(alreadyLanded == .completeImmediately)
+
+        // 5. User touches screen during relay -> cancels immediately, never fights user's finger.
+        let userInterrupted = LongRangeBottomRelayPlanner.evaluate(
+            contentHeight: 12000,
+            viewportHeight: 800,
+            minY: 0,
+            currentY: 11190,
+            dynamicBottomInset: 354,
+            isUserInteracting: true,
+            isKeyboardTransitioning: false,
+            isWithinDirectSmoothScrollRange: true,
+            hasJSStalled: true,
+            jsReportedAtBottom: false,
+            forSend: true
+        )
+        #expect(userInterrupted == .cancel)
+    }
 }

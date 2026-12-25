@@ -6,6 +6,12 @@
 
 Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **v3**）。工作设备上的 **Connector v3**（`anywhere-cli` / Desktop 内嵌主机）连接并驱动 19 款内置编码 Agent（含原生 AAP 与 ACP v1/v2）及自定义 Agent；**Server v3** 负责账号/OIDC、设备路由发票、云盘、分享、端口预览与移动端推送/灵动岛；**Desktop / Web / iOS / Android** 客户端支持云端访问（标准保护或端到端加密）以及同一 Wi-Fi / Tailscale 下的 **本地直连（LAN Mode + 严格单跳中转）**。
 
+## 默认工作区规则：Alpha-First 开发工作流（强制）
+
+- **日常一切开发操作一律基于 `alpha/` 进行**：除用户明确要求对 Stable 线上热修，或改动仅存在于根目录的共享脚本、仓库级文档与发版元数据外，所有新功能开发、Bug 修复、架构重构、契约调整、测试与本地验证都**必须直接在 `alpha/` 对应子目录内完成**（`alpha/connector-alpha/`、`alpha/server-alpha/`、`alpha/web-alpha/`、`alpha/desktop-alpha/`、`alpha/ios-alpha/`、`alpha/android-alpha/`、`alpha/orches-cli-alpha/`、`alpha/codex-bridge-alpha/`、`alpha/contracts/`），禁止绕过 `alpha/` 直接编辑根目录 Stable 代码。
+- **仅在发布或合并回 Stable 之前才同步到 `alpha/` 外**：改动先在 `alpha/` 中开发、提交并跑通 `.github/workflows/alpha-ci.yml`；只有在准备发版或用户明确指示合并回 Stable 时，才使用 `node scripts/alpha-sync.mjs promote` 三方同步到根目录 Stable，并执行 `node scripts/alpha-sync.mjs check` 守卫通道身份零泄漏（禁止手动跨目录复制文件）。
+- 完整 Alpha 通道隔离规格、身份文件清单与本地并存命令见 [alpha/AGENTS.md](alpha/AGENTS.md)。
+
 ## 目录地图
 
 | 目录 | 内容 | 技术栈 |
@@ -13,10 +19,12 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 | `connector-v3/` | 工作设备侧主机与 `anywhere-cli`（另有自己的 [connector-v3/AGENTS.md](connector-v3/AGENTS.md)）：三层 MeshCall 服务（Local / Remote / LAN）、本地直连、8 位安全码配对（SAS）、原生直连模型网关、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 全栈架构参考](docs/zh-CN/architecture.md)（[English](docs/en/architecture.md)） | TypeScript、Yarn、Node ≥ 22.5 |
 | `server-v3/` | 控制面服务端（另有自己的 [server-v3/AGENTS.md](server-v3/AGENTS.md)）：账号/OIDC、设备路由发票、云盘与短链、分享、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
 | `web-v3/` | Web 客户端（另有自己的 [web-v3/AGENTS.md](web-v3/AGENTS.md)），同时是 Desktop v3 与移动端 `out-mobile` 的静态导出源 | Next.js 16、React 19、TypeScript、Yarn |
-| `desktop-v3/` | 桌面客户端（Electron），托管或附着本机 `connector-v3` | Electron、TypeScript、Yarn |
-| `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
-| `android-v3/` | 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
+| `desktop-v3/` | 桌面客户端（Electron，另有自己的 [desktop-v3/AGENTS.md](desktop-v3/AGENTS.md)），托管或附着本机 `connector-v3` | Electron、TypeScript、Yarn |
+| `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展，另有自己的 [ios-v3/AGENTS.md](ios-v3/AGENTS.md)）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
+| `android-v3/` | 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活，另有自己的 [android-v3/AGENTS.md](android-v3/AGENTS.md)）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
+| `harmony-v3/` | 原生纯血鸿蒙（HarmonyOS 7 / API 26）客户端（`@aa/core` HAR + `entry` HAP + `uikit/` + `ArkWeb`，以 `ios-v3` / `android-v3` 为对齐基准，目前尚未纳入 `alpha/` 沙箱或 GitHub Actions CI）；见 [harmony-v3/README.md](harmony-v3/README.md) | ArkTS、ArkUI、ArkWeb、DevEco Studio（API 26） |
 | `orches-cli/` | 原生 Go 编写的 `orches` CLI（零外部依赖、短句柄与隐式上次会话、幂等发送、本机回环直连快路径，并随 Desktop v3 打包分发） | Go ≥ 1.24（纯标准库） |
+| `alpha/` | 全栈独立 Alpha 实验沙箱（含 `connector-alpha`、`server-alpha`、`web-alpha`、`desktop-alpha`、`ios-alpha`、`android-alpha`、`orches-cli-alpha`、`contracts` 与 `docker/`，面向 `alpha.agents-anywhere.com`，与 Stable 100% 并存隔离；详见 [alpha/AGENTS.md](alpha/AGENTS.md)） | 与对应 Stable 模块一致 |
 | `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |
 | `contracts/aa-v3/` | 跨端共享 SSOT 契约与确定性测试向量（SAS、会话合并、协作者 ACL、16 色板、`@` 引用胶囊、LAN 隧道证明） | JSON / 文档 |
 | `docker/` | v3 自托管 Compose（`docker/v3/`）与本地开发测试 Postgres/Redis（`docker/docker-compose.local.yml`） | Docker Compose |
@@ -45,6 +53,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
   - Desktop v3：`cd desktop-v3 && corepack yarn check`（测试会启动真实的 Connector，先在 `connector-v3` 执行 `corepack yarn install && corepack yarn build`）
   - iOS v3：`./ios-v3/scripts/preflight-release.sh` 或 `cd ios-v3/Packages/AAClientCore && swift test`（首次运行先执行 `./ios-v3/scripts/bootstrap.sh --clone`；本地签名 Team ID 写在被 `.gitignore` 忽略的 `ios-v3/Config/LocalSigning.xcconfig`，勿提交进 `project.pbxproj`）
   - Android v3：`./android-v3/scripts/preflight-release.sh` 或 `cd android-v3 && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug`（同步移动端嵌入包用 `./android-v3/scripts/sync-web-embed.sh --build`，同步 Kotlin 契约用 `./android-v3/scripts/sync-contracts.sh`；`local.properties`、`keystore.properties`、`*.jks`/`*.keystore` 与 `web-embed/` 均被忽略，勿提交）
+  - HarmonyOS v3（本地 macOS DevEco Studio 验证）：`./harmony-v3/scripts/bootstrap.sh && node ./harmony-v3/scripts/sync-symbols.mjs --check`；签名与模拟器冒烟用 `node ./harmony-v3/scripts/run-emulator.mjs`（暂未接入云端 CI 或 `alpha/` 沙箱）
   - Orches CLI：`cd orches-cli && go vet ./... && go test -race ./... && CGO_ENABLED=0 go build ./cmd/orches`（同步 Skill 文档用 `cd connector-v3 && node scripts/sync-orches-skill.mjs generate`）
 - Server 测试需要 PostgreSQL 与 Redis：通过 `AA_CONTROL_TEST_DB_URL` 指向一个名字含 `test` 的一次性数据库（本地用 `docker/docker-compose.local.yml`），测试会清空该库的所有表，绝不能指向开发库或生产库，也不要把生产 URL 带进测试进程。
 - Headless 检查通过，不等于真实安装、OAuth 回调或远程 Agent 会话已经验证。汇报时要如实区分「已实测项」与「未实测项」。
@@ -52,18 +61,20 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
   - 同步上游 AAP：`scripts/sync-vendor-aap.sh <anywhere-agent-protocol 检出路径>`（自动构建、打包 6 个 tarball、更新 `vendor/aap/README.md` SHA-256、执行 `scripts/verify-vendor-aap.sh` 并重装依赖）；
   - 升级 v3 版本：`node scripts/bump-v3-version.mjs <version>`（并用 `--check` 校验全端一致）；
   - 双语文档按块校对：`node scripts/docs-blocks.mjs check`（校验 `zh-CN` / `en` 块映射与 `docs/blocks.lock.json` 防漂移、断链与版本号一致；逐块审阅用 `review --stale`，校对后执行 `lock`）；
+  - Alpha 双向同步与本地并存开发：`node scripts/alpha-sync.mjs status|diff|promote|pull|check`（维护 Stable 与 `alpha/` 的三方合并并守卫通道身份零泄漏）以及 `node scripts/alpha-dev.mjs connector|desktop|web|server|orches|android|ios`（一键隔离启动 Alpha 各端）；
   - 生成的契约和客户端（`connector-v3/generated/`、`server-v3/generated/`、`web-v3/lib/generated/`、`desktop-v3/src/generated/`、`ios-v3/Packages/AAClientCore/Sources/AAClientCore/Generated/`、`android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/`）以及 `contracts/aa-v3/` 中的共享 SSOT 契约一起提交，改了服务签名或共享规则就要同步更新并跑全端测试。
 - `web-v3` 移动端 WebView 隔离红线：只针对移动端嵌入页的样式或降级补丁必须严格限定在 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域或 `components/mobile-embed/*` 内，**禁止**写进通用基础原语（`web-v3/components/ui/*`）以免误伤桌面端与 Web 端体验（由 `web-v3/tests/design-discipline.test.ts` 强制守护）。
 - **Android 多版本 System WebView 验证要求**：Android 真机上的 System WebView 独立于系统版本持续升级（常见 M139+ / M144+），而本地模拟器镜像自带的 WebView 往往偏旧（如 M133），不同里程碑在 `WindowInsets.Type.ime()` 视口缩放（M139+）与 `overflow: hidden` 上的 `overscroll-behavior` 滚动链行为（M144+）存在破坏性差异。凡改动 Android WebView 宿主、输入法跟滚、安全区、`AASheet` 嵌入面板或 `web-v3` 移动端嵌入 CSS/滚动逻辑时，**务必尽量覆盖多个 WebView 版本区间（旧版 `≤ M138` 与新版 `≥ M139 / ≥ M144`）**，并在验证汇报中写明实测设备/模拟器的具体 WebView 版本与未覆盖版本；详见 [android-v3/README.md](android-v3/README.md#多版本-android-system-webview-兼容性测试)。
-- CI（`.github/workflows/ci.yml`）按改动路径运行 `connector-v3`、`server-v3`、`web-v3`、`desktop-v3`、`orches-cli` 与 `ios-v3`（`AAClientCore` 契约与单元测试）检查；`contracts/aa-v3/`、`vendor/aap/` 或公共 workflow 改动会连带触发关联检查；Android 完整编译与 iOS Xcode 真机归档依靠本地检查与 `release-v3.yml`。
+- CI（`.github/workflows/ci.yml` 与 `.github/workflows/alpha-ci.yml`）按改动路径在 `ubuntu-latest` 自动运行 `connector`、`server`（统一 `ruff check aa_control migrations scripts tests` + `MESHCALL_STRICT=1 export_contracts.py --check` + `pytest`）、`web`（Alpha 含 `lint:arch` 架构门禁）、`desktop`、`android`（纯 JVM `:core:test`）、`orches-cli`、`codex-bridge` 与 `docs` 检查；`contracts/aa-v3/`、`vendor/aap/` 或公共 workflow 改动会连带触发关联检查。为控制 macOS runner 成本，`ios-v3` / `ios-alpha`（`AAClientCore` + `plutil` + Swift 契约校验）仅在手动触发 `workflow_dispatch`（`scope=ios-*` 或 `include_ios=true`）时运行；Android 完整 APK/AAB 编译、iOS Xcode 真机归档与 `harmony-v3` 均依靠本地检查与 `release-v3.yml`。
 
-- **跨端修改的规则**与目录规范：各子目录已有自己的 `AGENTS.md`（`connector-v3/`、`server-v3/`、`web-v3/`），动手前先读对应目录的好例子、反例与预置空抽屉；任何 PR 若修改 `>1500` 行文件超过 50 行，遵循「碰了就搬一块」，顺手把涉及职责迁入目标子模块。全仓只保留两条硬墙（① 服务端安全默认值配错即拒绝/启动失败；② 严禁恒真空转的守护测试），其余结构优化通过正面引导推进。
+- **跨端修改的规则与结构演进工具**：6 个主要子目录均已有自己的 `AGENTS.md`（`connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`ios-v3/`、`android-v3/`），动手前先读对应目录的好例子、反例与已落位/预置抽屉；新建 Connector 服务或 Agent 驱动优先用 `corepack yarn new:service <name>` / `corepack yarn new:agent <id>`，拆分 TS 大文件可用 `node scripts/extract-module.mjs`；任何 PR 若修改 `>1500` 行文件超过 50 行，遵循「碰了就搬一块」并由非阻塞的 `pr-structure-advisor` workflow 温和提示。全仓只保留两条硬墙（① 服务端安全默认值配错即拒绝/启动失败；② 严禁恒真空转的守护测试），其余结构优化通过正面引导推进。
 
 ## 跨端修改的规则
 
 - **契约优先**：修改服务方法、HTTP API 或跨端共享规则时，先更新源码服务定义或 `contracts/aa-v3/`，再执行代码生成与契约同步并提交全部生成物。
 - **能力驱动**：各 Agent 支持的功能不同，客户端应当根据 Agent 声明的有效能力显示或隐藏功能，不要按 Agent 名称写死判断。
 - **多端同步**：影响多端的功能（如设置项、审批、通知、本地直连）通常需同步 Web、Desktop、iOS 与 Android；如仅改动部分端，须在 PR 中明确列出未跟进的端。
+- **Alpha-First 隔离区与非成员 PR 门禁**：日常开发默认在 `alpha/**` 内完成（详见上文「Alpha-First 开发工作流」与 [alpha/AGENTS.md](alpha/AGENTS.md)），非仓库成员的社区 PR 同时受 [`.github/workflows/alpha-pr-gate.yml`](.github/workflows/alpha-pr-gate.yml) 约束仅允许修改 `alpha/**`；仅在发版或合并回 Stable 之前，由维护者使用 `node scripts/alpha-sync.mjs promote` 将已验证的改动三方合入 Stable，并始终保持通道身份配置仅留在各端单一身份文件中（由 `node scripts/alpha-sync.mjs check` 守护）。
 
 ### v3 向后兼容与演进红线（强约束）
 

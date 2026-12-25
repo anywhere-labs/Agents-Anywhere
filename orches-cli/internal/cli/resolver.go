@@ -1,3 +1,16 @@
+// Zero-RPC-first target resolver (`smartResolver`) for devices (ID, name, unique prefix, saved
+// default, single-online fallback) and sessions (implicit last, `sN` handle, 1-based list index,
+// cached exact ID, prefix/title, and live `list_sessions` fallback).
+//
+// Invariants:
+//   - Deterministic 7-step session resolution order ensures stable handle addressing across turns.
+//   - Write operations (`isWrite = true`) refuse ambiguous prefix/title matches (`ambiguousSessionError`)
+//     and return actionable candidate lists instead of guessing.
+//
+// Gotchas:
+//   - Keep `looksLikePath` conservative so device names containing dots or hyphens are never
+//     mistaken for relative filesystem paths.
+
 package cli
 
 import (
@@ -50,7 +63,7 @@ func formatSessionTarget(s resolvedSession, st format.Style) string {
 	if s.Handle != "" {
 		idPart = fmt.Sprintf("%s · %s", st.Cyan(s.Handle), shortSID)
 	} else {
-		idPart = st.Cyan(shortSID)
+		idPart = st.Cyan(s.SessionID)
 	}
 	devLabel := s.DeviceName
 	if devLabel == "" {
@@ -357,11 +370,15 @@ func (r *smartResolver) isLikelySessionRef(token string) bool {
 func matchSessionsByPrefixOrTitle(ref string, sessions []config.CachedSessionRef) ([]config.CachedSessionRef, string) {
 	lower := strings.ToLower(ref)
 
-	// 1. Exact full session ID match
+	// 1. Exact full session ID match (collect all devices that share this session ID)
+	var exact []config.CachedSessionRef
 	for _, s := range sessions {
 		if s.SessionID == ref {
-			return []config.CachedSessionRef{s}, "exact_id"
+			exact = append(exact, s)
 		}
+	}
+	if len(exact) > 0 {
+		return exact, "exact_id"
 	}
 
 	// 2. Session ID prefix match (`agent:prefix` with >=4 chars after ':', or bare >=6-char suffix/id prefix)
@@ -424,20 +441,20 @@ func ambiguousSessionError(ref string, matches []config.CachedSessionRef, isWrit
 	}
 	for _, m := range matches[:limit] {
 		handlePart := ""
+		displaySID := format.ShortSessionID(m.SessionID)
 		if m.Handle != "" {
 			handlePart = "[" + m.Handle + "] "
+		} else {
+			displaySID = m.SessionID
 		}
 		titlePart := m.Title
 		if titlePart == "" {
 			titlePart = "(untitled)"
 		}
-		devPart := m.DeviceName
-		if devPart == "" {
-			devPart = format.ShortID(m.DeviceID)
-		}
-		lines = append(lines, fmt.Sprintf("  %s\"%s\" (%s) on %s", handlePart, format.Truncate(titlePart, 50), format.ShortSessionID(m.SessionID), devPart))
+		devPart := formatDeviceLabel(m.DeviceID, m.DeviceName)
+		lines = append(lines, fmt.Sprintf("  %s\"%s\" (%s) on %s", handlePart, format.Truncate(titlePart, 50), displaySID, devPart))
 	}
-	verb := "matches"
+	verb := "is ambiguous and matches"
 	if isWrite {
 		verb = "is ambiguous for a write operation and matches"
 	}
@@ -445,7 +462,7 @@ func ambiguousSessionError(ref string, matches []config.CachedSessionRef, isWrit
 		Code:     "ambiguous_session",
 		Message:  fmt.Sprintf("Session %q %s %d sessions:\n%s", ref, verb, len(matches), strings.Join(lines, "\n")),
 		ExitCode: mcp.ExitUsage,
-		Hint:     "Specify an exact short handle (e.g. s1), a longer ID prefix, or pass -d <device>.",
+		Hint:     "Specify an exact short handle (e.g. s1), pass -d <device>, or use a more specific ID prefix.",
 	}
 }
 
@@ -619,10 +636,23 @@ func (r *smartResolver) resolveSession(ctx context.Context, flagDevice string, p
 		return r.toResolvedSession(entry, "list_index"), nil
 	}
 
-	// 4. Exact session ID hit in local cache (zero-RPC fast path)
-	if cached, ok := config.LookupCachedSession(r.dataDir, ref); ok {
-		if explicitDev.ID == "" || cached.DeviceID == explicitDev.ID {
+	// 4. Exact session ID hit in local cache (zero-RPC fast path when unambiguous)
+	var singleCachedExact *config.CachedSessionRef
+	if explicitDev.ID != "" {
+		if cached, ok := config.LookupCachedSessionOnDevice(r.dataDir, explicitDev.ID, ref); ok {
 			return r.toResolvedSession(cached, "exact_id"), nil
+		}
+	} else {
+		cachedMatches := config.LookupCachedSessionsByID(r.dataDir, ref)
+		if len(cachedMatches) > 1 {
+			return resolvedSession{}, ambiguousSessionError(ref, cachedMatches, isWrite)
+		}
+		if len(cachedMatches) == 1 {
+			if !isWrite {
+				return r.toResolvedSession(cachedMatches[0], "exact_id"), nil
+			}
+			m := cachedMatches[0]
+			singleCachedExact = &m
 		}
 	}
 
@@ -660,12 +690,25 @@ func (r *smartResolver) resolveSession(ctx context.Context, flagDevice string, p
 		}, nil
 	}
 
+	filterLiveByDevice := func(items []config.CachedSessionRef) []config.CachedSessionRef {
+		if explicitDev.ID == "" {
+			return items
+		}
+		var out []config.CachedSessionRef
+		for _, s := range items {
+			if s.DeviceID == explicitDev.ID {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+
 	live, hasMore, liveErr := r.fetchLiveSessions(ctx, explicitDev.ID, "")
 	if liveErr == nil {
-		matches, kind := matchSessionsByPrefixOrTitle(ref, live)
+		matches, kind := matchSessionsByPrefixOrTitle(ref, filterLiveByDevice(live))
 		if len(matches) == 0 && hasMore {
 			if queried, _, qErr := r.fetchLiveSessions(ctx, explicitDev.ID, ref); qErr == nil {
-				matches, kind = matchSessionsByPrefixOrTitle(ref, queried)
+				matches, kind = matchSessionsByPrefixOrTitle(ref, filterLiveByDevice(queried))
 			}
 		}
 		if len(matches) == 1 {
@@ -674,6 +717,9 @@ func (r *smartResolver) resolveSession(ctx context.Context, flagDevice string, p
 		if len(matches) > 1 {
 			return resolvedSession{}, ambiguousSessionError(ref, matches, isWrite)
 		}
+	}
+	if singleCachedExact != nil {
+		return r.toResolvedSession(*singleCachedExact, "exact_id"), nil
 	}
 
 	// 7. Literal composite ID fallback (e.g. older session outside pagination window)

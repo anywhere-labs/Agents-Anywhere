@@ -58,23 +58,29 @@ import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.MobileQrParser
 import dev.agentsanywhere.v3.core.auth.MobileQrScanOutcome
 import dev.agentsanywhere.v3.core.lan.LanCrypto
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFont
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCapsule
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFont
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.agentsanywhere.v3.design.AATheme
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCapsule
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.pressable
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
+import dev.anywherelabs.uikit.ActionFlowLayout
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedValueRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -103,8 +109,8 @@ fun QrCodeLoginSheet(
     initialConfirmPayload: MobileLoginPayload? = null,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
+        val c = UIKit.colors
         val dark = LocalDark.current
         val context = LocalContext.current
         val haptics = LocalHapticFeedback.current
@@ -184,9 +190,9 @@ fun QrCodeLoginSheet(
                         Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        AAText(
+                        UIKitText(
                             "在已登录的网页或桌面端打开「手机扫码登录」，扫描屏幕上的二维码。",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                         )
 
@@ -195,7 +201,7 @@ fun QrCodeLoginSheet(
                                 .fillMaxWidth()
                                 .height(340.dp)
                                 .clip(continuousRect(32.dp))
-                                .background(if (dark) Color(0xFF141416) else Color(0xFF1C1C1E)),
+                                .background(if (cameraGranted) Color.Black else c.sheetCard),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (cameraGranted) {
@@ -206,41 +212,52 @@ fun QrCodeLoginSheet(
                                     },
                                     onCameraError = { err -> parseError = err },
                                 )
-                                // Subtle centered scan reticle
-                                Box(
-                                    Modifier
-                                        .size(212.dp)
-                                        .clip(continuousRect(24.dp))
-                                        .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
-                                )
+                                AATheme(dark = true) {
+                                    Box(Modifier.fillMaxSize()) {
+                                        // Subtle centered scan reticle
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.Center)
+                                                .size(212.dp)
+                                                .clip(continuousRect(24.dp))
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
+                                        )
+                                        GlassCapsule(
+                                            minHeight = 34.dp,
+                                            horizontal = 14.dp,
+                                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                                        ) {
+                                            UIKitText("将取景框对准屏幕上的二维码", font = UIKitFonts.footnote, color = UIKit.colors.label)
+                                        }
+                                    }
+                                }
                             } else {
                                 Column(
                                     Modifier.padding(24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    AASymbol("ScanQrCode", size = 40.dp, tint = Color.White.copy(alpha = 0.85f))
-                                    AAText(
+                                    UIKitSymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
+                                    UIKitText(
                                         "开启相机以扫描登录二维码",
-                                        font = AAFonts.subheadline,
-                                        color = Color.White,
+                                        font = UIKitFonts.subheadline,
+                                        color = c.label,
                                         align = TextAlign.Center,
                                     )
+                                    UIKitText(
+                                        "仅用于识别登录二维码，不会保存拍摄画面。",
+                                        font = UIKitFonts.caption,
+                                        color = c.secondaryLabel,
+                                        align = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
                                     GlassButton(
                                         title = "授权使用相机",
                                         prominent = true,
-                                        height = 42.dp,
+                                        height = UIKitMetrics.glassButtonHeight,
                                         onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
                                     )
                                 }
-                            }
-
-                            GlassCapsule(
-                                minHeight = 34.dp,
-                                horizontal = 14.dp,
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                            ) {
-                                AAText("将取景框对准网页上的二维码", font = AAFonts.footnote, color = c.label)
                             }
                         }
 
@@ -257,7 +274,7 @@ fun QrCodeLoginSheet(
                         )
 
                         parseError?.let {
-                            AAText(it, font = AAFonts.footnote, color = c.red)
+                            UIKitText(it, font = UIKitFonts.footnote, color = c.red)
                         }
                     }
                 }
@@ -268,28 +285,22 @@ fun QrCodeLoginSheet(
                         Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        AAText(
+                        UIKitText(
                             "要以「${payload.resolvedUserLabel}」的身份登录这台设备吗？",
-                            font = AAFonts.title3,
+                            font = UIKitFonts.title3,
                             color = c.secondaryLabel,
                         )
 
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .glass(continuousRect(28.dp))
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            QrInfoRow("账号", payload.resolvedUserLabel)
-                            AAHairline()
-                            QrInfoRow("服务器", payload.resolvedServerUrl)
-                            AAHairline()
-                            QrInfoRow("本机名称", state.deviceLabel)
+                        GroupedSection {
+                            GroupedValueRow("账号", payload.resolvedUserLabel)
+                            GroupedDivider(indent = 18.dp)
+                            GroupedValueRow("服务器", payload.resolvedServerUrl, mono = true)
+                            GroupedDivider(indent = 18.dp)
+                            GroupedValueRow("本机名称", state.deviceLabel)
                         }
 
                         stepError?.let {
-                            AAText(it, font = AAFonts.footnote, color = c.red)
+                            UIKitText(it, font = UIKitFonts.footnote, color = c.red)
                         }
 
                         GlassButton(
@@ -373,18 +384,18 @@ fun QrCodeLoginSheet(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (stepError == null) {
-                            AASpinner(28.dp, color = c.label)
-                            AAText("请在网页上确认", font = AAFonts.headline, align = TextAlign.Center)
-                            AAText(
+                            UIKitSpinner(28.dp, color = c.label)
+                            UIKitText("请在网页上确认", font = UIKitFonts.headline, align = TextAlign.Center)
+                            UIKitText(
                                 "已在「${payload.resolvedUserLabel}」的网页或桌面端弹出确认提示，点击「批准登录」即可完成。",
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
                         } else {
-                            AASymbol("TriangleAlert", size = 34.dp, tint = c.orange)
-                            AAText("登录未完成", font = AAFonts.headline)
-                            AAText(stepError!!, font = AAFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
+                            UIKitSymbol("TriangleAlert", size = 34.dp, tint = c.orange)
+                            UIKitText("登录未完成", font = UIKitFonts.headline)
+                            UIKitText(stepError!!, font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                             GlassButton(
                                 title = "重新扫码",
                                 prominent = true,
@@ -424,25 +435,6 @@ fun QrCodeLoginSheet(
 }
 
 @Composable
-private fun QrInfoRow(label: String, value: String) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AAText(label, font = AAFonts.subheadline, color = AA.colors.secondaryLabel)
-        AAText(
-            value,
-            font = AAFonts.subheadline,
-            color = AA.colors.label,
-            maxLines = 1,
-            align = TextAlign.End,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
 internal fun AuthResultCard(
     title: String,
     message: String,
@@ -452,32 +444,25 @@ internal fun AuthResultCard(
     loading: Boolean = false,
     onAction: () -> Unit,
 ) {
-    val c = AA.colors
-    Column(
-        Modifier
+    ActionFlowLayout(
+        title = title,
+        subtitle = message,
+        hero = { UIKitSymbol(symbol, size = 56.dp, tint = symbolTint) },
+        horizontalPadding = 0.dp,
+        modifier = Modifier
             .widthIn(max = 360.dp)
-            .fillMaxWidth()
-            .padding(top = 48.dp, bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AASymbol(symbol, size = 56.dp, tint = symbolTint)
-            AAText(title, font = AAFont(32f, 38f, 700), color = c.label, align = TextAlign.Center)
-            AAText(message, font = AAFonts.body, color = c.secondaryLabel, align = TextAlign.Center)
-        }
-        GlassButton(
-            title = if (loading) "正在进入…" else buttonTitle,
-            symbol = "ArrowRight",
-            prominent = true,
-            enabled = !loading,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onAction,
-        )
-    }
+            .padding(top = 36.dp, bottom = 12.dp),
+        actions = {
+            GlassButton(
+                title = if (loading) "正在进入…" else buttonTitle,
+                symbol = "ArrowRight",
+                prominent = true,
+                enabled = !loading,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onAction,
+            )
+        },
+    )
 }
 
 /**

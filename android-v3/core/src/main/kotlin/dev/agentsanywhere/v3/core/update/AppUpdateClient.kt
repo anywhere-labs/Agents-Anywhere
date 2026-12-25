@@ -3,7 +3,10 @@ package dev.agentsanywhere.v3.core.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -15,8 +18,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -38,6 +45,13 @@ data class ResolvedUpdateCandidate(
 sealed interface UpdateCheckResult {
     data object UpToDate : UpdateCheckResult
     data class UpdateAvailable(val candidate: ResolvedUpdateCandidate) : UpdateCheckResult
+
+    /**
+     * A newer release exists in the Atom feed, but no verified direct-install Android APK entry
+     * was found in `SHA256SUMS.txt` yet. Never offer an unverified direct download; UI should
+     * honestly inform the user and link to GitHub Releases.
+     */
+    data class PackageUnavailable(val candidate: ResolvedUpdateCandidate) : UpdateCheckResult
 }
 
 /**
@@ -50,6 +64,7 @@ class AppUpdateClient(
     private val downloadBaseUrl: String = GitHubReleaseFeed.DEFAULT_DOWNLOAD_BASE_URL,
     private val releasesWebUrl: String = GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL,
     private val allowInsecureLocalhost: Boolean = false,
+    private val alphaOnly: Boolean = dev.agentsanywhere.v3.core.AppChannelConfig.current.isAlpha,
 ) {
     suspend fun checkForUpdate(
         currentVersion: String,
@@ -62,6 +77,7 @@ class AppUpdateClient(
             entries = entries,
             currentVersion = currentVersion,
             allowPrerelease = allowPrerelease,
+            alphaOnly = alphaOnly,
         )
         if (candidates.isEmpty()) return@withContext UpdateCheckResult.UpToDate
 
@@ -70,7 +86,7 @@ class AppUpdateClient(
             return@withContext UpdateCheckResult.UpdateAvailable(
                 ResolvedUpdateCandidate(
                     entry = best,
-                    apkAssetName = GitHubReleaseFeed.apkAssetName(best.version),
+                    apkAssetName = GitHubReleaseFeed.apkAssetName(best.version, alphaChannel = alphaOnly),
                     apkUrl = null,
                     expectedSha256 = null,
                 ),
@@ -81,7 +97,7 @@ class AppUpdateClient(
         // so we never advertise a release whose Android build is missing or still uploading.
         var lastChecksumError: Throwable? = null
         for (entry in candidates.take(MAX_RELEASE_CANDIDATES_TO_PROBE)) {
-            val assetName = GitHubReleaseFeed.apkAssetName(entry.version)
+            val assetName = GitHubReleaseFeed.apkAssetName(entry.version, alphaChannel = alphaOnly)
             val sumsUrl = GitHubReleaseFeed.sha256SumsUrl(entry.tag, downloadBaseUrl = downloadBaseUrl)
             val sumsText = try {
                 fetchTextOrNullOn404(sumsUrl)
@@ -99,7 +115,12 @@ class AppUpdateClient(
                     ResolvedUpdateCandidate(
                         entry = entry,
                         apkAssetName = assetName,
-                        apkUrl = GitHubReleaseFeed.apkDownloadUrl(entry.tag, entry.version, downloadBaseUrl = downloadBaseUrl),
+                        apkUrl = GitHubReleaseFeed.apkDownloadUrl(
+                            entry.tag,
+                            entry.version,
+                            downloadBaseUrl = downloadBaseUrl,
+                            alphaChannel = alphaOnly,
+                        ),
                         expectedSha256 = expectedHash,
                     ),
                 )
@@ -108,13 +129,22 @@ class AppUpdateClient(
         if (lastChecksumError != null) {
             throw lastChecksumError
         }
-        UpdateCheckResult.UpToDate
+        val best = candidates.first()
+        UpdateCheckResult.PackageUnavailable(
+            ResolvedUpdateCandidate(
+                entry = best,
+                apkAssetName = GitHubReleaseFeed.apkAssetName(best.version, alphaChannel = alphaOnly),
+                apkUrl = null,
+                expectedSha256 = null,
+            ),
+        )
     }
 
     /**
-     * Streams [downloadUrl] to a `.part` sibling of [targetFile], computes SHA-256 on the fly,
-     * validates against [expectedSha256], and atomically moves into [targetFile].
-     * Cancelling the coroutine aborts the HTTP call immediately and removes the partial file.
+     * Streams [downloadUrl] to a unique per-attempt `.part` sibling of [targetFile], computes
+     * SHA-256 on the fly, validates against [expectedSha256], and atomically moves into [targetFile].
+     * Cancelling the coroutine immediately aborts the active OkHttp [Call] (unblocking socket reads)
+     * and deletes ONLY this attempt's `.part` file.
      */
     suspend fun downloadAndVerifyApk(
         downloadUrl: String,
@@ -140,7 +170,8 @@ class AppUpdateClient(
         }
 
         targetFile.parentFile?.mkdirs()
-        val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
+        val attemptToken = UUID.randomUUID().toString().replace("-", "")
+        val partFile = File(targetFile.parentFile, "${targetFile.name}.$attemptToken.part")
         runCatching { partFile.delete() }
 
         val req = Request.Builder()
@@ -151,70 +182,66 @@ class AppUpdateClient(
             .build()
 
         val call = httpClient.newCall(req)
-        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) {
-                call.cancel()
-            }
-        }
         try {
-            val response = call.awaitResponse()
-            response.use { resp ->
-                if (!resp.isSuccessful) {
-                    throw AppUpdateException.Network("下载失败（HTTP ${resp.code}）")
-                }
-                val body = resp.body
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                if (contentType.contains("text/html")) {
-                    throw AppUpdateException.Network("下载链接返回了非安装包内容")
-                }
-                val totalBytes = body.contentLength().takeIf { it > 0L }
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(32 * 1024)
-                var downloaded = 0L
-                val startedAtMs = System.currentTimeMillis()
-                var lastEmitMs = 0L
-
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            if (read == 0) continue
-                            output.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes != null && downloaded >= totalBytes)) {
-                                lastEmitMs = now
-                                val elapsedMs = (now - startedAtMs).coerceAtLeast(1L)
-                                val bps = if (elapsedMs >= 200L) (downloaded * 1000L) / elapsedMs else null
-                                onProgress(downloaded, totalBytes, bps)
-                            }
-                        }
-                        output.fd.sync()
-                    }
-                }
-
+            withCancellableCall(call) {
                 coroutineContext.ensureActive()
-                if (downloaded <= 0L) {
-                    throw AppUpdateException.Network("下载的安装包为空")
-                }
+                val response = call.awaitResponse()
+                response.use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw AppUpdateException.Network("下载失败（HTTP ${resp.code}）")
+                    }
+                    val body = resp.body
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("text/html")) {
+                        throw AppUpdateException.Network("下载链接返回了非安装包内容")
+                    }
+                    val totalBytes = body.contentLength().takeIf { it > 0L }
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(32 * 1024)
+                    var downloaded = 0L
+                    val startedAtMs = System.currentTimeMillis()
+                    var lastEmitMs = 0L
 
-                val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualHex.equals(normalizedExpected, ignoreCase = true)) {
-                    runCatching { partFile.delete() }
-                    throw AppUpdateException.ChecksumMismatch(expected = normalizedExpected, actual = actualHex)
-                }
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                coroutineContext.ensureActive()
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes != null && downloaded >= totalBytes)) {
+                                    lastEmitMs = now
+                                    val elapsedMs = (now - startedAtMs).coerceAtLeast(1L)
+                                    val bps = if (elapsedMs >= 200L) (downloaded * 1000L) / elapsedMs else null
+                                    onProgress(downloaded, totalBytes, bps)
+                                }
+                            }
+                            output.fd.sync()
+                        }
+                    }
 
-                if (targetFile.exists()) targetFile.delete()
-                if (!partFile.renameTo(targetFile)) {
-                    partFile.copyTo(targetFile, overwrite = true)
-                    partFile.delete()
+                    coroutineContext.ensureActive()
+                    if (downloaded <= 0L) {
+                        throw AppUpdateException.Network("下载的安装包为空")
+                    }
+
+                    val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualHex.equals(normalizedExpected, ignoreCase = true)) {
+                        runCatching { partFile.delete() }
+                        throw AppUpdateException.ChecksumMismatch(expected = normalizedExpected, actual = actualHex)
+                    }
+
+                    coroutineContext.ensureActive()
+                    movePartFileIntoTarget(partFile, targetFile)
+                    val finalSize = targetFile.length()
+                    onProgress(finalSize, finalSize, null)
+                    targetFile
                 }
-                val finalSize = targetFile.length()
-                onProgress(finalSize, finalSize, null)
-                targetFile
             }
         } catch (err: CancellationException) {
             call.cancel()
@@ -225,12 +252,14 @@ class AppUpdateClient(
             throw err
         } catch (err: Throwable) {
             runCatching { partFile.delete() }
-            if (coroutineContext[Job]?.isCancelled == true) {
+            if (!coroutineContext.isActive || coroutineContext[Job]?.isCancelled == true) {
                 throw CancellationException("Download cancelled", err)
             }
             throw AppUpdateException.Network(err.message ?: "下载安装包时发生网络错误", err)
         } finally {
-            cancelHandle?.dispose()
+            if (partFile.exists()) {
+                runCatching { partFile.delete() }
+            }
         }
     }
 
@@ -242,18 +271,26 @@ class AppUpdateClient(
             .header("User-Agent", USER_AGENT)
             .get()
             .build()
+        val call = httpClient.newCall(req)
         try {
-            httpClient.newCall(req).awaitResponse().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw AppUpdateException.Network("检查更新失败（HTTP ${resp.code}）")
+            withCancellableCall(call) {
+                coroutineContext.ensureActive()
+                call.awaitResponse().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw AppUpdateException.Network("检查更新失败（HTTP ${resp.code}）")
+                    }
+                    resp.body.string()
                 }
-                resp.body.string()
             }
         } catch (err: CancellationException) {
+            call.cancel()
             throw err
         } catch (err: AppUpdateException) {
             throw err
         } catch (err: Throwable) {
+            if (!coroutineContext.isActive || coroutineContext[Job]?.isCancelled == true) {
+                throw CancellationException("Update check cancelled", err)
+            }
             throw AppUpdateException.Network(err.message ?: "无法连接到更新服务", err)
         }
     }
@@ -266,20 +303,73 @@ class AppUpdateClient(
             .header("User-Agent", USER_AGENT)
             .get()
             .build()
+        val call = httpClient.newCall(req)
         try {
-            httpClient.newCall(req).awaitResponse().use { resp ->
-                if (resp.code == 404) return@withContext null
-                if (!resp.isSuccessful) {
-                    throw AppUpdateException.Network("获取校验信息失败（HTTP ${resp.code}）")
+            withCancellableCall(call) {
+                coroutineContext.ensureActive()
+                call.awaitResponse().use { resp ->
+                    if (resp.code == 404) return@withCancellableCall null
+                    if (!resp.isSuccessful) {
+                        throw AppUpdateException.Network("获取校验信息失败（HTTP ${resp.code}）")
+                    }
+                    resp.body.string()
                 }
-                resp.body.string()
             }
         } catch (err: CancellationException) {
+            call.cancel()
             throw err
         } catch (err: AppUpdateException) {
             throw err
         } catch (err: Throwable) {
+            if (!coroutineContext.isActive || coroutineContext[Job]?.isCancelled == true) {
+                throw CancellationException("Checksum fetch cancelled", err)
+            }
             throw AppUpdateException.Network(err.message ?: "无法获取安装包校验信息", err)
+        }
+    }
+
+    /**
+     * Bridges coroutine cancellation immediately onto [call.cancel] even while [block] is blocked
+     * in synchronous socket I/O (`input.read` / `body.string`), avoiding `Job.invokeOnCompletion`'s
+     * default post-completion firing delay.
+     */
+    private suspend inline fun <T> withCancellableCall(
+        call: Call,
+        crossinline block: suspend () -> T,
+    ): T = coroutineScope {
+        val completed = AtomicBoolean(false)
+        val watcher = launch(Dispatchers.Unconfined) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                cont.invokeOnCancellation {
+                    if (!completed.get()) {
+                        call.cancel()
+                    }
+                }
+            }
+        }
+        try {
+            block()
+        } finally {
+            completed.set(true)
+            watcher.cancel()
+        }
+    }
+
+    private fun movePartFileIntoTarget(partFile: File, targetFile: File) {
+        val moved = runCatching {
+            Files.move(
+                partFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            true
+        }.getOrDefault(false)
+        if (!moved) {
+            if (targetFile.exists()) targetFile.delete()
+            if (!partFile.renameTo(targetFile)) {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
+            }
         }
     }
 

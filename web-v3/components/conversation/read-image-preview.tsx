@@ -27,7 +27,9 @@ import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/l
 import { cn } from "@/lib/utils"
 import { resolveDevicePath } from "@/lib/workbench/tree"
 import { useThreadEnv } from "./env"
+import { stableImageDimsKey } from "./markdown-image"
 import { hasMeaningfulImageTextOutput, type ReadImageTarget } from "./read-image"
+import { threadMemory } from "./virtual"
 
 const TRANSPARENT_IMAGE_EXT = /\.(png|svg|webp|gif|avif|ico)$/i
 
@@ -72,8 +74,11 @@ export const ReadImagePreview = memo(function ReadImagePreview({
     () => target.isSvg || TRANSPARENT_IMAGE_EXT.test(target.path || target.name)
   )
   const [zoomed, setZoomed] = useState(false)
+  const dimsCacheKey = stableImageDimsKey("read-img", resolvedPath || target.path || target.name)
   const [retryToken, setRetryToken] = useState(0)
-  const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(
+    () => threadMemory.imageDims.get(dimsCacheKey) ?? null
+  )
   const [brokenKey, setBrokenKey] = useState<string | null>(null)
 
   const refreshToken = retryToken + (env.imageRefreshEpoch ?? 0) + invalidatedRev
@@ -153,6 +158,7 @@ export const ReadImagePreview = memo(function ReadImagePreview({
 
   const retryLoad = () => {
     setBrokenKey(null)
+    threadMemory.imageDims.delete(dimsCacheKey)
     setDims(null)
     setFetched(null)
     setRetryToken((n) => n + 1)
@@ -301,14 +307,31 @@ export const ReadImagePreview = memo(function ReadImagePreview({
 
         <div className="p-2.5">
           {isLoading ? (
-            <div
-              role="status"
-              aria-busy="true"
-              className="flex h-40 w-full flex-col items-center justify-center gap-2 rounded-md bg-muted/40 text-xs text-muted-foreground"
-            >
-              <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
-              <span>{t("conv.readImageLoading")}</span>
-            </div>
+            dims ? (
+              <div className="flex justify-start">
+                <div
+                  role="status"
+                  aria-busy="true"
+                  style={{
+                    aspectRatio: `${dims.w} / ${dims.h}`,
+                    width: `min(${dims.w}px, calc(18rem * ${dims.w} / ${dims.h}))`,
+                  }}
+                  className="flex max-h-72 max-w-full flex-col items-center justify-center gap-2 rounded-md border border-border/50 bg-muted/40 text-xs text-muted-foreground"
+                >
+                  <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
+                  <span>{t("conv.readImageLoading")}</span>
+                </div>
+              </div>
+            ) : (
+              <div
+                role="status"
+                aria-busy="true"
+                className="flex h-40 w-full flex-col items-center justify-center gap-2 rounded-md bg-muted/40 text-xs text-muted-foreground"
+              >
+                <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />
+                <span>{t("conv.readImageLoading")}</span>
+              </div>
+            )
           ) : isError || !effectiveSrc ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border/60 bg-muted/25 px-4 py-6 text-center">
               <ImageOffIcon aria-hidden="true" className="size-5 text-muted-foreground/80" />
@@ -347,18 +370,29 @@ export const ReadImagePreview = memo(function ReadImagePreview({
                 <img
                   src={effectiveSrc}
                   alt={target.name}
+                  width={dims?.w}
+                  height={dims?.h}
                   loading="lazy"
                   decoding="async"
                   onLoad={(e) => {
                     const img = e.currentTarget
                     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                      threadMemory.setImageDims(dimsCacheKey, img.naturalWidth, img.naturalHeight)
                       setDims({ w: img.naturalWidth, h: img.naturalHeight })
                     }
                   }}
                   onError={() => {
                     setBrokenKey(requestKey)
                   }}
-                  className="block max-h-72 w-auto max-w-full object-contain select-none"
+                  style={
+                    dims
+                      ? {
+                          aspectRatio: `${dims.w} / ${dims.h}`,
+                          width: `min(${dims.w}px, calc(18rem * ${dims.w} / ${dims.h}))`,
+                        }
+                      : undefined
+                  }
+                  className="block h-auto max-h-72 w-auto max-w-full object-contain select-none"
                 />
               </button>
             </div>

@@ -33,6 +33,7 @@ import {
   type MobileBridge,
 } from "@/lib/mobile-embed/bridge"
 import { MobileControlHttpAdapter } from "@/lib/mobile-embed/http-adapter"
+import { installHorizontalScrollGestureLock } from "@/lib/mobile-embed/gesture-lock"
 import {
   nativeToast,
   normalizeSonnerTone,
@@ -236,7 +237,9 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     }
     const httpAdapter = new MobileControlHttpAdapter(bridge)
     const uninstallHttp = httpAdapter.install()
+    const uninstallGestureLock = installHorizontalScrollGestureLock(bridge)
     return () => {
+      uninstallGestureLock()
       uninstallHttp()
       setMobileBridgeActive(false)
     }
@@ -321,14 +324,23 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       if (msg.notify_sound !== undefined) {
         patch.notifySound = Boolean(msg.notify_sound)
       }
+      if (msg.notify_question_sound !== undefined) {
+        patch.notifyQuestionSound = Boolean(msg.notify_question_sound)
+      }
       if (msg.notify_on_approval !== undefined) {
         patch.notifyOnApproval = Boolean(msg.notify_on_approval)
+      }
+      if (msg.notify_on_question !== undefined) {
+        patch.notifyOnQuestion = Boolean(msg.notify_on_question)
       }
       if (msg.notify_on_complete !== undefined) {
         patch.notifyOnComplete = Boolean(msg.notify_on_complete)
       }
       if (msg.notify_on_error !== undefined) {
         patch.notifyOnError = Boolean(msg.notify_on_error)
+      }
+      if (msg.notify_shared_activity !== undefined) {
+        patch.notifySharedActivity = Boolean(msg.notify_shared_activity)
       }
       if (Object.keys(patch).length > 0) {
         updateLocalPrefs(SYNTHETIC_MOBILE_ACCOUNT.accountId, patch)
@@ -348,23 +360,36 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         ...(msg.paired !== undefined ? { paired: msg.paired } : {}),
         ...(msg.me !== undefined ? { me: msg.me } : {}),
         ...(msg.user_id !== undefined ? { user_id: msg.user_id } : {}),
+        ...(msg.is_shared !== undefined ? { is_shared: Boolean(msg.is_shared) } : {}),
+        ...(msg.shared_owner_name !== undefined ? { shared_owner_name: msg.shared_owner_name } : {}),
         ...(Array.isArray(msg.devices) ? { devices: msg.devices } : {}),
+        ...(Array.isArray(msg.paired_device_ids)
+          ? {
+              paired_device_ids: msg.paired_device_ids.filter(
+                (id): id is string => typeof id === "string" && id.length > 0
+              ),
+            }
+          : {}),
       }
       if (typeof nextRoute.user_id === "string" && nextRoute.user_id.trim()) {
         setActiveUserId(nextRoute.user_id.trim())
       }
-      if (Array.isArray(nextRoute.devices) && nextRoute.devices.length > 0) {
+      if (Array.isArray(nextRoute.devices)) {
         const syncedDevices = nextRoute.devices
+        const authoritative = nextRoute.kind === "orches" || nextRoute.kind === "drive"
         setDeviceMap((prev) => {
-          const next = { ...prev }
+          const next: Record<string, DeviceRecord> = authoritative ? {} : { ...prev }
           for (const d of syncedDevices) {
             if (d && typeof d.id === "string" && d.id) {
               next[d.id] = {
-                ...next[d.id],
+                ...prev[d.id],
                 ...d,
                 color: d.color ?? null,
               }
             }
+          }
+          if (authoritative && nextRoute.device_id && prev[nextRoute.device_id] && !next[nextRoute.device_id]) {
+            next[nextRoute.device_id] = prev[nextRoute.device_id]
           }
           return next
         })
@@ -531,18 +556,25 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
   )
 
   const deviceTrusts = useMemo<Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>>(() => {
-    if (route?.device_id && route.encrypted && route.paired !== false) {
-      return {
-        [route.device_id]: {
-          device_id: route.device_id,
-          device_pub: "native-keychain",
-          require_e2ee: true,
-          trust_tier: "verified_app",
-          paired_at: "1970-01-01T00:00:00Z",
-        },
+    const out: Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord> = {}
+    const addTrust = (id: string) => {
+      out[id] = {
+        device_id: id,
+        device_pub: "native-keychain",
+        require_e2ee: true,
+        trust_tier: "verified_app",
+        paired_at: "1970-01-01T00:00:00Z",
       }
     }
-    return {}
+    if (route?.device_id && route.encrypted && route.paired !== false) {
+      addTrust(route.device_id)
+    }
+    if (Array.isArray(route?.paired_device_ids)) {
+      for (const id of route.paired_device_ids) {
+        if (id) addTrust(id)
+      }
+    }
+    return out
   }, [route])
 
   const mobileAccount = useMemo<StoredAccountSession>(

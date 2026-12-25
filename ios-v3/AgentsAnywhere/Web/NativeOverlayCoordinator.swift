@@ -7,6 +7,7 @@ import AAClientCore
 import MeshCall
 import QuickLook
 import SafariServices
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -14,7 +15,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
     private weak var presenter: UIViewController?
     private let model: AppModel
     private var quickLookFileURL: URL?
-    private weak var activeToastView: UIView?
+    private var activeToastHost: UIHostingController<ToastCapsuleView>?
     private var activeToastDismissWorkItem: DispatchWorkItem?
 
     init(presenter: UIViewController, model: AppModel) {
@@ -65,6 +66,164 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
                 self.presenter?.present(ql, animated: true)
             } catch {
                 self.presentToast(message: "文档加载失败：\(error.localizedDescription)", tone: "error")
+            }
+        }
+    }
+
+    private static let directDownloadMaxBytes = 10 * 1024 * 1024
+    private static let directDownloadChunkBytes = 512 * 1024
+    private static let downloadTempDirPrefix = "aa-dl-"
+    private static let staleDownloadTempAge: TimeInterval = 3600
+
+    private static func sanitizeDownloadFilename(_ suggested: String?, fallbackPath: String) -> String {
+        let rawCandidate: String = {
+            if let suggested = suggested?.trimmingCharacters(in: .whitespacesAndNewlines), !suggested.isEmpty {
+                return suggested
+            }
+            return fallbackPath
+                .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+                .last
+                .map(String.init) ?? ""
+        }()
+        let cleaned = String(rawCandidate.unicodeScalars.map { scalar -> Character in
+            if scalar.value < 0x20 || scalar.value == 0x7F || scalar == "/" || scalar == "\\" || scalar == ":" {
+                return "_"
+            }
+            return Character(scalar)
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "file"
+        }
+        return cleaned
+    }
+
+    private static func cleanupStaleDownloadTempDirs() {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+        guard let entries = try? fm.contentsOfDirectory(
+            at: tempRoot,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-staleDownloadTempAge)
+        for url in entries where url.lastPathComponent.hasPrefix(downloadTempDirPrefix) {
+            if let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               modified < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    private func topPresentingViewController() -> UIViewController? {
+        var current = presenter
+        while let next = current?.presentedViewController, !next.isBeingDismissed {
+            current = next
+        }
+        return current
+    }
+
+    /// 通过设备隧道分段流式下载文件（10 MB 上限）并弹出系统分享/保存面板，替代 WKWebView 中无效的 blob <a download>。
+    func downloadAndShareFile(deviceID: String, path: String, suggestedFilename: String? = nil) {
+        let normalizedPath = SidebarTree.stripWindowsUriLeadingSlash(path.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !normalizedPath.isEmpty else { return }
+        presentToast(message: "正在下载文件…", tone: "info")
+        Task { [weak self] in
+            guard let self else { return }
+            Self.cleanupStaleDownloadTempDirs()
+
+            var tmpDir: URL?
+            var targetURL: URL?
+            var fileHandle: FileHandle?
+            var shouldKeepTempDir = false
+            defer {
+                try? fileHandle?.close()
+                if !shouldKeepTempDir, let tmpDir {
+                    try? FileManager.default.removeItem(at: tmpDir)
+                }
+            }
+
+            do {
+                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                let safeName = Self.sanitizeDownloadFilename(suggestedFilename, fallbackPath: normalizedPath)
+                var offset = 0
+                var totalWritten = 0
+
+                for _ in 0..<64 {
+                    if Task.isCancelled { throw CancellationError() }
+                    let remaining = Self.directDownloadMaxBytes - totalWritten
+                    let requestBytes = min(Self.directDownloadChunkBytes, remaining + 1)
+                    let chunk = try await device.fsRead(
+                        filePath: normalizedPath,
+                        maxBytes: requestBytes,
+                        offsetBytes: offset
+                    )
+                    if offset == 0 && chunk.sizeBytes > Self.directDownloadMaxBytes {
+                        self.presentToast(message: "文件超过 10 MB，请使用「转存到云盘」下载。", tone: "warning")
+                        return
+                    }
+                    let bytes: Data
+                    if chunk.encoding == "base64" {
+                        if chunk.content.isEmpty {
+                            bytes = Data()
+                        } else if let decoded = Data(base64Encoded: chunk.content) {
+                            bytes = decoded
+                        } else {
+                            throw NSError(
+                                domain: "AgentsAnywhere.FileDownload",
+                                code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "文件内容解码失败"]
+                            )
+                        }
+                    } else {
+                        bytes = Data(chunk.content.utf8)
+                    }
+                    if totalWritten + bytes.count > Self.directDownloadMaxBytes {
+                        self.presentToast(message: "文件超过 10 MB，请使用「转存到云盘」下载。", tone: "warning")
+                        return
+                    }
+                    if fileHandle == nil {
+                        let tmp = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("\(Self.downloadTempDirPrefix)\(UUID().uuidString)", isDirectory: true)
+                        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                        let target = tmp.appendingPathComponent(safeName)
+                        FileManager.default.createFile(atPath: target.path, contents: nil)
+                        fileHandle = try FileHandle(forWritingTo: target)
+                        tmpDir = tmp
+                        targetURL = target
+                    }
+                    if !bytes.isEmpty {
+                        try fileHandle?.write(contentsOf: bytes)
+                    }
+                    totalWritten += bytes.count
+                    offset += chunk.bytesRead
+                    if chunk.eof || chunk.bytesRead == 0 || (chunk.sizeBytes > 0 && offset >= chunk.sizeBytes) {
+                        break
+                    }
+                }
+
+                try fileHandle?.close()
+                fileHandle = nil
+
+                guard let target = targetURL, let tmp = tmpDir, let targetPresenter = self.topPresentingViewController() else {
+                    return
+                }
+                let activity = UIActivityViewController(activityItems: [target], applicationActivities: nil)
+                activity.completionWithItemsHandler = { _, _, _, _ in
+                    try? FileManager.default.removeItem(at: tmp)
+                }
+                if let popover = activity.popoverPresentationController, let presenterView = targetPresenter.view {
+                    popover.sourceView = presenterView
+                    popover.sourceRect = CGRect(x: presenterView.bounds.midX, y: presenterView.bounds.midY, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
+                shouldKeepTempDir = true
+                targetPresenter.present(activity, animated: true)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.presentToast(message: "文件下载失败：\(error.localizedDescription)", tone: "error")
             }
         }
     }
@@ -186,9 +345,9 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
 
         activeToastDismissWorkItem?.cancel()
         activeToastDismissWorkItem = nil
-        if let prev = activeToastView {
-            prev.removeFromSuperview()
-            activeToastView = nil
+        if let prevHost = activeToastHost {
+            prevHost.view.removeFromSuperview()
+            activeToastHost = nil
         }
 
         switch tone {
@@ -204,100 +363,55 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
 
         let hasAction = (actionTitle?.isEmpty == false) && (onAction != nil)
 
-        let pill = UILabel()
-        pill.text = message
-        pill.font = .preferredFont(forTextStyle: .footnote)
-        pill.textColor = .label
-        pill.numberOfLines = 2
-        pill.textAlignment = hasAction ? .natural : .center
-        pill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        blur.layer.cornerRadius = 18
-        blur.clipsToBounds = true
-        blur.layer.borderWidth = 0.5
-        blur.layer.borderColor = toastBorderColor(for: tone).cgColor
-        blur.isUserInteractionEnabled = hasAction
-        blur.translatesAutoresizingMaskIntoConstraints = false
-
-        let dismissToast: () -> Void = { [weak self, weak blur] in
-            guard let blur else { return }
+        var toastHostRef: UIHostingController<ToastCapsuleView>?
+        let dismissToast: () -> Void = { [weak self] in
+            guard let toastHost = toastHostRef else { return }
             self?.activeToastDismissWorkItem?.cancel()
             self?.activeToastDismissWorkItem = nil
-            if self?.activeToastView === blur {
-                self?.activeToastView = nil
+            if self?.activeToastHost === toastHost {
+                self?.activeToastHost = nil
             }
+            guard let view = toastHost.view else { return }
             UIView.animate(withDuration: 0.22, animations: {
-                blur.alpha = 0
-                blur.transform = CGAffineTransform(translationX: 0, y: -8)
+                view.alpha = 0
+                view.transform = CGAffineTransform(translationX: 0, y: -8)
             }, completion: { _ in
-                blur.removeFromSuperview()
+                view.removeFromSuperview()
+                _ = toastHost
             })
         }
 
-        if let actionTitle, let onAction, !actionTitle.isEmpty {
-            let stack = UIStackView()
-            stack.axis = .horizontal
-            stack.alignment = .center
-            stack.spacing = 12
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            stack.addArrangedSubview(pill)
-
-            var config = UIButton.Configuration.filled()
-            config.title = actionTitle
-            config.baseBackgroundColor = UIColor.label
-            config.baseForegroundColor = UIColor.systemBackground
-            config.cornerStyle = .capsule
-            config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                let baseFont = UIFont.preferredFont(forTextStyle: .caption1)
-                let descriptor = baseFont.fontDescriptor.addingAttributes([
-                    .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold],
-                ])
-                out.font = UIFont(descriptor: descriptor, size: baseFont.pointSize)
-                return out
-            }
-            let button = UIButton(configuration: config, primaryAction: UIAction { _ in
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let toastView = ToastCapsuleView(
+            message: message,
+            tone: tone,
+            actionTitle: hasAction ? actionTitle : nil,
+            onAction: hasAction ? {
                 dismissToast()
-                onAction()
-            })
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            stack.addArrangedSubview(button)
+                onAction?()
+            } : nil
+        )
+        let hosting = UIHostingController(rootView: toastView)
+        hosting.sizingOptions = .intrinsicContentSize
+        hosting.view.backgroundColor = .clear
+        hosting.view.clipsToBounds = false
+        hosting.view.isUserInteractionEnabled = hasAction
+        hosting.view.translatesAutoresizingMaskIntoConstraints = false
+        toastHostRef = hosting
 
-            blur.contentView.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 8),
-                stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -8),
-                stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 15),
-                stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -10),
-            ])
-        } else {
-            pill.translatesAutoresizingMaskIntoConstraints = false
-            blur.contentView.addSubview(pill)
-            NSLayoutConstraint.activate([
-                pill.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 10),
-                pill.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -10),
-                pill.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 16),
-                pill.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -16),
-            ])
-        }
-
-        blur.alpha = 0
-        blur.transform = CGAffineTransform(translationX: 0, y: -12)
-        hostView.addSubview(blur)
+        let toastContainer = hosting.view!
+        toastContainer.alpha = 0
+        toastContainer.transform = CGAffineTransform(translationX: 0, y: -12)
+        hostView.addSubview(toastContainer)
         NSLayoutConstraint.activate([
-            blur.centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
-            blur.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor, constant: 10),
-            blur.widthAnchor.constraint(lessThanOrEqualTo: hostView.widthAnchor, constant: -32),
+            toastContainer.centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
+            toastContainer.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor, constant: 10),
+            toastContainer.widthAnchor.constraint(lessThanOrEqualTo: hostView.widthAnchor, constant: -32),
         ])
-        activeToastView = blur
+        activeToastHost = hosting
 
         UIView.animate(withDuration: 0.22) {
-            blur.alpha = 1
-            blur.transform = .identity
+            toastContainer.alpha = 1
+            toastContainer.transform = .identity
         }
         let duration: TimeInterval = hasAction ? 4.2 : 2.2
         let work = DispatchWorkItem { dismissToast() }
@@ -420,15 +534,6 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         }
     }
 
-    private func toastBorderColor(for tone: String) -> UIColor {
-        switch tone {
-        case "error": return .systemRed.withAlphaComponent(0.5)
-        case "warning": return .systemOrange.withAlphaComponent(0.5)
-        case "success": return .systemGreen.withAlphaComponent(0.5)
-        default: return .separator
-        }
-    }
-
     private func configurePopover(
         for alert: UIAlertController,
         anchor: BridgeAnchorRect? = nil,
@@ -453,5 +558,69 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
             pop.sourceView = view
             pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
         }
+    }
+}
+
+private struct ToastCapsuleView: View {
+    let message: String
+    let tone: String
+    let actionTitle: String?
+    let onAction: (() -> Void)?
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var toneIconName: String? {
+        switch tone {
+        case "success": return "checkmark.circle"
+        case "warning": return "exclamationmark.triangle"
+        case "error": return "exclamationmark.circle"
+        default: return nil
+        }
+    }
+
+    private var toneIconColor: Color {
+        switch tone {
+        case "success": return AppTheme.statusPositive
+        case "warning": return .orange
+        case "error": return .red
+        default: return AppTheme.secondaryText(colorScheme)
+        }
+    }
+
+    var body: some View {
+        let hasAction = (actionTitle?.isEmpty == false) && (onAction != nil)
+        HStack(spacing: 10) {
+            if let icon = toneIconName {
+                AppSymbol(icon, size: 15)
+                    .foregroundStyle(toneIconColor)
+            }
+
+            Text(message)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                .lineLimit(2)
+                .multilineTextAlignment(hasAction || toneIconName != nil ? .leading : .center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let actionTitle, let onAction, !actionTitle.isEmpty {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onAction()
+                } label: {
+                    Text(actionTitle)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
+        }
+        .padding(.leading, toneIconName != nil ? 14 : 16)
+        .padding(.trailing, hasAction ? 10 : 16)
+        .padding(.vertical, hasAction ? 8 : 10)
+        .glassEffect(.regular, in: .capsule)
     }
 }

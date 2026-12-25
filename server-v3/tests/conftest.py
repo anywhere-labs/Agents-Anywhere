@@ -41,6 +41,7 @@ class FakeRouterPool:
         self.calls: list[RecordedCall] = []
         self.opened_tunnels: list[dict[str, Any]] = []
         self.revoked_tunnels: list[str] = []
+        self.revoked_principals: list[str] = []
         self.active_tunnels: list[ActiveRouterTunnel] = []
         self.rpc_handlers: dict[str, Any] = {}
         self.admin_handlers: dict[str, Any] = {}
@@ -90,6 +91,10 @@ class FakeRouterPool:
             for rid in self._router_ids
         ]
 
+    async def revoke_principal_tokens(self, principal: str) -> int:
+        self.revoked_principals.append(principal)
+        return 1
+
     async def open_tunnel(
         self,
         *,
@@ -130,8 +135,18 @@ class FakeRouterPool:
         self.active_tunnels = [t for t in self.active_tunnels if t.tunnel_id != tunnel_id]
         return True
 
-    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
-        return list(self.active_tunnels)
+    async def list_tunnels(
+        self,
+        *,
+        device_id: str | None = None,
+        principal: str | None = None,
+    ) -> list[ActiveRouterTunnel]:
+        tunnels = list(self.active_tunnels)
+        if device_id is not None:
+            tunnels = [t for t in tunnels if t.instance_id == device_id]
+        if principal is not None:
+            tunnels = [t for t in tunnels if t.principal == principal]
+        return tunnels
 
     async def call_device_admin(
         self,

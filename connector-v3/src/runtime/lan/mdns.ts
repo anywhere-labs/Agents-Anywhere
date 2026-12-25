@@ -8,7 +8,7 @@
 import dgram from "node:dgram";
 import os from "node:os";
 
-import { LAN_MDNS_SERVICE_TYPE, type LanDiscoveredDevice, type LanEndpointSpec } from "./types.js";
+import { resolveLanMdnsServiceType, type LanDiscoveredDevice, type LanEndpointSpec } from "./types.js";
 import { resolveMdnsHostname } from "./network-interfaces.js";
 
 const MDNS_ADDR = "224.0.0.251";
@@ -203,14 +203,17 @@ export interface LanMdnsAdvertiserDescriptor {
 export class LanMdnsAdvertiser {
   private socket: dgram.Socket | null = null;
   private getDescriptor: () => LanMdnsAdvertiserDescriptor | null;
+  private serviceType: string;
   private onLog?: (level: "debug" | "info" | "warn", msg: string, fields?: Record<string, unknown>) => void;
   private running = false;
 
   constructor(options: {
     getDescriptor: () => LanMdnsAdvertiserDescriptor | null;
+    serviceType?: string;
     onLog?: (level: "debug" | "info" | "warn", msg: string, fields?: Record<string, unknown>) => void;
   }) {
     this.getDescriptor = options.getDescriptor;
+    this.serviceType = options.serviceType ?? resolveLanMdnsServiceType();
     this.onLog = options.onLog;
   }
 
@@ -297,7 +300,7 @@ export class LanMdnsAdvertiser {
     if (!parsed || parsed.isResponse) return;
     const desc = this.getDescriptor();
     if (!desc) return;
-    const serviceLower = LAN_MDNS_SERVICE_TYPE.toLowerCase();
+    const serviceLower = this.serviceType.toLowerCase();
     const instanceName = this.instanceFqdn(desc.deviceId).toLowerCase();
     const matched = parsed.questions.some(
       (q) =>
@@ -311,7 +314,7 @@ export class LanMdnsAdvertiser {
 
   private instanceFqdn(deviceId: string): string {
     const shortId = deviceId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 16) || "device";
-    return `aa-${shortId}.${LAN_MDNS_SERVICE_TYPE}`;
+    return `aa-${shortId}.${this.serviceType}`;
   }
 
   private buildAnnouncement(desc: LanMdnsAdvertiserDescriptor, ttl: number): Buffer {
@@ -336,7 +339,7 @@ export class LanMdnsAdvertiser {
     const txtRdata = encodeTxtData(txtEntries);
 
     const answers: DnsRecord[] = [
-      { name: LAN_MDNS_SERVICE_TYPE, type: TYPE_PTR, cls: CLASS_IN, ttl, rdata: ptrRdata },
+      { name: this.serviceType, type: TYPE_PTR, cls: CLASS_IN, ttl, rdata: ptrRdata },
       { name: instanceName, type: TYPE_SRV, cls: CLASS_IN_FLUSH, ttl, rdata: srvRdata },
       { name: instanceName, type: TYPE_TXT, cls: CLASS_IN_FLUSH, ttl, rdata: txtRdata },
     ];
@@ -354,9 +357,11 @@ export class LanMdnsAdvertiser {
 export async function discoverLanDevicesViaMdns(options: {
   timeoutMs?: number;
   excludeDeviceIds?: ReadonlySet<string>;
+  serviceType?: string;
 } = {}): Promise<LanDiscoveredDevice[]> {
   const timeoutMs = Math.max(300, Math.min(options.timeoutMs ?? 2_000, 8_000));
   const exclude = options.excludeDeviceIds ?? new Set<string>();
+  const serviceType = options.serviceType ?? resolveLanMdnsServiceType();
 
   const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
   const srvByInstance = new Map<string, { target: string; port: number }>();
@@ -392,7 +397,7 @@ export async function discoverLanDevicesViaMdns(options: {
     const parsed = parseDnsPacket(msg);
     if (!parsed || !parsed.isResponse) return;
 
-    const serviceSuffix = `.${LAN_MDNS_SERVICE_TYPE.toLowerCase()}`;
+    const serviceSuffix = `.${serviceType.toLowerCase()}`;
     const touchedInstances: string[] = [];
 
     for (const rec of parsed.records) {
@@ -430,7 +435,7 @@ export async function discoverLanDevicesViaMdns(options: {
     }
   });
 
-  const query = buildPtrQuery(LAN_MDNS_SERVICE_TYPE);
+  const query = buildPtrQuery(serviceType);
   sock.send(query, MDNS_PORT, MDNS_ADDR, () => undefined);
   const secondBurst = setTimeout(() => {
     try {

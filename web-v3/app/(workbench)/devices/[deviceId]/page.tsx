@@ -5,7 +5,7 @@
 // - Paired/normal/local device: header (click to rename, semantic device color dot when online / amber when degraded /
 //   grey when offline, E2EE lock badge), tabs: Overview (Desktop host banner on local, Agents, persistent Projects with
 //   folder picker + pin/rename/archive/reorder, Recent), Conversations (grouped by Project → Session with AgentIcon,
-//   Recent/Manual sort toggle + drag/menu reorder), Terminals, Files, Previews, Logs, Status (live host load).
+//   Recent/Manual sort toggle + drag/menu reorder), Terminals, Files, Previews, Logs.
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -54,10 +54,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
+import { useSidebar } from "@/components/ui/sidebar"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceAgents } from "@/components/workbench/device-agents"
-import { DeviceLoadPanel } from "@/components/workbench/device-load-panel"
 import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
@@ -120,7 +120,7 @@ import {
 } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
-const TABS = ["overview", "conversations", "terminals", "files", "previews", "logs", "status"] as const
+const TABS = ["overview", "conversations", "terminals", "files", "previews", "logs"] as const
 type Tab = (typeof TABS)[number]
 const EMPTY_PROJECT_RECORDS: ProjectRecordView[] = []
 
@@ -356,7 +356,8 @@ function DeviceWorkbenchPageInner() {
     updateDeviceAppearance,
     signOutAccount,
   } = useWorkbench()
-  const { requestNormalFallbackConfirm } = useWorkbenchUi()
+  const { requestNormalFallbackConfirm, setFullscreenExit } = useWorkbenchUi()
+  const { state: sidebarState } = useSidebar()
   const isMobile = useIsMobile()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
@@ -365,7 +366,7 @@ function DeviceWorkbenchPageInner() {
     [localPins]
   )
 
-  const deviceId = decodeURIComponent(params.deviceId ?? "")
+  const deviceId = params.deviceId ?? ""
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
   const isLan = Boolean(device && isLanDevice(device))
@@ -393,7 +394,18 @@ function DeviceWorkbenchPageInner() {
         : "overview"
   )
   const activeTab: Tab =
-    (isShared && (tab === "logs" || tab === "status")) || (isLan && tab === "previews") ? "overview" : tab
+    (isShared && tab === "logs") || (isLan && tab === "previews") ? "overview" : tab
+  const [fullscreenTab, setFullscreenTab] = useState<"terminals" | "files" | null>(null)
+  const workspaceFullscreen =
+    !unpaired && (activeTab === "terminals" || activeTab === "files") && fullscreenTab === activeTab
+  useEffect(() => {
+    if (!workspaceFullscreen) {
+      setFullscreenExit(null)
+      return
+    }
+    setFullscreenExit({ label: t("md.exitFullscreen"), onExit: () => setFullscreenTab(null) })
+    return () => setFullscreenExit(null)
+  }, [setFullscreenExit, t, workspaceFullscreen])
   const [settingsOpen, setSettingsOpen] = useState(
     initialTab === "security" || initialDeepLinkSection !== null
   )
@@ -1021,11 +1033,44 @@ function DeviceWorkbenchPageInner() {
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
-        <PageContainer className="max-w-4xl flex-1 gap-6 pt-20 pb-8">
+      {!workspaceFullscreen && (
+        <ProgressiveBlur direction="top" variant="compact" layers={2} className="z-10 hidden md:block" />
+      )}
+      <div
+        data-soft-edge-scroller={!workspaceFullscreen ? "" : undefined}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]",
+          workspaceFullscreen
+            ? "overflow-hidden"
+            : "overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18"
+        )}
+      >
+        {workspaceFullscreen && (
+          <div
+            data-slot="device-fullscreen-topbar"
+            className={cn(
+              "desktop-drag flex h-14 shrink-0 items-center gap-2 px-4 text-sm text-muted-foreground",
+              (isMobile || sidebarState === "collapsed") && "pl-14 desktop-mac-collapsed-clearance"
+            )}
+          >
+            <span className={cn("size-2 shrink-0 rounded-full", !online ? "bg-muted-foreground/40" : degraded ? "bg-warning" : deviceColor.dotClass)} />
+            <span className="truncate font-medium text-foreground">{device.name}</span>
+            <span className="opacity-50">/</span>
+            <span className="shrink-0">
+              {activeTab === "terminals" ? t("devices.tabTerminals") : t("devices.tabFiles")}
+            </span>
+          </div>
+        )}
+        <PageContainer
+          className={cn(
+            "flex-1",
+            workspaceFullscreen
+              ? "min-h-0 max-w-none gap-0 overflow-hidden px-0 py-0"
+              : "max-w-4xl gap-6 pt-20 pb-8"
+          )}
+        >
         {/* Header: device name (click to rename), semantic color dot when online / amber degraded / grey offline, E2EE badge */}
-        <div ref={headerRef} className="flex min-w-0 items-center gap-3">
+        <div ref={headerRef} className={cn("flex min-w-0 items-center gap-3", workspaceFullscreen && "hidden")}>
           <div ref={headerTitleRef} className={cn("flex min-w-0 items-center gap-3", editingName !== null && "flex-1")}>
             {editingName !== null && !isShared ? (
               <input
@@ -1171,15 +1216,21 @@ function DeviceWorkbenchPageInner() {
           </div>
         ) : (
           <>
-            <Tabs value={activeTab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
-              <TabsList variant="pill" scrollable>
+            <Tabs
+              value={activeTab}
+              onValueChange={(v) => {
+                setFullscreenTab(null)
+                setTab(v as Tab)
+              }}
+              className={cn("flex-1", workspaceFullscreen && "flex min-h-0 flex-col")}
+            >
+              <TabsList variant="pill" scrollable className={cn(workspaceFullscreen && "hidden")}>
                 <TabsTrigger value="overview">{t("devices.tabOverview")}</TabsTrigger>
                 <TabsTrigger value="conversations">{t("device.tabConversations")}</TabsTrigger>
                 <TabsTrigger value="terminals">{t("devices.tabTerminals")}</TabsTrigger>
                 <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
                 {!isLan && <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>}
                 {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
-                {!isShared && <TabsTrigger value="status">{t("device.tabStatus")}</TabsTrigger>}
               </TabsList>
 
               {/* Overview */}
@@ -2040,18 +2091,26 @@ function DeviceWorkbenchPageInner() {
               </TabsContent>
 
               {/* Terminals */}
-              <TabsContent value="terminals" className="mt-6">
+              <TabsContent
+                value="terminals"
+                className={cn(workspaceFullscreen ? "mt-0 flex min-h-0 flex-1 flex-col" : "mt-6")}
+              >
                 <TerminalsPanel
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
                   defaultCwd={status?.cwd || undefined}
                   openNew={newTerminal}
                   onNewOpened={() => setNewTerminal(false)}
+                  fullscreen={workspaceFullscreen}
+                  onToggleFullscreen={() => setFullscreenTab("terminals")}
                 />
               </TabsContent>
 
               {/* Files */}
-              <TabsContent value="files" className="mt-6 flex flex-col">
+              <TabsContent
+                value="files"
+                className={cn("flex flex-col", workspaceFullscreen ? "mt-0 min-h-0 flex-1" : "mt-6")}
+              >
                 <FileBrowser
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
@@ -2068,7 +2127,9 @@ function DeviceWorkbenchPageInner() {
                     window.open(href, "_blank", "noopener,noreferrer")
                   }}
                   layout="split"
-                  className="h-[calc(100dvh-15rem)] min-h-[28rem]"
+                  fullscreen={workspaceFullscreen}
+                  onToggleFullscreen={() => setFullscreenTab("files")}
+                  className={workspaceFullscreen ? "min-h-0 flex-1" : "h-[calc(100dvh-15rem)] min-h-[28rem]"}
                 />
               </TabsContent>
 
@@ -2089,19 +2150,6 @@ function DeviceWorkbenchPageInner() {
               {!isShared && (
                 <TabsContent value="logs" className="mt-6">
                   <DeviceLogsPanel tunnelManager={tunnelManager} device={tunnelDevice} online={online} />
-                </TabsContent>
-              )}
-
-              {/* Status: live host load */}
-              {!isShared && (
-                <TabsContent value="status" className="mt-6">
-                  <DeviceLoadPanel
-                    key={device.id}
-                    tunnelManager={tunnelManager}
-                    device={tunnelDevice}
-                    online={online && !activeTunnelError}
-                    active={activeTab === "status"}
-                  />
                 </TabsContent>
               )}
             </Tabs>

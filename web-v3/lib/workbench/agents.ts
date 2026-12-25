@@ -84,3 +84,14 @@ export function preferredMethod(entry: Pick<AgentEntry, "install"> | null): stri
   const methods = entry?.install?.methods ?? []
   return (methods.find((m) => m.available) ?? methods[0])?.id
 }
+
+/** Whether a custom program path is an absolute POSIX, home (`~`), Windows drive (`C:\`), or UNC (`\\`) path. */
+export function isAbsoluteProgramPath(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (trimmed.startsWith("/")) return true
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return true
+  if (/^[A-Za-z]:[\\/]/u.test(trimmed)) return true
+  if (trimmed.startsWith("\\\\")) return true
+  return false
+}

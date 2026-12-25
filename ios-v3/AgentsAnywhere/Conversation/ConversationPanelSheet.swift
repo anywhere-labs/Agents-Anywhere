@@ -210,6 +210,9 @@ final class ConversationPanelViewController: UIViewController {
         terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
             self?.updateExtraKeysVisibility()
         }
+        terminalBridge.onTerminalAttached = { [weak self] in
+            self?.model.recordTelemetryFeature(.terminal)
+        }
         bindAuxBridge()
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
@@ -248,6 +251,7 @@ final class ConversationPanelViewController: UIViewController {
             activeStreams.removeAll()
             auxHost.onMessage = nil
             auxHost.onReady = nil
+            auxHost.onProcessTerminated = nil
             if let onReturnWarmHost {
                 webView?.removeFromSuperview()
                 webView = nil
@@ -473,6 +477,10 @@ final class ConversationPanelViewController: UIViewController {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: fallback)
         }
 
+        auxHost.onProcessTerminated = { [weak self] in
+            self?.model.recordTelemetryClientError(module: .webview, errorCode: "webview_crash")
+        }
+
         auxHost.onMessage = { [weak self] message in
             guard let self else { return }
             switch message {
@@ -502,6 +510,14 @@ final class ConversationPanelViewController: UIViewController {
                     self.switchTab("file")
                 }
 
+            case .navDownloadFile(let deviceID, let path, let filename):
+                let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd())
+                self.overlays.downloadAndShareFile(
+                    deviceID: deviceID,
+                    path: resolvedPath,
+                    suggestedFilename: filename
+                )
+
             case .navOpenPanel(let tab, let path, let slotID, let terminalID):
                 if tab == "close" {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -513,7 +529,11 @@ final class ConversationPanelViewController: UIViewController {
                 if let terminalID { self.activeTerminalID = terminalID }
                 self.switchTab(tab)
 
-            case .navOpenPreview(let urlString), .navOpenLink(let urlString):
+            case .navOpenPreview(let urlString):
+                self.model.recordTelemetryFeature(.portPreview)
+                self.overlays.presentSafari(urlString: urlString)
+
+            case .navOpenLink(let urlString):
                 self.overlays.presentSafari(urlString: urlString)
 
             case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive, let anchor):
