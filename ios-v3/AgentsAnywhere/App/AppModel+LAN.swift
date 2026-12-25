@@ -130,7 +130,13 @@ extension AppModel {
         lanRelayedPeersByHost = [:]
         cloudRelayedPeersByHost = [:]
         lanRelayedPeers = [:]
+        merger = SessionMerger()
         mergedSessions = []
+        projectsStore.resetAll()
+        deviceProjects = [:]
+        sessionNotificationTracker.removeAll()
+        notificationDedup.removeAll()
+        interruptTracker.removeAll()
         devicesLoaded = false
         devicesError = nil
         showingSettings = false
@@ -141,7 +147,7 @@ extension AppModel {
         lanRevision &+= 1
         notifyTrustStateChanged()
         rebuildUnifiedDevicesList()
-        syncLiveActivity()
+        liveActivity.endAll()
     }
 
     func startLanOnlySession() async {
@@ -153,11 +159,17 @@ extension AppModel {
             FileSubscriptionUsagePersistence(directory: cacheDirectory)
         )
         let slices = await localCache.allSessionSlices(deviceIDs: devices.map(\.id))
+        self.projectsStore.resetAll()
+        self.deviceProjects = [:]
         self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
         let hydrated = merger.mergedSessions(sortMode: sortMode)
+        self.seedObservedSessionStates(hydrated)
         self.mergedSessions = hydrated
         self.devicesLoaded = true
         self.devicesError = nil
+        if pushEnabledByUser {
+            onEnsureLocalNotificationPermission?()
+        }
         await probeAndRefreshAllLanDirectDevices()
     }
 

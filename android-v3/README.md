@@ -2,7 +2,7 @@
 
 Agents Anywhere v3 Android 原生客户端，与 `ios-v3` 共享 **Liquid Glass 液态玻璃设计系统**、**MeshCall v0.5.1 + 第一方 AAP v0.1 + Commit-Reveal 8 位 SAS 端到端加密协议**，以及 **纯 Next.js 移动端静态导出嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3` 双向桥接）**。
 
-> 完整架构设计与三端契约见：[docs/v3/android-v3-architecture.md](../docs/v3/android-v3-architecture.md)
+> 完整架构设计与跨端契约见：[v3 全栈架构参考](../docs/zh-CN/architecture.md)（[English](../docs/en/architecture.md)）与 [移动端桥接协议 `aa.native/3`](../docs/v3/mobile-bridge-v3.md)
 
 <a id="ios-parity"></a>
 
@@ -18,9 +18,9 @@ Android 客户端不是网页套壳，也刻意没有照搬千篇一律的默认
 
 | 目录 / 模块 | 职责 |
 | --- | --- |
-| `core/` | 纯 JVM Kotlin 核心库（无 Android 依赖，可独立 `./gradlew :core:test`）：OIDC/Local/QR 认证、`ControlPlaneClient`、`DeviceTunnelPool`（严格 E2EE 防降级 + 7 服务白名单 + `aa-client-user-name`）、`AapAgentsClient`/`AapSessionsClient`、Commit-Reveal 8 位 Crockford Base32 SAS 配对、设备共享 REST 与协作者逻辑、`SessionMerge`、`SubscriptionUsageStore`、`PushCoordinator`、`LocalCache`、`aa.native/3` 协议与 `BridgeTransportDispatcher`（含终端双向流 `term.*`） |
+| `core/` | 纯 JVM Kotlin 核心库（无 Android 依赖，可独立 `./gradlew :core:test`），按 13 个领域包组织：`auth/`、`security/`（`TrustStore` / `SasPairing`）、`mesh/`（`DeviceTunnelPool` / `AttachmentTransfer`）、`aap/`、`lan/`（8 文件防绕路/探测/单跳中转）、`merge/`（`SessionMerge` / `SidebarTree`）、`sync/`（`DeviceSync` / `BackgroundKeepAlivePolicy`）、`composer/`（`ComposerMentions` / `InteractionDockLogic`）、`bridge/`（`NativeBridgeProtocol` / `BridgeTransportDispatcher` / `SendFollowBottomController`）、`push/`（`PushCoordinator` / `NotificationPolicy`）、`cache/` 与 `update/` |
 | `core/.../generated/` | 由 `scripts/sync-contracts.sh` 从 `server-v3/generated/` 与 `connector-v3/generated/` 自动生成的强类型 Kotlin MeshCall 客户端（严禁手改） |
-| `app/` | Jetpack Compose + Kyant Backdrop 液态玻璃原生外壳（`SidebarDrawer`、登录、SAS 配对、设备共享接受/管理、新建对话、设置、对话顶栏/审批 Dock/Composer + `@` 引用、辅助懒加载 Sheet WebView + 终端扩展键栏、设备页/云盘通用原生液态玻璃外壳与原生浮层接管） |
+| `app/` | Jetpack Compose + Kyant Backdrop 液态玻璃原生外壳，按 6 个包组织：`bridge/`（`NativeWebViewBridge` 含 M139+ `ImeFilteredWebView` / `ScrollStabilityPolicy` / `WebViewPool`）、`design/`（12 文件液态玻璃/Token/图标）、`ui/`（25 个 Compose 屏幕与弹窗）、`platform/`（`ExternalLaunchers` 10 MB 分段下载 / `LanNsdDiscovery` / `AppUpdateManager`）、`push/`（`LiveKeepAliveService` / `LiveUpdateManager` / `JPushAdapter`）与 `data/`（Keystore 存储） |
 | `scripts/` | `sync-contracts.sh`（契约代码生成与 `--check` 校验）、`sync-web-embed.sh`（将 `web-v3/out-mobile/` 同步至 `app/src/main/assets/web-embed/`）、`preflight-release.sh`（发布前 6 阶段检查） |
 
 ## 开发环境要求
@@ -93,8 +93,8 @@ Release 构建（`:app:assembleRelease` / `:app:bundleRelease`）**严禁静默�
 | Key Alias | `ANDROID_KEY_ALIAS` | `-Paa.keyAlias` | 签名密钥别名 |
 | Key 密码 | `ANDROID_KEY_PASSWORD` | `-Paa.keyPassword` | 私钥密码 |
 | 允许未签名 Dry-Run | `AA_ALLOW_UNSIGNED_RELEASE=1` | `-Paa.allowUnsignedRelease=true` | 仅限未配置任何正式签名变量时的 CI dry-run；缺签名且未显式允许时构建直接失败 |
-| 版本名 | `AA_ANDROID_VERSION_NAME` | `-Paa.versionName` | 默认 `3.0.0-alpha.1` |
-| 版本号 | `AA_ANDROID_VERSION_CODE` | `-Paa.versionCode` | 正整数（默认 `1`），供 CI 按发版递增或基于 semver/run_number 注入 |
+| 版本名 | `AA_ANDROID_VERSION_NAME` | `-Paa.versionName` | 默认由 `bump-v3-version.mjs` 同步（当前 `3.0.0-beta.9`） |
+| 版本号 | `AA_ANDROID_VERSION_CODE` | `-Paa.versionCode` | 正整数（按 SemVer 自动派生，当前 `300002009`），供 CI 覆写 |
 | JPush AppKey | `AA_JPUSH_APP_KEY` | `-Paa.jpushAppKey` | 可选；未配置时推送自动降级为 NoOp |
 | MeshCall JVM 源码目录 | `MESHCALL_JVM_DIR` | `-Paa.meshcallJvmDir` | Linux CI 检出 `meshcall-jvm` 0.5.1 的路径 |
 

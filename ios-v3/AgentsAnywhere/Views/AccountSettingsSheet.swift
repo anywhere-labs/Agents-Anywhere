@@ -33,8 +33,6 @@ private struct SettingsPageChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -148,7 +146,7 @@ struct SettingsRow: View {
 
 // MARK: - Root Settings Sheet
 
-private enum SettingsSubpageRoute: Hashable {
+enum SettingsSubpageRoute: Hashable {
     case account
     case providers
     case providerNewCustom
@@ -166,6 +164,7 @@ private enum SettingsSubpageRoute: Hashable {
     case newSessionComposer
     case notifications
     case encryption
+    case telemetry
     case privacy
     case about
 
@@ -187,8 +186,30 @@ private enum SettingsSubpageRoute: Hashable {
         case "newSessionComposer": self = .newSessionComposer
         case "notifications": self = .notifications
         case "encryption": self = .encryption
+        case "telemetry": self = .telemetry
         case "privacy": self = .privacy
         case "about": self = .about
+        default: return nil
+        }
+    }
+
+    /// Map an `aa://settings/<section>` wire section name into the corresponding native Settings subpage.
+    /// Unsupported sections (or cloud-only sections in LAN-only mode) return `nil` and gracefully land on Settings root.
+    static func fromNavSection(_ raw: String?, isSignedIn: Bool) -> SettingsSubpageRoute? {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !clean.isEmpty else {
+            return nil
+        }
+        switch clean {
+        case "account": return isSignedIn ? .account : nil
+        case "providers", "models": return isSignedIn ? .providers : nil
+        case "cloudservices", "cloud-services", "drive", "previews": return isSignedIn ? .drive : nil
+        case "apps", "mcp": return isSignedIn ? .apps : nil
+        case "syncpin", "sync-pin", "pin": return isSignedIn ? .syncPin : nil
+        case "general", "appearance", "local": return .general
+        case "notifications", "alerts", "push": return .notifications
+        case "advanced", "encryption", "vault": return .encryption
+        case "telemetry", "improvement", "diagnostics": return .telemetry
+        case "about", "releases", "changelog": return .about
         default: return nil
         }
     }
@@ -312,7 +333,11 @@ struct AccountSettingsSheet: View {
                             }
 
                             HStack(spacing: 10) {
-                                Button {
+                                AppGlassButton(
+                                    LanSettingsCopy.deviceSettings,
+                                    style: .prominent,
+                                    controlSize: .regular
+                                ) {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     let targetID = primaryHost.deviceID
                                     dismiss()
@@ -322,29 +347,17 @@ struct AccountSettingsSheet: View {
                                             initialSection: nil
                                         )
                                     }
-                                } label: {
-                                    Text(LanSettingsCopy.deviceSettings)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.appBackground(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(AppTheme.primaryText(colorScheme), in: Capsule())
                                 }
-                                .buttonStyle(.plain)
                                 .accessibilityIdentifier("settings.lan.deviceSettings")
 
-                                Button {
+                                AppGlassButton(
+                                    LanSettingsCopy.disconnect,
+                                    style: .regular,
+                                    controlSize: .regular
+                                ) {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     confirmsLanDisconnect = true
-                                } label: {
-                                    Text(LanSettingsCopy.disconnect)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(AppTheme.primaryText(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
                                 }
-                                .buttonStyle(.plain)
                                 .accessibilityIdentifier("settings.lan.disconnect")
                             }
                         }
@@ -360,10 +373,8 @@ struct AccountSettingsSheet: View {
                         SettingsRow(title: "通用", symbol: "sliders.horizontal")
                     }
 
-                    if model.isSignedIn {
-                        NavigationLink(value: SettingsSubpageRoute.notifications) {
-                            SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
-                        }
+                    NavigationLink(value: SettingsSubpageRoute.notifications) {
+                        SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.encryption) {
@@ -374,6 +385,8 @@ struct AccountSettingsSheet: View {
                             value: pinnedCount > 0 ? "\(pinnedCount) 台已批准" : nil
                         )
                     }
+
+                    AppTelemetryInlineRow(model: model)
 
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -424,7 +437,7 @@ struct AccountSettingsSheet: View {
                 } header: {
                     Text("此应用")
                 } footer: {
-                    Text("Agents Anywhere · \(AppModel.currentAppVersion)")
+                    Text("\(AppChannelConfig.current.displayName) · \(AppModel.currentAppVersion)")
                         .font(.footnote)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 16)
@@ -507,6 +520,8 @@ struct AccountSettingsSheet: View {
                     )
                 case .encryption:
                     EncryptionAndTrustSettingsPage(model: model)
+                case .telemetry:
+                    AppTelemetrySettingsPage(model: model)
                 case .privacy:
                     PrivacyPolicyContent()
                         .settingsPage(PrivacyPolicyCopy.title)
@@ -563,6 +578,12 @@ struct AccountSettingsSheet: View {
                         break
                     }
                 }
+                if let pendingSec = model.pendingSettingsSection {
+                    model.pendingSettingsSection = nil
+                    if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: model.isSignedIn) {
+                        path = [target]
+                    }
+                }
                 #if DEBUG
                 if !didApplyDebugSubpage,
                    let raw = ProcessInfo.processInfo.environment["AA_DEBUG_SETTINGS_SUBPAGE"],
@@ -585,6 +606,13 @@ struct AccountSettingsSheet: View {
         }
         .environment(\.closeSettings, { dismiss() })
         .appSheetPresentation(.expanded)
+        .onChange(of: model.pendingSettingsSection) { _, newSection in
+            guard let pendingSec = newSection else { return }
+            model.pendingSettingsSection = nil
+            if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: model.isSignedIn) {
+                path = [target]
+            }
+        }
         .onDisappear {
             webHost.teardown()
         }
@@ -620,7 +648,15 @@ struct AccountSettingsSheet: View {
     }
 
     private var pushShortSummary: String {
-        guard model.pushEnabledByUser else { return "已关闭" }
+        if !model.pushEnabledByUser && !model.liveActivitiesEnabled {
+            return "已关闭"
+        }
+        if !model.pushEnabledByUser && model.liveActivitiesEnabled {
+            return "仅灵动岛"
+        }
+        if !model.isSignedIn {
+            return "本地提醒"
+        }
         if model.pushState.lastError != nil { return "需检查" }
         if model.pushState.activeRoute == .disabled { return "仅前台" }
         return "已开启"
@@ -711,17 +747,17 @@ private struct GeneralSettingsPage: View {
                 )) {
                     SettingsRow(title: "项目分组侧边栏", symbol: "folder")
                 }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                .appToggleTint()
 
                 Toggle(isOn: $model.autoReorderSessionOnSend) {
                     SettingsRow(title: "发送后自动前移对话", symbol: "arrow.up")
                 }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                .appToggleTint()
 
                 Toggle(isOn: $model.autoReorderProjectOnSend) {
                     SettingsRow(title: "发送后自动前移项目", symbol: "pin")
                 }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                .appToggleTint()
             }
         }
         .settingsPage("通用")
@@ -797,7 +833,7 @@ private struct AppearanceSettingsPage: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                .appToggleTint()
             } header: {
                 Text("外观")
             } footer: {
@@ -1584,223 +1620,6 @@ private struct NewSessionPlacementPreviewTile: View {
     }
 }
 
-// MARK: - 2. 通知子页面 (`notifications`)
-
-private struct NotificationsSettingsPage: View {
-    @Bindable var model: AppModel
-    var onRequestPushPermission: () -> Void
-
-    @Environment(\.openURL) private var openURL
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var authStatus: UNAuthorizationStatus = .notDetermined
-
-    var body: some View {
-        WebAlignedList {
-            Section {
-                Toggle(isOn: Binding(
-                    get: { model.pushEnabledByUser },
-                    set: { enabled in
-                        if enabled { onRequestPushPermission() }
-                        Task {
-                            await model.setPushEnabled(enabled)
-                            await refreshAuthorizationStatus()
-                        }
-                    }
-                )) {
-                    SettingsRow(title: "启用通知", symbol: "bell")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-
-                SettingsRow(title: "系统通知权限", symbol: "checkmark.shield", value: systemPermissionText)
-
-                if authStatus == .denied {
-                    Button {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            openURL(url)
-                        }
-                    } label: {
-                        SettingsRow(title: "前往系统设置开启通知权限", symbol: "arrow.up.right.square")
-                    }
-                } else if authStatus == .notDetermined {
-                    Button {
-                        onRequestPushPermission()
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(600))
-                            await refreshAuthorizationStatus()
-                        }
-                    } label: {
-                        SettingsRow(title: "请求系统通知权限", symbol: "bell")
-                    }
-                }
-
-                Toggle(isOn: $model.notifyOnlyWhenBackground) {
-                    SettingsRow(title: "仅在后台时横幅提醒", symbol: "moon")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(!model.pushEnabledByUser)
-
-                Toggle(isOn: $model.notifySound) {
-                    SettingsRow(title: "提示音", symbol: "speaker.wave.2")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(!model.pushEnabledByUser)
-
-                SettingsRow(title: "推送通道", symbol: "cloud", value: pushChannelDescription)
-            } header: {
-                Text("提醒方式")
-            } footer: {
-                if model.pushEnabledByUser && model.pushState.activeRoute == .disabled {
-                    Text("当前服务器未开启推送服务，切到后台后无法接收离线通知。端到端加密设备仅推送不含标题与正文的提醒。")
-                } else {
-                    Text("端到端加密设备仅推送不含对话标题与正文的通知提醒。")
-                }
-            }
-
-            Section {
-                Toggle(isOn: $model.liveActivitiesEnabled) {
-                    SettingsRow(title: "灵动岛与实时活动", symbol: "bolt")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-
-                if model.liveActivitiesEnabled && !model.pushState.liveActivityPushEnabled {
-                    SettingsRow(title: "后台实时更新", symbol: "cloud", value: "暂不可用")
-                }
-
-                if !model.liveActivity.isSupportedBySystem {
-                    Button {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            openURL(url)
-                        }
-                    } label: {
-                        SettingsRow(title: "在系统设置中开启实时活动", symbol: "arrow.up.right.square")
-                    }
-                }
-            } header: {
-                Text("灵动岛")
-            } footer: {
-                if !model.pushState.liveActivityPushEnabled {
-                    Text("当前服务器未开启苹果推送，灵动岛仅在应用打开时同步状态，切到后台后不会自动刷新。端到端加密设备不显示对话标题。")
-                } else {
-                    Text("在灵动岛和锁屏上实时查看任务状态与待确认提醒。端到端加密设备不显示对话标题。")
-                }
-            }
-
-            Section("通知事件") {
-                Toggle(isOn: $model.notifyOnApproval) {
-                    SettingsRow(title: "等待审批时", symbol: "hand.raised")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(!model.pushEnabledByUser)
-
-                Toggle(isOn: $model.notifyOnComplete) {
-                    SettingsRow(title: "任务完成时", symbol: "checkmark.circle")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(!model.pushEnabledByUser)
-
-                Toggle(isOn: $model.notifyOnError) {
-                    SettingsRow(title: "执行出错时", symbol: "exclamationmark.circle")
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(!model.pushEnabledByUser)
-            }
-
-            Section {
-                Toggle(
-                    isOn: Binding(
-                        get: { model.notifySharedActivity },
-                        set: { newValue in
-                            Task { await model.setNotifySharedActivity(newValue) }
-                        }
-                    )
-                ) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.2")
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
-                            .frame(width: 22, alignment: .center)
-                        Text("接收共享与协作通知")
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if model.isSavingNotifySharedActivity {
-                            WebSpinner(size: 13, color: .secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(model.isSavingNotifySharedActivity)
-                .accessibilityIdentifier("settings.notifications.sharedActivityToggle")
-            } header: {
-                Text("共享与协作")
-            } footer: {
-                Text("协作者使用你的设备，或他人共享给你的设备产生动态时提醒。")
-            }
-
-            Section {
-                Button {
-                    Task {
-                        try? await LocalNotificationDispatcher.postTestNotification(from: model)
-                        await refreshAuthorizationStatus()
-                    }
-                } label: {
-                    SettingsRow(title: "发送测试通知", symbol: "bell")
-                }
-                .disabled(!model.pushEnabledByUser)
-
-                Button {
-                    if model.liveActivity.isDemoActivity {
-                        model.liveActivity.endAll()
-                    } else {
-                        _ = model.liveActivity.startDemoPreview(mode: "running")
-                    }
-                } label: {
-                    SettingsRow(
-                        title: model.liveActivity.isDemoActivity ? "关闭灵动岛预览" : "预览灵动岛效果",
-                        symbol: "sparkles"
-                    )
-                }
-                .disabled(!model.liveActivitiesEnabled)
-            } footer: {
-                Text("可分别测试带 Agent 标志的本地通知横幅，以及灵动岛与锁屏实时活动卡片。")
-            }
-        }
-        .settingsPage("通知")
-        .task {
-            await refreshAuthorizationStatus()
-            await model.hydratePushPreferences()
-        }
-    }
-
-    private var systemPermissionText: String {
-        switch authStatus {
-        case .authorized, .provisional, .ephemeral: return "已允许"
-        case .denied: return "已在系统设置关闭"
-        case .notDetermined: return "尚未请求"
-        @unknown default: return "未知"
-        }
-    }
-
-    private var pushChannelDescription: String {
-        guard model.pushEnabledByUser else { return "已关闭" }
-        if let err = model.pushState.lastError { return "注册失败（\(err)）" }
-        switch model.pushState.activeRoute {
-        case .disabled:
-            return "仅前台可用"
-        case .jpush:
-            return model.pushState.registeredToken != nil ? "极光推送 · 已就绪" : "极光推送 · 等待令牌"
-        case .apns:
-            return model.pushState.registeredToken != nil ? "Apple 推送 · 已就绪" : "Apple 推送 · 等待令牌"
-        }
-    }
-
-    private func refreshAuthorizationStatus() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        authStatus = settings.authorizationStatus
-    }
-}
-
 // MARK: - 3. 模型网关 / 同步加密（PIN）内嵌预热 WebView 子页面 (`chrome.route.kind == "providers"`)
 
 private struct EmbeddedProvidersSettingsPage: View {
@@ -2272,7 +2091,7 @@ private struct EncryptionAndTrustSettingsPage: View {
             Section {
                 if !clientPublicKey.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("本机安全指纹")
+                        Text("安全指纹")
                             .font(.subheadline.weight(.medium))
                         Text(Self.formattedFingerprint(for: clientPublicKey))
                             .font(.caption.monospaced())
@@ -2287,7 +2106,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                         copiedKeyNotice = true
                     } label: {
                         SettingsRow(
-                            title: "复制本机公钥",
+                            title: "复制安全公钥",
                             symbol: "doc.on.doc",
                             value: copiedKeyNotice ? "已复制" : nil
                         )
@@ -2295,14 +2114,14 @@ private struct EncryptionAndTrustSettingsPage: View {
                     .foregroundStyle(.primary)
                 }
             } header: {
-                Text("本机身份密钥")
+                Text("设备加密身份")
             } footer: {
-                Text("本机私钥仅保存在此设备的系统钥匙串中，不会同步到云端或网页层。")
+                Text("此设备的加密身份仅保存在系统钥匙串中，不会同步到云端。")
             }
 
             Section {
                 if records.isEmpty {
-                    Text("尚未配对任何端到端加密设备。")
+                    Text("尚未批准任何端到端加密电脑。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -2310,7 +2129,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 AppSymbol("lock", size: 15)
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(AppTheme.statusPositive)
                                 Text(model.resolveTrustedDeviceLabel(for: rec))
                                     .font(.body.weight(.medium))
                                 Spacer()
@@ -2330,9 +2149,9 @@ private struct EncryptionAndTrustSettingsPage: View {
                     }
                 }
             } header: {
-                Text("已验证密钥的设备")
+                Text("已批准的设备")
             } footer: {
-                Text("已配对的加密设备受防降级保护：若设备公钥变化或意外退回标准保护，客户端会立即拦截并提醒你确认。")
+                Text("如果已批准电脑的安全身份发生变化或切回标准保护，此应用会立即暂停连接并提醒你确认。")
             }
 
             let unpairedEncrypted = model.devices.filter { $0.modeHint == "encrypted" && !model.isDevicePaired($0.id) }
@@ -2383,7 +2202,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 Button(role: .destructive) {
                     confirmsResetVault = true
                 } label: {
-                    SettingsRow(title: "重置本端加密身份…", symbol: "bolt.horizontal.circle", iconTint: .red)
+                    SettingsRow(title: "重置此设备加密身份…", symbol: "bolt.horizontal.circle", iconTint: .red)
                 }
             }
         }
@@ -2407,9 +2226,9 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
         } message: {
-            Text("这台手机会立即断开与该电脑的加密连接。电脑上的本地代码与历史对话不受影响；以后重新核对 8 位安全码即可恢复连接。")
+            Text("此设备会立即断开与该电脑的加密连接。电脑上的本地代码与历史对话不受影响；以后重新核对 8 位安全码即可恢复连接。")
         }
-        .alert("重置本端加密身份？", isPresented: $confirmsResetVault) {
+        .alert("重置此设备加密身份？", isPresented: $confirmsResetVault) {
             Button("取消", role: .cancel) {}
             Button("清空并重置", role: .destructive) {
                 Task {
@@ -2419,7 +2238,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
         } message: {
-            Text("这将重新生成本端加密身份并移除所有已配对设备的信任记录。你的账号与各台电脑上的本地数据不受影响，但所有端到端加密电脑均需重新核对 8 位安全码。")
+            Text("这将重新生成此设备的加密身份并移除所有已批准电脑的信任记录。你的账号与各台电脑上的本地数据不受影响，但所有端到端加密电脑均需重新核对 8 位安全码。")
         }
     }
 
@@ -2436,290 +2255,5 @@ private struct EncryptionAndTrustSettingsPage: View {
             .enumerated()
             .map { idx, hex in (idx > 0 && idx % 2 == 0) ? ":\(hex)" : hex }
             .joined()
-    }
-}
-
-// MARK: - 6. 关于与更新子页面 (`about` / `changelog`)
-
-private struct SettingsAboutPage: View {
-    @Bindable var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var showingFullReleaseSheet = false
-
-    private var updateState: AppUpdateState { model.updateState }
-
-    private var allowPrereleaseBinding: Binding<Bool> {
-        Binding(
-            get: { model.updateState.allowPrerelease },
-            set: { newValue in
-                Task { await model.setAllowPrereleaseUpdates(newValue) }
-            }
-        )
-    }
-
-    var body: some View {
-        WebAlignedList {
-            Section {
-                LabeledContent("当前版本") {
-                    Text("v\(updateState.currentVersion)")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("构建号") {
-                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                updateStatusRow
-
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await model.checkForAppUpdates(manual: true) }
-                } label: {
-                    HStack(spacing: 10) {
-                        if updateState.status == .checking {
-                            WebSpinner(size: 16, color: .secondary)
-                                .frame(width: 22, alignment: .center)
-                        } else {
-                            AppSymbol("arrow.clockwise", size: 17)
-                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
-                                .frame(width: 22, alignment: .center)
-                        }
-                        Text(updateState.status == .checking ? "正在检查更新…" : "检查更新")
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 8)
-                        if let checkedLabel = AppUpdateCopy.lastCheckedLabel(from: updateState.lastCheckedAt),
-                           updateState.status != .checking {
-                            Text(checkedLabel)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                }
-                .disabled(updateState.status == .checking)
-                .accessibilityIdentifier("settings.about.checkUpdates")
-
-                Toggle(isOn: allowPrereleaseBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("接收测试版更新")
-                            .font(.body)
-                        Text("包含 Alpha、Beta 与 RC 测试版本提醒")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("settings.about.prereleaseToggle")
-            } header: {
-                Text("版本与更新")
-            }
-
-            Section("v3 新特性概览") {
-                aboutHighlight(
-                    title: "液态玻璃原生壳与混合渲染",
-                    detail: "保留原生侧滑工作台与液态玻璃控件，无缝衔接会话时间线、终端与云盘。"
-                )
-                aboutHighlight(
-                    title: "端到端加密与 8 位安全码配对",
-                    detail: "支持全链路端到端加密设备直连与防降级校验，连服务器也无法读取对话与目录。"
-                )
-                aboutHighlight(
-                    title: "模型网关跨端同步与原生直连",
-                    detail: "在设置中统一管理 Tokens Anywhere 与自定义多协议配置，按厂商筛选并原生写入各台电脑的 Agent。"
-                )
-            }
-
-            Section {
-                NavigationLink(value: SettingsSubpageRoute.privacy) {
-                    SettingsRow(title: PrivacyPolicyCopy.title, symbol: "hand.raised")
-                }
-
-                NavigationLink {
-                    ScrollView {
-                        Text(lucideLicense)
-                            .font(.footnote.monospaced())
-                            .textSelection(.enabled)
-                            .padding(22)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .navigationTitle("开源许可声明")
-                    .navigationBarTitleDisplayMode(.inline)
-                } label: {
-                    SettingsRow(title: "开源许可声明", symbol: "doc.text")
-                }
-            }
-        }
-        .settingsPage("关于")
-        .sheet(isPresented: $showingFullReleaseSheet) {
-            AppUpdateSheet(model: model)
-                .tint(.primary)
-        }
-    }
-
-    @ViewBuilder
-    private var updateStatusRow: some View {
-        switch updateState.status {
-        case .available:
-            if let release = updateState.latestRelease {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Circle()
-                            .fill(updateState.isIgnored ? AppTheme.mutedForeground(colorScheme) : AppUpdateCopy.indicatorColor)
-                            .frame(width: 7, height: 7)
-                        Text("发现新版本 v\(release.version)")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                        if UpdateVersion.isPrerelease(release.version) {
-                            Text("测试版")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(AppTheme.secondaryFill(colorScheme))
-                                )
-                        }
-                        if updateState.isIgnored {
-                            Text("已忽略")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 4)
-                    }
-
-                    if let dateLabel = AppUpdateCopy.releaseDateLabel(from: release.releaseDate) {
-                        Text(dateLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if !release.releaseNoteBlocks.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ReleaseNotesContentView(blocks: release.releaseNoteBlocks, maxBlocks: 6)
-                            if release.releaseNoteBlocks.count > 6 {
-                                Button {
-                                    showingFullReleaseSheet = true
-                                } label: {
-                                    Text("查看完整更新说明")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                }
-                                .buttonStyle(.plain)
-                                .padding(.top, 2)
-                            }
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(AppTheme.mutedFill(colorScheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
-                        )
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            model.openAppUpdateDestination(for: release)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text("前往更新")
-                                    .font(.subheadline.weight(.medium))
-                                AppSymbol("arrow.up.right", size: 13)
-                            }
-                            .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(AppTheme.primaryControlBackground(colorScheme))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("settings.about.goToUpdate")
-
-                        if !updateState.isIgnored {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await model.ignoreLatestAppUpdate() }
-                            } label: {
-                                Text("忽略此版本")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(AppTheme.secondaryFill(colorScheme))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("settings.about.ignoreVersion")
-                        }
-                        Spacer(minLength: 0)
-                    }
-
-                    Text(AppUpdateCopy.destinationHint(for: model.installChannel, appStoreURL: AppModel.configuredAppStoreURL))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 4)
-            }
-
-        case .upToDate:
-            HStack(spacing: 8) {
-                AppSymbol("checkmark.circle", size: 16)
-                    .foregroundStyle(AppUpdateCopy.indicatorColor)
-                Text("已是最新版本")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 2)
-
-        case .error:
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    AppSymbol("exclamationmark.circle", size: 15)
-                        .foregroundStyle(.red)
-                    Text(updateState.errorMessage ?? "暂时无法检查更新，请检查网络后重试。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.vertical, 2)
-
-        case .idle, .checking:
-            EmptyView()
-        }
-    }
-
-    private func aboutHighlight(title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-            Text(detail)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 2)
-    }
-
-    static var version: String {
-        AppModel.currentAppVersion
-    }
-
-    private var lucideLicense: String {
-        Bundle.main.url(forResource: "Lucide", withExtension: "txt")
-            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-            ?? "Lucide · ISC License"
     }
 }

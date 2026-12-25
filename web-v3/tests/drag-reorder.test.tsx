@@ -9,7 +9,7 @@ import {
   resolveDropTargetIndex,
   type DropEdge,
 } from "@/lib/workbench/drag-reorder"
-import { buildSidebarSections, sortWorkbenchDevices } from "@/lib/workbench/tree"
+import { buildSidebarSections, prependCreatedProjectToOrder, sortWorkbenchDevices } from "@/lib/workbench/tree"
 import type { SessionSummary } from "@/lib/types/v3"
 
 describe("drag-reorder helpers", () => {
@@ -185,6 +185,180 @@ describe("drag-reorder helpers", () => {
       projectOrder: customOrder,
     })
     expect(reordered.regularProjects.map((p) => p.key)).toEqual(customOrder)
+
+    // Newly created / discovered project not yet in saved cross-device projectOrder floats to the VERY TOP!
+    const withNewProject = buildSidebarSections({
+      devices,
+      sessions: [
+        ...sessions,
+        mkSession("s5", "mac", "/repo/brand-new", "2026-12-14T11:00:00Z"),
+      ],
+      deviceProjectsMap: {},
+      projectOrder: customOrder,
+    })
+    expect(withNewProject.regularProjects.map((p) => p.key)).toEqual([
+      "mac:/repo/brand-new",
+      ...customOrder,
+    ])
+
+    // When an older unranked project already exists alongside customOrder, creating a new project
+    // via prependCreatedProjectToOrder snapshots visible keys first so the brand-new project is strictly #1.
+    const olderUnranked = mkSession("s-older-win", "win", "/repo/older-unranked", "2026-11-01T00:00:00Z")
+    const beforeCreate = buildSidebarSections({
+      devices,
+      sessions: [...sessions, olderUnranked],
+      deviceProjectsMap: {},
+      projectOrder: customOrder,
+    })
+    const nextOrder = prependCreatedProjectToOrder(
+      customOrder,
+      beforeCreate.regularProjects.map((p) => p.key),
+      "mac:/repo/fresh-manual"
+    )
+    const afterCreate = buildSidebarSections({
+      devices,
+      sessions: [
+        ...sessions,
+        olderUnranked,
+        mkSession("s-fresh-manual", "mac", "/repo/fresh-manual", "2026-12-14T12:00:00Z"),
+      ],
+      deviceProjectsMap: {},
+      projectOrder: nextOrder,
+    })
+    expect(afterCreate.regularProjects.map((p) => p.key)).toEqual([
+      "mac:/repo/fresh-manual",
+      "win:/repo/older-unranked",
+      ...customOrder,
+    ])
+
+    // Even if the user had filtered the sidebar to a single device (where Mac's local order differs
+    // from cross-device savedOrder), prependCreatedProjectToOrder preserves savedOrder's exact relative
+    // order while keeping newly created Mac D strictly #1 ahead of any unranked Win E!
+    const savedCrossOrder = ["win:/repo/b", "mac:/repo/a", "mac:/repo/c"]
+    const unfilteredRegular = ["win:/repo/e", "win:/repo/b", "mac:/repo/a", "mac:/repo/c"]
+    const preserved = prependCreatedProjectToOrder(savedCrossOrder, unfilteredRegular, "mac:/repo/d")
+    expect(preserved).toEqual([
+      "mac:/repo/d",
+      "win:/repo/e",
+      "win:/repo/b",
+      "mac:/repo/a",
+      "mac:/repo/c",
+    ])
+  })
+
+  it("keeps ranked sort_key records above legacy empty-sort_key records, honors sort_key on pinnedSessions/pinnedProjects in recent mode, and tie-breaks running projects by updated_at", () => {
+    const devices = [{ id: "mac", name: "mac", presence: "online" as const }]
+    const mkSession = (
+      id: string,
+      cwd: string,
+      updatedAt: string,
+      extra?: Partial<SessionSummary>
+    ): SessionSummary => ({
+      id,
+      device_id: "mac",
+      agent: "codex",
+      cwd,
+      title: id,
+      state: "idle",
+      unread: false,
+      pinned: false,
+      sort_key: "",
+      updated_at: updatedAt,
+      ...extra,
+    })
+
+    // 1) Manual mode: ranked items with valid sort_key precede legacy/unranked empty-sort_key records,
+    // and newly created items with smaller top sort_keys ("F" < "a0") sit at #1.
+    const manual = buildSidebarSections({
+      devices,
+      sessions: [
+        mkSession("s-old", "/repo/existing", "2026-12-14T08:00:00Z", { sort_key: "a0" }),
+        mkSession("s-new-top", "/repo/existing", "2026-12-14T10:00:00Z", { sort_key: "F" }),
+        mkSession("s-legacy-no-key", "/repo/existing", "2026-01-01T00:00:00Z", { sort_key: "" }),
+        mkSession("s-legacy-proj", "/repo/legacy-unrecorded", "2026-01-01T00:00:00Z", { sort_key: "" }),
+      ],
+      deviceProjectsMap: {
+        mac: [
+          {
+            id: "p-existing",
+            cwd: "/repo/existing",
+            name: "existing",
+            pinned: false,
+            sort_key: "a0",
+            archived: false,
+            manual: true,
+            created_at: "2026-12-14T08:00:00Z",
+            updated_at: "2026-12-14T08:00:00Z",
+          },
+          {
+            id: "p-new-top",
+            cwd: "/repo/new-top",
+            name: "new-top",
+            pinned: false,
+            sort_key: "F",
+            archived: false,
+            manual: true,
+            created_at: "2026-12-14T11:00:00Z",
+            updated_at: "2026-12-14T11:00:00Z",
+          },
+        ],
+      },
+      deviceSortModes: { mac: "manual" },
+    })
+    expect(manual.regularProjects.map((p) => p.cwd)).toEqual([
+      "/repo/new-top",
+      "/repo/existing",
+      "/repo/legacy-unrecorded",
+    ])
+    expect(manual.regularProjects[1]?.sessions.map((s) => s.id)).toEqual([
+      "s-new-top",
+      "s-old",
+      "s-legacy-no-key",
+    ])
+
+    // 2) Recent mode: pinned projects AND pinnedSessions honor sort_key ASC, and multiple running projects break ties by updated_at DESC.
+    const recent = buildSidebarSections({
+      devices,
+      sessions: [
+        mkSession("s-pin-old-pinned", "/repo/pin1", "2026-12-14T12:00:00Z", { pinned: true, sort_key: "V" }),
+        mkSession("s-pin-new-pinned", "/repo/pin1", "2026-12-14T07:00:00Z", { pinned: true, sort_key: "F" }),
+        mkSession("s-run-old", "/repo/aaa-old-running", "2026-12-14T08:00:00Z", { state: "running" }),
+        mkSession("s-run-new", "/repo/zzz-new-running", "2026-12-14T12:00:00Z", { state: "running" }),
+      ],
+      deviceProjectsMap: {
+        mac: [
+          {
+            id: "p-pin-2",
+            cwd: "/repo/pin2",
+            name: "Pin 2",
+            pinned: true,
+            sort_key: "b0",
+            archived: false,
+            manual: true,
+            created_at: "2026-12-14T12:00:00Z",
+            updated_at: "2026-12-14T12:00:00Z",
+          },
+          {
+            id: "p-pin-1",
+            cwd: "/repo/pin1",
+            name: "Pin 1",
+            pinned: true,
+            sort_key: "a0",
+            archived: false,
+            manual: true,
+            created_at: "2026-12-14T07:00:00Z",
+            updated_at: "2026-12-14T07:00:00Z",
+          },
+        ],
+      },
+      deviceSortModes: { mac: "recent" },
+    })
+    expect(recent.pinnedProjects.map((p) => p.id)).toEqual(["p-pin-1", "p-pin-2"])
+    expect(recent.pinnedSessions.map((s) => s.id)).toEqual(["s-pin-new-pinned", "s-pin-old-pinned"])
+    expect(recent.regularProjects.map((p) => p.cwd)).toEqual([
+      "/repo/zzz-new-running",
+      "/repo/aaa-old-running",
+    ])
   })
 })
 

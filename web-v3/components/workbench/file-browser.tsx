@@ -36,6 +36,7 @@ import {
   HardDriveIcon,
   ImageIcon,
   LoaderCircleIcon,
+  Maximize2Icon,
   PencilIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -71,6 +72,7 @@ import {
   PdfFileViewer,
   VideoFileViewer,
 } from "@/components/workbench/media-file-viewers"
+import { ResizableSplitPane } from "@/components/workbench/resizable-split-pane"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { invalidateDeviceImage, invalidateDeviceImages } from "@/lib/attachments/previews"
@@ -87,11 +89,16 @@ import {
 import {
   isNativeExternalDocumentPath,
   isNativeMobileBridgeActive,
+  nativeDownloadFile,
   nativeOpenFile,
 } from "@/lib/mobile-embed/native-ui"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import {
+  runGuardedSubdirExpand,
+  SubdirLoadGuard,
+} from "@/lib/workbench/file-browser-tree-guard"
 import {
   classifyPreviewFile,
   HTML_EXT,
@@ -416,6 +423,7 @@ export function FilePreview({
   onOpenInNewTab,
   threadEnv,
   flush = false,
+  extraHeaderAction,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -442,6 +450,8 @@ export function FilePreview({
   threadEnv?: ThreadEnv
   /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
   flush?: boolean
+  /** Optional trailing icon button (e.g. fullscreen expand on the Device Files tab). */
+  extraHeaderAction?: React.ReactNode
   className?: string
 }) {
   const { t } = useI18n()
@@ -752,6 +762,10 @@ export function FilePreview({
       toast.error(
         t("panel.tooLargeToDownload", { size: formatSize(knownSize), limit: formatSize(DOWNLOAD_MAX_BYTES) })
       )
+      return
+    }
+    if (isNativeMobileBridgeActive()) {
+      nativeDownloadFile(device.id, effectivePath, devicePathBaseName(effectivePath) || undefined)
       return
     }
 
@@ -1134,6 +1148,7 @@ export function FilePreview({
                   {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
                 </Button>
               ))}
+            {extraHeaderAction}
           </div>
         )}
       </div>
@@ -1318,6 +1333,8 @@ export function FileBrowser({
   onMissingInitialPath,
   layout = "split",
   flush = false,
+  fullscreen = false,
+  onToggleFullscreen,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -1343,6 +1360,9 @@ export function FileBrowser({
   layout?: "split" | "stack"
   /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
   flush?: boolean
+  /** Fullscreen fills the entire workbench inset below the top bar; exit lives in the top-right GlassPillGroup. */
+  fullscreen?: boolean
+  onToggleFullscreen?: () => void
   className?: string
 }) {
   const { t } = useI18n()
@@ -1377,10 +1397,24 @@ export function FileBrowser({
   const expandedRef = useRef(expanded)
   const rootRef = useRef<string | null>(null)
   const loadSeqRef = useRef(0)
+  const subdirGuardRef = useRef<SubdirLoadGuard>(
+    new SubdirLoadGuard({
+      showHidden: false,
+      deviceId: device?.id ?? null,
+      rootPath: null,
+    })
+  )
   const setOpenDirs = (next: ReadonlySet<string>) => {
     expandedRef.current = next
     setExpanded(next)
   }
+
+  // Invalidate active subdirectory requests whenever device changes.
+  useEffect(() => {
+    if (subdirGuardRef.current.syncContext({ deviceId: device?.id ?? null })) {
+      setPending(new Set())
+    }
+  }, [device?.id])
 
   const readDir = useCallback(
     async (dir: string | undefined, hidden: boolean) => {
@@ -1400,6 +1434,12 @@ export function FileBrowser({
       if (!tunnelManager || !device || device.presence !== "online") return
       const seq = ++loadSeqRef.current
       const effectiveHidden = hidden ?? showHiddenRef.current
+      subdirGuardRef.current.syncContext({
+        showHidden: effectiveHidden,
+        deviceId: device.id,
+      })
+      subdirGuardRef.current.invalidateAll()
+      setPending(new Set())
       setLoading(true)
       setError(null)
       setMissingPath(null)
@@ -1408,6 +1448,12 @@ export function FileBrowser({
         if (seq !== loadSeqRef.current) return
         if (res.path !== rootRef.current) {
           rootRef.current = res.path
+          subdirGuardRef.current.syncContext({
+            showHidden: effectiveHidden,
+            deviceId: device.id,
+            rootPath: res.path,
+          })
+          setPending(new Set())
           expandedRef.current = new Set()
           setExpanded(expandedRef.current)
           setChildren({})
@@ -1453,29 +1499,50 @@ export function FileBrowser({
 
   const toggleDir = async (path: string) => {
     if (expandedRef.current.has(path)) {
+      subdirGuardRef.current.invalidatePath(path)
+      setPending((cur) => {
+        if (!cur.has(path)) return cur
+        const next = new Set(cur)
+        next.delete(path)
+        return next
+      })
       const next = new Set(expandedRef.current)
       next.delete(path)
       setOpenDirs(next)
       return
     }
     if (!tunnelManager || !device) return
+    subdirGuardRef.current.syncContext({
+      showHidden: showHiddenRef.current,
+      deviceId: device.id,
+      rootPath: rootRef.current,
+    })
     setOpenDirs(new Set(expandedRef.current).add(path))
-    setPending((cur) => new Set(cur).add(path))
-    try {
-      const res = await readDir(path, showHiddenRef.current)
-      setChildren((cur) => ({ ...cur, [path]: res.entries }))
-    } catch (err) {
-      const next = new Set(expandedRef.current)
-      next.delete(path)
-      setOpenDirs(next)
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setPending((cur) => {
-        const next = new Set(cur)
-        next.delete(path)
-        return next
-      })
-    }
+    await runGuardedSubdirExpand({
+      guard: subdirGuardRef.current,
+      path,
+      readDir: (dirPath, hidden) => readDir(dirPath, hidden),
+      onStartLoading: (dirPath) => {
+        setPending((cur) => new Set(cur).add(dirPath))
+      },
+      onCommitEntries: (dirPath, entries) => {
+        setChildren((cur) => ({ ...cur, [dirPath]: entries }))
+      },
+      onError: (dirPath, err) => {
+        const next = new Set(expandedRef.current)
+        next.delete(dirPath)
+        setOpenDirs(next)
+        setError(err instanceof Error ? err.message : String(err))
+      },
+      onClearLoading: (dirPath) => {
+        setPending((cur) => {
+          if (!cur.has(dirPath)) return cur
+          const next = new Set(cur)
+          next.delete(dirPath)
+          return next
+        })
+      },
+    })
   }
 
   const refreshBrowser = useCallback(() => {
@@ -1521,6 +1588,10 @@ export function FileBrowser({
         toast.error(
           t("panel.tooLargeToDownload", { size: formatSize(entry.size), limit: formatSize(DOWNLOAD_MAX_BYTES) })
         )
+        return
+      }
+      if (isNativeMobileBridgeActive()) {
+        nativeDownloadFile(device.id, entry.path, entry.name || undefined)
         return
       }
       setDownloadingPath(entry.path)
@@ -1569,7 +1640,7 @@ export function FileBrowser({
         setFile(entryPath)
       }
     },
-    [device, onOpenFile]
+    [device, onOpenFile, setFile]
   )
 
   const fileBrowserErrorItems = useMemo<StatusCapsuleItem[]>(() => {
@@ -1608,26 +1679,6 @@ export function FileBrowser({
     return out
   }, [device, driveTransfers])
 
-  if (!device || device.presence !== "online") {
-    return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
-  }
-
-  const copyText = (val: string) =>
-    void navigator.clipboard
-      ?.writeText(val)
-      .then(() => toast.success(t("common.copied")))
-      .catch(() => toast.error(t("common.copyFailed")))
-
-  const uploadEntryToDrive = (entry: DirEntry) => {
-    if (!driveTransfers || entry.is_dir) return
-    driveTransfers.enqueueDeviceFile({
-      device,
-      path: entry.path,
-      name: entry.name,
-      size: entry.size,
-    })
-  }
-
   const treeScrollRef = useRef<HTMLDivElement>(null)
   const flatRows = useMemo(
     () => flattenVisibleFileTree(listing?.entries, expanded, children),
@@ -1648,6 +1699,26 @@ export function FileBrowser({
         : flatRows,
     [flatRows, treeWindow.endIndex, treeWindow.startIndex, treeWindow.virtualized]
   )
+
+  if (!device || device.presence !== "online") {
+    return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
+  }
+
+  const copyText = (val: string) =>
+    void navigator.clipboard
+      ?.writeText(val)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
+
+  const uploadEntryToDrive = (entry: DirEntry) => {
+    if (!driveTransfers || entry.is_dir) return
+    driveTransfers.enqueueDeviceFile({
+      device,
+      path: entry.path,
+      name: entry.name,
+      size: entry.size,
+    })
+  }
 
   const renderFlatRow = (row: FlatFileTreeRow): React.ReactNode => {
     if (row.kind === "empty") {
@@ -1974,6 +2045,8 @@ export function FileBrowser({
           onClick={() => {
             const next = !showHidden
             showHiddenRef.current = next
+            subdirGuardRef.current.syncContext({ showHidden: next })
+            setPending(new Set())
             setShowHidden(next)
             void load(listing?.path ?? missingPath ?? initialPath, next)
           }}
@@ -2104,18 +2177,36 @@ export function FileBrowser({
     )
   }
 
+  const expandAction =
+    !fullscreen && onToggleFullscreen ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={t("md.viewFullscreen")}
+        title={t("md.viewFullscreen")}
+        onClick={onToggleFullscreen}
+        className="text-muted-foreground hover:text-foreground"
+      >
+        <Maximize2Icon className="size-3.5" />
+      </Button>
+    ) : null
+
   return (
-    <div
-      className={cn(
-        "grid min-h-0 min-w-0 max-w-full grid-cols-1 overflow-hidden rounded-card bg-card lg:grid-cols-[minmax(16rem,22rem)_1fr] lg:grid-rows-[minmax(0,1fr)]",
-        className
-      )}
-    >
-      <div className={cn("flex min-h-64 min-w-0 flex-col p-3 lg:min-h-0 lg:border-r lg:border-border", file && "max-lg:hidden")}>
-        {list}
-      </div>
-      <div className={cn("flex min-h-64 min-w-0 flex-col gap-2 p-4 lg:min-h-0", !file && "max-lg:hidden")}>
-        {file ? (
+    <ResizableSplitPane
+      storageKey="aa.v3.device.files.splitWidth.v2"
+      initialWidth={232}
+      minWidth={180}
+      maxWidth={480}
+      minRightWidth={340}
+      className={cn(fullscreen && "min-h-0 flex-1 rounded-none border-t border-border/60", className)}
+      hideLeftOnMobile={Boolean(file)}
+      hideRightOnMobile={!file}
+      leftClassName="p-3"
+      rightClassName="gap-2 p-4"
+      left={list}
+      right={
+        file ? (
           <>
             <div className="lg:hidden">
               <Button variant="ghost" size="xs" onClick={() => setFile(null)}>
@@ -2134,13 +2225,17 @@ export function FileBrowser({
               onSaved={() => void load(listing?.path ?? initialPath)}
               onOpenPath={(nextPath) => (onOpenFile ? onOpenFile(nextPath) : setFile(nextPath))}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
+              extraHeaderAction={expandAction}
               className="flex-1"
             />
           </>
         ) : (
-          <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>
-        )}
-      </div>
-    </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            {expandAction && <div className="flex justify-end">{expandAction}</div>}
+            <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>
+          </div>
+        )
+      }
+    />
   )
 }

@@ -829,8 +829,8 @@ export function TerminalView({
       {/* Status / control bar */}
       <div
         className={cn(
-          "flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-background px-4 py-1.5 text-xs",
-          fill ? "min-h-8 border-t border-border/60" : "min-h-9 rounded-xl"
+          "flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-1.5 text-xs",
+          fill ? "min-h-8 border-t border-border/60 bg-card" : "min-h-9 rounded-xl bg-background px-4"
         )}
       >
         <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -891,7 +891,7 @@ export function TerminalView({
             </Button>
           )}
           {status === "live" && state?.you && (
-            <Button size="xs" variant="outline" onClick={() => session?.release()}>
+            <Button size="xs" variant={fill ? "ghost" : "outline"} className={fill ? "text-muted-foreground hover:text-foreground" : undefined} onClick={() => session?.release()}>
               {t("terminal.release")}
             </Button>
           )}

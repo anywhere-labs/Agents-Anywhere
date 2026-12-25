@@ -36,7 +36,7 @@ describe("Windows titlebar clearance & steer attachments regressions", () => {
     const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
     const steerBlockMatch = thread.match(/case 'steer':\s*\{[\s\S]*?\n\s{12}\}/)
     expect(steerBlockMatch).not.toBeNull()
-    expect(steerBlockMatch![0]).toContain("<UserTurn key={s.key} message={s.message} steer />")
+    expect(steerBlockMatch![0]).toContain("<UserTurn key={s.key} message={s.message} steer outgoing={s.outgoing} />")
     expect(thread).toContain("const files = message.parts.filter")
     expect(thread).toContain("<UserAttachment")
     expect(thread).toContain("{text && (")

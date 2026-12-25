@@ -28,6 +28,7 @@ import {
   EXIT_OK,
   EXIT_USAGE,
 } from "../common/caller.js";
+import { getChannelProfile, resolveChannel, type AppChannel } from "../common/channel.js";
 import { normalizeCliServerUrl, resolveDataDir } from "../common/paths.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 import { CloudHttpError } from "../host/cloud-client.js";
@@ -63,8 +64,6 @@ import {
 } from "./cli-interactive.js";
 import { clearOrchesMcpCache } from "./orches-client.js";
 import { runOrchesCli } from "./orches-cli.js";
-import { defaultLinuxServiceDeps, LinuxServiceManager } from "./service/linux-service.js";
-import { defaultServiceRuntime, runServiceCli } from "./service/service-cli.js";
 import {
   offlineAgentSettings,
   offlineApplyAgentConfig,
@@ -202,6 +201,7 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const BOOLEAN_FLAGS = new Set([
+  "alpha",
   "json",
   "non-interactive",
   "help",
@@ -378,14 +378,17 @@ function formatErrorObject(err: unknown): { exitCode: number; error: Record<stri
   return { exitCode: EXIT_ERROR, error: { code: "error", message } };
 }
 
-function usageText(): string {
+function usageText(channel?: AppChannel): string {
+  const profile = getChannelProfile(channel);
+  const cliCmd = profile.cliCommandNames[1];
   return [
-    `anywhere-cli v${CONNECTOR_VERSION} — Agents Anywhere CLI`,
+    `${cliCmd} v${CONNECTOR_VERSION} — ${profile.cliPathMarker}`,
     "",
-    "Usage: anywhere-cli [global flags] <command> [args...]",
+    `Usage: ${cliCmd} [global flags] <command> [args...]`,
     "",
     "Global flags:",
-    "  --data-dir <dir>        Override data directory (default: ~/.agents-anywhere/connector-v3)",
+    `  --data-dir <dir>        Override data directory (default: ~/${profile.dotDirName}/connector-v3)`,
+    "  --alpha                 Use the isolated Alpha channel (~/.agents-anywhere-alpha, ports 18941/17430)",
     "  --json                  Machine-readable JSON / NDJSON output (implies --non-interactive)",
     "  --non-interactive       Never prompt or block interactively",
     "  -v, --version           Print version",
@@ -421,10 +424,6 @@ function usageText(): string {
     "  lan [status | enable [--port P] [--allow-jump-relay] [--allow-being-relayed] [--no-mdns] | disable | qr [--ttl N] | clients | revoke <pub_key> | discover | peers | peer-add <uri|host:port> [--relay] | peer-remove <id> | peer-relay <id> <on|off>]",
     "  cache clear",
     "  local-token [--scopes s1,s2] [--ttl N] [--principal P] [--tunnel]",
-    "",
-    "Background service (Linux, systemd; asks for your sudo password, runs as you):",
-    "  service install [--replace]   Start the Connector at boot, even before anyone logs in",
-    "  service uninstall | status | start | stop | restart",
     "  orches <subcommand> [args...]  (alias: 'orches' — cross-device orchestration CLI)",
     "",
   ].join("\n");
@@ -920,6 +919,7 @@ async function runInteractivePairingWizard(
 async function runServe(
   parsed: ParsedArgs,
   dataDir: string,
+  channel: AppChannel,
   io: Required<Pick<CliIo, "stdout" | "stderr" | "stdin" | "env">> & CliIo,
 ): Promise<number> {
   const isRpc = parsed.booleans.has("rpc");
@@ -956,6 +956,7 @@ async function runServe(
   const options: ConnectorHostOptions = {
     ...(io.hostOptions ?? {}),
     dataDir,
+    channel,
     mode: isRpc ? "rpc" : "cli",
     ...(hostOpt !== undefined ? { host: hostOpt } : {}),
     ...(portOpt !== undefined ? { port: portOpt } : {}),
@@ -1031,7 +1032,12 @@ function splitOrchesSubcommand(argv: readonly string[]): string[] | null {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
     if (token === "--") return null;
-    if (token === "--json" || token === "--non-interactive") {
+    if (
+      token === "--json" ||
+      token === "--non-interactive" ||
+      token === "--alpha" ||
+      token.startsWith("--alpha=")
+    ) {
       leadingGlobalFlags.push(token);
       continue;
     }
@@ -1091,6 +1097,11 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
   const isJson = parsed.booleans.has("json");
   const isRpc = parsed.booleans.has("rpc");
   const nonInteractive = isJson || parsed.booleans.has("non-interactive") || !isTTY;
+  const channel = resolveChannel({
+    ...(parsed.booleans.has("alpha") ? { alpha: true } : {}),
+    env,
+  });
+  const channelProfile = getChannelProfile(channel);
 
   if (parsed.booleans.has("version")) {
     if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { version: CONNECTOR_VERSION } })}\n`);
@@ -1098,16 +1109,16 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
     return EXIT_OK;
   }
   if (parsed.booleans.has("help") || parsed.positionals.length === 0) {
-    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: usageText() } })}\n`);
-    else stdout.write(usageText());
+    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: usageText(channel) } })}\n`);
+    else stdout.write(usageText(channel));
     return EXIT_OK;
   }
 
-  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env);
+  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env, { channel });
   const [command, ...rest] = parsed.positionals;
 
   if (command === "serve") {
-    return runServe(parsed, dataDir, { ...rawIo, stdout, stderr, stdin, env });
+    return runServe(parsed, dataDir, channel, { ...rawIo, stdout, stderr, stdin, env });
   }
 
   if (command === "mcp" && rest[0] === "serve") {
@@ -1122,35 +1133,9 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
     return EXIT_OK;
   }
 
-  if (command === "service") {
-    const sudoCanPrompt =
-      !isJson && !parsed.booleans.has("non-interactive") && (rawIo.isTTY ?? Boolean(process.stdin.isTTY));
-    return runServiceCli(
-      { sub: rest[0], replace: parsed.booleans.has("replace") },
-      {
-        platform: process.platform,
-        createManager: () =>
-          new LinuxServiceManager(
-            defaultLinuxServiceDeps(env, (dir) => stopRunningInstance(dir, "service_install", 10_000), {
-              // sudo reads the password from the terminal, so piping stdout (`| tee`) must not disable the prompt.
-              interactive: sudoCanPrompt,
-              announce: sudoCanPrompt
-                ? () => stderr.write("Administrator access is needed to change the system service.\n")
-                : undefined,
-            }),
-            dataDir,
-            CONNECTOR_VERSION,
-          ),
-        resolveRuntime: () => defaultServiceRuntime(env),
-        stdout,
-        stderr,
-        json: isJson,
-      },
-    );
-  }
-
   const offlineCtx: OfflineContext = {
     dataDir,
+    channel,
     env,
     ...(rawIo.fetchImpl ? { fetchImpl: rawIo.fetchImpl } : {}),
     ...(rawIo.probeBinary ? { probeBinary: rawIo.probeBinary } : {}),
@@ -1289,7 +1274,8 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         );
 
         const installSignals = rawIo.installSignalHandlers !== false;
-        const retryCmd = rawIo.fromOrches ? "orches login" : "anywhere-cli login";
+        const [orchesCmd, cliCmd] = channelProfile.cliCommandNames;
+        const retryCmd = rawIo.fromOrches ? `${orchesCmd} login` : `${cliCmd} login`;
         return await withSigintAbort(installSignals, async (signal) => {
           const statusLine = createStatusLine(stdout, isTTY);
           const startedAtMs = Date.now();
@@ -1314,6 +1300,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
                 online: Boolean(liveStatus?.online),
                 mode: liveStatus?.mode ?? null,
                 ...(rawIo.fromOrches ? { fromOrches: true } : {}),
+                channel,
                 style,
               }),
             );

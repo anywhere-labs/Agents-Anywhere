@@ -50,6 +50,7 @@ import {
   SettingsIcon,
   ShieldIcon,
   SlidersHorizontalIcon,
+  SmartphoneIcon,
   SquarePenIcon,
   Trash2Icon,
   UserPlusIcon,
@@ -127,8 +128,11 @@ import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dia
 import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { useIsMobileWeb } from "@/hooks/use-mobile"
+import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { shouldShowMobileConnectNav } from "@/lib/platform/download-url"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { useAssistant } from "@/lib/state/assistant-context"
@@ -156,6 +160,7 @@ import {
   formatProjectDisplayName,
   isRemoteEncryptedDevice,
   partitionSidebarSessions,
+  prependCreatedProjectToOrder,
   sessionHref,
   sessionKey,
   tildePath,
@@ -395,6 +400,11 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
   const activeDriveTransfers = driveTransfers?.activeCount ?? 0
+  const isMobileWeb = useIsMobileWeb()
+  const showMobileConnect = shouldShowMobileConnectNav({
+    isMobileWeb,
+    isMobileEmbed: isNativeMobileBridgeActive(),
+  })
 
   // Unified sidebar page-flip state (2-pane horizontal slide track):
   // - Default mode: clicking Orches, Admin, or a remote encrypted device slides Pane 1 left and brings Pane 2 in from right.
@@ -1034,6 +1044,18 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       const id = await ensureProjectId(project.deviceId, project)
       const wasPinned = Boolean(project.pinned)
       await updateDeviceProject(project.deviceId, id, { pinned: false, archived: true })
+      setPrefs((p) => {
+        const nextOrder = p.projectOrder?.filter((k) => k !== project.key)
+        const nextPinnedOrder = p.pinnedProjectOrder?.filter((k) => k !== project.key)
+        const patch: Partial<typeof p> = {}
+        if (p.projectOrder && nextOrder && nextOrder.length !== p.projectOrder.length) {
+          patch.projectOrder = nextOrder
+        }
+        if (p.pinnedProjectOrder && nextPinnedOrder && nextPinnedOrder.length !== p.pinnedProjectOrder.length) {
+          patch.pinnedProjectOrder = nextPinnedOrder
+        }
+        return patch
+      })
       toast.success(t("projects.hiddenToast"), {
         action: {
           label: t("common.undo"),
@@ -2135,6 +2157,18 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     </SidebarMenuItem>
   )
 
+  const mobileConnectRow = (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        isActive={pathname === "/mobile" || pathname === "/mobile/"}
+        render={<Link href="/mobile" scroll={false} onClick={closeOnMobile} />}
+      >
+        <SmartphoneIcon />
+        <span className="min-w-0 flex-1 truncate">{t("shell.navMobileConnect")}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+
   const renderOrchesConversationItems = () => (
     <SidebarMenu>
       {conversations.length === 0 && (
@@ -2777,6 +2811,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
               </SidebarMenuButton>
             </SidebarMenuItem>
             {driveEnabled && driveRow}
+            {showMobileConnect && mobileConnectRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -2794,6 +2829,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {newConversationRow()}
             {orchesEnabled && orchesRow}
             {driveEnabled && driveRow}
+            {showMobileConnect && mobileConnectRow}
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -3329,15 +3365,17 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 <BookOpenIcon />
                 <span>{t("shell.navHelp")}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => {
-                  closeOnMobile()
-                  openMobileLoginQr()
-                }}
-              >
-                <QrCodeIcon />
-                <span>{t("settings.mobileLoginTitle")}</span>
-              </DropdownMenuItem>
+              {!showMobileConnect && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    closeOnMobile()
+                    openMobileLoginQr()
+                  }}
+                >
+                  <QrCodeIcon />
+                  <span>{t("settings.mobileLoginTitle")}</span>
+                </DropdownMenuItem>
+              )}
               {(() => {
                 const desktopBridge = getDesktopBridge()
                 const webUrl = webAppUrlForServer(activeAccount.serverUrl)
@@ -3486,10 +3524,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         onCreate={async ({ deviceId, cwd, name }) => {
           const created = await ensureDeviceProject(deviceId, cwd, name)
           const key = `${deviceId}:${created.cwd}`
-          setPrefs((p) => ({
-            projectsSectionOpen: true,
-            expandedProjects: toggleIn(p.expandedProjects ?? [], key, true),
-          }))
+          const unfilteredRegularKeys = buildSidebarSections({
+            devices,
+            sessions,
+            deviceProjectsMap,
+            deviceSortModes,
+            localPins: pins,
+            filter: DEFAULT_SIDEBAR_FILTER,
+            excludedDeviceIds,
+            tempContext,
+            projectOrder: prefs.projectOrder,
+            pinnedProjectOrder: prefs.pinnedProjectOrder,
+          }).regularProjects.map((g) => g.key)
+          setPrefs((p) => {
+            const nextProjectOrder = prependCreatedProjectToOrder(p.projectOrder, unfilteredRegularKeys, key)
+            return {
+              projectsSectionOpen: true,
+              expandedProjects: toggleIn(p.expandedProjects ?? [], key, true),
+              ...(nextProjectOrder ? { projectOrder: nextProjectOrder } : {}),
+            }
+          })
           toast.success(t("common.saved"))
         }}
         onEdit={async ({ deviceId, projectId, cwd, originalName, name }) => {

@@ -11,6 +11,7 @@ import { ThreadEnvContext, type OpenTarget, type ThreadEnv } from "@/components/
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
 import { Button } from "@/components/ui/button"
+import { canonicalAppNavUrl } from "@/lib/nav-links"
 
 import type { Appearance, EmbedController, View } from "./controller"
 import { PLACEHOLDER_IMAGE } from "./file-cache"
@@ -70,7 +71,9 @@ export function ConversationView({
           ? controller.openLink(target.url)
           : target.kind === "drive"
             ? controller.openLink(target.ref)
-            : controller.openFile(target.path, target.line),
+            : target.kind === "app_route"
+              ? controller.openLink(canonicalAppNavUrl(target.route))
+              : controller.openFile(target.path, target.line),
       copy: (text) => controller.copy(text),
       haptic: (style) => controller.haptic(style),
       // Native has its own sheets: no in-page fullscreen or downloads (a WebView cannot save files).

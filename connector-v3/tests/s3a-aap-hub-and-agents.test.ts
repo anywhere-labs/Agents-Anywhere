@@ -88,6 +88,10 @@ class AgentStore {
   failStart = false;
   /** `session/new` answers "authentication required" (JSON-RPC -32000) until someone signs in. */
   authRequired = false;
+  /** Fail `session/new` with a transient error when set. */
+  failCreate: string | null = null;
+  /** Fail `session/prompt` with a transient error when set. */
+  failPrompt: string | null = null;
   /** Widen the window in which the hub has an enabled agent that is not running yet. */
   startDelayMs = 0;
   supportsDelete = true;
@@ -234,6 +238,7 @@ class MockAcpAgent {
       }
       case "session/new": {
         if (store.authRequired) throw new JsonRpcRemoteError({ code: -32000, message: "Authentication required" });
+        if (store.failCreate) throw new JsonRpcRemoteError({ code: -32001, message: store.failCreate });
         const id = `${store.prefix}_new_${store.nextId++}`;
         store.sessions.set(id, { id, cwd: String(params.cwd), title: "New session" });
         return { sessionId: id, configOptions: this.configOptions() };
@@ -266,6 +271,7 @@ class MockAcpAgent {
         return { sessionId: id, configOptions: this.configOptions() };
       }
       case "session/prompt": {
+        if (store.failPrompt) throw new JsonRpcRemoteError({ code: -32001, message: store.failPrompt });
         const sid = String(params.sessionId);
         const text = (params.prompt as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
         if (store.version === 2) {
@@ -744,11 +750,11 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   assert.equal(forked.session.forked_from?.session_id, sessionId);
   assert.equal(h.stateDb.getSessionMeta(forked.session.id)!.forked_from, sessionId);
 
-  // selections persist the device's "last config" and the caps cache; inspect_context uses both
+  // selections persist the device's "last config" (user preference), while agent_caps never caches selections
   await aap.setSelections(sessionId, { model: "m1" });
   assert.deepEqual(h.stateDb.getLastSessionConfig("claude"), { model: "m1" });
   const caps = h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude");
-  assert.ok(caps && caps.data.selections.some((s) => s.id === "model"));
+  assert.deepEqual(caps?.data.selections ?? [], []);
   const ctxInfo = await aap.inspectContext({ agent: "claude", cwd: "/work/alpha" });
   assert.equal(ctxInfo.agent.id, "claude");
   assert.equal(ctxInfo.selections.find((s) => s.id === "model")?.value, "m1");
@@ -2037,24 +2043,25 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
   const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
 
-  // 1. Deletable ACP agent: cold inspectContext probes once, deletes probe, caches in agent_caps,
-  //    and after idle sleep + wake seeds initialCatalog so inspectContext makes ZERO session/new calls.
+  // 1. Deletable ACP agent: cold inspectContext probes once and deletes probe without caching selections in agent_caps.
+  //    After idle sleep + wake, the adapter owns its own catalog probing instead of receiving Connector-cached selections.
   await hub.enableAgent("claude");
   const coldDel = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
   assert.equal(coldDel.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.claude![0]!.callsOf("session/new").length, 1);
   assert.equal(h.instances.claude![0]!.callsOf("session/delete").length, 1);
   assert.equal(deletable.sessions.size, 0);
-  assert.ok(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections.length);
+  assert.deepEqual(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections ?? [], []);
 
-  // Trigger idle sleep then wake on inspectContext -> new process starts seeded from agent_caps with 0 probes!
+  // Trigger idle sleep then wake on inspectContext -> fresh adapter recomputes live without Connector seeding initialCatalog.
   h.stateDb.updateSettings({ idleSleepSeconds: 60 });
   h.clock.now += 120_000;
   assert.equal(hub.idleTick(), true);
   const warmAfterWake = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
   assert.equal(warmAfterWake.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.claude!.length, 2);
-  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 0);
+  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 1);
+  assert.equal(h.instances.claude![1]!.callsOf("session/delete").length, 1);
 
   // 2. Non-deletable ACP agent: cold inspectContext keeps a hidden promotable draft; createSession adopts it!
   await hub.enableAgent("codex");
@@ -2068,7 +2075,9 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(promoted.session.id, "codex:opencode_new_1");
   assert.equal(promoted.session.selections.find((s) => s.id === "model")?.value, "m2");
 
-  // 3. Passive learning from hydrating an existing session populates agent_caps without any session/new probe
+  // 3. Hydrating an existing session must NOT pollute new-session defaults (AAP #27):
+  //    the first inspectContext probes once (keeping a promotable draft) instead of reusing historical session values,
+  //    and createSession adopts that draft without opening a second session.
   h.stores.passive = passive;
   h.stateDb.upsertCustomAgent({
     agentId: "passive",
@@ -2085,10 +2094,13 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const snap = await aap.getSnapshot({ session_id: "passive:cur_hist_1" });
   assert.equal(snap.session.selections.find((s) => s.id === "model")?.value, "m1");
-  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length, 1);
+  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const afterPassive = await aap.inspectContext({ agent: "passive", cwd: "/work/cur" });
   assert.equal(afterPassive.selections.find((s) => s.id === "model")?.value, "m1");
-  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 0);
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 1);
+  const adoptedPassive = await aap.createSession({ agent: "passive", cwd: "/work/cur" });
+  assert.equal(adoptedPassive.session.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 1);
 });
 
 test("S3a: locked_by_other_writer read-only session never pollutes cached agent session_capabilities or commands", async (t) => {
@@ -2160,7 +2172,7 @@ test("S3a: locked_by_other_writer read-only session never pollutes cached agent 
   assert.equal(cached.session_capabilities?.send?.available, true);
   assert.equal(cached.session_capabilities?.send?.reason, undefined);
   assert.equal(cached.commands.find((c) => c.id === "compact")?.disabled, undefined);
-  assert.equal(cached.selections.find((s) => s.id === "model")?.options?.length, 2);
+  assert.deepEqual(cached.selections, []);
 });
 
 test("S3a: createSession places new conversation first in both recent and manual modes and persists post-initial_send updated_at", async (t) => {
@@ -2448,4 +2460,107 @@ test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI an
       err.code === "not_found" &&
       /Claude Code CLI was not found/i.test(err.message),
   );
+});
+
+test("createSessionWithDedup reuses already-created session when initial_send fails and caller retries with same client_request_id (P2-1)", async (t) => {
+  const h = makeHarness(t);
+  await h.hub.start();
+  await h.hub.enableAgent("claude");
+
+  const initialCount = h.stores.claude!.sessions.size;
+
+  // 1. Creation succeeds (creates S1) while initial_send fails transiently.
+  h.stores.claude!.failPrompt = "transient prompt error";
+  await assert.rejects(
+    () =>
+      h.hub.createSessionWithDedup(
+        {
+          agent: "claude",
+          cwd: "/work/alpha",
+          client_request_id: "req_partial_1",
+          initial_send: {
+            client_msg_id: "msg_partial_1",
+            parts: [{ type: "text", text: "first turn hello" }],
+          },
+        },
+        {},
+      ),
+    /transient prompt error/i,
+  );
+
+  // Exactly 1 new session was created; failure was NOT cached as a full success.
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+  const mock = h.instances.claude![0]!;
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 1);
+
+  // 2. Prompt delivery recovers; retry with the exact same client_request_id & client_msg_id.
+  h.stores.claude!.failPrompt = null;
+  const recovered = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_partial_1",
+      initial_send: {
+        client_msg_id: "msg_partial_1",
+        parts: [{ type: "text", text: "first turn hello" }],
+      },
+    },
+    {},
+  );
+
+  // Still ONLY 1 session created (no duplicate S2!), and initial message delivered cleanly to S1.
+  assert.equal(recovered.deduplicated, false);
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 2);
+  assert.ok(recovered.response.send_result);
+  const createdNativeId = recovered.response.session.native_session_id;
+  assert.equal(mock.callsOf("session/prompt")[1]?.sessionId, createdNativeId);
+
+  // 3. A subsequent retry with the same client_request_id returns cached full success without re-creating or re-sending.
+  const deduped = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_partial_1",
+      initial_send: {
+        client_msg_id: "msg_partial_1",
+        parts: [{ type: "text", text: "first turn hello" }],
+      },
+    },
+    {},
+  );
+  assert.equal(deduped.deduplicated, true);
+  assert.equal(deduped.response.session.id, recovered.response.session.id);
+  assert.equal(mock.callsOf("session/new").length, 1);
+  assert.equal(mock.callsOf("session/prompt").length, 2);
+
+  // 4. If session creation itself fails before any session exists, retrying with the same client_request_id creates cleanly.
+  h.stores.claude!.failCreate = "transient create failure";
+  await assert.rejects(
+    () =>
+      h.hub.createSessionWithDedup(
+        {
+          agent: "claude",
+          cwd: "/work/alpha",
+          client_request_id: "req_create_fail_1",
+        },
+        {},
+      ),
+    /transient create failure/i,
+  );
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 1);
+
+  h.stores.claude!.failCreate = null;
+  const createdAfterFail = await h.hub.createSessionWithDedup(
+    {
+      agent: "claude",
+      cwd: "/work/alpha",
+      client_request_id: "req_create_fail_1",
+    },
+    {},
+  );
+  assert.equal(createdAfterFail.deduplicated, false);
+  assert.equal(h.stores.claude!.sessions.size, initialCount + 2);
 });

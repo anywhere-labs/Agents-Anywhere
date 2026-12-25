@@ -64,6 +64,30 @@ function stringListEqual(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+function pendingInteractionsEqual(
+  a: SessionSummary["pending_interactions"],
+  b: SessionSummary["pending_interactions"]
+): boolean {
+  const la = a?.length ?? 0
+  const lb = b?.length ?? 0
+  if (la !== lb) return false
+  if (la === 0) return true
+  for (let i = 0; i < la; i++) {
+    const pa = a![i]!
+    const pb = b![i]!
+    if (
+      pa.id !== pb.id ||
+      pa.role !== pb.role ||
+      pa.blocking !== pb.blocking ||
+      pa.title !== pb.title ||
+      pa.created_at !== pb.created_at
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * Compare all conversation-list-visible fields of two `SessionSummary` items.
  * Intentionally ignores `layout` (side-panel tab state is synced per-conversation via `aap.v1.Sessions/watch`)
@@ -85,6 +109,8 @@ export function sessionSummaryListEqual(a: SessionSummary, b: SessionSummary): b
     (a.last_actor_role ?? null) === (b.last_actor_role ?? null) &&
     (a.last_actor_user_id ?? null) === (b.last_actor_user_id ?? null) &&
     (a.last_interrupted_at ?? null) === (b.last_interrupted_at ?? null) &&
+    (a.forked_from ?? null) === (b.forked_from ?? null) &&
+    pendingInteractionsEqual(a.pending_interactions, b.pending_interactions) &&
     a.updated_at === b.updated_at
   )
 }

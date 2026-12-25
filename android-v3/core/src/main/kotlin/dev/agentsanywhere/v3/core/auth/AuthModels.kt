@@ -170,6 +170,7 @@ data class PushConfigResponse(
     @SerialName("web_push_enabled") val webPushEnabled: Boolean = false,
     @SerialName("vapid_public_key") val vapidPublicKey: String? = null,
     @SerialName("apns_live_activity_enabled") val apnsLiveActivityEnabled: Boolean = false,
+    @SerialName("apns_live_activity_push_to_start_enabled") val apnsLiveActivityPushToStartEnabled: Boolean = false,
 )
 
 @Serializable
@@ -178,6 +179,14 @@ data class PutMobilePushTokenRequest(
     val platform: String = "android",
     @SerialName("push_token") val pushToken: String,
     val label: String? = null,
+    @SerialName("notifications_enabled") val notificationsEnabled: Boolean? = null,
+    @SerialName("notify_on_approval") val notifyOnApproval: Boolean? = null,
+    @SerialName("notify_on_question") val notifyOnQuestion: Boolean? = null,
+    @SerialName("notify_on_complete") val notifyOnComplete: Boolean? = null,
+    @SerialName("notify_on_error") val notifyOnError: Boolean? = null,
+    @SerialName("notify_sound") val notifySound: Boolean? = null,
+    @SerialName("question_sound_enabled") val questionSoundEnabled: Boolean? = null,
+    @SerialName("notify_shared_activity") val notifySharedActivity: Boolean? = null,
 )
 
 @Serializable
@@ -196,12 +205,29 @@ data class DeleteMobilePushTokenResponse(
 @Serializable
 data class PushPreferencesResponse(
     @SerialName("notify_shared_activity") val notifySharedActivity: Boolean = false,
+    @SerialName("notify_on_approval") val notifyOnApproval: Boolean = true,
+    @SerialName("notify_on_question") val notifyOnQuestion: Boolean = true,
+    @SerialName("notify_on_complete") val notifyOnComplete: Boolean = true,
+    @SerialName("notify_on_error") val notifyOnError: Boolean = true,
+    @SerialName("notify_sound") val notifySound: Boolean = true,
 )
 
 @Serializable
 data class PutPushPreferencesRequest(
-    @SerialName("notify_shared_activity") val notifySharedActivity: Boolean = false,
-)
+    @SerialName("notify_shared_activity") val notifySharedActivity: Boolean? = null,
+    @SerialName("notify_on_approval") val notifyOnApproval: Boolean? = null,
+    @SerialName("notify_on_question") val notifyOnQuestion: Boolean? = null,
+    @SerialName("notify_on_complete") val notifyOnComplete: Boolean? = null,
+    @SerialName("notify_on_error") val notifyOnError: Boolean? = null,
+    @SerialName("notify_sound") val notifySound: Boolean? = null,
+) {
+    fun hasExtendedFields(): Boolean =
+        notifyOnApproval != null ||
+            notifyOnQuestion != null ||
+            notifyOnComplete != null ||
+            notifyOnError != null ||
+            notifySound != null
+}
 
 // ── Mobile QR Code Login & RFC 8628 Device Flow ──
 
@@ -255,7 +281,7 @@ object ShareInviteLinkParser {
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path.orEmpty()
         val isHttpShare = (scheme == "https" || scheme == "http") && path.contains("/share/accept")
-        val isAppShare = scheme == "agents-anywhere" && (
+        val isAppShare = dev.agentsanywhere.v3.core.AppChannelConfig.current.acceptsUrlScheme(scheme) && (
             (host == "share" && path.startsWith("/accept")) || path.contains("/share/accept")
             )
         if (!isHttpShare && !isAppShare) return null
@@ -530,4 +556,5 @@ class ControlHttpException(
     val isUnauthorized: Boolean get() = statusCode == 401
     val isNotFound: Boolean get() = statusCode == 404
     val isMethodNotAllowed: Boolean get() = statusCode == 405
+    val isUnprocessableEntity: Boolean get() = statusCode == 422
 }

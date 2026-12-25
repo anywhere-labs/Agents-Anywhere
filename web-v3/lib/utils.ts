@@ -3,6 +3,9 @@ import { extendTailwindMerge } from "tailwind-merge"
 
 const twMerge = extendTailwindMerge({
   extend: {
+    theme: {
+      radius: ["card"],
+    },
     classGroups: {
       "font-size": [{ text: ["reading", "display", "heading"] }],
     },

@@ -25,6 +25,7 @@ enum NewSessionSheetKind: Identifiable {
     case directoryBrowser
     case model
     case deviceFilePicker
+    case documentPicker
     case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
     case previewAttachment(DraftAttachment)
 
@@ -36,6 +37,7 @@ enum NewSessionSheetKind: Identifiable {
         case .directoryBrowser: "directoryBrowser"
         case .model: "model"
         case .deviceFilePicker: "deviceFilePicker"
+        case .documentPicker: "documentPicker"
         case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
         case .previewAttachment(let att): "preview:\(att.id)"
         }
@@ -112,12 +114,11 @@ private struct NewSessionLastStartRecord: Codable {
     var deviceID: String?
     var agentByDevice: [String: String] = [:]
     var directoryByDevice: [String: String] = [:]
-    var configByDeviceAgent: [String: [String: JSONValue]] = [:]
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case deviceID, agentByDevice, directoryByDevice, configByDeviceAgent
+        case deviceID, agentByDevice, directoryByDevice
     }
 
     init(from decoder: Decoder) throws {
@@ -125,7 +126,6 @@ private struct NewSessionLastStartRecord: Codable {
         deviceID = try c.decodeIfPresent(String.self, forKey: .deviceID)
         agentByDevice = try c.decodeIfPresent([String: String].self, forKey: .agentByDevice) ?? [:]
         directoryByDevice = try c.decodeIfPresent([String: String].self, forKey: .directoryByDevice) ?? [:]
-        configByDeviceAgent = try c.decodeIfPresent([String: [String: JSONValue]].self, forKey: .configByDeviceAgent) ?? [:]
     }
 }
 
@@ -175,6 +175,8 @@ final class NewSessionController {
 
     private var lastStart = NewSessionLastStartStore.load()
     private var draftSaveTask: Task<Void, Never>?
+    private var inspectTask: Task<Void, Never>?
+    private var inspectGeneration: UInt64 = 0
     private var baselineKey: String = ""
 
     init(appModel: AppModel) {
@@ -230,15 +232,16 @@ final class NewSessionController {
         return true
     }
 
-    private var activeDeviceAgentKey: String? {
-        guard !selectedDeviceID.isEmpty, !selectedAgentID.isEmpty else { return nil }
-        return "\(selectedDeviceID):\(selectedAgentID)"
-    }
-
-    private func loadPersistedSelectionOverrides() {
-        if let key = activeDeviceAgentKey {
-            draftSelectionValues = lastStart.configByDeviceAgent[key] ?? [:]
-        } else {
+    private func resetEphemeralContextState(clearDraftPicks: Bool) {
+        inspectTask?.cancel()
+        inspectTask = nil
+        inspectGeneration &+= 1
+        isInspecting = false
+        contextSelections = []
+        contextCommands = []
+        baselineSelections = []
+        baselineKey = ""
+        if clearDraftPicks {
             draftSelectionValues = [:]
         }
     }
@@ -248,6 +251,10 @@ final class NewSessionController {
     }
 
     func applyPreset(deviceID: String?, agentID: String?, cwd: String?) async {
+        let previousDeviceID = selectedDeviceID
+        let previousAgentID = selectedAgentID
+        let previousCwd = directoryChoice.rpcCwd
+
         let devices = appModel.devices
         if let deviceID, !deviceID.isEmpty, devices.contains(where: { $0.id == deviceID }) {
             selectedDeviceID = deviceID
@@ -278,10 +285,26 @@ final class NewSessionController {
             selectedAgentID = agentID
         } else if !selectedDeviceID.isEmpty, let rememberedAgent = lastStart.agentByDevice[selectedDeviceID] {
             selectedAgentID = rememberedAgent
+        } else if selectedDeviceID != previousDeviceID {
+            selectedAgentID = ""
+        }
+
+        let targetChanged =
+            selectedDeviceID != previousDeviceID ||
+            selectedAgentID != previousAgentID ||
+            directoryChoice.rpcCwd != previousCwd
+        if targetChanged {
+            resetEphemeralContextState(
+                clearDraftPicks: selectedDeviceID != previousDeviceID || selectedAgentID != previousAgentID
+            )
         }
 
         if !selectedDeviceID.isEmpty {
-            await loadInventory(deviceID: selectedDeviceID)
+            if loadingDevices.contains(selectedDeviceID) {
+                await refreshInspectContext()
+            } else {
+                await loadInventory(deviceID: selectedDeviceID)
+            }
         }
     }
 
@@ -304,6 +327,7 @@ final class NewSessionController {
             inventories[deviceID] = agents
 
             if deviceID == selectedDeviceID {
+                let prevAgent = selectedAgentID
                 let remembered = lastStart.agentByDevice[deviceID]
                 if selectedAgentID.isEmpty || !agents.contains(where: { $0.id == selectedAgentID }) {
                     if let remembered, agents.contains(where: { $0.id == remembered }) {
@@ -314,7 +338,9 @@ final class NewSessionController {
                             ?? ""
                     }
                 }
-                loadPersistedSelectionOverrides()
+                if selectedAgentID != prevAgent {
+                    resetEphemeralContextState(clearDraftPicks: true)
+                }
                 await refreshInspectContext()
             }
         } catch {
@@ -415,9 +441,7 @@ final class NewSessionController {
                 }
             }
             if selectedAgentID != prevSelected {
-                baselineSelections = []
-                baselineKey = ""
-                loadPersistedSelectionOverrides()
+                resetEphemeralContextState(clearDraftPicks: true)
                 await refreshInspectContext()
             } else if addedNewAgent {
                 Task { await self.loadInventory(deviceID: deviceID) }
@@ -436,9 +460,7 @@ final class NewSessionController {
         guard selectedDeviceID != deviceID else { return }
         selectedDeviceID = deviceID
         errorMessage = nil
-        contextSelections = []
-        baselineSelections = []
-        baselineKey = ""
+        resetEphemeralContextState(clearDraftPicks: true)
         directoryChoice = .deserialize(lastStart.directoryByDevice[deviceID])
         selectedAgentID = lastStart.agentByDevice[deviceID] ?? ""
         rememberCurrentSelection()
@@ -449,10 +471,8 @@ final class NewSessionController {
                     ?? cachedAgents.first?.id
                     ?? ""
             }
-            loadPersistedSelectionOverrides()
             await refreshInspectContext()
         } else {
-            loadPersistedSelectionOverrides()
             await loadInventory(deviceID: deviceID)
         }
     }
@@ -461,29 +481,35 @@ final class NewSessionController {
         guard selectedAgentID != agentID else { return }
         selectedAgentID = agentID
         errorMessage = nil
-        baselineSelections = []
-        baselineKey = ""
+        resetEphemeralContextState(clearDraftPicks: true)
         rememberCurrentSelection()
-        loadPersistedSelectionOverrides()
         await refreshInspectContext()
     }
 
     func selectDirectory(_ choice: NewSessionDirectoryChoice) async {
         directoryChoice = choice
         errorMessage = nil
+        resetEphemeralContextState(clearDraftPicks: false)
         rememberCurrentSelection()
         await refreshInspectContext()
     }
 
     func setDraftSelection(id: String, value: JSONValue) {
-        draftSelectionValues[id] = value
-        if let key = activeDeviceAgentKey {
-            var map = lastStart.configByDeviceAgent[key] ?? [:]
-            map[id] = value
-            lastStart.configByDeviceAgent[key] = map
-            NewSessionLastStartStore.save(lastStart)
+        draftSelectionValues = ComposerSelectionDiff.applyDraftPick(
+            draftSelectionValues,
+            id: id,
+            value: value,
+            selections: contextSelections
+        )
+        scheduleRefreshInspectContext()
+    }
+
+    private func scheduleRefreshInspectContext() {
+        inspectTask?.cancel()
+        inspectTask = Task { [weak self] in
+            guard let self else { return }
+            await self.refreshInspectContext()
         }
-        Task { await refreshInspectContext() }
     }
 
     private func rememberCurrentSelection() {
@@ -497,6 +523,8 @@ final class NewSessionController {
     }
 
     func refreshInspectContext() async {
+        inspectGeneration &+= 1
+        let gen = inspectGeneration
         guard !selectedDeviceID.isEmpty,
               !selectedAgentID.isEmpty,
               let device = selectedDevice,
@@ -504,25 +532,41 @@ final class NewSessionController {
         else {
             contextSelections = []
             contextCommands = []
+            baselineSelections = []
+            baselineKey = ""
+            isInspecting = false
             return
         }
+        let targetDeviceID = selectedDeviceID
+        let targetAgentID = selectedAgentID
+        let targetCwd = directoryChoice.rpcCwd
+        let draftValues = draftSelectionValues
+        let inspectKey = "\(targetDeviceID):\(targetAgentID):\(targetCwd ?? "")"
+        let isStillCurrent = { [weak self] () -> Bool in
+            guard let self, !Task.isCancelled else { return false }
+            return self.inspectGeneration == gen
+                && self.selectedDeviceID == targetDeviceID
+                && self.selectedAgentID == targetAgentID
+                && self.directoryChoice.rpcCwd == targetCwd
+        }
+
         isInspecting = true
-        defer { isInspecting = false }
+        defer {
+            if inspectGeneration == gen {
+                isInspecting = false
+            }
+        }
         do {
-            let agentID = selectedAgentID
-            let rpcCwd = directoryChoice.rpcCwd
-            let draftValues = draftSelectionValues
-            let needsBaseline = (baselineKey != "\(selectedDeviceID):\(agentID):\(rpcCwd ?? "")")
-            let inspectKey = "\(selectedDeviceID):\(agentID):\(rpcCwd ?? "")"
+            let needsBaseline = (baselineKey != inspectKey)
             if needsBaseline {
-                // Capture clean baseline (without draft overrides) first when device/agent/cwd changes, 1:1 with Web v3.
-                if let baseResp = try? await appModel.tunnels.withAAPAgents(for: selectedDeviceID, operation: { client in
+                if let baseResp = try? await appModel.tunnels.withAAPAgents(for: targetDeviceID, operation: { client in
                     try await client.inspectContext(
-                        agent: agentID,
-                        cwd: rpcCwd,
+                        agent: targetAgentID,
+                        cwd: targetCwd,
                         draftSelections: nil
                     )
                 }) {
+                    guard isStillCurrent() else { return }
                     baselineSelections = baseResp.selections
                     baselineKey = inspectKey
                     if draftValues.isEmpty {
@@ -532,29 +576,22 @@ final class NewSessionController {
                     }
                 }
             }
-            let resp = try await appModel.tunnels.withAAPAgents(for: selectedDeviceID) { client in
+            guard isStillCurrent() else { return }
+            let resp = try await appModel.tunnels.withAAPAgents(for: targetDeviceID) { client in
                 try await client.inspectContext(
-                    agent: agentID,
-                    cwd: rpcCwd,
+                    agent: targetAgentID,
+                    cwd: targetCwd,
                     draftSelections: draftValues.isEmpty ? nil : draftValues
                 )
             }
+            guard isStillCurrent() else { return }
             contextSelections = resp.selections
             contextCommands = resp.commands
-            // Drop any stale persisted override whose value is no longer offered after a model/agent switch.
-            var pruned = false
-            for sel in resp.selections {
-                guard let chosen = draftSelectionValues[sel.id]?.stringValue,
-                      let opts = sel.options, !opts.isEmpty
-                else { continue }
-                if !opts.contains(where: { $0.value == chosen }) {
-                    draftSelectionValues.removeValue(forKey: sel.id)
-                    pruned = true
-                }
-            }
-            if pruned, let key = activeDeviceAgentKey {
-                lastStart.configByDeviceAgent[key] = draftSelectionValues
-                NewSessionLastStartStore.save(lastStart)
+            if !draftSelectionValues.isEmpty {
+                draftSelectionValues = ComposerSelectionDiff.pruneDraftPicks(
+                    draftSelectionValues,
+                    against: resp.selections
+                )
             }
         } catch {
             // Optional context prefill failure never blocks session creation.
@@ -607,21 +644,26 @@ final class NewSessionController {
             }
             let parts = ComposerMessageParts.build(text: compiledPrompt, attachments: attachmentParts)
 
-            let effectiveConfig = ComposerSelectionDiff.changedPicks(
-                baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
-                shown: resolvedSelections,
-                explicitPicks: draftSelectionValues
-            )
+            let effectiveConfig: [String: JSONValue] = contextSelections.isEmpty
+                ? draftSelectionValues
+                : ComposerSelectionDiff.changedPicks(
+                    baseline: baselineSelections.isEmpty ? contextSelections : baselineSelections,
+                    shown: resolvedSelections,
+                    explicitPicks: draftSelectionValues
+                )
             let agentID = selectedAgentID
             let finalParts = parts
-            let created = try await appModel.tunnels.withAAPSessions(for: selectedDeviceID, preDispatchOnly: true) { sessions in
-                try await sessions.create(
-                    agent: agentID,
-                    cwd: targetCwd,
-                    selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
-                    initialSendParts: finalParts.isEmpty ? nil : finalParts
-                )
-            }
+            let clientRequestID = UUID().uuidString
+            let initialClientMsgID = finalParts.isEmpty ? nil : UUID().uuidString
+            let created = try await appModel.tunnels.createSession(
+                deviceID: selectedDeviceID,
+                clientRequestID: clientRequestID,
+                agent: agentID,
+                cwd: targetCwd,
+                selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
+                initialSendParts: finalParts.isEmpty ? nil : finalParts,
+                initialClientMsgID: initialClientMsgID
+            )
             rememberCurrentSelection()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
@@ -652,7 +694,7 @@ struct NewSessionView: View {
     @State private var stableViewportHeight: CGFloat = 0
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
-    private enum PickerKind { case camera, photos, files }
+    private enum PickerKind { case camera, photos }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -798,12 +840,6 @@ struct NewSessionView: View {
                 selection: $pickedPhotos,
                 maxSelectionCount: 6,
                 matching: .images
-            )
-            .fileImporter(
-                isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } }),
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true,
-                onCompletion: handleImportedFiles
             )
             .onChange(of: pickedPhotos) { _, items in
                 handlePickedPhotos(items)
@@ -987,7 +1023,10 @@ struct NewSessionView: View {
                 }
             },
             onPickPhotos: { pickerKind = .photos },
-            onPickFiles: { pickerKind = .files },
+            onPickFiles: {
+                controller.editor.finishEditing()
+                controller.activeSheet = .documentPicker
+            },
             onPickDeviceFile: {
                 controller.editor.finishEditing()
                 controller.activeSheet = .deviceFilePicker
@@ -1051,29 +1090,20 @@ struct NewSessionView: View {
         )
     }
 
-    private func handleImportedFiles(_ result: Result<[URL], any Error>) {
-        if case .success(let urls) = result {
-            var rawInputs: [RawAttachmentInput] = []
-            for url in urls {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                    rawInputs.append(
-                        RawAttachmentInput(
-                            data: data,
-                            filename: url.lastPathComponent,
-                            mimeType: mime,
-                            normalizeExtensionFromContent: false
-                        )
-                    )
-                }
+    private func handleImportedFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        Task {
+            let loaded = await DocumentPickerView.loadAttachments(from: urls)
+            if let errorMessage = loaded.errorMessage {
+                controller.errorMessage = errorMessage
             }
-            imageIntake.ingest(
-                rawInputs,
-                onAppend: { controller.draft.attachments.append(contentsOf: $0) },
-                onError: { controller.errorMessage = $0 }
-            )
+            if !loaded.inputs.isEmpty {
+                imageIntake.ingest(
+                    loaded.inputs,
+                    onAppend: { controller.draft.attachments.append(contentsOf: $0) },
+                    onError: { controller.errorMessage = $0 }
+                )
+            }
         }
     }
 
@@ -1304,6 +1334,11 @@ struct NewSessionView: View {
                     )
                 }
             }
+        case .documentPicker:
+            DocumentPickerView { urls in
+                handleImportedFiles(urls)
+            }
+            .ignoresSafeArea()
         case .mentionFilePicker(let device, let cwd):
             DeviceFilePickerSheet(
                 model: controller.appModel,
@@ -1752,8 +1787,6 @@ struct DeviceDirectoryBrowserSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle(device.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1818,7 +1851,7 @@ struct DeviceDirectoryBrowserSheet: View {
         defer { isCreatingFolder = false }
         let targetPath = joinPath(base: currentPath, child: name)
         do {
-            let created = try await model.tunnels.withDeviceClient(for: device.id) { client in
+            let created = try await model.tunnels.withDeviceClient(for: device.id, preDispatchOnly: true) { client in
                 try await client.fsMkdir(dirPath: targetPath, recursive: false)
             }
             newFolderName = ""
@@ -1827,7 +1860,7 @@ struct DeviceDirectoryBrowserSheet: View {
             let desc = error.localizedDescription
             let lower = desc.lowercased()
             if lower.contains("method_not_found") || lower.contains("unimplemented") {
-                createErrorMessage = "该设备的 Connector 版本较旧，升级后即可新建文件夹"
+                createErrorMessage = "这台电脑上的 Agents Anywhere 版本较旧，更新后即可新建文件夹"
             } else if lower.contains("already_exists") {
                 createErrorMessage = "当前位置已存在同名文件或文件夹"
             } else {

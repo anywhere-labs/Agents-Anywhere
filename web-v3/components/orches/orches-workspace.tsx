@@ -147,7 +147,7 @@ export function OrchesWorkspace({
   const router = useRouter()
   const isMobile = useIsMobile()
   const { state: sidebarState } = useSidebar()
-  const { openSettings } = useWorkbenchUi()
+  const { navigateAppRoute, openSettings } = useWorkbenchUi()
   const { activeAccount, desktopState, preferences, refreshDesktopState, updatePreferences } = useWorkbench()
   const [prefs] = useLocalPrefs(activeAccount?.accountId)
 
@@ -766,12 +766,16 @@ export function OrchesWorkspace({
       approvals: "host",
       reduceMotion: false,
       imageSrc: () => "",
-      answer: (_requestId, optionId) => {
-        answerToolConfirm(optionId === "allow", effectiveId)
+      answer: (requestId, optionId) => {
+        answerToolConfirm(optionId === "allow", effectiveId, requestId, run?.runId)
       },
       copy: copyText,
       open: (target) => {
-        if (target.kind === "drive") {
+        if (target.kind === "app_route") {
+          onClose?.()
+          navigateAppRoute(target.route)
+        } else if (target.kind === "drive") {
+          onClose?.()
           router.push(driveRefHref(target.ref))
         } else if (target.kind === "file") {
           openPanelFile(target.path)
@@ -822,10 +826,13 @@ export function OrchesWorkspace({
       effectiveId,
       injectInput,
       isRunning,
+      navigateAppRoute,
+      onClose,
       openPanelFile,
       retryLastTurn,
       rewindBeforeMessage,
       router,
+      run?.runId,
     ]
   )
 
@@ -1013,7 +1020,10 @@ export function OrchesWorkspace({
   return (
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          data-soft-edge-scroll-scope=""
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        >
           {/* Locked E2EE banner in normal flow below the overlay header so it never overlaps messages or heading */}
           {encryptionEnabled && !encryptionUnlocked && (
             <div
@@ -1024,7 +1034,7 @@ export function OrchesWorkspace({
             >
               <form
                 onSubmit={handleUnlock}
-                className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-card/90 px-4 py-2.5 shadow-xs backdrop-blur-md"
+                className="flex flex-wrap items-center gap-2 rounded-2xl bg-card px-4 py-2.5"
               >
                 <LockIcon className="size-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 text-xs text-muted-foreground">
@@ -1070,6 +1080,7 @@ export function OrchesWorkspace({
           ) : !showThread ? (
             /* ── Centered Draft Launcher (`/orches`), aligned with `NewConversation` ── */
             <div
+              data-soft-edge-scroller=""
               className={cn(
                 "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]",
                 encryptionEnabled && !encryptionUnlocked
@@ -1377,6 +1388,7 @@ export function OrchesWorkspace({
                   <MessageScroller className="min-h-0 flex-1">
                     <MessageScrollerViewport
                       ref={viewportRef}
+                      data-soft-edge-scroller=""
                       className={cn(
                         "px-4 sm:px-6",
                         isSheet
@@ -1442,8 +1454,8 @@ export function OrchesWorkspace({
                       pending={pendingApprovals}
                       messages={timelineState.messages}
                       agent="Orches"
-                      onAnswer={async (_requestId, optionId) => {
-                        answerToolConfirm(optionId === "allow", effectiveId)
+                      onAnswer={async (requestId, optionId) => {
+                        answerToolConfirm(optionId === "allow", effectiveId, requestId, run?.runId)
                       }}
                     />
                   ) : (
@@ -1453,8 +1465,8 @@ export function OrchesWorkspace({
                         messages={timelineState.messages}
                         agent="Orches"
                         className="mb-2"
-                        onAnswer={async (_requestId, optionId) => {
-                          answerToolConfirm(optionId === "allow", effectiveId)
+                        onAnswer={async (requestId, optionId) => {
+                          answerToolConfirm(optionId === "allow", effectiveId, requestId, run?.runId)
                         }}
                       />
                       <Composer
@@ -1490,7 +1502,13 @@ export function OrchesWorkspace({
               !isSheet && "pt-[env(safe-area-inset-top,0px)] max-md:touch-none"
             )}
           >
-            <ProgressiveBlur direction="top" />
+            <ProgressiveBlur
+              direction="top"
+              barHeight={isSheet && isMobile ? 48 : 56}
+              variant={isSheet ? "compact" : "regular"}
+              layers={isSheet ? 2 : 3}
+              safeArea={!isSheet}
+            />
             <div
               className={cn(
                 "relative flex items-center gap-2 px-3 sm:px-4",

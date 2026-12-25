@@ -12,7 +12,12 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
-const webSrc = path.resolve(process.env.AA_DESKTOP_WEB_SRC ?? path.join(root, "..", "web-v3"));
+const isAlphaDir =
+  path.basename(root).endsWith("-alpha") || path.basename(path.dirname(root)) === "alpha";
+const alphaWebDir = path.join(root, "..", "web-alpha");
+const defaultWebDir =
+  isAlphaDir && existsSync(alphaWebDir) ? alphaWebDir : path.join(root, "..", "web-v3");
+const webSrc = path.resolve(process.env.AA_DESKTOP_WEB_SRC ?? defaultWebDir);
 const target = path.join(root, "build", "web");
 
 function run(cmd, args, options = {}) {

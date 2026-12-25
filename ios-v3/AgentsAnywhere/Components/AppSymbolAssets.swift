@@ -97,6 +97,7 @@ enum AppSymbolAssets {
         "network": "aa-Globe",
         "network.slash": "aa-WifiOff",
         "number": "aa-Hash",
+        "orches": "aa-Orches",
         "paintbrush": "aa-Palette",
         "panel.bottom": "aa-PanelBottom",
         "pencil": "aa-Pencil",

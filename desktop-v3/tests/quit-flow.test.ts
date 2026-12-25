@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { DEFAULT_DESKTOP_CHANNEL, getDesktopChannelProfile } from "../src/main/channel.js";
 import { buildQuitDialogContent, QuitFlowController } from "../src/main/quit-flow.js";
 
 test("buildQuitDialogContent formats localized warnings for managed and attached ownership", () => {
   const zh = (z: string, _e: string) => z;
   const en = (_z: string, e: string) => e;
 
+  const defaultAppName = getDesktopChannelProfile(DEFAULT_DESKTOP_CHANNEL).appName;
   const managedZh = buildQuitDialogContent(zh, "managed");
   assert.equal(managedZh.type, "warning");
-  assert.equal(managedZh.title, "退出 Agents Anywhere？");
+  assert.equal(managedZh.title, `退出 ${defaultAppName}？`);
   assert.match(managedZh.detail, /离线/);
   assert.deepEqual(managedZh.buttons, ["取消", "退出程序"]);
   assert.equal(managedZh.cancelId, 0);
@@ -19,7 +21,7 @@ test("buildQuitDialogContent formats localized warnings for managed and attached
   assert.match(attachedZh.detail, /外部本机服务仍会继续运行/);
 
   const managedEn = buildQuitDialogContent(en, "managed");
-  assert.equal(managedEn.title, "Quit Agents Anywhere?");
+  assert.equal(managedEn.title, `Quit ${defaultAppName}?`);
   assert.match(managedEn.detail, /go offline/i);
   assert.deepEqual(managedEn.buttons, ["Cancel", "Quit"]);
 });

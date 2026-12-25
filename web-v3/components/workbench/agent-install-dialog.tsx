@@ -2,14 +2,23 @@
 
 // Installing a built-in catalog agent on a device (`aa.v3.Agents/install`):
 // one-click execution (with full exit_code/error/output feedback) or copy command into device terminal.
-import { useCallback, useEffect, useRef, useState } from "react"
-import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, InfoIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react"
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  ExternalLinkIcon,
+  InfoIcon,
+  LoaderCircleIcon,
+  TerminalIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import {
@@ -21,7 +30,7 @@ import { Group } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, InstallAgentResponse } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
-import { isInstalled, isInstalling, preferredMethod } from "@/lib/workbench/agents"
+import { isAbsoluteProgramPath, isInstalled, isInstalling, preferredMethod } from "@/lib/workbench/agents"
 import {
   markAgentInstallFinished,
   markAgentInstallStarted,
@@ -106,10 +115,16 @@ export function AgentInstallBody({
     if (activeMethod && methods.some((m) => m.id === activeMethod)) return activeMethod
     return preferredMethod(entry) ?? ""
   })
-  const [pending, setPending] = useState<"install" | "search" | null>(null)
+  const [pending, setPending] = useState<"install" | "search" | "program" | null>(null)
   const [lastResult, setLastResult] = useState<InstallAgentResponse | null>(null)
-  const [showLogs, setShowLogs] = useState(() => job?.state === "failed")
+  const [showLogs, setShowLogs] = useState(() => job?.state === "failed" || (job?.state === "succeeded" && !isInstalled(entry)))
   const [guidedCheckedNotFound, setGuidedCheckedNotFound] = useState(false)
+  const [programPath, setProgramPath] = useState("")
+  const [programError, setProgramError] = useState<string | null>(null)
+  const programInputRef = useRef<HTMLInputElement>(null)
+  const programInputId = useId()
+  const programHintId = useId()
+  const programErrorId = useId()
   const searchInFlightRef = useRef(false)
   const lastAutoRecheckRef = useRef(0)
   const installing = pending === "install" || isInstalling(job) || trackedInstall !== null
@@ -212,6 +227,53 @@ export function AgentInstallBody({
     await copyCommandAndOpenTerminal(method.command)
   }
 
+  const handleUseProgram = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (pending !== null || installing || !online) return
+    const trimmed = programPath.trim()
+    if (!isAbsoluteProgramPath(trimmed)) {
+      setProgramError(t("install.programRelative"))
+      programInputRef.current?.focus()
+      return
+    }
+    if (!tunnelManager || !device) return
+    setProgramError(null)
+    setPending("program")
+    try {
+      const updated = await tunnelManager.setAgentProgram(device, entry.id, trimmed)
+      onEntry(updated)
+      if (isInstalled(updated)) {
+        toast.success(t("install.done", { agent: entry.name }))
+      } else {
+        setProgramError(t("install.programNotFound"))
+        programInputRef.current?.focus()
+      }
+    } catch (err) {
+      const info = inspectRpcError(err)
+      if (info.reason === "program_relative") {
+        setProgramError(t("install.programRelative"))
+      } else if (info.reason === "program_not_found") {
+        setProgramError(t("install.programNotFound"))
+      } else {
+        setProgramError(info.message)
+      }
+      programInputRef.current?.focus()
+    } finally {
+      setPending(null)
+    }
+  }
+
+  const exampleBin =
+    entry.id === "minimax"
+      ? "mcode"
+      : entry.id === "antigravity"
+        ? "agy"
+        : entry.id === "cursor"
+          ? "cursor-agent"
+          : entry.id === "qoder"
+            ? "qodercli"
+            : entry.id
+
   const effectiveState = lastResult?.state ?? job?.state
   const effectiveError = lastResult?.error ?? job?.error
   const effectiveExitCode = lastResult?.exit_code ?? job?.exit_code
@@ -271,7 +333,7 @@ export function AgentInstallBody({
                   <ExternalLinkIcon className="size-3.5" />
                 </Button>
               )}
-              <Button size="sm" disabled={pending !== null || !online} onClick={() => void search()}>
+              <Button type="button" size="sm" disabled={pending !== null || !online} onClick={() => void search()}>
                 {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" />}
                 {t("install.search")}
               </Button>
@@ -316,12 +378,13 @@ export function AgentInstallBody({
               {!method.available && <p className="text-xs text-muted-foreground">{t("install.needs", { program: method.needs ?? "" })}</p>}
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {onOpenTerminal && (
-                  <Button variant="outline" size="sm" disabled={installing || !online} onClick={() => void copyAndOpen()}>
+                  <Button type="button" variant="outline" size="sm" disabled={installing || !online} onClick={() => void copyAndOpen()}>
                     <TerminalIcon className="size-3.5" />
                     {t("install.terminal")}
                   </Button>
                 )}
                 <Button
+                  type="button"
                   size="sm"
                   disabled={installing || pending !== null || !online || !method.available}
                   onClick={() => void runInstall()}
@@ -459,7 +522,7 @@ export function AgentInstallBody({
                   </Button>
                 )}
                 {onOpenTerminal && (
-                  <Button variant="outline" size="sm" disabled={!online} onClick={onOpenTerminal}>
+                  <Button type="button" variant="outline" size="sm" disabled={!online} onClick={onOpenTerminal}>
                     <TerminalIcon className="size-3.5" aria-hidden="true" />
                     {t("install.openTerminal")}
                   </Button>
@@ -470,8 +533,70 @@ export function AgentInstallBody({
         )}
 
         {!isGuidedAppSetup && (
+          <Group title={t("install.already")}>
+            <form
+              onSubmit={(event) => void handleUseProgram(event)}
+              noValidate
+              data-slot="install-custom-path-form"
+              className="space-y-3 rounded-2xl bg-card p-4"
+            >
+              <div className="space-y-1">
+                <label htmlFor={programInputId} className="block text-sm font-medium text-foreground">
+                  {t("install.path")}
+                </label>
+                <p id={programHintId} className="text-xs leading-relaxed text-muted-foreground">
+                  {t("install.alreadyHint", { agent: entry.name })}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  ref={programInputRef}
+                  id={programInputId}
+                  name="program"
+                  type="text"
+                  value={programPath}
+                  onChange={(event) => {
+                    setProgramPath(event.target.value)
+                    if (programError) setProgramError(null)
+                  }}
+                  placeholder={t("install.pathPlaceholder", { bin: exampleBin })}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  enterKeyHint="done"
+                  disabled={pending !== null || installing || !online}
+                  aria-invalid={programError ? true : undefined}
+                  aria-describedby={programError ? `${programErrorId} ${programHintId}` : programHintId}
+                  className="h-9 flex-1 bg-background font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="default"
+                  disabled={pending !== null || installing || !online}
+                >
+                  {pending === "program" && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
+                  {t("install.use")}
+                </Button>
+              </div>
+              {programError && (
+                <p
+                  id={programErrorId}
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs leading-relaxed text-destructive"
+                >
+                  <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{programError}</span>
+                </p>
+              )}
+            </form>
+          </Group>
+        )}
+
+        {!isGuidedAppSetup && (
           <div className="flex justify-end">
-            <Button variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search("manual")}>
+            <Button type="button" variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search("manual")}>
               {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
               {t("install.search")}
             </Button>

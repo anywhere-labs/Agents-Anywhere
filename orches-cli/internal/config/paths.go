@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	OrchesConfigFile  = "orches-config.json"
-	OrchesMcpAuthFile = "orches-mcp-auth.json"
-	OrchesCacheFile   = "orches-cache.json"
-	LocalMcpFile      = "local-mcp.json"
-	LocalAdminFile    = "local-admin.json"
+	OrchesConfigFile    = "orches-config.json"
+	OrchesMcpAuthFile   = "orches-mcp-auth.json"
+	OrchesCacheFile     = "orches-cache.json"
+	OrchesCacheLockFile = OrchesCacheFile + ".lock"
+	LocalMcpFile        = "local-mcp.json"
+	LocalAdminFile      = "local-admin.json"
 )
 
 // ResolveHomeDir returns explicit home override or the OS user home directory.
@@ -32,17 +33,64 @@ func ResolveHomeDir(override string) string {
 	return "."
 }
 
-// ResolveDataDir resolves the Connector data directory (~/.agents-anywhere/connector-v3).
+func lookupEnvBool(envLookup func(string) string) func(string) (string, bool) {
+	if envLookup == nil {
+		return nil
+	}
+	return func(key string) (string, bool) {
+		v := envLookup(key)
+		if strings.TrimSpace(v) == "" {
+			return "", false
+		}
+		return v, true
+	}
+}
+
+// ResolveDataDir resolves the Connector data directory for the active channel
+// (~/.agents-anywhere/connector-v3 in release, ~/.agents-anywhere-alpha/connector-v3 in alpha).
 func ResolveDataDir(flagOverride string, envLookup func(string) string, homeDir string) string {
+	ch := ResolveChannel(false, lookupEnvBool(envLookup))
+	return ResolveDataDirForChannel(flagOverride, ch, envLookup, homeDir)
+}
+
+func sameCleanPath(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+// ResolveDataDirForChannel resolves the Connector data directory for an explicit channel.
+func ResolveDataDirForChannel(flagOverride string, channel string, envLookup func(string) string, homeDir string) string {
 	if v := strings.TrimSpace(flagOverride); v != "" {
 		return ExpandHome(v, homeDir)
 	}
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = ResolveChannel(false, lookupEnvBool(envLookup))
+	}
+	home := ResolveHomeDir(homeDir)
 	if envLookup != nil {
+		if ch == "alpha" {
+			if v := strings.TrimSpace(envLookup("AA_ALPHA_CONNECTOR_DATA_DIR")); v != "" {
+				return ExpandHome(v, homeDir)
+			}
+		}
 		if v := strings.TrimSpace(envLookup("AA_CONNECTOR_DATA_DIR")); v != "" {
-			return ExpandHome(v, homeDir)
+			expanded := ExpandHome(v, homeDir)
+			opposite := "alpha"
+			if ch == "alpha" {
+				opposite = "release"
+			}
+			oppositeDefault := filepath.Join(home, DotDirName(opposite), "connector-v3")
+			if !sameCleanPath(expanded, oppositeDefault) {
+				return expanded
+			}
 		}
 	}
-	return filepath.Join(ResolveHomeDir(homeDir), ".agents-anywhere", "connector-v3")
+	return filepath.Join(home, DotDirName(ch), "connector-v3")
 }
 
 // ExpandHome replaces a leading ~ or ~/ with homeDir.

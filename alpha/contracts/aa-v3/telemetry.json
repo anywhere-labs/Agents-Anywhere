@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 1,
+  "description": "Agents Anywhere Product Improvement Program (anonymous telemetry & diagnostics) SSOT contract and deterministic redaction vectors.",
+  "endpoint_path": "/telemetry/batch",
+  "batch_request_fields": [
+    "schema_version",
+    "anon_id",
+    "channel",
+    "platform",
+    "app_version",
+    "os_version",
+    "webview_major",
+    "form_factor",
+    "events"
+  ],
+  "event_item_fields": ["name", "count", "dims"],
+  "default_enabled": true,
+  "max_events_per_batch": 50,
+  "max_count_per_event": 10000,
+  "anon_id_rotation": "monthly_utc",
+  "anon_id_pattern": "^[0-9a-f]{32}$",
+  "env_opt_out": {
+    "AA_TELEMETRY": ["0", "false", "off", "no"],
+    "DO_NOT_TRACK": ["1", "true"]
+  },
+  "channels": ["release", "beta", "alpha"],
+  "platforms": ["macos", "linux", "windows", "web", "desktop", "ios", "android"],
+  "form_factors": ["desktop", "phone", "tablet", "foldable", "server", "unknown"],
+  "builtin_agent_ids": [
+    "claude",
+    "codex",
+    "codex-native",
+    "antigravity",
+    "antigravity-acp",
+    "pi",
+    "dsh",
+    "workbuddy",
+    "opencode",
+    "gemini",
+    "aider",
+    "cline",
+    "goose",
+    "qwen",
+    "kiro",
+    "cursor",
+    "amp",
+    "factory",
+    "junie"
+  ],
+  "fallback_agent_id": "custom",
+  "error_codes": [
+    "timeout",
+    "offline",
+    "network",
+    "auth_expired",
+    "permission_denied",
+    "not_found",
+    "already_running",
+    "brew_conflict",
+    "npm_failed",
+    "rate_limited",
+    "steer_no_active_turn",
+    "e2e_handshake_failed",
+    "webview_crash",
+    "unhandled_exception",
+    "cancelled",
+    "unknown"
+  ],
+  "fallback_error_code": "unknown",
+  "latency_buckets": ["<300ms", "300ms-1s", "1-3s", ">3s"],
+  "turn_buckets": ["1", "2-5", "6-20", "21+"],
+  "events": {
+    "client.active": {
+      "description": "Periodic client environment heartbeat (captures platform, app_version, os_version, webview_major, form_factor, channel).",
+      "allowed_dims": {}
+    },
+    "connector.active": {
+      "description": "Periodic Connector host heartbeat (no device_id or user_id).",
+      "allowed_dims": {
+        "mode": ["standard", "encrypted", "local_only"],
+        "lan_enabled": ["true", "false"]
+      }
+    },
+    "agent.installed": {
+      "description": "Installed built-in agent snapshot (custom agents collapsed to 'custom').",
+      "allowed_dims": {
+        "agent_id": "$builtin_agent_ids+custom"
+      }
+    },
+    "agent.session_created": {
+      "description": "New coding-agent session created.",
+      "allowed_dims": {
+        "agent_id": "$builtin_agent_ids+custom",
+        "transport": ["native", "acp", "unknown"],
+        "connection": ["cloud", "lan", "lan_relay", "local"]
+      }
+    },
+    "agent.turn_sent": {
+      "description": "Message turn sent to a coding agent (counts & turn bucket only, never prompt text).",
+      "allowed_dims": {
+        "agent_id": "$builtin_agent_ids+custom",
+        "connection": ["cloud", "lan", "lan_relay", "local"],
+        "turn_bucket": "$turn_buckets"
+      }
+    },
+    "feature.used": {
+      "description": "Core workbench feature usage count.",
+      "allowed_dims": {
+        "feature": [
+          "terminal",
+          "files",
+          "git_diff",
+          "side_browser",
+          "port_preview",
+          "rewind",
+          "fork",
+          "steer",
+          "export_context",
+          "mentions",
+          "voice_input",
+          "attachments",
+          "orches_local",
+          "orches_cloud",
+          "push_notifications",
+          "live_activity",
+          "lan_pairing",
+          "device_share"
+        ]
+      }
+    },
+    "connection.result": {
+      "description": "Tunnel / LAN / relay / local connection attempt result and latency bucket.",
+      "allowed_dims": {
+        "connection": ["cloud", "lan", "lan_relay", "local"],
+        "outcome": ["ok", "error"],
+        "latency_bucket": "$latency_buckets",
+        "error_code": "$error_codes"
+      }
+    },
+    "agent.lifecycle": {
+      "description": "Agent install, update, launch, or turn error outcome with sanitized error code.",
+      "allowed_dims": {
+        "agent_id": "$builtin_agent_ids+custom",
+        "op": ["install", "update", "launch", "turn"],
+        "outcome": ["ok", "error"],
+        "error_code": "$error_codes"
+      }
+    },
+    "client.error": {
+      "description": "Anonymized client crash or unhandled exception category.",
+      "allowed_dims": {
+        "module": ["webview", "ui", "mesh", "terminal", "storage", "push", "updater", "other"],
+        "error_code": "$error_codes"
+      }
+    }
+  },
+  "forbidden_fields": [
+    "user_id",
+    "email",
+    "device_id",
+    "device_name",
+    "hostname",
+    "session_id",
+    "prompt",
+    "message",
+    "content",
+    "title",
+    "cwd",
+    "path",
+    "repo",
+    "command",
+    "api_key",
+    "token",
+    "ip"
+  ],
+  "vectors": {
+    "agent_id_normalization": [
+      { "input": "claude", "expected": "claude" },
+      { "input": "CODEX", "expected": "codex" },
+      { "input": "antigravity-acp", "expected": "antigravity-acp" },
+      { "input": "my-private-internal-agent", "expected": "custom" },
+      { "input": "", "expected": "custom" }
+    ],
+    "error_code_normalization": [
+      { "input": "already_running", "expected": "already_running" },
+      { "input": "E2E_HANDSHAKE_FAILED", "expected": "e2e_handshake_failed" },
+      { "input": "/Users/alice/secret/repo failed", "expected": "unknown" }
+    ],
+    "latency_buckets": [
+      { "ms": 0, "expected": "<300ms" },
+      { "ms": 299, "expected": "<300ms" },
+      { "ms": 300, "expected": "300ms-1s" },
+      { "ms": 999, "expected": "300ms-1s" },
+      { "ms": 1000, "expected": "1-3s" },
+      { "ms": 2999, "expected": "1-3s" },
+      { "ms": 3000, "expected": ">3s" }
+    ],
+    "turn_buckets": [
+      { "turns": 1, "expected": "1" },
+      { "turns": 2, "expected": "2-5" },
+      { "turns": 5, "expected": "2-5" },
+      { "turns": 6, "expected": "6-20" },
+      { "turns": 20, "expected": "6-20" },
+      { "turns": 21, "expected": "21+" }
+    ],
+    "env_opt_out": [
+      { "env": {}, "expected_disabled": false },
+      { "env": { "AA_TELEMETRY": "1" }, "expected_disabled": false },
+      { "env": { "AA_TELEMETRY": "0" }, "expected_disabled": true },
+      { "env": { "AA_TELEMETRY": "false" }, "expected_disabled": true },
+      { "env": { "AA_TELEMETRY": "OFF" }, "expected_disabled": true },
+      { "env": { "DO_NOT_TRACK": "1" }, "expected_disabled": true },
+      { "env": { "DO_NOT_TRACK": "true" }, "expected_disabled": true },
+      { "env": { "DO_NOT_TRACK": "0" }, "expected_disabled": false }
+    ]
+  }
+}

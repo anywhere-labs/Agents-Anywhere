@@ -35,6 +35,11 @@ users = Table(
     Column("entitlements_synced_at", Text),
     Column("announcement_read_at", Text),
     Column("notify_shared_activity", Integer, nullable=False, server_default="0"),
+    Column("notify_on_approval", Integer, nullable=False, server_default="1"),
+    Column("notify_on_question", Integer, nullable=False, server_default="1"),
+    Column("notify_on_complete", Integer, nullable=False, server_default="1"),
+    Column("notify_on_error", Integer, nullable=False, server_default="1"),
+    Column("notify_sound", Integer, nullable=False, server_default="1"),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     Index("idx_users_email", "email", unique=True),
@@ -113,6 +118,7 @@ clients = Table(
     Column("platform", Text, nullable=False),
     Column("label", Text, nullable=False, server_default=""),
     Column("push_token", Text),
+    Column("push_token_version", Text),
     Column("created_at", Text, nullable=False),
     Column("last_seen_at", Text, nullable=False),
     Index("idx_clients_user_id", "user_id"),
@@ -329,6 +335,8 @@ assistant_conversations = Table(
     Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
     Column("conversation_id", Text, nullable=False),
     Column("encrypted", Integer, nullable=False, server_default="0"),
+    Column("deleted", Integer, nullable=False, server_default="0"),
+    Column("deleted_at", BigInteger),
     Column("title", Text),
     Column("updated_at", BigInteger, nullable=False),
     Column("content_hash", Text, nullable=False),
@@ -372,6 +380,7 @@ assistant_tokens_connections = Table(
     Column("key_prefix", Text, nullable=False),
     Column("refresh_enc", Text),
     Column("tokens_url", Text),
+    Column("client_id", Text),
     Column("model_overrides_json", Text),
     Column("refreshed_at", BigInteger, nullable=False),
     Column("created_at", Text, nullable=False),
@@ -478,4 +487,35 @@ device_share_invites = Table(
     Column("revoked_at", Text),
     Column("created_at", Text, nullable=False),
     Index("idx_device_share_invites_device", "device_id", "revoked_at", "expires_at"),
+)
+
+# ---------------------------------------------------------------------------
+# Product Improvement Program (anonymous aggregated telemetry ONLY, ZERO PII)
+# ---------------------------------------------------------------------------
+
+telemetry_daily_metrics = Table(
+    "telemetry_daily_metrics",
+    metadata,
+    Column("bucket_date", Text, nullable=False),
+    Column("channel", Text, nullable=False),
+    Column("platform", Text, nullable=False),
+    Column("app_version", Text, nullable=False),
+    Column("event_name", Text, nullable=False),
+    Column("dim_key", Text, nullable=False, server_default=""),
+    Column("event_count", BigInteger, nullable=False, server_default="0"),
+    Column("unique_devices", Integer, nullable=False, server_default="0"),
+    Column("updated_at", Text, nullable=False),
+    PrimaryKeyConstraint("bucket_date", "channel", "platform", "app_version", "event_name", "dim_key"),
+    Index("idx_telemetry_daily_metrics_date_event", "bucket_date", "event_name"),
+    Index("idx_telemetry_daily_metrics_date_channel", "bucket_date", "channel"),
+)
+
+telemetry_daily_anon_seen = Table(
+    "telemetry_daily_anon_seen",
+    metadata,
+    Column("bucket_date", Text, nullable=False),
+    Column("metric_hash", Text, nullable=False),
+    Column("anon_hash", Text, nullable=False),
+    PrimaryKeyConstraint("bucket_date", "metric_hash", "anon_hash"),
+    Index("idx_telemetry_daily_anon_seen_date", "bucket_date"),
 )

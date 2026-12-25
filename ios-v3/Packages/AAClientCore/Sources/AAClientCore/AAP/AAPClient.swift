@@ -1,3 +1,16 @@
+// First-party Swift MeshCall clients (`AAPAgentsClient`, `AAPSessionsClient`) for `aap.v1.Agents`
+// and `aap.v1.Sessions` over a device tunnel.
+//
+// Invariants:
+// - Lossless bridge passthrough: timeline/snapshot/watch/slot methods expose `*Raw` (`JSONValue`)
+//   payloads so raw AAP v0.1 frames cross `aa.native/3` to the WebView without dropping unknown
+//   fields from newer Connectors.
+// - `withOptions` returns a fresh value-type client without mutating shared instances.
+//
+// Gotchas:
+// - Request structs use snake_case wire names matching `@anywhere-labs/aap`; new optional fields
+//   should omit `nil` so older Connectors do not reject unexpected keys.
+
 import Foundation
 import MeshCall
 
@@ -137,8 +150,10 @@ public struct AAPSessionsClient: Sendable {
         return res.session
     }
 
+    /// Creates a new session. Callers MUST generate `clientRequestID` (and `initialClientMsgID` when
+    /// sending initial parts) BEFORE entering any retry closure so retries deduplicate cleanly.
     public func create(
-        clientRequestID: String = UUID().uuidString,
+        clientRequestID: String,
         agent: String? = nil,
         cwd: String? = nil,
         title: String? = nil,
@@ -160,7 +175,9 @@ public struct AAPSessionsClient: Sendable {
             let initial_send: InitialSend?
         }
         let initialSend = initialSendParts.map {
-            InitialSend(client_msg_id: initialClientMsgID ?? UUID().uuidString, parts: $0)
+            // Derive a deterministic fallback from `clientRequestID` rather than minting a new UUID
+            // inside `create` so retries never bypass Connector deduplication.
+            InitialSend(client_msg_id: initialClientMsgID ?? "\(clientRequestID):init", parts: $0)
         }
         return try await rpc.unary(
             AAPServiceName.sessions,
@@ -290,10 +307,12 @@ public struct AAPSessionsClient: Sendable {
         )
     }
 
+    /// Sends a user message. Callers MUST generate `clientMsgID` BEFORE entering any retry closure
+    /// so retries reuse the exact same `client_msg_id` for Connector deduplication.
     public func send(
         sessionID: String,
         slotID: String? = nil,
-        clientMsgID: String = UUID().uuidString,
+        clientMsgID: String,
         parts: [AAPContentPart],
         command: AAPCommandInvocation? = nil,
         delivery: String = "auto",
@@ -359,7 +378,7 @@ public struct AAPSessionsClient: Sendable {
             "interrupt",
             Request(session_id: sessionID, slot_id: slotID),
             as: Response.self,
-            options: CallOptions(idempotent: true).merged(with: options)
+            options: options
         )
     }
 

@@ -1,15 +1,25 @@
+import { getDesktopChannelProfile } from "./channel.js";
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;");
+}
+
 /**
  * Lightweight built-in diagnostic page served at `app://aa/` whenever `build/web/index.html`
  * (the `web-v3` static export) is not yet built. Lets developers launch `desktop-v3` immediately,
  * inspect `window.aaDesktop` live state, local tunnel readiness, and SAS pairings.
  */
-export function fallbackPageHtml(): string {
+export function fallbackPageHtml(appName: string = getDesktopChannelProfile().appName): string {
+  const safeName = escapeHtml(appName);
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agents Anywhere v3 Desktop (Host Diagnostic)</title>
+  <title>${safeName} v3 Desktop (Host Diagnostic)</title>
   <style>
     :root { color-scheme: dark light; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
     body { margin: 0; padding: 52px 28px 28px; background: #000000; color: #fafafa; line-height: 1.5; }
@@ -31,7 +41,7 @@ export function fallbackPageHtml(): string {
 </head>
 <body>
   <div class="wrap">
-    <h1>Agents Anywhere v3 Desktop — 宿主诊断页</h1>
+    <h1>${safeName} v3 Desktop — 宿主诊断页</h1>
     <p>当前未检测到 <code>web-v3</code> 静态导出（<code>build/web/index.html</code>），正在显示内建宿主诊断页。下方展示 <code>window.aaDesktop</code> 实时状态。</p>
     <div class="bar">
       <button id="refresh">刷新状态</button>

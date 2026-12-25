@@ -54,6 +54,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
+import { useSidebar } from "@/components/ui/sidebar"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceAgents } from "@/components/workbench/device-agents"
@@ -355,7 +356,8 @@ function DeviceWorkbenchPageInner() {
     updateDeviceAppearance,
     signOutAccount,
   } = useWorkbench()
-  const { requestNormalFallbackConfirm } = useWorkbenchUi()
+  const { requestNormalFallbackConfirm, setFullscreenExit } = useWorkbenchUi()
+  const { state: sidebarState } = useSidebar()
   const isMobile = useIsMobile()
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
@@ -364,7 +366,7 @@ function DeviceWorkbenchPageInner() {
     [localPins]
   )
 
-  const deviceId = decodeURIComponent(params.deviceId ?? "")
+  const deviceId = params.deviceId ?? ""
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
   const isLan = Boolean(device && isLanDevice(device))
@@ -393,6 +395,17 @@ function DeviceWorkbenchPageInner() {
   )
   const activeTab: Tab =
     (isShared && tab === "logs") || (isLan && tab === "previews") ? "overview" : tab
+  const [fullscreenTab, setFullscreenTab] = useState<"terminals" | "files" | null>(null)
+  const workspaceFullscreen =
+    !unpaired && (activeTab === "terminals" || activeTab === "files") && fullscreenTab === activeTab
+  useEffect(() => {
+    if (!workspaceFullscreen) {
+      setFullscreenExit(null)
+      return
+    }
+    setFullscreenExit({ label: t("md.exitFullscreen"), onExit: () => setFullscreenTab(null) })
+    return () => setFullscreenExit(null)
+  }, [setFullscreenExit, t, workspaceFullscreen])
   const [settingsOpen, setSettingsOpen] = useState(
     initialTab === "security" || initialDeepLinkSection !== null
   )
@@ -1020,11 +1033,44 @@ function DeviceWorkbenchPageInner() {
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
-        <PageContainer className="max-w-4xl flex-1 gap-6 pt-20 pb-8">
+      {!workspaceFullscreen && (
+        <ProgressiveBlur direction="top" variant="compact" layers={2} className="z-10 hidden md:block" />
+      )}
+      <div
+        data-soft-edge-scroller={!workspaceFullscreen ? "" : undefined}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]",
+          workspaceFullscreen
+            ? "overflow-hidden"
+            : "overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18"
+        )}
+      >
+        {workspaceFullscreen && (
+          <div
+            data-slot="device-fullscreen-topbar"
+            className={cn(
+              "desktop-drag flex h-14 shrink-0 items-center gap-2 px-4 text-sm text-muted-foreground",
+              (isMobile || sidebarState === "collapsed") && "pl-14 desktop-mac-collapsed-clearance"
+            )}
+          >
+            <span className={cn("size-2 shrink-0 rounded-full", !online ? "bg-muted-foreground/40" : degraded ? "bg-warning" : deviceColor.dotClass)} />
+            <span className="truncate font-medium text-foreground">{device.name}</span>
+            <span className="opacity-50">/</span>
+            <span className="shrink-0">
+              {activeTab === "terminals" ? t("devices.tabTerminals") : t("devices.tabFiles")}
+            </span>
+          </div>
+        )}
+        <PageContainer
+          className={cn(
+            "flex-1",
+            workspaceFullscreen
+              ? "min-h-0 max-w-none gap-0 overflow-hidden px-0 py-0"
+              : "max-w-4xl gap-6 pt-20 pb-8"
+          )}
+        >
         {/* Header: device name (click to rename), semantic color dot when online / amber degraded / grey offline, E2EE badge */}
-        <div ref={headerRef} className="flex min-w-0 items-center gap-3">
+        <div ref={headerRef} className={cn("flex min-w-0 items-center gap-3", workspaceFullscreen && "hidden")}>
           <div ref={headerTitleRef} className={cn("flex min-w-0 items-center gap-3", editingName !== null && "flex-1")}>
             {editingName !== null && !isShared ? (
               <input
@@ -1170,8 +1216,15 @@ function DeviceWorkbenchPageInner() {
           </div>
         ) : (
           <>
-            <Tabs value={activeTab} onValueChange={(v) => setTab(v as Tab)} className="flex-1">
-              <TabsList variant="pill" scrollable>
+            <Tabs
+              value={activeTab}
+              onValueChange={(v) => {
+                setFullscreenTab(null)
+                setTab(v as Tab)
+              }}
+              className={cn("flex-1", workspaceFullscreen && "flex min-h-0 flex-col")}
+            >
+              <TabsList variant="pill" scrollable className={cn(workspaceFullscreen && "hidden")}>
                 <TabsTrigger value="overview">{t("devices.tabOverview")}</TabsTrigger>
                 <TabsTrigger value="conversations">{t("device.tabConversations")}</TabsTrigger>
                 <TabsTrigger value="terminals">{t("devices.tabTerminals")}</TabsTrigger>
@@ -2038,18 +2091,26 @@ function DeviceWorkbenchPageInner() {
               </TabsContent>
 
               {/* Terminals */}
-              <TabsContent value="terminals" className="mt-6">
+              <TabsContent
+                value="terminals"
+                className={cn(workspaceFullscreen ? "mt-0 flex min-h-0 flex-1 flex-col" : "mt-6")}
+              >
                 <TerminalsPanel
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
                   defaultCwd={status?.cwd || undefined}
                   openNew={newTerminal}
                   onNewOpened={() => setNewTerminal(false)}
+                  fullscreen={workspaceFullscreen}
+                  onToggleFullscreen={() => setFullscreenTab("terminals")}
                 />
               </TabsContent>
 
               {/* Files */}
-              <TabsContent value="files" className="mt-6 flex flex-col">
+              <TabsContent
+                value="files"
+                className={cn("flex flex-col", workspaceFullscreen ? "mt-0 min-h-0 flex-1" : "mt-6")}
+              >
                 <FileBrowser
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
@@ -2066,7 +2127,9 @@ function DeviceWorkbenchPageInner() {
                     window.open(href, "_blank", "noopener,noreferrer")
                   }}
                   layout="split"
-                  className="h-[calc(100dvh-15rem)] min-h-[28rem]"
+                  fullscreen={workspaceFullscreen}
+                  onToggleFullscreen={() => setFullscreenTab("files")}
+                  className={workspaceFullscreen ? "min-h-0 flex-1" : "h-[calc(100dvh-15rem)] min-h-[28rem]"}
                 />
               </TabsContent>
 

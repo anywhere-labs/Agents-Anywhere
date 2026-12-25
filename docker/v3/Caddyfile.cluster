@@ -26,7 +26,22 @@
 
 	# Control plane HTTP + SSE + MCP API load-balanced across 3 multi-worker nodes
 	handle_path /api/control/* {
-		encode zstd gzip
+		# Never compress long-lived SSE / streaming endpoints: each open zstd encoder retains
+		# ~2.7–4.3 MiB of dictionary/window buffers for the entire lifetime of the stream.
+		@control_compressible {
+			not header Accept *text/event-stream*
+			not path /mcp /mcp/* */events
+		}
+		encode @control_compressible zstd gzip {
+			match {
+				header Content-Type application/json*
+				header Content-Type text/plain*
+				header Content-Type text/html*
+				header Content-Type application/javascript*
+				header Content-Type text/css*
+				header Content-Type image/svg+xml*
+			}
+		}
 		reverse_proxy control-1:8080 control-2:8080 control-3:8080 {
 			flush_interval -1
 			health_uri /readyz

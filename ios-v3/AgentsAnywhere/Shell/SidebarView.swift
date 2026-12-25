@@ -90,6 +90,11 @@ struct SidebarView: View {
         return false
     }
 
+    private var isOrchesSelected: Bool {
+        if case .orches = model.destination { return true }
+        return false
+    }
+
     private var hasActiveFilter: Bool {
         filterDeviceID != "all" || filterAgentID != "all"
     }
@@ -188,15 +193,13 @@ struct SidebarView: View {
                     renamingProject = nil
                     if !trimmed.isEmpty {
                         Task {
-                            let pid: String?
-                            if let existing = proj.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: proj.deviceID, cwd: proj.cwd, name: proj.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(deviceID: proj.deviceID, projectID: pid, name: trimmed)
-                            }
+                            _ = try? await model.renameProject(
+                                deviceID: proj.deviceID,
+                                projectID: proj.projectID,
+                                cwd: proj.cwd,
+                                currentName: proj.name,
+                                newName: trimmed
+                            )
                         }
                     }
                 }
@@ -299,6 +302,15 @@ struct SidebarView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onSelectDestination(.drive(path: "/"))
                     }
+                }
+
+                SidebarCapsuleMenuRow(
+                    title: "Orches",
+                    symbol: "orches",
+                    isSelected: isOrchesSelected
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelectDestination(.orches)
                 }
 
                 // 2. `工作设备` Section (always visible, even with a single LAN host; no `+` button in LAN mode)
@@ -945,19 +957,13 @@ struct SidebarView: View {
                 if deviceOnline {
                     Button {
                         Task {
-                            let pid: String?
-                            if let existing = project.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(
-                                    deviceID: project.deviceID,
-                                    projectID: pid,
-                                    pinned: !project.pinned
-                                )
-                            }
+                            _ = try? await model.setProjectPinned(
+                                deviceID: project.deviceID,
+                                projectID: project.projectID,
+                                cwd: project.cwd,
+                                name: project.name,
+                                pinned: !project.pinned
+                            )
                         }
                     } label: {
                         Label(project.pinned ? "取消置顶项目" : "置顶项目", systemImage: project.pinned ? "pin.slash" : "pin")
@@ -1170,24 +1176,31 @@ struct SidebarView: View {
 
     private func hideProject(_ project: ResolvedSidebarProject) {
         let wasPinned = project.pinned
+        let lifecycle = model.captureProjectDeviceLifecycle(deviceID: project.deviceID)
         Task {
             do {
-                let pid = try await model.hideProject(
+                guard let pid = try await model.hideProject(
                     deviceID: project.deviceID,
                     projectID: project.projectID,
                     cwd: project.cwd,
-                    name: project.name
-                )
+                    name: project.name,
+                    lifecycle: lifecycle
+                ) else {
+                    return
+                }
                 model.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
                     Task {
                         do {
-                            try await model.updateProject(
+                            let restored = try await model.updateProject(
                                 deviceID: project.deviceID,
                                 projectID: pid,
                                 pinned: wasPinned ? true : nil,
-                                archived: false
+                                archived: false,
+                                lifecycle: lifecycle
                             )
-                            model.showToast("已恢复显示。", tone: "success")
+                            if restored {
+                                model.showToast("已恢复显示。", tone: "success")
+                            }
                         } catch {
                             model.showToast(error.localizedDescription, tone: "error")
                         }
@@ -1977,16 +1990,25 @@ enum SidebarTimeFormatter {
         var week: [MergedSessionItem] = []
         var older: [MergedSessionItem] = []
 
+        let todaySec = startOfToday.timeIntervalSinceReferenceDate
+        let yesterdaySec = startOfYesterday.timeIntervalSinceReferenceDate
+        let last7DaysSec = startOfLast7Days.timeIntervalSinceReferenceDate
+
         for item in sessions {
             guard let d = parseDate(item.updatedAt) else {
                 older.append(item)
                 continue
             }
-            if d >= startOfToday {
+            // Compare raw time intervals instead of `Date.>=` / `Date.<=`:
+            // Xcode 27.3 SDK marks those operators `@backDeployed(before: iOS 27.2)`, which
+            // weak-imports `_$s10Foundation4DateV2geoiySbAC_ACtFZ` and crashes at 0x0 on early
+            // iOS 27.2 betas whose Foundation doesn't export the symbol yet.
+            let sec = d.timeIntervalSinceReferenceDate
+            if sec >= todaySec {
                 today.append(item)
-            } else if d >= startOfYesterday {
+            } else if sec >= yesterdaySec {
                 yesterday.append(item)
-            } else if d >= startOfLast7Days {
+            } else if sec >= last7DaysSec {
                 week.append(item)
             } else {
                 older.append(item)
@@ -2026,7 +2048,7 @@ private struct SidebarCreateProjectSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            WebAlignedList {
                 Section("目标工作设备") {
                     ForEach(accessibleDevices, id: \.id) { dev in
                         InlineSelectionButton(
@@ -2060,8 +2082,6 @@ private struct SidebarCreateProjectSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("添加项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

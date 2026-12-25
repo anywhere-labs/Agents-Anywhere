@@ -1,3 +1,17 @@
+// Non-session I/O and raw MCP subcommands: `files` (`ls|search|read|write`), `drive` (`ls|save`),
+// `exec` (one-shot shell with remote exit-code propagation), `term` (interactive PTYs), `tools`,
+// and raw `call`.
+//
+// Invariants:
+//   - Device-scoped commands route through `smartResolver.resolveDeviceAndArg` so optional
+//     `[device]` prefixes disambiguate cleanly against filesystem paths (`looksLikePath`).
+//   - `drive` commands always target cloud MCP (`CloudOnlyTools`); `files write` handles binary
+//     auto-base64 encoding without corrupting payloads.
+//
+// Gotchas:
+//   - `shellJoin` formats argv arrays for `exec_command`—changing quoting can break arguments with
+//     spaces or metacharacters across POSIX and Windows targets.
+
 package cli
 
 import (
@@ -375,14 +389,8 @@ func (a *App) cmdExec(ctx context.Context, p *parsedArgs, rest []string) int {
 	if strings.TrimSpace(command) == "" {
 		return a.fail(newUsageError("Usage: orches exec [device] [-C cwd] [--timeout sec] -- <command...>", ""))
 	}
-	devID, err := a.resolver.resolveDevice(ctx, devArg)
-	if err != nil {
-		return a.fail(err)
-	}
-
 	toolArgs := map[string]any{
-		"device_id": devID,
-		"command":   command,
+		"command": command,
 	}
 	if v, ok := p.lastVal("cwd"); ok {
 		toolArgs["cwd"] = v
@@ -400,6 +408,11 @@ func (a *App) cmdExec(ctx context.Context, p *parsedArgs, rest []string) int {
 	if v, ok := p.lastVal("shell"); ok {
 		toolArgs["shell"] = v
 	}
+	devID, err := a.resolver.resolveDevice(ctx, devArg)
+	if err != nil {
+		return a.fail(err)
+	}
+	toolArgs["device_id"] = devID
 
 	out, err := a.client.CallTool(ctx, "run_shell", toolArgs)
 	if err != nil {
@@ -496,15 +509,7 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 		return mcp.ExitOK
 
 	case "open":
-		devArg := flagDev
-		if devArg == "" && len(args) > 0 {
-			devArg = args[0]
-		}
-		devID, err := a.resolver.resolveDevice(ctx, devArg)
-		if err != nil {
-			return a.fail(err)
-		}
-		toolArgs := map[string]any{"device_id": devID}
+		toolArgs := map[string]any{}
 		if v, ok := p.lastVal("cwd"); ok {
 			toolArgs["cwd"] = v
 		}
@@ -532,6 +537,15 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 		} else if ok {
 			toolArgs["wait_ms"] = n
 		}
+		devArg := flagDev
+		if devArg == "" && len(args) > 0 {
+			devArg = args[0]
+		}
+		devID, err := a.resolver.resolveDevice(ctx, devArg)
+		if err != nil {
+			return a.fail(err)
+		}
+		toolArgs["device_id"] = devID
 		out, err := a.client.CallTool(ctx, "open_terminal", toolArgs)
 		if err != nil {
 			return a.fail(err)
@@ -610,6 +624,17 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 		return mcp.ExitOK
 
 	case "write":
+		toolArgs := map[string]any{}
+		if n, ok, err := parseIntFlag(p, "wait-ms", 0, 15000); err != nil {
+			return a.fail(err)
+		} else if ok {
+			toolArgs["wait_ms"] = n
+		}
+		if n, ok, err := parseIntFlag(p, "max-chars", 512, 64000); err != nil {
+			return a.fail(err)
+		} else if ok {
+			toolArgs["max_chars"] = n
+		}
 		devID, tid, trailing, err := a.resolver.resolveDeviceAndArg(ctx, flagDev, args, "terminal_id")
 		if err != nil {
 			return a.fail(err)
@@ -627,17 +652,9 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 		if p.has("enter") || p.has("press-enter") {
 			dataStr += "\r"
 		}
-		toolArgs := map[string]any{"device_id": devID, "terminal_id": tid, "data": dataStr}
-		if n, ok, err := parseIntFlag(p, "wait-ms", 0, 15000); err != nil {
-			return a.fail(err)
-		} else if ok {
-			toolArgs["wait_ms"] = n
-		}
-		if n, ok, err := parseIntFlag(p, "max-chars", 512, 64000); err != nil {
-			return a.fail(err)
-		} else if ok {
-			toolArgs["max_chars"] = n
-		}
+		toolArgs["device_id"] = devID
+		toolArgs["terminal_id"] = tid
+		toolArgs["data"] = dataStr
 		out, err := a.client.CallTool(ctx, "terminal_write", toolArgs)
 		if err != nil {
 			return a.fail(err)

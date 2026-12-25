@@ -13,14 +13,51 @@ import {
 import os from "node:os";
 import path from "node:path";
 
+import {
+  DEFAULT_APP_CHANNEL,
+  getChannelProfile,
+  resolveChannel,
+  type ResolveChannelOptions,
+} from "./channel.js";
+
 const IS_POSIX = process.platform !== "win32";
 
-export function resolveDataDir(explicitDir?: string, env: NodeJS.ProcessEnv = process.env): string {
-  const candidate = explicitDir?.trim() || env.AA_CONNECTOR_DATA_DIR?.trim();
-  if (candidate) {
-    return path.resolve(candidate);
+function sameResolvedPath(a: string, b: string): boolean {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === "win32" ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
+export function resolveDataDir(
+  explicitDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { alpha?: boolean; channel?: string },
+): string {
+  if (explicitDir?.trim()) {
+    return path.resolve(explicitDir.trim());
   }
-  return path.join(os.homedir(), ".agents-anywhere", "connector-v3");
+  const activeChannel = resolveChannel({
+    ...(opts?.alpha !== undefined ? { alpha: opts.alpha } : {}),
+    ...(opts?.channel !== undefined ? { channel: opts.channel } : {}),
+    env,
+  });
+  if (activeChannel === "alpha" && env.AA_ALPHA_CONNECTOR_DATA_DIR?.trim()) {
+    return path.resolve(env.AA_ALPHA_CONNECTOR_DATA_DIR.trim());
+  }
+  const envDir = env.AA_CONNECTOR_DATA_DIR?.trim();
+  if (envDir) {
+    const oppositeChannel = activeChannel === "alpha" ? "release" : "alpha";
+    const oppositeDefaultDir = path.join(
+      os.homedir(),
+      getChannelProfile(oppositeChannel).dotDirName,
+      "connector-v3",
+    );
+    if (!sameResolvedPath(envDir, oppositeDefaultDir)) {
+      return path.resolve(envDir);
+    }
+  }
+  const profile = getChannelProfile(activeChannel);
+  return path.join(os.homedir(), profile.dotDirName, "connector-v3");
 }
 
 export function ensureSecureDirSync(dirPath: string): void {
@@ -63,7 +100,16 @@ export function writeAtomicFileSync(
   }
   closeSync(fd);
   setSecureFileModeSync(tmpPath, mode);
-  renameSync(tmpPath, filePath);
+  try {
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 const WINDOWS_DRIVE_ONLY_RE = /^[A-Za-z]:$/;
@@ -252,9 +298,17 @@ export function resolveCanonicalProjectCwd(
   return canonicalizePath(project);
 }
 
-export const DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control";
+export const DEFAULT_CLOUD_SERVER_URL = getChannelProfile(DEFAULT_APP_CHANNEL).defaultCloudServerUrl;
 
-const OFFICIAL_CLOUD_HOSTS = new Set(["v3.agents-anywhere.com", "agents-anywhere.com"]);
+export function resolveDefaultCloudServerUrl(opts?: ResolveChannelOptions): string {
+  return getChannelProfile(resolveChannel(opts)).defaultCloudServerUrl;
+}
+
+const OFFICIAL_CLOUD_HOSTS = new Set([
+  "v3.agents-anywhere.com",
+  "alpha.agents-anywhere.com",
+  "agents-anywhere.com",
+]);
 
 export function canonicalizeServerUrl(serverUrl: string): string {
   const trimmed = serverUrl.trim();

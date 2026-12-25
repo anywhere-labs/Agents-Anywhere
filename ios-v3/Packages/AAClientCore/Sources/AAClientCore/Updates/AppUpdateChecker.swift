@@ -1,3 +1,15 @@
+// `AppUpdateChecker` actor and `AppInstallChannel` detector: polls GitHub's zero-rate-limit
+// `releases.atom` feed, evaluates prerelease/ignored-version policies, and routes updates cleanly.
+//
+// Invariants:
+// - App Store compliance: NEVER downloads or side-loads IPA binaries; uses read-only StoreKit 2
+//   `AppTransaction.shared` (never triggers an Apple ID sign-in prompt) to distinguish App Store,
+//   TestFlight, and direct/dev installs.
+// - Actor-level single-flight deduplicates concurrent `check()` calls.
+//
+// Gotchas:
+// - Keep receipt/channel classification in pure helpers so `swift test` covers it on macOS/Linux.
+
 import Foundation
 import StoreKit
 
@@ -243,17 +255,20 @@ public actor AppUpdateChecker {
     private let fetchAtom: FetchAtomHandler
     private let now: Clock
     private let periodicInterval: TimeInterval
+    private let alphaOnly: Bool
 
     private var state: AppUpdateState
     private var cachedEntries: [GitHubReleaseEntry] = []
     private var inFlightTask: Task<AppUpdateState, Never>?
     private var inFlightManualRequested = false
+    private var inFlightNewlyIgnoredVersions: Set<String> = []
 
     public init(
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
         preferences: any AppUpdatePreferencesStore = UserDefaultsAppUpdatePreferencesStore(),
         periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha,
         now: @escaping Clock = Date.init,
         fetchAtom: FetchAtomHandler? = nil
     ) {
@@ -262,10 +277,13 @@ public actor AppUpdateChecker {
         self.atomFeedURL = atomFeedURL
         self.preferences = preferences
         self.periodicInterval = periodicInterval
+        self.alphaOnly = alphaOnly
         self.now = now
         self.fetchAtom = fetchAtom ?? Self.defaultFetchAtom
 
-        let defaultPrerelease = preferences.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(trimmedVersion)
+        let defaultPrerelease = alphaOnly
+            ? true
+            : (preferences.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(trimmedVersion))
         let ignored = preferences.loadIgnoredVersions()
         let lastChecked = preferences.loadLastCheckedAt()
         self.state = AppUpdateState(
@@ -305,14 +323,18 @@ public actor AppUpdateChecker {
         if let existing = inFlightTask {
             if manual {
                 inFlightManualRequested = true
+                // A newer explicit manual check supersedes earlier ignores for this flight.
+                inFlightNewlyIgnoredVersions.removeAll()
             }
-            return await existing.value
+            _ = await existing.value
+            return state
         }
 
         let previousStatus = state.status
         let previousRelease = state.latestRelease
         let previousIgnored = state.isIgnored
         inFlightManualRequested = manual
+        inFlightNewlyIgnoredVersions.removeAll()
         // Keep silent background checks from hiding an already-discovered update indicator mid-flight.
         if manual || previousStatus != .available {
             state = AppUpdateState(
@@ -328,17 +350,14 @@ public actor AppUpdateChecker {
         }
 
         let task = Task<AppUpdateState, Never> { [self] in
-            await self.performCheck(
-                previousStatus: previousStatus,
-                previousRelease: previousRelease,
-                previousIgnored: previousIgnored
-            )
+            await self.performCheck(previousRelease: previousRelease)
         }
         inFlightTask = task
-        let result = await task.value
+        _ = await task.value
         inFlightTask = nil
         inFlightManualRequested = false
-        return result
+        inFlightNewlyIgnoredVersions.removeAll()
+        return state
     }
 
     /// Updates whether prerelease versions (`alpha` / `beta` / `rc`) are included,
@@ -351,6 +370,7 @@ public actor AppUpdateChecker {
             allowPrerelease: allow,
             ignoredVersions: state.ignoredVersions,
             manual: false,
+            newlyIgnoredDuringFlight: [],
             checkedAt: state.lastCheckedAt,
             keepIdleIfEmpty: cachedEntries.isEmpty
         )
@@ -366,6 +386,9 @@ public actor AppUpdateChecker {
         var updated = state.ignoredVersions
         updated.insert(normalized)
         preferences.saveIgnoredVersions(updated)
+        if inFlightTask != nil {
+            inFlightNewlyIgnoredVersions.insert(normalized)
+        }
 
         let matchesLatest = state.latestRelease.map { Self.normalizedVersionKey($0.version) == normalized } ?? false
         state = AppUpdateState(
@@ -386,9 +409,12 @@ public actor AppUpdateChecker {
     public func clearIgnoredVersions(_ version: String? = nil) -> AppUpdateState {
         var updated = state.ignoredVersions
         if let version {
-            updated.remove(Self.normalizedVersionKey(version))
+            let normalized = Self.normalizedVersionKey(version)
+            updated.remove(normalized)
+            inFlightNewlyIgnoredVersions.remove(normalized)
         } else {
             updated.removeAll()
+            inFlightNewlyIgnoredVersions.removeAll()
         }
         preferences.saveIgnoredVersions(updated)
         let latestIgnored = state.latestRelease.map { updated.contains(Self.normalizedVersionKey($0.version)) } ?? false
@@ -405,14 +431,25 @@ public actor AppUpdateChecker {
         return state
     }
 
+    /// Returns true when `version` belongs strictly to the Alpha prerelease channel (`-alpha` / `-alpha.N`).
+    public static func isAlphaRelease(_ version: String) -> Bool {
+        UpdateVersion.prereleaseChannel(of: version) == AppChannelConfig.alphaChannel
+    }
+
     /// Picks the highest-version eligible release strictly greater than `currentVersion`.
+    /// When `alphaOnly` is true (Alpha iOS channel), only `-alpha.*` tags are considered so
+    /// Alpha builds never prompt users to cross-install Beta or Stable releases.
     public static func selectLatestEligibleRelease(
         from entries: [GitHubReleaseEntry],
         currentVersion: String,
-        allowPrerelease: Bool
+        allowPrerelease: Bool,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha
     ) -> GitHubReleaseEntry? {
         let eligible = entries.filter { entry in
-            allowPrerelease || !UpdateVersion.isPrerelease(entry.version)
+            if alphaOnly {
+                return isAlphaRelease(entry.version)
+            }
+            return allowPrerelease || !UpdateVersion.isPrerelease(entry.version)
         }
         let sorted = eligible.sorted { lhs, rhs in
             (UpdateVersion.compare(lhs.version, rhs.version) ?? 0) > 0
@@ -428,9 +465,7 @@ public actor AppUpdateChecker {
     // MARK: - Internal
 
     private func performCheck(
-        previousStatus: AppUpdateStatus,
-        previousRelease: GitHubReleaseEntry?,
-        previousIgnored: Bool
+        previousRelease: GitHubReleaseEntry?
     ) async -> AppUpdateState {
         let checkedAt = now()
         do {
@@ -450,33 +485,58 @@ public actor AppUpdateChecker {
                 allowPrerelease: state.allowPrerelease,
                 ignoredVersions: state.ignoredVersions,
                 manual: manual,
+                newlyIgnoredDuringFlight: inFlightNewlyIgnoredVersions,
                 checkedAt: checkedAt,
                 keepIdleIfEmpty: false
             )
             return state
         } catch {
+            // Always re-evaluate cached/fallback release strictly against LIVE user preferences
+            // (`state.allowPrerelease` and `state.ignoredVersions`) so toggling prereleases off or
+            // ignoring a version while a check is in flight is NEVER undone by failure recovery.
             let manual = inFlightManualRequested
-            if !manual && previousStatus == .available, let previousRelease {
-                state = AppUpdateState(
-                    currentVersion: state.currentVersion,
-                    status: .available,
-                    latestRelease: previousRelease,
-                    allowPrerelease: state.allowPrerelease,
-                    ignoredVersions: state.ignoredVersions,
-                    isIgnored: previousIgnored,
-                    lastCheckedAt: state.lastCheckedAt,
-                    errorMessage: nil
-                )
-                return state
+            let liveAllowPrerelease = state.allowPrerelease
+            let liveIgnoredVersions = state.ignoredVersions
+            let liveRelease = resolvedLiveRelease(fallback: state.latestRelease ?? previousRelease)
+            let liveIsIgnored = isReleaseIgnored(liveRelease, ignoredVersions: liveIgnoredVersions)
+
+            if !manual {
+                if let liveRelease {
+                    state = AppUpdateState(
+                        currentVersion: state.currentVersion,
+                        status: .available,
+                        latestRelease: liveRelease,
+                        allowPrerelease: liveAllowPrerelease,
+                        ignoredVersions: liveIgnoredVersions,
+                        isIgnored: liveIsIgnored,
+                        lastCheckedAt: state.lastCheckedAt,
+                        errorMessage: nil
+                    )
+                    return state
+                }
+                if !cachedEntries.isEmpty {
+                    state = AppUpdateState(
+                        currentVersion: state.currentVersion,
+                        status: .upToDate,
+                        latestRelease: nil,
+                        allowPrerelease: liveAllowPrerelease,
+                        ignoredVersions: liveIgnoredVersions,
+                        isIgnored: false,
+                        lastCheckedAt: state.lastCheckedAt,
+                        errorMessage: nil
+                    )
+                    return state
+                }
             }
+
             let message = (error as? LocalizedError)?.errorDescription ?? "暂时无法检查更新，请检查网络后重试。"
             state = AppUpdateState(
                 currentVersion: state.currentVersion,
                 status: .error,
-                latestRelease: previousRelease,
-                allowPrerelease: state.allowPrerelease,
-                ignoredVersions: state.ignoredVersions,
-                isIgnored: previousIgnored,
+                latestRelease: liveRelease,
+                allowPrerelease: liveAllowPrerelease,
+                ignoredVersions: liveIgnoredVersions,
+                isIgnored: liveIsIgnored,
                 lastCheckedAt: state.lastCheckedAt,
                 errorMessage: message
             )
@@ -484,18 +544,53 @@ public actor AppUpdateChecker {
         }
     }
 
+    private func resolvedLiveRelease(fallback candidate: GitHubReleaseEntry?) -> GitHubReleaseEntry? {
+        if !cachedEntries.isEmpty {
+            return Self.selectLatestEligibleRelease(
+                from: cachedEntries,
+                currentVersion: currentVersion,
+                allowPrerelease: state.allowPrerelease,
+                alphaOnly: alphaOnly
+            )
+        }
+        guard let candidate else { return nil }
+        return Self.selectLatestEligibleRelease(
+            from: [candidate],
+            currentVersion: currentVersion,
+            allowPrerelease: state.allowPrerelease,
+            alphaOnly: alphaOnly
+        )
+    }
+
+    private func isReleaseIgnored(
+        _ release: GitHubReleaseEntry?,
+        ignoredVersions: Set<String>
+    ) -> Bool {
+        guard let release else { return false }
+        return ignoredVersions.contains(Self.normalizedVersionKey(release.version))
+    }
+
     private func evaluateEntries(
         _ entries: [GitHubReleaseEntry],
         allowPrerelease: Bool,
         ignoredVersions: Set<String>,
         manual: Bool,
+        newlyIgnoredDuringFlight: Set<String>,
         checkedAt: Date?,
         keepIdleIfEmpty: Bool
     ) -> AppUpdateState {
         if keepIdleIfEmpty {
+            let emptyStatus: AppUpdateStatus
+            if state.status == .error {
+                emptyStatus = .error
+            } else if inFlightTask != nil {
+                emptyStatus = .checking
+            } else {
+                emptyStatus = .idle
+            }
             return AppUpdateState(
                 currentVersion: currentVersion,
-                status: state.status == .error ? .error : .idle,
+                status: emptyStatus,
                 latestRelease: nil,
                 allowPrerelease: allowPrerelease,
                 ignoredVersions: ignoredVersions,
@@ -508,16 +603,18 @@ public actor AppUpdateChecker {
         if let newest = Self.selectLatestEligibleRelease(
             from: entries,
             currentVersion: currentVersion,
-            allowPrerelease: allowPrerelease
+            allowPrerelease: allowPrerelease,
+            alphaOnly: alphaOnly
         ) {
             let key = Self.normalizedVersionKey(newest.version)
             var nextIgnored = ignoredVersions
-            if manual && nextIgnored.contains(key) {
-                // Manual check explicitly re-surfaces the release cleanly.
+            if manual && nextIgnored.contains(key) && !newlyIgnoredDuringFlight.contains(key) {
+                // Manual check explicitly re-surfaces a previously ignored release cleanly,
+                // without undoing an ignore action the user triggered mid-flight.
                 nextIgnored.remove(key)
                 preferences.saveIgnoredVersions(nextIgnored)
             }
-            let ignored = !manual && nextIgnored.contains(key)
+            let ignored = nextIgnored.contains(key)
             return AppUpdateState(
                 currentVersion: currentVersion,
                 status: .available,

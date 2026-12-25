@@ -14,6 +14,9 @@ name: Release v3
 #      publish, or npm Trusted Publishing OIDC with `--provenance`; skips gracefully if unconfigured).
 #   5. GitHub Release attaching all installers, Android APK/AAB, electron-updater yml/blockmaps,
 #      SHA256SUMS.txt, and the packed npm tarball.
+#   6. Idempotent ModelScope CDN mirror sync (`v3/<tag>/`, `v3/manifest.json`, `v3/releases.atom`)
+#      when `MODELSCOPE_TOKEN` is configured (skips gracefully on tag push if unset; fails fast
+#      when explicitly triggered with `components: mirror` or `sync_modelscope: true`).
 
 on:
   push:
@@ -24,7 +27,7 @@ on:
       components:
         description: Components to build
         type: choice
-        options: [all, desktop, android, docker, npm]
+        options: [all, desktop, android, docker, npm, mirror]
         default: all
       publish_docker:
         description: Push Docker images to GHCR (manual run; always true on v3.* tag)
@@ -38,8 +41,12 @@ on:
         description: Create or update GitHub Release (manual run; always true on v3.* tag)
         type: boolean
         default: false
+      sync_modelscope:
+        description: Sync published v3 GitHub Release assets to ModelScope CDN mirror (auto on v3.* tag or components=mirror)
+        type: boolean
+        default: false
       release_tag:
-        description: Optional tag for manual Release / Docker tagging (defaults to v<package version>)
+        description: Optional tag for manual Release / Docker / ModelScope sync (defaults to v<package version>)
         type: string
         default: ""
       include_mac:
@@ -57,6 +64,8 @@ concurrency:
 env:
   NODE_VERSION: 22.23.2
   GO_VERSION: "1.24"
+  UV_VERSION: 0.12.3
+  PYTHON_VERSION: "3.12"
   YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
 
 jobs:
@@ -79,6 +88,8 @@ jobs:
       do_publish_docker: ${{ steps.plan.outputs.do_publish_docker }}
       do_publish_npm: ${{ steps.plan.outputs.do_publish_npm }}
       do_release: ${{ steps.plan.outputs.do_release }}
+      do_sync_modelscope: ${{ steps.plan.outputs.do_sync_modelscope }}
+      mirror_required_tag: ${{ steps.plan.outputs.mirror_required_tag }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -95,6 +106,7 @@ jobs:
           INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
           INPUT_PUBLISH_NPM: ${{ inputs.publish_npm }}
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+          INPUT_SYNC_MODELSCOPE: ${{ inputs.sync_modelscope }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_INCLUDE_MAC: ${{ inputs.include_mac }}
         run: |
@@ -198,6 +210,10 @@ jobs:
           const doPublishDocker = isTag || process.env.INPUT_PUBLISH_DOCKER === "true";
           const doPublishNpm = isTag || process.env.INPUT_PUBLISH_NPM === "true";
           const doRelease = isTag || process.env.INPUT_CREATE_RELEASE === "true";
+          const doSyncModelscope =
+            isTag || components === "mirror" || process.env.INPUT_SYNC_MODELSCOPE === "true";
+          const explicitReleaseTag = (process.env.INPUT_RELEASE_TAG || "").trim();
+          const mirrorRequiredTag = isTag || doRelease ? tag : explicitReleaseTag;
 
           // Monotonic positive Android versionCode derived from semver (alpha < beta < rc < stable):
           //   3.0.0-beta.6 -> 300002006, 3.0.0 -> 300009000
@@ -230,6 +246,8 @@ jobs:
             do_publish_docker: String(doPublishDocker),
             do_publish_npm: String(doPublishNpm),
             do_release: String(doRelease),
+            do_sync_modelscope: String(doSyncModelscope),
+            mirror_required_tag: mirrorRequiredTag,
           };
           for (const [k, v] of Object.entries(out)) {
             console.log(`${k}=${v}`);
@@ -543,19 +561,42 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Compute lowercase GHCR image name
+      - name: Compute lowercase GHCR image name and Docker Hub login availability
         id: meta
         shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           echo "repo=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+          if [[ -n "${DOCKERHUB_USERNAME}" && -n "${DOCKERHUB_TOKEN}" ]]; then
+            echo "dockerhub_login=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub_login=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to Docker Hub (optional, avoids anonymous pull limits when configured)
+        if: steps.meta.outputs.dockerhub_login == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
+        with:
+          # Pull BuildKit & Docker Hub base images via Google's public pull-through mirror first so
+          # shared GitHub Actions runner IPs do not fail on Docker Hub anonymous pull lockouts.
+          driver-opts: |
+            image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GHCR
         if: needs.prepare.outputs.do_publish_docker == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -563,7 +604,7 @@ jobs:
 
       - name: Build image (push by digest when publishing)
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -616,10 +657,13 @@ jobs:
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
+        with:
+          # Manifest merge only calls `docker buildx imagetools create/inspect`; no BuildKit container pull needed.
+          driver: docker
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -921,3 +965,69 @@ jobs:
             fi
             gh release create "${TAG}" "${assets[@]}" "${flags[@]}"
           fi
+
+  # ── 5. ModelScope CDN mirror sync (idempotent; also re-runnable standalone after local macOS upload) ───────────
+
+  mirror-modelscope:
+    name: Mirror v3 assets to ModelScope CDN
+    needs: [prepare, release]
+    if: >-
+      always()
+      && needs.prepare.outputs.do_sync_modelscope == 'true'
+      && needs.prepare.result == 'success'
+      && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check ModelScope credentials
+        id: auth
+        shell: bash
+        env:
+          MODELSCOPE_TOKEN_VALUE: ${{ secrets.MODELSCOPE_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${MODELSCOPE_TOKEN_VALUE:-}" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "::error::MODELSCOPE_TOKEN secret is required when manually syncing the ModelScope CDN mirror."
+            exit 1
+          fi
+          echo "::warning::Skipping ModelScope CDN mirror sync: MODELSCOPE_TOKEN secret is not configured in repository secrets."
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.auth.outputs.configured == 'true'
+        uses: actions/checkout@v6
+
+      - name: Set up uv and Python
+        if: steps.auth.outputs.configured == 'true'
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Sync GitHub Release v3 assets to ModelScope
+        if: steps.auth.outputs.configured == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+          MODELSCOPE_REPO_ID: ${{ vars.AA_MODELSCOPE_REPO_ID || 't4wefan/deepseek-harness-desktop' }}
+          MODELSCOPE_PREFIX: ${{ vars.AA_MODELSCOPE_PREFIX || 'v3' }}
+          MIRROR_REQUIRED_TAG: ${{ needs.prepare.outputs.mirror_required_tag }}
+        run: |
+          set -euo pipefail
+          args=(
+            --github-repo "${GITHUB_REPOSITORY}"
+            --repo-id "${MODELSCOPE_REPO_ID}"
+            --prefix "${MODELSCOPE_PREFIX}"
+          )
+          if [[ -n "${MIRROR_REQUIRED_TAG:-}" ]]; then
+            args+=(--tag "${MIRROR_REQUIRED_TAG}")
+          fi
+          uv run scripts/sync-release-to-modelscope.py "${args[@]}"

@@ -1,3 +1,19 @@
+"""Authentication domain service for `local` and `oidc` modes, JWT/refresh token lifecycle,
+RFC 8628 Device Flow, Web-to-Mobile QR login handoff, and MeshCall Router token issuance.
+
+Invariants:
+- Refresh token rotation is single-use CAS: `revoke_refresh_token` must succeed before a
+  new session is minted, preventing replay across multi-worker deployments.
+- In `oidc` mode, `refresh` re-checks upstream ban/profile/entitlements via
+  `sync_oidc_user_status`.
+- Router device tokens are hard-gated on the device declaring a valid security mode
+  (`normal` | `encrypted`).
+
+Gotchas:
+- `refresh` and `logout` must work in BOTH `local` and `oidc` modes because Device Flow
+  issues server-managed refresh tokens in either mode.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -185,6 +201,7 @@ class AuthService:
             assert self._oidc is not None
             return AuthConfigResponse(
                 auth_mode="oidc",
+                channel=self._settings.channel,
                 needs_bootstrap=False,
                 registration_open=False,
                 oauth_enabled=True,
@@ -199,6 +216,7 @@ class AuthService:
         provider = self._settings.oauth_provider
         return AuthConfigResponse(
             auth_mode="local",
+            channel=self._settings.channel,
             needs_bootstrap=needs_bootstrap,
             registration_open=await self._is_registration_open(),
             oauth_enabled=provider is not None,
@@ -343,9 +361,40 @@ class AuthService:
             touch_client=False,
         )
 
-    async def logout(self, refresh_token: str) -> bool:
-        """Revoke a server-issued refresh token (supported in BOTH local and oidc modes)."""
-        return await self._repo.revoke_refresh_token(hash_secret_digest(refresh_token))
+    async def logout(self, refresh_token: str, *, all_sessions: bool = False) -> bool:
+        """Revoke a server-issued refresh token (supported in BOTH local and oidc modes) and unbind push state."""
+        token_hash = hash_secret_digest(refresh_token)
+        stored = await self._repo.get_refresh_token_by_hash(token_hash)
+        revoked = await self._repo.revoke_refresh_token(token_hash)
+        if stored is None:
+            return False
+        if all_sessions:
+            if revoked:
+                await self.logout_all(stored.user_id)
+            return revoked
+        should_clear = revoked or not (
+            await self._repo.has_active_refresh_token_for_client(
+                user_id=stored.user_id,
+                client_id=stored.client_id,
+            )
+        )
+        if should_clear:
+            await self._repo.clear_client_push_token_for_user(
+                user_id=stored.user_id,
+                client_id=stored.client_id,
+            )
+            await self._redis.clear_client_push_state(
+                user_id=stored.user_id,
+                client_id=stored.client_id,
+            )
+        return revoked
+
+    async def logout_all(self, user_id: str) -> int:
+        """Revoke all refresh tokens and clear all DB + Redis push bindings for `user_id`."""
+        revoked = await self._repo.revoke_all_refresh_tokens_for_user(user_id)
+        client_ids = await self._repo.list_client_ids_for_user(user_id)
+        await self._redis.clear_all_user_push_state(user_id=user_id, client_ids=client_ids)
+        return revoked
 
     # ------------------------------------------------------------------
     # Unified RFC 8628 Device Flow (spec §3, works in local & oidc modes)
@@ -1182,7 +1231,7 @@ class AuthService:
             await self._record_oidc_profile_synced(user_id)
             if status.disabled:
                 await self._repo.set_user_disabled(user_id, True)
-                await self._repo.revoke_all_refresh_tokens_for_user(user_id)
+                await self.logout_all(user_id)
                 await self._repo.close_all_previews_for_user(user_id)
                 raise UnauthenticatedError("account is unavailable")
             sync_plan = status.has_plan or (status.plan is not None)
@@ -1216,7 +1265,7 @@ class AuthService:
         sync_ent = status.has_entitlements or (status.entitlements is not None)
         if status.disabled:
             await self._repo.set_user_disabled(user_id, True)
-            await self._repo.revoke_all_refresh_tokens_for_user(user_id)
+            await self.logout_all(user_id)
             await self._repo.close_all_previews_for_user(user_id)
             if sync_plan or sync_ent:
                 await self._repo.update_user_oidc_profile(

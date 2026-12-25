@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src data: blob:; connect-src 'self' data: blob:;" />
+  <title>Agents Anywhere Mobile Embed</title>
+  <style>
+    :root {
+      --aa-inset-top: 0px;
+      --aa-inset-bottom: 0px;
+      --bg: #ffffff;
+      --fg: #000000;
+      --muted: rgba(60, 60, 67, 0.65);
+      --card: rgba(0, 0, 0, 0.04);
+      --border: rgba(60, 60, 67, 0.16);
+    }
+    html.dark {
+      --bg: #000000;
+      --fg: #ffffff;
+      --muted: rgba(235, 235, 245, 0.65);
+      --card: rgba(255, 255, 255, 0.07);
+      --border: rgba(255, 255, 255, 0.16);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; min-height: 100%;
+      background: transparent; color: var(--fg);
+      font-family: system-ui, -apple-system, Roboto, "Noto Sans CJK SC", sans-serif;
+      user-select: none; -webkit-user-select: none;
+    }
+    main {
+      padding: calc(var(--aa-inset-top) + 16px) 16px calc(var(--aa-inset-bottom) + 24px);
+      max-width: 780px; margin: 0 auto;
+    }
+    .card {
+      background: var(--card); border: 0.5px solid var(--border);
+      border-radius: 18px; padding: 14px 16px; margin-bottom: 12px;
+      user-select: text; -webkit-user-select: text;
+    }
+    .meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .body { font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <main id="root">
+    <div class="card">
+      <div class="meta">aa.native/3 · Android Embed Shell</div>
+      <div class="body" id="status">等待 Next.js 移动端静态导出包（AA_MOBILE_EMBED=1）接入…</div>
+    </div>
+  </main>
+  <script>
+    (function () {
+      function post(obj) {
+        var payload = JSON.stringify(obj);
+        if (window.AndroidAAWebMsg && typeof window.AndroidAAWebMsg.postMessage === "function") {
+          window.AndroidAAWebMsg.postMessage(payload);
+        } else if (window.AndroidAA && typeof window.AndroidAA.postMessage === "function") {
+          window.AndroidAA.postMessage(payload);
+        }
+      }
+      function applyMessage(msg) {
+        if (!msg || msg.v !== 3) return;
+        if (msg.type === "batch" && Array.isArray(msg.messages)) {
+          msg.messages.forEach(applyMessage);
+          return;
+        }
+        var root = document.documentElement;
+        if (msg.type === "chrome.theme") {
+          root.classList.toggle("dark", msg.scheme === "dark");
+          if (msg.insets) {
+            root.style.setProperty("--aa-inset-top", (msg.insets.top || 0) + "px");
+            root.style.setProperty("--aa-inset-bottom", (msg.insets.bottom || 0) + "px");
+          }
+        } else if (msg.type === "chrome.route") {
+          var el = document.getElementById("status");
+          if (el) el.textContent = "视图：" + msg.kind + (msg.device_id ? " · " + msg.device_id : "") + (msg.session_id ? " / " + msg.session_id : "");
+        } else if (msg.type === "aap.snapshot" || msg.type === "aap.cached") {
+          var el2 = document.getElementById("status");
+          var title = msg.snapshot && msg.snapshot.session && msg.snapshot.session.title;
+          if (el2 && title) el2.textContent = (msg.stale ? "[离线缓存] " : "") + title;
+        } else if (msg.type === "scroll" && msg.to === "bottom") {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+        }
+      }
+      window.aa = { receive: applyMessage };
+      window.addEventListener("scroll", function () {
+        var el = document.scrollingElement || document.documentElement;
+        var dist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+        post({ v: 3, type: "scroll_state", at_bottom: dist < 24, distance: Math.round(dist) });
+      }, { passive: true });
+      post({
+        v: 3,
+        type: "ready",
+        version: "3.0.0-placeholder",
+        protocol: "aa.native/3",
+        capabilities: ["batch", "chrome.theme", "chrome.route", "aap.snapshot", "scroll"]
+      });
+    })();
+  </script>
+</body>
+</html>

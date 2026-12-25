@@ -15,7 +15,12 @@ import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, connectMeshCall } from "@anywhere-labs/aap/meshcall";
 import { ErrorCode, Mesh, MeshCallError, Router } from "meshcall";
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutableAsync, resolveSpawnCommand, type AsyncDirEntriesCache } from "../../common/executable.js";
+import {
+  findExecutableAsync,
+  isWindowsGuiExecutable,
+  resolveSpawnCommand,
+  type AsyncDirEntriesCache,
+} from "../../common/executable.js";
 
 export interface DshBridgeEndpointRecord {
   v: 1;
@@ -111,11 +116,16 @@ export interface DshBridgeInstallationProbe {
 
 export interface ProbeDshBridgeOptions {
   home?: string;
+  args?: readonly string[];
+  agentEnv?: Readonly<Record<string, string>> | null;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   dirCache?: AsyncDirEntriesCache;
   probeVersion?: boolean;
 }
+
+/** Bounded backoff schedule (ms) for transient DSH plugin-reload auto-reconnect. */
+export const DSH_RECONNECT_BACKOFF_MS: readonly number[] = [250, 500, 1_000, 2_000, 4_000];
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_STARTUP_TIMEOUT_SECONDS = 90;
@@ -128,6 +138,54 @@ export function defaultDshBridgeHome(env: NodeJS.ProcessEnv = process.env): stri
   const override = env.DSH_AGENT_BRIDGE_HOME?.trim();
   if (override) return override;
   return path.join(os.homedir(), ".agents-anywhere", "dsh-agent-bridge");
+}
+
+function extractHomeFlagLenient(args: readonly string[]): string | undefined {
+  try {
+    return parseDshBridgeArgs(args).home;
+  } catch {
+    let home: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!;
+      if (arg.startsWith("--home=")) {
+        const value = arg.slice("--home=".length).trim();
+        if (value) home = value;
+      } else if (arg === "--home") {
+        const next = args[i + 1]?.trim();
+        if (next && !next.startsWith("--")) {
+          home = next;
+          i += 1;
+        }
+      }
+    }
+    return home;
+  }
+}
+
+/**
+ * Single source of truth for resolving the effective `dsh-agent-bridge` home directory across
+ * scanning, startup timeout resolution, and connection:
+ * 1) `--home <path>` from the agent's configured `args`
+ * 2) Explicit `options.home`
+ * 3) `DSH_AGENT_BRIDGE_HOME` from the agent's configured `env` (overlaying process `env`)
+ * 4) Default `~/.agents-anywhere/dsh-agent-bridge`
+ */
+export function resolveEffectiveDshBridgeHome(options: {
+  home?: string;
+  args?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  agentEnv?: Readonly<Record<string, string>> | null;
+} = {}): string {
+  const argHome = options.args && options.args.length > 0 ? extractHomeFlagLenient(options.args) : undefined;
+  const mergedEnv: NodeJS.ProcessEnv = options.agentEnv
+    ? { ...(options.env ?? process.env), ...options.agentEnv }
+    : (options.env ?? process.env);
+  const rawHome = argHome ?? options.home ?? defaultDshBridgeHome(mergedEnv);
+  const homeRoot =
+    (process.platform === "win32"
+      ? mergedEnv.USERPROFILE?.trim() || mergedEnv.HOME?.trim()
+      : mergedEnv.HOME?.trim() || mergedEnv.USERPROFILE?.trim()) || os.homedir();
+  return rawHome.replace(/^~(?=$|[\\/])/u, () => homeRoot);
 }
 
 function processAlive(pid: number): boolean {
@@ -447,6 +505,17 @@ function probeDshBridgeVersion(
       platform === "win32"
         ? resolveWindowsSpawnCommand(command, [scriptPath, "--version"], { env: mergedEnv })
         : { command, args: [scriptPath, "--version"], windowsVerbatimArguments: false };
+    // Without `ELECTRON_RUN_AS_NODE=1`, spawning a Windows GUI Electron binary (e.g. `DSH NEXT.exe`)
+    // triggers `second-instance` and pulls a minimized desktop window back to the foreground.
+    if (
+      platform === "win32" &&
+      mergedEnv.ELECTRON_RUN_AS_NODE !== "1" &&
+      /\.exe$/iu.test(resolved.command) &&
+      isWindowsGuiExecutable(resolved.command)
+    ) {
+      resolve(null);
+      return;
+    }
     try {
       execFile(
         resolved.command,
@@ -483,9 +552,15 @@ function probeDshBridgeVersion(
 export async function probeDshBridgeInstallation(
   options: ProbeDshBridgeOptions = {},
 ): Promise<DshBridgeInstallationProbe> {
-  const env = options.env ?? process.env;
+  const env: NodeJS.ProcessEnv = options.agentEnv
+    ? { ...(options.env ?? process.env), ...options.agentEnv }
+    : (options.env ?? process.env);
   const platform = options.platform ?? process.platform;
-  const homeDir = options.home ?? defaultDshBridgeHome(env);
+  const homeDir = resolveEffectiveDshBridgeHome({
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.args ? { args: options.args } : {}),
+    env,
+  });
   const binDir = path.join(homeDir, "bin");
   const defaultLauncher = path.join(binDir, platform === "win32" ? "dsh-agent-bridge.cmd" : "dsh-agent-bridge");
   const foundLauncher = await findExecutableAsync(["dsh-agent-bridge"], {
@@ -932,7 +1007,11 @@ export async function connectDshBridge(options: ConnectDshBridgeOptions = {}): P
     throw new AapError("cancelled", "DSH connection cancelled");
   }
   const parsed = parseDshBridgeArgs(options.args);
-  const homeDir = parsed.home ?? options.home ?? defaultDshBridgeHome(options.env);
+  const homeDir = resolveEffectiveDshBridgeHome({
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.args ? { args: options.args } : {}),
+    ...(options.env ? { env: options.env } : {}),
+  });
   const timeoutMs = options.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const [startupConfig, candidates, appSelector] = await Promise.all([
     readDshStartupConfig(homeDir),
@@ -1040,7 +1119,11 @@ export class DshAgentAdapter implements AapHandler {
     const env = options.env;
     const conn = await connectDshBridge({
       ...options,
-      home: options.home ?? defaultDshBridgeHome(env),
+      home: resolveEffectiveDshBridgeHome({
+        ...(options.home ? { home: options.home } : {}),
+        ...(options.args ? { args: options.args } : {}),
+        ...(env ? { env } : {}),
+      }),
     });
     const offExit = options.onExit ? conn.onExit(options.onExit) : undefined;
     return new DshAgentAdapter(conn, offExit);

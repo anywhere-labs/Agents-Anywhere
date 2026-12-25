@@ -1,3 +1,18 @@
+/*
+ * `@`-mention segment model (`Session`/`Project`/`Agent`/`Device`/`File`), structured draft codec,
+ * `\uFFFC` token-editor reconciliation, and compiled `<aa-refs>` prompt parser/emitter shared with
+ * `contracts/aa-v3/composer-mentions-vectors.json`, `web-v3`, and `ios-v3`.
+ *
+ * Invariants:
+ * - Structured draft encoding and compiled prompt syntax MUST remain 100% wire-compatible with
+ *   `web-v3/lib/workbench/composer-mentions.ts` and iOS `ComposerMentions.swift`.
+ * - `reconcileTokenEdit` strips raw `\uFFFC` pasted from clipboard so object-replacement token
+ *   indices never drift from the `mentions` list; `normalizeSegments` merges adjacent text nodes.
+ *
+ * Gotchas:
+ * - Cursor/trigger offsets operate on UTF-16 `String` indices (`Char`); changing compiled prompt
+ *   delimiters requires updating the cross-platform SSOT fixtures in `contracts/aa-v3/`.
+ */
 package dev.agentsanywhere.v3.core.composer
 
 import dev.agentsanywhere.v3.core.AAJson

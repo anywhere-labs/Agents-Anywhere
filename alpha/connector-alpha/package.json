@@ -1,0 +1,51 @@
+{
+  "name": "@anywhere-labs/aa-connector-v3",
+  "version": "3.0.1",
+  "description": "Agents Anywhere v3 Connector (local-first MeshCall host, thin ACP v2/v1 runtime, SQLite dual-DB, SAS + Noise_IK gate)",
+  "private": true,
+  "packageManager": "yarn@4.6.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "anywhere-cli": "./dist/src/cli.js",
+    "orches": "./dist/src/orches-cli.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "yarn build && node --no-warnings=ExperimentalWarning --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ai-failure-reporter.mjs --test-reporter-destination=stdout dist/tests/*.test.js",
+    "contracts:generate": "MESHCALL_STRICT=1 yarn build && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs generate && yarn build",
+    "contracts:check": "MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs check",
+    "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check",
+    "new:service": "node scripts/scaffold.mjs service",
+    "new:agent": "node scripts/scaffold.mjs agent",
+    "pack:npm": "node scripts/pack-npm.mjs"
+  },
+  "dependencies": {
+    "@anywhere-labs/aap": "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-acp": "file:../../vendor/aap/anywhere-labs-aap-adapter-acp-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-agy": "file:../../vendor/aap/anywhere-labs-aap-adapter-agy-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-claude": "file:../../vendor/aap/anywhere-labs-aap-adapter-claude-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-codex": "file:../../vendor/aap/anywhere-labs-aap-adapter-codex-0.1.0.tgz",
+    "@anywhere-labs/aap-adapter-pi": "file:../../vendor/aap/anywhere-labs-aap-adapter-pi-0.1.0.tgz",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "cordis": "4.0.0-rc.16",
+    "meshcall": "0.5.4"
+  },
+  "resolutions": {
+    "@anywhere-labs/aap": "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz"
+  },
+  "optionalDependencies": {
+    "@lydell/node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3"
+  }
+}

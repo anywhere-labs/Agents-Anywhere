@@ -5,7 +5,6 @@
 // when installing side-by-side with App Store v2 during local development).
 
 DEVELOPMENT_TEAM =
-// Matches the live App Store / TestFlight v2 app so v2 users upgrade in-place to v3.
-AA_BUNDLE_ID_PREFIX = com.agentsanywhere.app
 
+#include "Channel.xcconfig"
 #include? "LocalSigning.xcconfig"

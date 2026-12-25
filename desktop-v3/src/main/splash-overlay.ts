@@ -27,6 +27,7 @@ export class SplashOverlayController {
     private readonly win: BrowserWindow,
     isDark: boolean,
     onReadyToShow?: () => void,
+    appName?: string,
   ) {
     this.onResize = () => this.syncBounds();
 
@@ -81,7 +82,7 @@ export class SplashOverlayController {
     this.revealTimer = setTimeout(notifyReveal, SPLASH_READY_REVEAL_TIMEOUT_MS);
     this.safetyTimer = setTimeout(() => this.dismiss(), SPLASH_SAFETY_TIMEOUT_MS);
 
-    void view.webContents.loadURL(buildSplashOverlayDataUrl(isDark)).catch(() => {
+    void view.webContents.loadURL(buildSplashOverlayDataUrl(isDark, appName)).catch(() => {
       notifyReveal();
     });
   }

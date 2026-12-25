@@ -10,12 +10,20 @@
  *   dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=...    Tokens Anywhere PKCE callback
  */
 
-export const DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3";
+import { getDesktopChannelProfile } from "./channel.js";
+
+export const DEEP_LINK_SCHEME = getDesktopChannelProfile().deepLinkScheme;
+
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/u;
 
 const ALLOWED: ReadonlyArray<RegExp> = [
   /^\/$/u,
   /^\/claim$/u,
+  /^\/new$/u,
+  /^\/drive$/u,
   /^\/settings$/u,
+  /^\/help$/u,
+  /^\/help\/[a-z0-9][a-z0-9-]{0,63}(?:\/[a-z0-9][a-z0-9-]{0,63})?$/u,
   /^\/orches$/u,
   /^\/orches\/[^/]+$/u,
   /^\/devices\/[^/]+$/u,
@@ -25,26 +33,92 @@ const ALLOWED: ReadonlyArray<RegExp> = [
   /^\/oauth\/tokens\/callback$/u,
 ];
 
-/** Returns the app-relative route (`path + search + hash`) for a deep link, or `null` if disallowed. */
-export function deepLinkRoute(raw: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
+const RAW_QUERY_PRESERVED_ROUTES = new Set([
+  "/claim",
+  "/auth/oidc/callback",
+  "/auth/desktop-login",
+  "/oauth/tokens/callback",
+]);
+
+function normalizeStrictNavSearch(rawSearch: string): string | null {
+  if (!rawSearch) return "";
+  const body = rawSearch.startsWith("?") ? rawSearch.slice(1) : rawSearch;
+  if (!body) return "";
+  const out: string[] = [];
+  for (const part of body.split("&")) {
+    if (!part) continue;
+    const eq = part.indexOf("=");
+    const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+    const rawVal = eq >= 0 ? part.slice(eq + 1) : "";
+    let key: string;
+    let val: string;
+    try {
+      key = decodeURIComponent(rawKey);
+      val = decodeURIComponent(rawVal);
+    } catch {
+      return null;
+    }
+    if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(val)) return null;
+    out.push(`${encodeURIComponent(key)}=${encodeURIComponent(val)}`);
   }
-  if (url.protocol !== `${DEEP_LINK_SCHEME}:`) return null;
-  // `dev.agentsanywhere.desktop.v3://sessions/a/b` parses host="sessions"; `dev.agentsanywhere.desktop.v3:///sessions/a/b` has host="".
-  const segments = [url.host, ...url.pathname.split("/")].filter(Boolean);
-  if (segments.some((s) => s === "." || s === ".." || s.includes("\\") || s.includes("\0"))) {
-    return null;
-  }
-  const route = `/${segments.join("/")}`;
-  if (!ALLOWED.some((re) => re.test(route))) return null;
-  return `${route}${url.search}${url.hash}`;
+  return out.length > 0 ? `?${out.join("&")}` : "";
 }
 
-export function deepLinkFromArgv(argv: readonly string[]): string | null {
-  const arg = argv.find((a) => a.startsWith(`${DEEP_LINK_SCHEME}://`));
-  return arg ? deepLinkRoute(arg) : null;
+/** Returns the app-relative route (`path + search + hash`) for a deep link, or `null` if disallowed. */
+export function deepLinkRoute(raw: string, scheme: string = DEEP_LINK_SCHEME): string | null {
+  if (!raw || CONTROL_CHAR_RE.test(raw)) return null;
+  const prefix = `${scheme.toLowerCase()}://`;
+  if (!raw.toLowerCase().startsWith(prefix)) return null;
+
+  // Inspect raw path/query/hash BEFORE `new URL()` so dot-segments and encoded traversal (`%2e%2e`)
+  // cannot be silently normalized away prior to allowlist checks.
+  const rest = raw.slice(prefix.length);
+  const hashIdx = rest.indexOf("#");
+  const beforeHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+  const rawHash = hashIdx >= 0 ? rest.slice(hashIdx) : "";
+  const queryIdx = beforeHash.indexOf("?");
+  const rawPath = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+  const rawSearch = queryIdx >= 0 ? beforeHash.slice(queryIdx) : "";
+
+  if (rawPath.includes("\\")) return null;
+  // Support both `scheme://sessions/a/b` and `scheme:///sessions/a/b`, rejecting empty segments/traversal.
+  const rawSegments = rawPath.replace(/^\/+/u, "").split("/").filter(Boolean);
+  for (const seg of rawSegments) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (
+      !decoded ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      CONTROL_CHAR_RE.test(decoded)
+    ) {
+      return null;
+    }
+  }
+
+  const route = rawSegments.length > 0 ? `/${rawSegments.join("/")}` : "/";
+  if (!ALLOWED.some((re) => re.test(route))) return null;
+
+  if (RAW_QUERY_PRESERVED_ROUTES.has(route)) {
+    return `${route}${rawSearch}${rawHash}`;
+  }
+
+  const normalizedSearch = normalizeStrictNavSearch(rawSearch);
+  if (normalizedSearch === null) return null;
+  return `${route}${normalizedSearch}${rawHash}`;
+}
+
+export function deepLinkFromArgv(
+  argv: readonly string[],
+  scheme: string = DEEP_LINK_SCHEME,
+): string | null {
+  const prefix = `${scheme.toLowerCase()}://`;
+  const arg = argv.find((a) => a.toLowerCase().startsWith(prefix));
+  return arg ? deepLinkRoute(arg, scheme) : null;
 }

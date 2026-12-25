@@ -56,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -73,6 +74,11 @@ import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.ResolvedSidebarProject
+import dev.anywherelabs.uikit.LocalSidebarSurface
+import dev.anywherelabs.uikit.SidebarEdgePolicy
+import dev.anywherelabs.uikit.SidebarSurface
+import dev.anywherelabs.uikit.TopEdge
+import dev.anywherelabs.uikit.softEdgeScrimBrush
 import dev.agentsanywhere.v3.core.merge.SessionTimeBucket
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
@@ -81,34 +87,35 @@ import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.agentsanywhere.v3.design.AABrandMetrics
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
-import dev.agentsanywhere.v3.design.BackdropFreezeState
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassMode
-import dev.agentsanywhere.v3.design.LocalBackdropFreeze
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalGlassSoftEdge
-import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
-import dev.agentsanywhere.v3.design.LocalSpinnersActive
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.BackdropFreezeState
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.LocalBackdropFreeze
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalGlassSoftEdge
+import dev.anywherelabs.uikit.LocalIsSidebarBackdropScope
+import dev.anywherelabs.uikit.LocalSpinnersActive
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.rememberRestingBottomSafeInset
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -128,7 +135,7 @@ fun semanticDeviceColor(deviceId: String?, customColor: String?, dark: Boolean =
  * 1:1 Android counterpart to iOS `SidebarView.swift` & `web-v3/workbench-sidebar.tsx`:
  * - `AAWordmark(24f)` header (zero search box clutter)
  * - 2-pane horizontal slide (`iosSpring(0.26f, 1.0f)`): Pane 1 (Home) ↔ Pane 2 (Encrypted device drill-down)
- * - Exact iOS typography (`AAFonts.body` 17sp rows, `AAFonts.footnote` section headers & relative timestamps)
+ * - Exact iOS typography (`UIKitFonts.body` 17sp rows, `UIKitFonts.footnote` section headers & relative timestamps)
  * - Top `+ 新对话` outlined 42dp capsule + `云盘` 40dp capsule row
  * - Collapsible `工作设备`, `置顶` (`showAge = false`), `项目` (with `...` filter/sort popover + `+` create project),
  *   and `最近` (`今天 / 昨天 / 过去 7 天 / 更早` + `全部标为已读` + relative time)
@@ -184,7 +191,7 @@ private fun partitionRegularProjects(
 
 @Composable
 fun Sidebar(state: AppState) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val surface = LocalSidebarSurface.current ?: SidebarSurface(
         background = c.background,
@@ -216,6 +223,9 @@ fun Sidebar(state: AppState) {
     var showAllRecent by remember { mutableStateOf(false) }
     var showAllEncProjects by remember { mutableStateOf(false) }
     var showAllEncRecent by remember { mutableStateOf(false) }
+    var encPinnedExpanded by remember { mutableStateOf(true) }
+    var encProjectsExpanded by remember { mutableStateOf(true) }
+    var encRecentExpanded by remember { mutableStateOf(true) }
     var filterDeviceId by remember { mutableStateOf("all") }
     var filterAgentId by remember { mutableStateOf("all") }
     var filterMenuAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -257,6 +267,9 @@ fun Sidebar(state: AppState) {
             retainedDrillDeviceId = currentId
             showAllEncProjects = false
             showAllEncRecent = false
+            encPinnedExpanded = true
+            encProjectsExpanded = true
+            encRecentExpanded = true
             if (needsMountFirst) {
                 // Commit Pane 2 offscreen at `+paneWidthPx` for 2 frames before starting the spring
                 // clock (1:1 iOS `openEncryptedDrill`) so LazyColumn composition, measurement, and
@@ -297,7 +310,8 @@ fun Sidebar(state: AppState) {
         if (dev == null || !state.isIsolatedSidebarDevice(dev)) drillDeviceId = null
     }
 
-    BackHandler(enabled = drillDeviceId != null) {
+    val sidebarCurrentlyOpen = if (surface.isElevatedGrey) state.splitSidebarOpen else state.drawerOpen
+    BackHandler(enabled = drillDeviceId != null && sidebarCurrentlyOpen) {
         drillDeviceId = null
     }
 
@@ -463,7 +477,6 @@ fun Sidebar(state: AppState) {
             } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
                 items.add(
                     MenuItem("核对 8 位安全码", "ShieldCheck") {
-                        state.drawerOpen = false
                         state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
                     },
                 )
@@ -542,8 +555,8 @@ fun Sidebar(state: AppState) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            AASymbol("Plus", size = 17.dp, tint = c.label)
-                            AAText("新对话", font = AAFonts.callout, weight = 500, color = c.label)
+                            UIKitSymbol("Plus", size = 17.dp, tint = c.label)
+                            UIKitText("新对话", font = UIKitFonts.callout, weight = 500, color = c.label)
                         }
                         if (state.isSignedInCloud) {
                             SidebarCapsuleRow(
@@ -556,6 +569,14 @@ fun Sidebar(state: AppState) {
                                 },
                             )
                         }
+                        SidebarCapsuleOrchesRow(
+                            title = "Orches",
+                            selected = state.destination is PrimaryDestination.Orches,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.openOrches()
+                            },
+                        )
                     }
                 }
 
@@ -587,7 +608,7 @@ fun Sidebar(state: AppState) {
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                    UIKitSymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
                                 }
                             }
                         } else {
@@ -598,7 +619,7 @@ fun Sidebar(state: AppState) {
                 if (devicesExpanded) {
                     if (state.devicesError != null && state.devices.isEmpty()) {
                         item(key = "dev_err") {
-                            AAText(state.devicesError!!, font = AAFonts.footnote, color = c.red, modifier = Modifier.padding(12.dp))
+                            UIKitText(state.devicesError!!, font = UIKitFonts.footnote, color = c.red, modifier = Modifier.padding(12.dp))
                         }
                     } else if (state.devices.isEmpty() && !state.devicesLoaded) {
                         item(key = "dev_loading") {
@@ -607,15 +628,15 @@ fun Sidebar(state: AppState) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                AASpinner(14.dp)
-                                AAText("正在连接设备…", font = AAFonts.footnote, color = c.secondaryLabel)
+                                UIKitSpinner(14.dp)
+                                UIKitText("正在连接设备…", font = UIKitFonts.footnote, color = c.secondaryLabel)
                             }
                         }
                     } else if (state.devices.isEmpty()) {
                         item(key = "dev_empty") {
-                            AAText(
+                            UIKitText(
                                 "还没有已连接的工作设备",
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 color = c.secondaryLabel,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
@@ -805,7 +826,7 @@ fun Sidebar(state: AppState) {
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AASymbol("Ellipsis", size = 15.dp, tint = if (hasActiveFilter) c.label else c.secondaryLabel)
+                                UIKitSymbol("Ellipsis", size = 15.dp, tint = if (hasActiveFilter) c.label else c.secondaryLabel)
                                 if (hasActiveFilter) {
                                     Box(
                                         Modifier
@@ -829,7 +850,7 @@ fun Sidebar(state: AppState) {
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                    UIKitSymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
                                 }
                             }
                         },
@@ -839,15 +860,15 @@ fun Sidebar(state: AppState) {
                     if (homeSections.regular.isEmpty() && homeSections.recentTemporary.isEmpty() && !hasPinned) {
                         item(key = "proj_empty") {
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AAText(
+                                UIKitText(
                                     if (hasActiveFilter) "没有符合当前筛选条件的项目或对话" else "暂无项目，点按上方「新对话」即可开始",
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                 )
                                 if (hasActiveFilter) {
-                                    AAText(
+                                    UIKitText(
                                         "清除筛选条件",
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         weight = 500,
                                         color = c.label,
                                         modifier = Modifier.pressable(Press.Dim) {
@@ -950,7 +971,7 @@ fun Sidebar(state: AppState) {
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        AASymbol("CheckCheck", size = 15.dp, tint = c.secondaryLabel)
+                                        UIKitSymbol("CheckCheck", size = 15.dp, tint = c.secondaryLabel)
                                     }
                                 }
                             },
@@ -961,9 +982,9 @@ fun Sidebar(state: AppState) {
                             val list = groupedHomeRecent[bucket].orEmpty()
                             if (list.isEmpty()) continue
                             item(key = "bucket_${bucket.name}") {
-                                AAText(
+                                UIKitText(
                                     bucket.labelZh,
-                                    font = AAFonts.caption,
+                                    font = UIKitFonts.caption,
                                     color = c.tertiaryLabel,
                                     modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
                                 )
@@ -1073,8 +1094,8 @@ fun Sidebar(state: AppState) {
                                 ringColorOverride = if (devActive) surface.selectionFill else surface.background,
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(state.resolveDeviceName(dev.id), font = AAFonts.body, weight = 500, color = c.label, maxLines = 1)
-                                AAText(
+                                UIKitText(state.resolveDeviceName(dev.id), font = UIKitFonts.body, weight = 500, color = c.label, maxLines = 1)
+                                UIKitText(
                                     when {
                                         isNormalDowngraded -> "已切回标准保护 · 已拦截"
                                         isShared -> DeviceSync.formatSharedDeviceSubtitle(
@@ -1088,7 +1109,7 @@ fun Sidebar(state: AppState) {
                                         isPaired -> "端到端加密 · 已连接"
                                         else -> "端到端加密 · 未配对"
                                     },
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = if (isNormalDowngraded || encConnError != null) c.orange else c.secondaryLabel,
                                     maxLines = 1,
                                 )
@@ -1100,7 +1121,7 @@ fun Sidebar(state: AppState) {
                                     .pressable(Press.Dim, label = "设备操作") { openDeviceContextMenu(dev, encMenuAnchor) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AASymbol("Ellipsis", size = 15.dp, tint = c.secondaryLabel)
+                                UIKitSymbol("Ellipsis", size = 15.dp, tint = c.secondaryLabel)
                             }
                         }
                     }
@@ -1115,10 +1136,10 @@ fun Sidebar(state: AppState) {
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AASymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
-                                    AAText(
+                                    UIKitSymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+                                    UIKitText(
                                         "这台设备已切换为标准保护，但本机仍要求端到端加密连接。更新信任后即可重新连接。",
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         color = c.secondaryLabel,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -1135,8 +1156,8 @@ fun Sidebar(state: AppState) {
                                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
-                                    AAText("以标准保护重新连接", font = AAFonts.subheadline, weight = 500, color = c.orange)
+                                    UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                    UIKitText("以标准保护重新连接", font = UIKitFonts.subheadline, weight = 500, color = c.orange)
                                 }
                             }
                         }
@@ -1146,13 +1167,13 @@ fun Sidebar(state: AppState) {
                                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                AAText(
+                                UIKitText(
                                     if (isShared) {
                                         "这台共享设备已开启端到端加密。点击发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。"
                                     } else {
                                         "这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。"
                                     },
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                 )
                                 if (isOnline) {
@@ -1163,14 +1184,13 @@ fun Sidebar(state: AppState) {
                                             .clip(ContinuousCapsule)
                                             .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                             .pressable(Press.Dim) {
-                                                state.drawerOpen = false
                                                 state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
                                             },
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        AASymbol("ShieldCheck", size = 16.dp, tint = c.label)
-                                        AAText("核对安全码并连接", font = AAFonts.subheadline, weight = 500, color = c.label)
+                                        UIKitSymbol("ShieldCheck", size = 16.dp, tint = c.label)
+                                        UIKitText("核对安全码并连接", font = UIKitFonts.subheadline, weight = 500, color = c.label)
                                     }
                                 }
                             }
@@ -1186,8 +1206,8 @@ fun Sidebar(state: AppState) {
                                         verticalAlignment = Alignment.Top,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        AASymbol("TriangleAlert", size = 15.dp, tint = c.red, modifier = Modifier.padding(top = 2.dp))
-                                        AAText(encConnError, font = AAFonts.footnote, color = c.red, modifier = Modifier.weight(1f))
+                                        UIKitSymbol("TriangleAlert", size = 15.dp, tint = c.red, modifier = Modifier.padding(top = 2.dp))
+                                        UIKitText(encConnError, font = UIKitFonts.footnote, color = c.red, modifier = Modifier.weight(1f))
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (isDowngradedAny) {
@@ -1198,7 +1218,7 @@ fun Sidebar(state: AppState) {
                                                     .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
-                                                AAText("取消配对", font = AAFonts.caption, weight = 500, color = c.red)
+                                                UIKitText("取消配对", font = UIKitFonts.caption, weight = 500, color = c.red)
                                             }
                                         } else {
                                             Box(
@@ -1208,7 +1228,7 @@ fun Sidebar(state: AppState) {
                                                     .pressable(Press.Dim) { state.retryEncryptedDevice(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
-                                                AAText("重试连接", font = AAFonts.caption, weight = 500, color = c.label)
+                                                UIKitText("重试连接", font = UIKitFonts.caption, weight = 500, color = c.label)
                                             }
                                         }
                                     }
@@ -1238,14 +1258,19 @@ fun Sidebar(state: AppState) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
-                                AASymbol("Plus", size = 17.dp, tint = c.label)
-                                AAText("新对话", font = AAFonts.callout, weight = 500, color = c.label)
+                                UIKitSymbol("Plus", size = 17.dp, tint = c.label)
+                                UIKitText("新对话", font = UIKitFonts.callout, weight = 500, color = c.label)
                             }
                         }
                         if (encSections.pinned.isNotEmpty() || encPinnedSessions.isNotEmpty()) {
                             item(key = "enc_sec_pinned") {
-                                SidebarCollapsibleHeader(title = "置顶", expanded = true, onToggle = {})
+                                SidebarCollapsibleHeader(
+                                    title = "置顶",
+                                    expanded = encPinnedExpanded,
+                                    onToggle = { encPinnedExpanded = !encPinnedExpanded },
+                                )
                             }
+                            if (encPinnedExpanded) {
                             for (proj in encSections.pinned) {
                                 val collapsed = proj.id in collapsedProjects
                                 item(key = "enc_pin_p_${proj.id}") {
@@ -1306,28 +1331,39 @@ fun Sidebar(state: AppState) {
                                     onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                 )
                             }
+                            }
                         }
 
-                        if (encSections.regular.isNotEmpty()) {
-                            item(key = "enc_sec_projects") {
-                                SidebarCollapsibleHeader(
-                                    title = "项目",
-                                    expanded = true,
-                                    onToggle = {},
-                                    trailing = {
-                                        Box(
-                                            Modifier
-                                                .size(28.dp)
-                                                .pressable(Press.Dim, label = "创建项目") {
-                                                    creatingProjectForDevice = dev.id
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
-                                        }
-                                    },
-                                )
-                            }
+                        item(key = "enc_sec_projects") {
+                            SidebarCollapsibleHeader(
+                                title = "项目",
+                                expanded = encProjectsExpanded,
+                                onToggle = { encProjectsExpanded = !encProjectsExpanded },
+                                trailing = {
+                                    Box(
+                                        Modifier
+                                            .size(28.dp)
+                                            .pressable(Press.Dim, label = "创建项目") {
+                                                creatingProjectForDevice = dev.id
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        UIKitSymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                    }
+                                },
+                            )
+                        }
+                        if (encProjectsExpanded) {
+                            if (encSections.regular.isEmpty()) {
+                                item(key = "enc_proj_empty") {
+                                    UIKitText(
+                                        "还没有项目，点右上角「+」创建或直接开始新对话",
+                                        font = UIKitFonts.footnote,
+                                        color = c.secondaryLabel,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            } else {
                             val (visEncProjects, hiddenEncProjects) = partitionRegularProjects(
                                 encSections.regular,
                                 showAllEncProjects,
@@ -1391,19 +1427,25 @@ fun Sidebar(state: AppState) {
                                     )
                                 }
                             }
+                            }
                         }
 
                         if (encSections.recentTemporary.isNotEmpty()) {
                             item(key = "enc_sec_recent") {
-                                SidebarCollapsibleHeader(title = "最近", expanded = true, onToggle = {})
+                                SidebarCollapsibleHeader(
+                                    title = "最近",
+                                    expanded = encRecentExpanded,
+                                    onToggle = { encRecentExpanded = !encRecentExpanded },
+                                )
                             }
+                            if (encRecentExpanded) {
                             for (bucket in SessionTimeBucket.entries) {
                                 val list = groupedEncRecent[bucket].orEmpty()
                                 if (list.isEmpty()) continue
                                 item(key = "enc_bucket_${bucket.name}") {
-                                    AAText(
+                                    UIKitText(
                                         bucket.labelZh,
-                                        font = AAFonts.caption,
+                                        font = UIKitFonts.caption,
                                         color = c.tertiaryLabel,
                                         modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
                                     )
@@ -1429,6 +1471,7 @@ fun Sidebar(state: AppState) {
                                         onClick = { showAllEncRecent = !showAllEncRecent },
                                     )
                                 }
+                            }
                             }
                         }
                     }
@@ -1541,7 +1584,7 @@ fun Sidebar(state: AppState) {
                             .size(48.dp)
                             .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.drawerOpen = false
+                                // Keep the sidebar drawer open behind the sheet (1:1 iOS `SidebarView.swift`).
                                 state.settingsOpen = true
                             }
                             .glass(CircleShape),
@@ -1554,18 +1597,18 @@ fun Sidebar(state: AppState) {
                                 avatarUrl = state.currentUserAvatarUrl,
                             )
                         } else {
-                            AASymbol("Settings", size = 20.dp, tint = c.label)
+                            UIKitSymbol("Settings", size = 20.dp, tint = c.label)
                         }
                     }
                     AnimatedVisibility(
                         visible = state.appUpdateState.showsSidebarIndicator,
-                        enter = fadeIn(AAMotion.iosTween(180)) + scaleIn(
+                        enter = fadeIn(UIKitMotion.iosTween(180)) + scaleIn(
                             initialScale = 0.85f,
                             animationSpec = iosSpring(0.24f, 0.92f),
                         ),
-                        exit = fadeOut(AAMotion.iosTween(140)) + scaleOut(
+                        exit = fadeOut(UIKitMotion.iosTween(140)) + scaleOut(
                             targetScale = 0.85f,
-                            animationSpec = AAMotion.iosTween(140),
+                            animationSpec = UIKitMotion.iosTween(140),
                         ),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1575,7 +1618,6 @@ fun Sidebar(state: AppState) {
                                 ringColor = surface.background,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.drawerOpen = false
                                     state.updateSheetOpen = true
                                 },
                             )
@@ -1592,7 +1634,6 @@ fun Sidebar(state: AppState) {
         onDismiss = { pasteShareInviteOpen = false },
         onParsed = { token, serverOrigin ->
             pasteShareInviteOpen = false
-            state.drawerOpen = false
             state.openShareInvite(token, serverOrigin)
         },
     )
@@ -1634,7 +1675,7 @@ private fun SidebarUpdateIndicatorButton(
     ringColor: Color,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
@@ -1701,18 +1742,18 @@ private fun SidebarUpdateIndicatorButton(
                             style = Stroke(width = strokePx, cap = StrokeCap.Round),
                         )
                     }
-                    AASymbol("ArrowDownToLine", size = 12.dp, tint = c.label)
+                    UIKitSymbol("ArrowDownToLine", size = 12.dp, tint = c.label)
                 }
             }
 
             AppUpdateStatus.VERIFYING,
             AppUpdateStatus.INSTALLING -> {
-                AASpinner(size = 18.dp, color = c.label)
+                UIKitSpinner(size = 18.dp, color = c.label)
             }
 
             AppUpdateStatus.READY -> {
                 Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                    AASymbol("RotateCcw", size = 19.dp, tint = c.label)
+                    UIKitSymbol("RotateCcw", size = 19.dp, tint = c.label)
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)
@@ -1729,7 +1770,7 @@ private fun SidebarUpdateIndicatorButton(
 
             else -> {
                 Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                    AASymbol("ArrowDownToLine", size = 19.dp, tint = c.label)
+                    UIKitSymbol("ArrowDownToLine", size = 19.dp, tint = c.label)
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)
@@ -1755,7 +1796,7 @@ private fun SidebarCollapsibleHeader(
     leadingAccessory: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val rot by animateFloatAsState(if (expanded) 0f else -90f, iosSpring(0.20f, 0.96f), label = "secChevron")
     // 1:1 iOS `SidebarCollapsibleSectionHeader`: title (+ optional filter ellipsis) on left,
     // action button (+ / CheckCheck) and collapse chevron `⌄` on the TRAILING RIGHT.
@@ -1766,9 +1807,9 @@ private fun SidebarCollapsibleHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        AAText(
+        UIKitText(
             title,
-            font = AAFonts.subheadline,
+            font = UIKitFonts.subheadline,
             weight = 500,
             color = c.secondaryLabel,
             modifier = Modifier
@@ -1784,7 +1825,7 @@ private fun SidebarCollapsibleHeader(
                 .pressable(Press.Dim, label = if (expanded) "收起$title" else "展开$title", onClick = onToggle),
             contentAlignment = Alignment.Center,
         ) {
-            AASymbol(
+            UIKitSymbol(
                 "ChevronDown",
                 size = 13.dp,
                 tint = c.secondaryLabel,
@@ -1802,7 +1843,7 @@ private fun SidebarCapsuleRow(
     muted: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     Row(
         Modifier
@@ -1815,12 +1856,79 @@ private fun SidebarCapsuleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        AASymbol(symbol, size = 17.dp, tint = if (muted) c.secondaryLabel else c.label)
-        AAText(
+        UIKitSymbol(symbol, size = 17.dp, tint = if (muted) c.secondaryLabel else c.label)
+        UIKitText(
             title,
-            font = AAFonts.callout,
+            font = UIKitFonts.callout,
             weight = if (selected) 500 else 400,
             color = if (muted) c.secondaryLabel else c.label,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Monochrome concentric-arc Orches vector matching `web-v3/components/workbench/orches-icon.tsx`. */
+@Composable
+private fun OrchesMarkIcon(
+    tint: Color,
+    size: Dp = 17.dp,
+) {
+    Canvas(Modifier.size(size)) {
+        val s = minOf(this.size.width, this.size.height) / 24f
+        val ox = (this.size.width - 24f * s) * 0.5f
+        val oy = (this.size.height - 24f * s) * 0.5f
+        val stroke = Stroke(width = 2f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(ox + 3.5f * s, oy + 3.5f * s),
+            size = Size(17f * s, 17f * s),
+            style = stroke,
+        )
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(ox + 8f * s, oy + 8f * s),
+            size = Size(8f * s, 8f * s),
+            style = stroke,
+        )
+        drawCircle(
+            color = tint,
+            radius = 2f * s,
+            center = Offset(ox + 19f * s, oy + 5f * s),
+        )
+    }
+}
+
+@Composable
+private fun SidebarCapsuleOrchesRow(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = UIKit.colors
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(ContinuousCapsule)
+            .background(if (selected) surface.selectionFill else Color.Transparent)
+            .pressable(Press.Dim, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        OrchesMarkIcon(tint = c.label, size = 17.dp)
+        UIKitText(
+            title,
+            font = UIKitFonts.callout,
+            weight = if (selected) 500 else 400,
+            color = c.label,
             maxLines = 1,
         )
     }
@@ -1835,7 +1943,7 @@ internal fun LanDeviceBadgeIcon(
     swatchColor: Color,
     online: Boolean = true,
     isCloudRelayed: Boolean = false,
-    ringColor: Color = AA.colors.background,
+    ringColor: Color = UIKit.colors.background,
     dotColorOverride: Color? = null,
     iconTintOverride: Color? = null,
     boxSize: Dp = 16.dp,
@@ -1845,11 +1953,11 @@ internal fun LanDeviceBadgeIcon(
     dotOffsetX: Dp = 2.dp,
     dotOffsetY: Dp = 2.dp,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val symbolTint = iconTintOverride ?: if (online) c.label else c.secondaryLabel
     val dotTint = dotColorOverride ?: if (online) swatchColor else c.secondaryLabel.copy(alpha = 0.42f)
     Box(Modifier.size(boxSize), contentAlignment = Alignment.Center) {
-        AASymbol(if (isCloudRelayed) "Waypoints" else "Wifi", size = iconSize, tint = symbolTint)
+        UIKitSymbol(if (isCloudRelayed) "Waypoints" else "Wifi", size = iconSize, tint = symbolTint)
         Box(
             Modifier
                 .align(Alignment.BottomEnd)
@@ -1876,7 +1984,7 @@ internal fun DeviceStatusDotWithLock(
     isLanDevice: Boolean = false,
     isCloudRelayed: Boolean = false,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val surface = LocalSidebarSurface.current
     val ringColor = ringColorOverride ?: surface?.background ?: c.background
     val online = device.presence == "online"
@@ -1914,7 +2022,7 @@ internal fun DeviceStatusDotWithLock(
                     else -> swatchColor
                 }
                 Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                    AASymbol("Users", size = 14.dp, tint = if (online) c.label else c.secondaryLabel)
+                    UIKitSymbol("Users", size = 14.dp, tint = if (online) c.label else c.secondaryLabel)
                     Box(
                         Modifier
                             .align(Alignment.BottomEnd)
@@ -1935,11 +2043,11 @@ internal fun DeviceStatusDotWithLock(
                 Box(Modifier.size(8.dp).clip(CircleShape).background(c.orange))
             }
             isEncrypted && !isPaired -> {
-                AASymbol("Lock", size = 14.dp, tint = c.label)
+                UIKitSymbol("Lock", size = 14.dp, tint = c.label)
             }
             isEncrypted && isPaired -> {
                 Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                    AASymbol("LockOpen", size = 14.dp, tint = c.label)
+                    UIKitSymbol("LockOpen", size = 14.dp, tint = c.label)
                     Box(
                         Modifier
                             .align(Alignment.BottomEnd)
@@ -1975,7 +2083,7 @@ private fun SidebarDeviceRow(
     onClick: () -> Unit,
     onLongClick: (Rect) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     val online = device.presence == "online"
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
@@ -2006,16 +2114,16 @@ private fun SidebarDeviceRow(
             isLanDevice = isLanDevice,
             isCloudRelayed = isCloudRelayed,
         )
-        AAText(
+        UIKitText(
             displayName,
-            font = AAFonts.callout,
+            font = UIKitFonts.callout,
             weight = if (selected) 500 else 400,
             color = if (online) c.label else c.secondaryLabel,
             maxLines = 1,
             modifier = Modifier.weight(1f),
         )
         if (showsDrillChevron) {
-            AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+            UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
         }
     }
 }
@@ -2031,7 +2139,7 @@ private fun SidebarProjectRow(
     onNewSession: () -> Unit,
     onLongClick: (Rect) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     Row(
@@ -2052,7 +2160,7 @@ private fun SidebarProjectRow(
     ) {
         // Folder icon with optional bottom-right 6dp device color badge (1:1 `SidebarView.swift:713`)
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-            AASymbol(if (collapsed) "Folder" else "FolderOpen", size = 16.dp, tint = c.secondaryLabel)
+            UIKitSymbol(if (collapsed) "Folder" else "FolderOpen", size = 16.dp, tint = c.secondaryLabel)
             if (showDeviceDot) {
                 Box(
                     Modifier
@@ -2066,9 +2174,9 @@ private fun SidebarProjectRow(
                 )
             }
         }
-        AAText(project.name, font = AAFonts.callout, weight = 400, color = c.secondaryLabel, maxLines = 1, modifier = Modifier.weight(1f))
+        UIKitText(project.name, font = UIKitFonts.callout, weight = 400, color = c.secondaryLabel, maxLines = 1, modifier = Modifier.weight(1f))
         if (collapsed && project.hasRunning) {
-            AASpinner(13.dp, color = c.secondaryLabel)
+            UIKitSpinner(13.dp, color = c.secondaryLabel)
         }
         Box(
             Modifier
@@ -2076,7 +2184,7 @@ private fun SidebarProjectRow(
                 .pressable(Press.Dim, label = "在${project.name}新建对话", onClick = onNewSession),
             contentAlignment = Alignment.Center,
         ) {
-            AASymbol("SquarePen", size = 15.dp, tint = c.secondaryLabel)
+            UIKitSymbol("SquarePen", size = 15.dp, tint = c.secondaryLabel)
         }
     }
 }
@@ -2094,7 +2202,7 @@ private fun SidebarSessionRow(
     onClick: () -> Unit,
     onMenu: (Rect) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
@@ -2135,9 +2243,9 @@ private fun SidebarSessionRow(
             }
         }
 
-        AAText(
+        UIKitText(
             session.title.ifBlank { "未命名对话" },
-            font = AAFonts.callout,
+            font = UIKitFonts.callout,
             weight = if (selected || unreadVisible) 500 else 400,
             color = c.label,
             maxLines = 1,
@@ -2146,28 +2254,20 @@ private fun SidebarSessionRow(
 
         if (isActiveState) {
             when {
-                session.state == "running" -> AASpinner(14.dp, color = c.secondaryLabel)
+                session.state == "running" -> UIKitSpinner(14.dp, color = c.secondaryLabel)
                 session.state == "waiting" || session.state == "waiting_interaction" -> {
-                    val pillBg = if (dark) Color(0xFF0A2E2A) else Color(0xFFE6F7F5)
-                    val pillFg = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-                    Box(
-                        Modifier
-                            .clip(ContinuousCapsule)
-                            .background(pillBg)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        AAText("待回应", font = AAFonts.caption, weight = 500, color = pillFg, maxLines = 1)
-                    }
+                    // 1:1 iOS `SidebarView.swift:1897` & Web v3: compact 8dp semantic orange dot
+                    Box(Modifier.size(AABrandMetrics.sidebarUnreadDot).clip(CircleShape).background(c.orange))
                 }
                 session.state == "error" || session.state == "disconnected" ->
-                    AASymbol("CircleAlert", size = 14.dp, tint = c.red)
+                    UIKitSymbol("CircleAlert", size = 14.dp, tint = c.red)
                 unreadVisible ->
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(c.green))
+                    Box(Modifier.size(AABrandMetrics.sidebarUnreadDot).clip(CircleShape).background(c.label))
             }
         } else if (!selected && showAge) {
             val rel = formatShortAgo(session.updatedAt)
             if (rel.isNotEmpty()) {
-                AAText(rel, font = AAFonts.footnote, color = c.secondaryLabel, maxLines = 1)
+                UIKitText(rel, font = UIKitFonts.footnote, color = c.secondaryLabel, maxLines = 1)
             }
         }
 
@@ -2179,7 +2279,7 @@ private fun SidebarSessionRow(
                     .pressable(Press.Dim, label = "对话选项") { onMenu(ellipsisBounds) },
                 contentAlignment = Alignment.Center,
             ) {
-                AASymbol("Ellipsis", size = 16.dp, tint = c.secondaryLabel)
+                UIKitSymbol("Ellipsis", size = 16.dp, tint = c.secondaryLabel)
             }
         }
     }
@@ -2199,7 +2299,7 @@ private fun SidebarShowMoreRow(
             .padding(start = if (indented) 24.dp else 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        AAText(text, font = AAFonts.footnote, color = AA.colors.secondaryLabel, maxLines = 1)
+        UIKitText(text, font = UIKitFonts.footnote, color = UIKit.colors.secondaryLabel, maxLines = 1)
     }
 }
 
@@ -2219,7 +2319,7 @@ private fun formatShortAgo(iso: String): String {
 }
 
 /** Isolates `LocalSpinnersActive` reads from the enclosing `Sidebar` body so pausing spinners during
- * the 240ms horizontal drill slide only recomposes the tiny `AASpinner` leaves. */
+ * the 240ms horizontal drill slide only recomposes the tiny `UIKitSpinner` leaves. */
 @Composable
 private fun SidebarSpinnerGate(
     paused: () -> Boolean,

@@ -470,47 +470,22 @@ describe("local workbench preferences", () => {
     const s3 = rememberStartSelection(s2, { deviceId: "d1", cwd: "/repo/app" })
     expect(s3.cwdByDevice).toEqual({ d1: "/repo/app" })
 
-    const s4 = rememberStartSelection(s3, {
-      deviceId: "d1",
-      agent: "claude",
-      configPatch: { model: "claude-opus-4-6" },
-    })
-    const s5 = rememberStartSelection(s4, {
-      deviceId: "d1",
-      agent: "claude",
-      configPatch: { effort: "high", mode: "acceptEdits" },
-    })
-    expect(s5.configByDeviceAgent).toEqual({
-      "d1:claude": { model: "claude-opus-4-6", effort: "high", mode: "acceptEdits" },
-    })
+    // Legacy `configByDeviceAgent` from older builds is dropped so Connector remains the single SSOT.
+    const withLegacy = { ...s3, configByDeviceAgent: { "d1:claude": { model: "old", mode: "bypassPermissions" } } }
+    const s4 = rememberStartSelection(withLegacy, { deviceId: "d2", agent: "codex" })
+    expect(s4.deviceId).toBe("d2")
+    expect(s4.agentByDevice).toEqual({ d1: "claude", d2: "codex" })
+    expect(s4.cwdByDevice).toEqual({ d1: "/repo/app" })
+    expect(s4.configByDeviceAgent).toBeUndefined()
 
-    // Switching device keeps d1's agent, cwd, and config intact.
-    const s6 = rememberStartSelection(s5, { deviceId: "d2", agent: "codex", configPatch: { model: "gpt-5.4" } })
-    expect(s6.deviceId).toBe("d2")
-    expect(s6.agentByDevice).toEqual({ d1: "claude", d2: "codex" })
-    expect(s6.cwdByDevice).toEqual({ d1: "/repo/app" })
-    expect(s6.configByDeviceAgent).toEqual({
-      "d1:claude": { model: "claude-opus-4-6", effort: "high", mode: "acceptEdits" },
-      "d2:codex": { model: "gpt-5.4" },
-    })
+    // Clearing directory to null persists temporary chat mode cleanly.
+    const s5 = rememberStartSelection(s4, { deviceId: "d1", cwd: null })
+    expect(s5.cwdByDevice).toEqual({})
 
-    // Clearing directory to null persists temporary chat mode without losing config picks.
-    const s7 = rememberStartSelection(s6, { deviceId: "d1", cwd: null })
-    expect(s7.cwdByDevice).toEqual({})
-    expect(s7.configByDeviceAgent?.["d1:claude"]).toEqual({
-      model: "claude-opus-4-6",
-      effort: "high",
-      mode: "acceptEdits",
-    })
-
-    // Full rememberStart preserves previously saved configByDeviceAgent.
-    const s8 = rememberStart(s7, "d1", "claude", "/repo/next")
-    expect(s8.cwdByDevice).toEqual({ d1: "/repo/next" })
-    expect(s8.configByDeviceAgent?.["d1:claude"]).toEqual({
-      model: "claude-opus-4-6",
-      effort: "high",
-      mode: "acceptEdits",
-    })
+    // Full rememberStart updates cwd cleanly without persisting selections.
+    const s6 = rememberStart(s5, "d1", "claude", "/repo/next")
+    expect(s6.cwdByDevice).toEqual({ d1: "/repo/next" })
+    expect(s6.configByDeviceAgent).toBeUndefined()
   })
 })
 

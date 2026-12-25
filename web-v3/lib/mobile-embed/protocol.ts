@@ -79,9 +79,9 @@ export interface BridgeTheme {
   high_contrast: boolean
 }
 
-export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "panel" | "providers"
+export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "orches" | "panel" | "providers"
 
-export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption"
+export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption" | "sharing" | "hidden"
 
 export interface BridgeRoute {
   kind: BridgeRouteKind
@@ -96,7 +96,13 @@ export interface BridgeRoute {
   paired?: boolean
   me?: string
   user_id?: string
+  /** True when the active device is shared with the current user (collaborator view). */
+  is_shared?: boolean
+  /** Display name of the device owner when `is_shared` is true. */
+  shared_owner_name?: string
   devices?: DeviceRecord[]
+  /** Device IDs already paired for E2EE on this native client (used by multi-device routes like `orches`). */
+  paired_device_ids?: string[]
 }
 
 export interface NativeBarAction {
@@ -129,6 +135,8 @@ export interface BatchMessage {
 export interface ChromeThemeMessage extends BridgeTheme {
   v: 3
   type: "chrome.theme"
+  /** Optional list of bridge features supported by the native host shell (e.g. `"nav.open_route"`). */
+  host_capabilities?: string[]
 }
 
 export interface ChromeLocaleMessage {
@@ -148,9 +156,12 @@ export interface ChromePrefsMessage {
   notifications_enabled?: boolean
   notify_only_when_background?: boolean
   notify_sound?: boolean
+  notify_question_sound?: boolean
   notify_on_approval?: boolean
+  notify_on_question?: boolean
   notify_on_complete?: boolean
   notify_on_error?: boolean
+  notify_shared_activity?: boolean
 }
 
 export interface ChromeRouteMessage extends BridgeRoute {
@@ -328,6 +339,12 @@ export interface ChromeModalMessage {
   open: boolean
 }
 
+export interface ChromeGestureLockMessage {
+  v: 3
+  type: "chrome.gesture_lock"
+  horizontal: boolean
+}
+
 export interface AapLoadOlderMessage {
   v: 3
   type: "aap.load_older"
@@ -361,6 +378,14 @@ export interface NavOpenFileMessage {
   device_id: string
   path: string
   line?: number
+}
+
+export interface NavDownloadFileMessage {
+  v: 3
+  type: "nav.download_file"
+  device_id: string
+  path: string
+  filename?: string
 }
 
 export interface NavOpenPanelMessage {
@@ -417,6 +442,24 @@ export interface NavPairDeviceMessage {
   v: 3
   type: "nav.pair_device"
   device_id: string
+}
+
+export interface NavExportContextMessage {
+  v: 3
+  type: "nav.export_context"
+  device_id: string
+  session_id: string
+}
+
+export interface NavOpenRouteMessage {
+  v: 3
+  type: "nav.open_route"
+  kind: "device" | "orches" | "settings" | "help"
+  device_id?: string
+  tab?: string
+  section?: string
+  slug?: string
+  canonical_url?: string
 }
 
 export interface BridgeAnchorRect {
@@ -525,10 +568,12 @@ export type WebToNativeMessage =
   | CopyMessage
   | ChromeActionsMessage
   | ChromeModalMessage
+  | ChromeGestureLockMessage
   | AapLoadOlderMessage
   | AapInteractMessage
   | AapOpenSlotMessage
   | NavOpenFileMessage
+  | NavDownloadFileMessage
   | NavOpenPanelMessage
   | NavOpenPreviewMessage
   | NavOpenLinkMessage
@@ -537,6 +582,8 @@ export type WebToNativeMessage =
   | NavOpenNewSessionMessage
   | NavOpenDeviceSettingsMessage
   | NavPairDeviceMessage
+  | NavExportContextMessage
+  | NavOpenRouteMessage
   | UiConfirmMessage
   | UiMenuMessage
   | UiPromptMessage

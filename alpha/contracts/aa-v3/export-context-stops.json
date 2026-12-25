@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "contract": "aa-v3/export-context-stops",
+  "description": "Single source of truth for smart adaptive turn-count slider stops and ~50% midpoint default stop selection across Connector, Web/Desktop, iOS, and Android.",
+  "anchors": [1, 2, 3, 5, 8, 10, 15, 20, 30, 40, 50, 80, 100, 150, 200, 300, 500],
+  "max_interior_stops": 6,
+  "full_enumerate_threshold": 6,
+  "min_tail_gap_ratio": 0.15,
+  "min_tail_gap_turns": 2,
+  "vectors": [
+    { "total_turns": 0, "stops": [], "default_stop_index": 0 },
+    { "total_turns": 1, "stops": [1], "default_stop_index": 0 },
+    { "total_turns": 2, "stops": [1, 2], "default_stop_index": 1 },
+    { "total_turns": 3, "stops": [1, 2, 3], "default_stop_index": 1 },
+    { "total_turns": 4, "stops": [1, 2, 3, 4], "default_stop_index": 2 },
+    { "total_turns": 5, "stops": [1, 2, 3, 4, 5], "default_stop_index": 2 },
+    { "total_turns": 6, "stops": [1, 2, 3, 4, 5, 6], "default_stop_index": 3 },
+    { "total_turns": 8, "stops": [1, 2, 3, 5, 8], "default_stop_index": 2 },
+    { "total_turns": 10, "stops": [1, 2, 3, 5, 8, 10], "default_stop_index": 3 },
+    { "total_turns": 12, "stops": [1, 2, 3, 5, 8, 10, 12], "default_stop_index": 3 },
+    { "total_turns": 20, "stops": [1, 2, 3, 5, 8, 10, 15, 20], "default_stop_index": 4 },
+    { "total_turns": 21, "stops": [1, 2, 3, 5, 8, 10, 15, 21], "default_stop_index": 4 },
+    { "total_turns": 25, "stops": [1, 2, 3, 5, 10, 15, 20, 25], "default_stop_index": 4 },
+    { "total_turns": 40, "stops": [1, 2, 3, 8, 10, 20, 30, 40], "default_stop_index": 4 },
+    { "total_turns": 60, "stops": [1, 2, 5, 10, 15, 30, 50, 60], "default_stop_index": 4 },
+    { "total_turns": 120, "stops": [1, 2, 5, 10, 30, 50, 100, 120], "default_stop_index": 4 }
+  ]
+}

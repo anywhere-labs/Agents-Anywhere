@@ -266,6 +266,43 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     ]))
     #expect(pairDev == .navPairDevice(deviceID: "dev_enc"))
 
+    let openRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+        "kind": .string("device"),
+        "device_id": .string("dev_1"),
+        "tab": .string("previews"),
+        "canonical_url": .string("aa://devices/dev_1?tab=previews"),
+    ]))
+    #expect(openRoute == .navOpenRoute(
+        kind: "device",
+        deviceID: "dev_1",
+        tab: "previews",
+        section: nil,
+        slug: nil,
+        canonicalURL: "aa://devices/dev_1?tab=previews"
+    ))
+
+    let openOrchesRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+        "kind": .string("orches"),
+    ]))
+    #expect(openOrchesRoute == .navOpenRoute(
+        kind: "orches",
+        deviceID: nil,
+        tab: nil,
+        section: nil,
+        slug: nil,
+        canonicalURL: nil
+    ))
+
+    let missingKindRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+    ]))
+    #expect(missingKindRoute == nil)
+
     let route = NativeToWebMessage.chromeRoute(BridgeRoute(
         kind: "device",
         deviceID: "dev_enc",
@@ -280,6 +317,40 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     )).toJSONValue()
     #expect(providersRoute["kind"]?.stringValue == "providers")
     #expect(providersRoute["user_id"]?.stringValue == "usr_123")
+    #expect(providersRoute["is_shared"] == nil)
+    #expect(providersRoute["paired_device_ids"] == nil)
+
+    let orchesRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "orches",
+        userID: "usr_123",
+        pairedDeviceIDs: ["dev_enc_1", "dev_enc_2"]
+    )).toJSONValue()
+    #expect(orchesRoute["kind"]?.stringValue == "orches")
+    #expect(orchesRoute["paired_device_ids"] == .array([.string("dev_enc_1"), .string("dev_enc_2")]))
+
+    // Backward compatibility: older BridgeRoute payloads lacking `paired_device_ids` still decode cleanly.
+    let legacyData = Data(#"{"kind":"drive","path":"/"}"#.utf8)
+    let legacyDecoded = try? JSONDecoder().decode(BridgeRoute.self, from: legacyData)
+    #expect(legacyDecoded?.kind == "drive")
+    #expect(legacyDecoded?.pairedDeviceIDs == nil)
+
+    let sharedChatRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "chat",
+        deviceID: "dev_shared",
+        sessionID: "claude:s1",
+        userID: "usr_collab",
+        isShared: true,
+        sharedOwnerName: "Alice"
+    )).toJSONValue()
+    #expect(sharedChatRoute["is_shared"]?.boolValue == true)
+    #expect(sharedChatRoute["shared_owner_name"]?.stringValue == "Alice")
+
+    // Backward-compatibility: legacy BridgeRoute JSON without `is_shared` / `shared_owner_name` decodes cleanly.
+    let legacyRouteData = Data(#"{"kind":"chat","device_id":"dev_1","session_id":"s1","user_id":"usr_1"}"#.utf8)
+    let decodedLegacy = try? JSONDecoder().decode(BridgeRoute.self, from: legacyRouteData)
+    #expect(decodedLegacy?.kind == "chat")
+    #expect(decodedLegacy?.isShared == nil)
+    #expect(decodedLegacy?.sharedOwnerName == nil)
 
     let prefsMsg = NativeToWebMessage.chromePrefs([
         "detail": .string("normal"),
@@ -290,6 +361,312 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     #expect(prefsMsg["detail"]?.stringValue == "normal")
     #expect(prefsMsg["subagent_detail"]?.stringValue == "verbose")
     #expect(prefsMsg["send_while_running"]?.stringValue == "steer")
+}
+
+@Test("NativeWebBridge decodes chrome.gesture_lock and keeps backward compatibility with legacy/unknown messages")
+func nativeWebBridgeParsesChromeGestureLockAndKeepsLegacyCompatibility() {
+    let lockOn = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.gesture_lock"),
+        "horizontal": .bool(true),
+    ]))
+    #expect(lockOn == .chromeGestureLock(horizontal: true))
+
+    let lockOff = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.gesture_lock"),
+        "horizontal": .bool(false),
+    ]))
+    #expect(lockOff == .chromeGestureLock(horizontal: false))
+
+    // Missing `horizontal` field safely defaults to false (unlocked).
+    let lockMissingField = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.gesture_lock"),
+    ]))
+    #expect(lockMissingField == .chromeGestureLock(horizontal: false))
+
+    // Mismatched protocol version is ignored.
+    let wrongVersion = WebToNativeMessage.parse(.object([
+        "v": .int(2),
+        "type": .string("chrome.gesture_lock"),
+        "horizontal": .bool(true),
+    ]))
+    #expect(wrongVersion == nil)
+
+    // Unknown future message types remain gracefully routed to `.unknown`.
+    let futureMsg = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.future_lock_v4"),
+        "active": .bool(true),
+    ]))
+    if case .unknown(let type, _) = futureMsg {
+        #expect(type == "chrome.future_lock_v4")
+    } else {
+        Issue.record("Expected unknown fallback for unrecognized message type")
+    }
+}
+
+@Test("NativeWebBridge parses nav.download_file with and without optional filename")
+func nativeWebBridgeParsesNavDownloadFile() {
+    let withName = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.download_file"),
+        "device_id": .string("dev_1"),
+        "path": .string("/work/report.pdf"),
+        "filename": .string("report.pdf"),
+    ]))
+    #expect(withName == .navDownloadFile(deviceID: "dev_1", path: "/work/report.pdf", filename: "report.pdf"))
+
+    // Backward-compatible minimal payload omitting optional `filename`.
+    let withoutName = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.download_file"),
+        "device_id": .string("dev_1"),
+        "path": .string("/work/notes.txt"),
+    ]))
+    #expect(withoutName == .navDownloadFile(deviceID: "dev_1", path: "/work/notes.txt", filename: nil))
+
+    // Missing required `path` is rejected cleanly.
+    let missingPath = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.download_file"),
+        "device_id": .string("dev_1"),
+    ]))
+    #expect(missingPath == nil)
+}
+
+@Test("NativeWebBridge advertises nav.export_context and parses valid requests while rejecting empty IDs")
+func nativeWebBridgeSupportsNavExportContext() {
+    let theme = NativeToWebMessage.chromeTheme(
+        BridgeTheme(scheme: "dark", insets: BridgeInsets(top: 44, bottom: 34))
+    ).toJSONValue()
+    let caps = theme["host_capabilities"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    #expect(caps.contains("nav.export_context"))
+
+    let valid = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.export_context"),
+        "device_id": .string("dev_1"),
+        "session_id": .string("claude:s1"),
+    ]))
+    #expect(valid == .navExportContext(deviceID: "dev_1", sessionID: "claude:s1"))
+
+    let missingSession = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.export_context"),
+        "device_id": .string("dev_1"),
+    ]))
+    #expect(missingSession == nil)
+
+    let emptyDevice = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.export_context"),
+        "device_id": .string(""),
+        "session_id": .string("claude:s1"),
+    ]))
+    #expect(emptyDevice == nil)
+}
+
+@Test("SidebarDrawerGesturePolicy yields closed-state left-edge right-swipe to right-scrolled horizontal regions and resumes at scrollLeft == 0")
+func sidebarDrawerGesturePolicyYieldsToNestedHorizontalScroll() {
+    // `canScrollLeft` overflow & offset boundaries.
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 390, boundsWidth: 390, contentOffsetX: 120, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 391, boundsWidth: 390, contentOffsetX: 120, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: 0, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: 0.5, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: 0.6, leadingInset: 0) == true)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: -15.0, leadingInset: 16) == true)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: -16.0, leadingInset: 16) == false)
+
+    // Closed drawer + left edge + right swipe + scrolled right table (native hitTest probe): yields.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 20,
+        hasScrollableLeftAncestor: true,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Closed drawer + left edge + right swipe + bridge chrome.gesture_lock fallback: yields.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 20,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: true
+    ) == false)
+
+    // After table scrolls all the way back to column 1 (scrollLeft == 0, lock cleared): opens drawer.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 20,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == true)
+
+    // Left swipe from left edge (scrolling table right into columns 2+) never opens closed drawer.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: -420,
+        velocityY: 10,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Outside left edge band never opens closed drawer.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 80,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 10,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Vertical drag never triggers horizontal drawer pan.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 120,
+        velocityY: 400,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Open drawer closing left swipe is never blocked even if a horizontal lock flag were present.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 1.0,
+        initialX: 280,
+        edgeActivationWidth: 44,
+        velocityX: -360,
+        velocityY: 15,
+        hasScrollableLeftAncestor: true,
+        isHorizontalGestureLocked: true
+    ) == true)
+}
+
+@Test("PendingPushDestinationQueue buffers cold-start notification taps until workspace is ready")
+func pendingPushDestinationQueueBuffersColdStartTaps() {
+    var queue = PendingPushDestinationQueue()
+    let tap1 = PushNotificationDestination(
+        deviceID: "dev-1",
+        sessionID: "claude:s1",
+        eventType: "activity",
+        encryptedDevice: false
+    )
+    let tap2 = PushNotificationDestination(
+        deviceID: "dev-2",
+        sessionID: "codex:s2",
+        eventType: "approval",
+        encryptedDevice: false
+    )
+
+    // Cold launch: AppModel not yet attached/authenticated -> buffers tap without dropping it.
+    #expect(queue.enqueue(tap1, isWorkspaceReady: false) == nil)
+    #expect(queue.pending == tap1)
+    #expect(queue.consumeIfReady(isWorkspaceReady: false) == nil)
+
+    // Latest tap overwrites earlier buffered tap while still booting.
+    #expect(queue.enqueue(tap2, isWorkspaceReady: false) == nil)
+    #expect(queue.pending == tap2)
+
+    // Workspace becomes ready -> consumed exactly once.
+    #expect(queue.consumeIfReady(isWorkspaceReady: true) == tap2)
+    #expect(queue.pending == nil)
+    #expect(queue.consumeIfReady(isWorkspaceReady: true) == nil)
+
+    // Warm start: workspace already ready -> returns immediately without buffering.
+    #expect(queue.enqueue(tap1, isWorkspaceReady: true) == tap1)
+    #expect(queue.pending == nil)
+
+    // Clear on sign-out drops stale pending destination.
+    _ = queue.enqueue(tap1, isWorkspaceReady: false)
+    queue.clear()
+    #expect(queue.pending == nil)
+}
+
+@Test("PushPermissionPolicy prompts only when signed in, enabled, server supports push, and status is notDetermined")
+func pushPermissionPolicyGatesPromptByServerCapability() {
+    // Signed out or disabled by user -> never prompt.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: false,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .notDetermined
+    ) == .none)
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: false,
+        activeRoute: .apns,
+        authorizationStatus: .notDetermined
+    ) == .none)
+
+    // Server has push disabled -> never prompt.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .disabled,
+        authorizationStatus: .notDetermined
+    ) == .none)
+
+    // Server supports APNs / JPush & OS permission not yet asked -> request authorization.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .notDetermined
+    ) == .requestAuthorizationAndRegister)
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .jpush,
+        authorizationStatus: .notDetermined
+    ) == .requestAuthorizationAndRegister)
+
+    // Already authorized / provisional -> silently register for remote notifications without re-prompting.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .authorized
+    ) == .registerForRemoteNotificationsSilently)
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .provisional
+    ) == .registerForRemoteNotificationsSilently)
+
+    // Denied -> do not spam prompts.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .denied
+    ) == .none)
+}
+
+@Test("SessionInterruptTracker non-consuming peek preserves subsequent consumeIfRecent")
+func sessionInterruptTrackerPeekPreservesConsume() {
+    var tracker = SessionInterruptTracker()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    tracker.markInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0)
+
+    #expect(tracker.isRecentlyInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0.addingTimeInterval(3)) == true)
+    #expect(tracker.consumeIfRecent(deviceID: "dev-1", sessionID: "s1", now: t0.addingTimeInterval(4)) == true)
+    #expect(tracker.isRecentlyInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0.addingTimeInterval(5)) == false)
 }
 
 @Test("MobileLoginPayload, OIDC AuthConfigResponse, and UserView decode v3 contracts")
@@ -407,4 +784,57 @@ func bridgeQueueCoalescesItemUpserts() {
     queue.enqueue(makeUpsert(itemID: "itemA", text: "after"))
     let barrierBatch = queue.flushIfReady()
     #expect(barrierBatch?["messages"]?.arrayValue?.count == 3)
+}
+
+@Test func aapSessionDecodesCodexProviderLockAndLegacyPayloadsCleanly() throws {
+    let lockedJSON = """
+    {
+      "id": "codex:t-1",
+      "agent": { "id": "codex", "title": "Codex" },
+      "title": "Old AA Thread",
+      "cwd": "/tmp/repo",
+      "status": "idle",
+      "created_at": "2026-12-16T00:00:00Z",
+      "updated_at": "2026-12-16T00:00:10Z",
+      "capabilities": {
+        "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" },
+        "fork": { "supported": true, "available": true }
+      },
+      "ext": {
+        "codex/thread_model_provider": "aa",
+        "codex/active_model_provider": "custom",
+        "codex/available_model_providers": [
+          { "id": "custom", "name": "custom" },
+          { "id": "openai", "name": "OpenAI" }
+        ]
+      }
+    }
+    """
+    let locked = try JSONDecoder().decode(AAPSession.self, from: Data(lockedJSON.utf8))
+    #expect(locked.isProviderUnavailable == true)
+    #expect(locked.providerLock?.threadProvider == "aa")
+    #expect(locked.providerLock?.activeProvider == "custom")
+    #expect(locked.providerLock?.availableProviders == [
+        AAPProviderOption(id: "custom", name: "custom"),
+        AAPProviderOption(id: "openai", name: "OpenAI"),
+    ])
+
+    // Backward-compat: older payloads missing ext decode without error.
+    let legacyJSON = """
+    {
+      "id": "codex:t-2",
+      "agent": { "id": "codex", "title": "Codex" },
+      "title": "Legacy Locked",
+      "status": "idle",
+      "created_at": "2026-12-16T00:00:00Z",
+      "updated_at": "2026-12-16T00:00:10Z",
+      "capabilities": {
+        "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" }
+      }
+    }
+    """
+    let legacy = try JSONDecoder().decode(AAPSession.self, from: Data(legacyJSON.utf8))
+    #expect(legacy.isProviderUnavailable == true)
+    #expect(legacy.providerLock?.threadProvider == nil)
+    #expect(legacy.providerLock?.availableProviders.isEmpty == true)
 }

@@ -1,3 +1,17 @@
+// `AuthSession` actor owning the authenticated account session, Keychain persistence
+// (`SecretStore`), single-flight access-token refresh, and authenticated WebView proxy retry.
+//
+// Invariants:
+// - Never sign out on transient network/connectivity errors—ONLY a definitive HTTP 401 from
+//   `/auth/refresh` clears persisted credentials.
+// - `validAccessToken` coalesces concurrent refresh calls into one in-flight round-trip so callers
+//   never race single-use refresh token rotation on `server-v3`; `authenticatedProxyRequest`
+//   retries once on 401 after forced refresh.
+//
+// Gotchas:
+// - `applyTokenResponse` must update both in-memory state and Keychain before returning so no
+//   subsequent call ever reuses a rotated-out refresh token.
+
 import Foundation
 
 public struct PersistedAccountSession: Codable, Sendable, Hashable {
@@ -153,10 +167,44 @@ public actor AuthSession {
 
     /// Updates synced notification preferences (`PUT /push/preferences`), returning `nil` on older servers (404/405).
     public func updatePushPreferences(notifySharedActivity: Bool) async throws -> PushPreferencesResponse? {
+        try await updatePushPreferences(PutPushPreferencesRequest(notifySharedActivity: notifySharedActivity))
+    }
+
+    /// Updates any subset of synced notification preferences (`PUT /push/preferences`), returning `nil` on older servers.
+    public func updatePushPreferences(_ request: PutPushPreferencesRequest) async throws -> PushPreferencesResponse? {
         try await withFreshAccessToken { http, token in
-            try await http.updatePushPreferences(
+            try await http.updatePushPreferences(accessToken: token, request: request)
+        }
+    }
+
+    /// Registers or rotates an iOS 17.2+ Push-to-Start Live Activity token, returning `nil` on older servers.
+    public func putLiveActivityStartToken(_ payload: PutLiveActivityStartTokenRequest) async throws -> PutLiveActivityTokenResponse? {
+        try await withFreshAccessToken { http, token in
+            try await http.putLiveActivityStartToken(accessToken: token, payload: payload)
+        }
+    }
+
+    /// Revokes an iOS 17.2+ Push-to-Start Live Activity token, returning `nil` on older servers.
+    public func deleteLiveActivityStartToken(clientID: String) async throws -> DeleteLiveActivityTokenResponse? {
+        try await withFreshAccessToken { http, token in
+            try await http.deleteLiveActivityStartToken(accessToken: token, clientID: clientID)
+        }
+    }
+
+    /// Removes a Live Activity update token (optionally flagging user manual dismissal for 10-min PTS cooldown).
+    public func deleteLiveActivityToken(
+        activityID: String,
+        dismissed: Bool = false,
+        deviceID: String? = nil,
+        sessionID: String? = nil
+    ) async throws -> DeleteLiveActivityTokenResponse {
+        try await withFreshAccessToken { http, token in
+            try await http.deleteLiveActivityToken(
                 accessToken: token,
-                notifySharedActivity: notifySharedActivity
+                activityID: activityID,
+                dismissed: dismissed,
+                deviceID: deviceID,
+                sessionID: sessionID
             )
         }
     }

@@ -240,6 +240,7 @@ public struct PushConfigResponse: Codable, Sendable, Hashable {
     public var webPushEnabled: Bool
     public var vapidPublicKey: String?
     public var apnsLiveActivityEnabled: Bool
+    public var apnsLiveActivityPushToStartEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case iosRoute = "ios_route"
@@ -247,6 +248,7 @@ public struct PushConfigResponse: Codable, Sendable, Hashable {
         case webPushEnabled = "web_push_enabled"
         case vapidPublicKey = "vapid_public_key"
         case apnsLiveActivityEnabled = "apns_live_activity_enabled"
+        case apnsLiveActivityPushToStartEnabled = "apns_live_activity_push_to_start_enabled"
     }
 
     public init(
@@ -254,13 +256,15 @@ public struct PushConfigResponse: Codable, Sendable, Hashable {
         androidRoute: AndroidPushRoute = .disabled,
         webPushEnabled: Bool = false,
         vapidPublicKey: String? = nil,
-        apnsLiveActivityEnabled: Bool? = nil
+        apnsLiveActivityEnabled: Bool? = nil,
+        apnsLiveActivityPushToStartEnabled: Bool = false
     ) {
         self.iosRoute = iosRoute
         self.androidRoute = androidRoute
         self.webPushEnabled = webPushEnabled
         self.vapidPublicKey = vapidPublicKey
         self.apnsLiveActivityEnabled = apnsLiveActivityEnabled ?? (iosRoute == .apns)
+        self.apnsLiveActivityPushToStartEnabled = apnsLiveActivityPushToStartEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -270,11 +274,51 @@ public struct PushConfigResponse: Codable, Sendable, Hashable {
         let webPushEnabled = try c.decodeIfPresent(Bool.self, forKey: .webPushEnabled) ?? false
         let vapidPublicKey = try c.decodeIfPresent(String.self, forKey: .vapidPublicKey)
         let apnsLA = try c.decodeIfPresent(Bool.self, forKey: .apnsLiveActivityEnabled) ?? (iosRoute == .apns)
+        let apnsPTS = try c.decodeIfPresent(Bool.self, forKey: .apnsLiveActivityPushToStartEnabled) ?? false
         self.iosRoute = iosRoute
         self.androidRoute = androidRoute
         self.webPushEnabled = webPushEnabled
         self.vapidPublicKey = vapidPublicKey
         self.apnsLiveActivityEnabled = apnsLA
+        self.apnsLiveActivityPushToStartEnabled = apnsPTS
+    }
+}
+
+public struct MobilePushTokenPreferences: Encodable, Sendable, Hashable {
+    public var notificationsEnabled: Bool?
+    public var notifyOnApproval: Bool?
+    public var notifyOnQuestion: Bool?
+    public var notifyOnComplete: Bool?
+    public var notifyOnError: Bool?
+    public var notifySound: Bool?
+    public var apnsEnvironment: String?
+
+    public init(
+        notificationsEnabled: Bool? = nil,
+        notifyOnApproval: Bool? = nil,
+        notifyOnQuestion: Bool? = nil,
+        notifyOnComplete: Bool? = nil,
+        notifyOnError: Bool? = nil,
+        notifySound: Bool? = nil,
+        apnsEnvironment: String? = nil
+    ) {
+        self.notificationsEnabled = notificationsEnabled
+        self.notifyOnApproval = notifyOnApproval
+        self.notifyOnQuestion = notifyOnQuestion
+        self.notifyOnComplete = notifyOnComplete
+        self.notifyOnError = notifyOnError
+        self.notifySound = notifySound
+        self.apnsEnvironment = apnsEnvironment
+    }
+
+    public var isEmpty: Bool {
+        notificationsEnabled == nil
+            && notifyOnApproval == nil
+            && notifyOnQuestion == nil
+            && notifyOnComplete == nil
+            && notifyOnError == nil
+            && notifySound == nil
+            && apnsEnvironment == nil
     }
 }
 
@@ -299,18 +343,94 @@ public struct DeleteMobilePushTokenResponse: Codable, Sendable, Hashable {
 /// Uses optional decoding with safe defaults so older or partial server payloads never fail decoding.
 public struct PushPreferencesResponse: Codable, Sendable, Hashable {
     public var notifySharedActivity: Bool
+    public var notifyOnApproval: Bool
+    public var notifyOnQuestion: Bool
+    public var notifyOnComplete: Bool
+    public var notifyOnError: Bool
+    public var notifySound: Bool
 
     enum CodingKeys: String, CodingKey {
         case notifySharedActivity = "notify_shared_activity"
+        case notifyOnApproval = "notify_on_approval"
+        case notifyOnQuestion = "notify_on_question"
+        case notifyOnComplete = "notify_on_complete"
+        case notifyOnError = "notify_on_error"
+        case notifySound = "notify_sound"
     }
 
-    public init(notifySharedActivity: Bool = false) {
+    public init(
+        notifySharedActivity: Bool = false,
+        notifyOnApproval: Bool = true,
+        notifyOnQuestion: Bool = true,
+        notifyOnComplete: Bool = true,
+        notifyOnError: Bool = true,
+        notifySound: Bool = true
+    ) {
         self.notifySharedActivity = notifySharedActivity
+        self.notifyOnApproval = notifyOnApproval
+        self.notifyOnQuestion = notifyOnQuestion
+        self.notifyOnComplete = notifyOnComplete
+        self.notifyOnError = notifyOnError
+        self.notifySound = notifySound
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.notifySharedActivity = try c.decodeIfPresent(Bool.self, forKey: .notifySharedActivity) ?? false
+        self.notifyOnApproval = try c.decodeIfPresent(Bool.self, forKey: .notifyOnApproval) ?? true
+        self.notifyOnQuestion = try c.decodeIfPresent(Bool.self, forKey: .notifyOnQuestion) ?? true
+        self.notifyOnComplete = try c.decodeIfPresent(Bool.self, forKey: .notifyOnComplete) ?? true
+        self.notifyOnError = try c.decodeIfPresent(Bool.self, forKey: .notifyOnError) ?? true
+        self.notifySound = try c.decodeIfPresent(Bool.self, forKey: .notifySound) ?? true
+    }
+}
+
+/// Partial update payload for `PUT /push/preferences` aligned with `server-v3/aa_control/core/models.py`.
+public struct PutPushPreferencesRequest: Encodable, Sendable, Hashable {
+    public var notifySharedActivity: Bool?
+    public var notifyOnApproval: Bool?
+    public var notifyOnQuestion: Bool?
+    public var notifyOnComplete: Bool?
+    public var notifyOnError: Bool?
+    public var notifySound: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case notifySharedActivity = "notify_shared_activity"
+        case notifyOnApproval = "notify_on_approval"
+        case notifyOnQuestion = "notify_on_question"
+        case notifyOnComplete = "notify_on_complete"
+        case notifyOnError = "notify_on_error"
+        case notifySound = "notify_sound"
+    }
+
+    public init(
+        notifySharedActivity: Bool? = nil,
+        notifyOnApproval: Bool? = nil,
+        notifyOnQuestion: Bool? = nil,
+        notifyOnComplete: Bool? = nil,
+        notifyOnError: Bool? = nil,
+        notifySound: Bool? = nil
+    ) {
+        self.notifySharedActivity = notifySharedActivity
+        self.notifyOnApproval = notifyOnApproval
+        self.notifyOnQuestion = notifyOnQuestion
+        self.notifyOnComplete = notifyOnComplete
+        self.notifyOnError = notifyOnError
+        self.notifySound = notifySound
+    }
+
+    public var hasExtendedFields: Bool {
+        notifyOnApproval != nil
+            || notifyOnQuestion != nil
+            || notifyOnComplete != nil
+            || notifyOnError != nil
+            || notifySound != nil
+    }
+
+    /// Legacy fallback payload for older `server-v3` (`extra="forbid"`) that only accepts `notify_shared_activity`.
+    public func legacySharedOnly() -> PutPushPreferencesRequest? {
+        guard let shared = notifySharedActivity else { return nil }
+        return PutPushPreferencesRequest(notifySharedActivity: shared)
     }
 }
 

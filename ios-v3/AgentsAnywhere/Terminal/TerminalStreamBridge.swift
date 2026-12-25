@@ -64,6 +64,7 @@ final class TerminalStreamBridge {
 
     private var sessions: [String: Session] = [:]
     var onActiveTerminalsChanged: ((Bool) -> Void)?
+    var onTerminalAttached: (() -> Void)?
 
     var hasActiveTerminals: Bool {
         !sessions.isEmpty
@@ -99,6 +100,7 @@ final class TerminalStreamBridge {
             let safeResume = rawResume.flatMap { $0 >= 0 ? $0 : nil }
             let rawMode = raw["mode"]?.stringValue
             let safeMode = (rawMode == "control" || rawMode == "view") ? rawMode : nil
+            onTerminalAttached?()
             attach(
                 terminalID: terminalID,
                 deviceID: deviceID,

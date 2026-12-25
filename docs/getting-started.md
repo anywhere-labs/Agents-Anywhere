@@ -11,8 +11,8 @@
 - **macOS**：安装 Universal DMG（支持 Apple Silicon 与 Intel），已签名公证并支持静默自动更新。
 - **Windows**：安装 x64 桌面端安装包，支持静默原位更新与自动重启。
 - **Linux 桌面**：安装 AppImage 或 `.deb`。
-- **无界面 Linux 服务器**：运行 `npm install -g anywhere-cli@beta`（同时安装 `anywhere-cli` 与 `orches`）。
-- **iOS / iPadOS**：在 [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) 或 [TestFlight（v3 测试版）](https://testflight.apple.com/join/GKGaut99) 安装，适配 iPhone、iPad 与 iPhone Duo 折叠屏（iOS / iPadOS 26+）。
+- **无界面 Linux 服务器**：运行 `npm install -g anywhere-cli`（同时安装 `anywhere-cli` 与 `orches`）。
+- **iOS / iPadOS**：推荐通过 [TestFlight（3.0 最新版）](https://testflight.apple.com/join/GKGaut99) 安装，适配 iPhone、iPad 与 iPhone Duo 折叠屏（iOS / iPadOS 26+）；[App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) 当前仍为旧版 v2，暂不支持连接 3.0。
 - **Android**：安装官方 APK（Android 10+ / API 29+），适配手机、平板与折叠屏并支持应用内更新。
 - **Web**：直接打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)。
 
@@ -31,30 +31,18 @@
 ### 在无界面 Linux 服务器上接入
 
 ```bash
-npm install -g anywhere-cli@beta
+npm install -g anywhere-cli
 anywhere-cli login
 anywhere-cli serve
 # 首次上线选择保护级别（normal 或 encrypted）：
 anywhere-cli online --mode normal
 ```
 
-要让它在后台常驻、开机后无需登录即自动上线，以你自己的身份（不要加 `sudo`）运行一次：
-
-```bash
-anywhere-cli service install
-```
-
-命令会请你输入一次 sudo 密码，用来注册系统服务；服务始终以你的身份运行，使用你的 Agent、文件和登录信息。之后不用保持终端打开，进程意外退出会自动重启。用 `anywhere-cli service status` 查看状态，`anywhere-cli service uninstall` 移除。
-
-- 需要使用 systemd 和 sudo；没有 systemd 的环境仍可用 `tmux` 或 `screen` 运行 `anywhere-cli serve`。
-- 用 `anywhere-cli stop` 停止后，服务会保持停止，直到下次开机或运行 `anywhere-cli service start`。
-- 用 nvm、fnm 等工具切换或删除 Node 版本后，重新运行一次 `anywhere-cli service install` 以更新路径。
-
-也可以用 `anywhere-cli config` 在命令行直接管理本机 Agent 的模型配置。
+可通过 `systemd`、`tmux` 或 `screen` 保持 `anywhere-cli serve` 在后台运行，并用 `anywhere-cli config` 在命令行直接管理本机 Agent 的模型配置。
 
 ### 手机与平板快速接续
 
-- **扫码快速登录**：在已登录的桌面端或网页端打开左下角账号菜单 › **手机扫码登录**，使用 iOS / Android 客户端扫描二维码并在桌面端点击 **批准登录** 即可免输地址与密码。
+- **扫码快速登录（需 3.0.0 及以上版本）**：在已登录的桌面端或网页端打开左侧栏 **手机连接 › 已下载，扫码登录**（或左下角账号菜单 › **手机扫码登录**），用 **3.0.0 及以上版本**的 iOS / Android 客户端里的「扫码登录」扫描二维码并在桌面端点击 **批准登录** 即可免输地址与密码。如手机尚未安装或装的是旧版（v2），点击弹窗中的 **下载最新版（3.0.0+）** 后用**手机自带相机**扫下载二维码安装，装完点 **我已下载** 即可直接继续扫码登录。
 - **本地直连（同一 Wi-Fi / Tailscale 内网）**：如果设备处于同一局域网或 Tailscale 等虚拟内网，也可在电脑的 **设备设置 › 本地直连** 开启「允许局域网连接」并扫码配对（离线模式同样可用，全程强制端到端加密，并支持单跳中转访问同网其他工作站）。
 
 ## 3. 接入内置编码 Agent 与自定义 ACP / AAP Agent
@@ -76,6 +64,11 @@ Agents Anywhere v3 内置 **19 款**编码 Agent 的自动发现、一键安装�
 
 ## 4. 常见问题排查
 
+- **手机扫码登录报错或毫无反应（旧版 v2 升级排查）**：
+  - **提示「不是 Agents Anywhere 移动端登录二维码」/「无效二维码」**（常见于旧版 v2 iOS，含 App Store 旧版）或 **提示「请求失败 / 404」且电脑一直没反应**（常见于旧版 v2 Android）：说明手机端仍是 2.x 旧版。请点弹窗里的 **下载最新版（3.0.0+）**，用**手机自带相机**（不要在旧版 App 里扫）扫描下载二维码前往官网安装（iPhone / iPad 通过 **TestFlight** 安装 3.0，Android 下载最新 APK 覆盖安装），装完点 **我已下载** 再用新版 App 扫码。
+  - **拿手机自带相机或微信扫了登录二维码，只看到一串文字**：登录二维码必须用 **Agents Anywhere 3.0 App 内的「扫码登录」**来扫；下载二维码才用系统相机扫。
+  - **电脑登录提示账号不对或「忘记密码」收不到验证码邮件**：3.0 使用全新账号体系，2026 年 12 月前注册的旧版账号已停用，请直接使用手机号 / 第三方一键登录或重新注册新账号。
+  - **二维码提示过期 / 想免登录局域网直连**：过期请点 **刷新二维码**；免登录局域网请改扫电脑 **设备设置 › 本地直连** 的局域网配对码（详见应用内帮助中心 `/help/mobile#troubleshooting`）。
 - **电脑在手机或网页端显示离线**：确认工作电脑未进入系统休眠、网络连接正常且桌面端（或 `anywhere-cli serve`）仍在运行；可在 **设备设置 › 通用** 调大「空闲休眠」时长或设为永不休眠。
 - **开启 VPN / 代理后软件或某个 Agent 连不上**：软件内三处网络代理彼此完全隔离——软件自身连接在 **设置 › 此应用 › 通用 › 网络代理**；交互终端在 **设备设置 › 通用 › 终端代理**；单个 Agent 调用模型在 **Agent 设置 › 通用 › 网络代理**（修改后点击重启生效）。
 - **已配对的加密设备出现黄色「连接已暂停」告警**：说明客户端曾以端到端加密记住该设备，但服务端当前报告它变为标准保护。请先到该电脑本机的 **设备设置 › 远程与加密** 核实是否为你本人修改。

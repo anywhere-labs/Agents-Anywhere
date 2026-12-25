@@ -11,13 +11,27 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `8142d046770f10d92a5b6de31231720a25f4a596` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/pi` |
 
+`ddfd305` ([#37](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/37)) caches native `aap-adapter-agy` load metadata (`GetCascadeModelConfigData`, `FetchAdminControls`, `GetSlashCommands`) and summary-known permission presets per backend (eliminating full `GetAllCascadeTrajectories` scans on every conversation open), decouples concurrent `Handoff` reads and unrelated session `acquire()` calls from the global lifecycle barrier while pinning idle retirement, adds a 1.5s TTL cache on OS `desktopRunning()` probes, and adds bounded LRU disk eviction (`512` entries / `256 MiB`) to `MediaCache`.
+
+`165a87a` ([#31](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/31)) removes direct SQLite reading from `aap-adapter-agy` in favor of official Antigravity Connect RPCs (`GetAllCascadeTrajectories`, `JetboxSubscribeToSummaries`, `StreamAgentStateUpdates`, `RequestAgentStatePageUpdate`), cuts large-conversation initial snapshot latency to ~12–40 ms by subscribing to the latest 50 steps and extending to turn boundaries, adds bounded backward history pagination via `getTimeline` and isolated archive streams (with a 1 MiB soft `watchSession` snapshot cap), bumps the Desktop Sidecar plugin to `0.1.7` (with graceful degradation for older plugins), fetches checklist parameters on demand, and completes native item projection for images, file locations, question results, system prompts, command states, and per-turn cumulative diffs.
+
+`608ca48` ([#33](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/33)) fixes `aap-adapter-codex` hanging on large paginated Codex threads (`historyMode: "paginated"`, `Agents-Anywhere#1280`): replaces eager `thread/read(includeTurns: true)` / `thread/resume` full-history hydration with `thread/read(includeTurns: false)` + bounded `thread/turns/list` (default 20, max 50) and lazy backward pagination via `getTimeline` (monotonic `seq` starting at `1_000_000` without rotating `epoch`), defaults `ensureResumed` to `excludeTurns: true` with `initialTurnsPage` support and legacy `-32601`/`-32602` fallbacks, uses lightweight `itemsView: "notLoaded"` turn headers for `rewindSession` and `ForkHistory`, caps outgoing `Snapshot`/`TimelineSlice` payloads to 12 MiB (`boundTurnsByBytes`), raises Desktop bridge `maxPayload` to 64 MiB, and adds wall-clock-rearmed per-request RPC timeouts (`45s`), `AbortSignal` cancellation, and fail-fast malformed JSON-RPC error rejection in `CodexRpc`.
+
+`5f133f9` ([#30](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/30)) speeds up `aap-adapter-agy` native hydration via `CLIENT_TRAJECTORY_VERBOSITY_PROD_UI`, recovers huge or payload-truncated trajectories (>4k steps or `steps.length < numTotalSteps`) via `GetCascadeTrajectorySteps` (Sidecar plugin `0.1.6`) / paged `StreamAgentStateUpdates` with fail-safe fallback to `transcript.jsonl`, parallelizes independent metadata RPCs and recent `GetTurnDiff` / `GetRevertPreview` checks with foreground-priority background backfill, formats `CORTEX_STEP_TYPE_GENERIC` `stepRenderInfo`, canonicalizes native permission modes to `DEFAULT_AGY_MODES`, filters empty 0-step `native/summaries` placeholders, fixes Electron `app.asar` version reads, `CLEARED` terminal states, and `gitFolder` URIs; enforces weak-to-strong reasoning effort ordering across ACP, AGY, Codex, Claude, and Pi adapters; and upgrades `adapters/codex/bridge` (`v0.2.0`) with HTTP/1.1 TLS ALPN for WebSocket upgrades, unconstrained `workspace_backend_origin` backfill for Codex Desktop 0.179+, `--service-dir` persistent daemon mode, and Bearer-authenticated `GET /aa/health`.
+
+`9bf32d3` ([#29](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/29)) keeps Codex child approvals and questions with their originating conversation. The five other packages have identical contents.
+
+`0c2f636` (PRs `#25`, `#26`, `#27`) merges: `#25` (`aap-adapter-codex` opt-in desktop App Server handoff via per-thread lock routing, zombie-turn steer recovery fixing `Cannot steer: no active turn to steer` after stopped turns, paginated `model/list`, config-backed default model/effort, atomic `setSelections`, 0-turn rewind header/usage/children cleanup, and anti-silent-privilege-escalation on historical resume); `#26` (`aap-adapter-agy` Connect RPC Sidecar/managed backend support, per-conversation permission mode annotations, and model/thought/rewind fixes; Connector v3 keeps `transport: "acp"` as the default unless `AA_AGY_TRANSPORT=native` is set); and `#27` (`packages/aap-ts` `resetTimelineEpoch` isolating cached/in-flight sends, `aap-adapter-claude` validating 0-turn conversation rewind before `rewindFiles` + reading user/project settings & env defaults + atomic `setSelections` rollback, `aap-adapter-pi` preserving pre-send/0-turn selections across worker respawn + clearing 0-turn/branched usage + per-model thinking levels, and `aap-adapter-acp` isolating historical sessions from new-session defaults + buffering early setup updates + skipping disabled/no-op RPCs + projecting legacy `current_mode_update`/`current_model_update`).
+`0940eef` (PR `#22`) fixes `aap-adapter-codex` `thread/list` to send `modelProviders: []` (with legacy fallback) and raises the refresh cap to 2000 so threads across all Codex model providers are listed; reads Codex's own configured/active providers via `modelProvider/list` (with `config/read` fallback), locks sessions whose recorded `modelProvider` is not configured (`capabilities.send.reason = "model_provider_not_configured"` + optional `ext["codex/*"]` provider metadata while preserving read-only `thread/read` history), and adds the `continue_with_provider` session action that forks history onto a chosen active Codex provider via `thread/fork` and returns `created_session`.
+`909ff3d` (PR `#21`) fixes Windows `npm.cmd` / `npx.cmd` shim resolution in `resolveWindowsCmdShimToJs` (skipping `NPM_PREFIX_JS` / `npm-prefix.js` via a two-pass `SET` + `%*` resolver), maps JSON-RPC `-32602` to `invalid_argument`, adds Windows `cwd` normalization + native `cwd` preservation + cold-start/`fork` `-32002` recovery in `aap-adapter-acp` (Qoder), adds `replayFrom: { type: "start" }` hydration + `auth/status` startup/prompt/empty-reply guards + idempotent `cancelQueued` (CodeBuddy), propagates `_meta["qwen.workflowMode"].available === false` onto `Selection.disabled` with non-500 rejection (Qwen), and handles small-session Pi `compact` cleanly with a benign `{ notice }` and closed standalone turn.
+`5c9e5d3` (PR `#20`) fixes ACP v1 `session/set_config_option` to include `type: "id"` for select-style config options (fixing CodeBuddy CLI `-32602` errors when switching models, issue `#1163`) and advertises & handles reverse `fs/read_text_file` requests in `AcpAgentAdapter` (fixing ACP v1 attachment reading such as Doubao / CodeBuddy, issue `#1083`).
 `8142d04` (on top of `f17d165` and `fa9a088`) guards `PiAgentAdapter.detectPiVersion()` `execFile` with `try/catch` (alongside `fa9a088`'s Windows `.cmd` shim unwrapping and `windowsHide` preload that fix Windows `spawn EINVAL` on `pi.cmd`), fixes `ClaudeAgentAdapter` marking denied-tool interruptions cleanly as `interrupted` (suppressing Claude CLI's raw `[ede_diagnostic]` `result_type=user` / `stop_reason=tool_use` error bubble), and updates `ClaudeAgentAdapter` / `PiAgentAdapter` `text_input` handlers to accept both spec `string` and `{ text: string }` payloads.
 `dc476b6` adds the first-party native `@anywhere-labs/aap-adapter-pi` adapter (`adapters/pi/`) driven via `pi --mode rpc` with zero-process JSONL history, tree rewind/inclusive fork, embedded permission & Plan Mode extension hooks, Project Trust interactions, dynamic vision capability, compaction/retry notices, and third-party extension event-bus bridging.
 `5d06c5c` replaces the hardcoded `auth: { status: "authenticated" }` in `ClaudeAgentAdapter` and `CodexAdapter` with real auth status inspection (SDK `init.account` / env credentials for Claude Code, and `getAuthStatus` / env credentials for Codex) and makes `authenticate()` verify real sign-in state instead of returning a stub success.
@@ -49,12 +63,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-f4a72ab106a4a4ea6945fb87812b179bec226edd26eb17fae47716f0a9f8db2f  anywhere-labs-aap-0.1.0.tgz
-48ab032d36d0ffacafcaaf7d82ede95b640c5e66557c978190d4d6c07f161102  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-79a10c6ffbcd74a8b96c06e021e459da47149421caae94c4ca95b98f16710a2c  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-f20fa64ae8d6bd9496829f58e34ef2679b1003d533c12ddc03be8fa47755bc63  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-ff68e32d4b901066a69457563f69a4d70137ca660f6bf21682f7929c3f6df38a  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-79e4af0f30c1deadbda64308225d2e8607e2ab4acea90eb15a39987c6da99be0  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+222fbf84b6935411dfb737608e51ef0b8740f562daca57941e83db2a4c7cd9aa  anywhere-labs-aap-0.1.0.tgz
+1080806f03f16a5ba9058f99ad1f49647a342a7d0b06f76bcbde8d078974c1c2  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+87cd0c2f3dd2fbf2634131cc6ffb76234b6aa354c20544cc7a42f4dcd575206d  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+ef1a93bd2391bef0846e586bac32870e7b99138059400520ba420850e73a412c  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+011fcbbf77184c8fc746e3d2d587fd8cdce1142ea1422c9053af58b702b0713f  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+d48801b465ff8c3583b1dc529248141470c6288460e3d3e5c6abb7c0fcebdaf6  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source
@@ -74,5 +88,5 @@ checkout.
    ```sh
    scripts/sync-vendor-aap.sh ~/code/github/anywhere-agent-protocol
    ```
-   It builds the upstream checkout, packs all 5 tarballs into `vendor/aap/`, updates the commit SHAs and SHA-256 hashes in this file, runs `scripts/verify-vendor-aap.sh`, and reinstalls dependencies in `connector-v3`, `web-v3`, and `desktop-v3` (pass `--no-install` to skip installs).
+   It builds the upstream checkout, packs all 6 tarballs into `vendor/aap/`, updates the commit SHAs and SHA-256 hashes in this file, runs `scripts/verify-vendor-aap.sh`, and reinstalls dependencies in `connector-v3`, `web-v3`, and `desktop-v3` (pass `--no-install` to skip installs).
 3. Add a brief note in this file summarizing what the new upstream commit changes, then commit the tarballs and this file together; mention the source commit in the commit message.

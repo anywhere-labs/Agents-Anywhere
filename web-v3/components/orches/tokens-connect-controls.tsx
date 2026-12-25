@@ -22,6 +22,7 @@ import {
   TOKENS_SITES,
   tokensHostLabel,
 } from "@/lib/assistant/tokens"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { useAssistant } from "@/lib/state/assistant-context"
 
 function formatCountdown(ms: number): string {
@@ -122,7 +123,11 @@ export function TokensConnectDialog({
   const handleCopy = async () => {
     if (!tokensDeviceFlow?.userCode) return
     try {
-      await navigator.clipboard.writeText(tokensDeviceFlow.userCode)
+      if (isNativeMobileBridgeActive()) {
+        getMobileBridge().copy(tokensDeviceFlow.userCode)
+      } else {
+        await navigator.clipboard.writeText(tokensDeviceFlow.userCode)
+      }
       setCopied(true)
       toast.success(t("assistant.tokensDeviceCopied"))
       window.setTimeout(() => setCopied(false), 1500)
@@ -132,7 +137,16 @@ export function TokensConnectDialog({
   }
 
   const activeHost = tokensDeviceFlow ? tokensHostLabel(tokensDeviceFlow.tokensUrl) : ""
-  const webSites = canUseDeviceFlow ? [] : resolveAvailableTokensSites(tokensStatus)
+  const isMobileEmbed = isNativeMobileBridgeActive()
+  const allowCustomSite = canUseDeviceFlow && !isMobileEmbed
+  const configuredSites = resolveAvailableTokensSites(tokensStatus)
+  const siteChoices = allowCustomSite
+    ? [TOKENS_SITES.com, TOKENS_SITES.cn]
+    : configuredSites.length > 0
+      ? configuredSites
+      : canUseDeviceFlow
+        ? [TOKENS_SITES.com, TOKENS_SITES.cn]
+        : []
 
   const siteLabel = (site: string) => {
     const region = detectTokensRegion(site)
@@ -154,60 +168,37 @@ export function TokensConnectDialog({
         {!tokensDeviceFlow ? (
           <div className="space-y-3 pt-1">
             <div className="space-y-2.5">
-              {canUseDeviceFlow ? (
-                <>
+              {siteChoices.map((site, idx) => {
+                const isBusy = !canUseDeviceFlow && redirectingSite === site
+                const isPrimary = idx === 0
+                return (
                   <Button
+                    key={site}
                     type="button"
-                    variant="default"
+                    variant={isPrimary ? "default" : "outline"}
+                    disabled={!canUseDeviceFlow && redirectingSite !== null}
                     className="h-12 w-full justify-between rounded-xl px-4"
-                    onClick={() => void handleStart(TOKENS_SITES.com)}
+                    onClick={() => void handleStart(site)}
                   >
-                    <span className="font-medium">{t("assistant.tokensSiteComTitle")}</span>
-                    <span className="font-mono text-xs opacity-75">tokens-anywhere.com</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-12 w-full justify-between rounded-xl px-4"
-                    onClick={() => void handleStart(TOKENS_SITES.cn)}
-                  >
-                    <span className="font-medium">{t("assistant.tokensSiteCnTitle")}</span>
-                    <span className="font-mono text-xs text-muted-foreground">tokens-anywhere.cn</span>
-                  </Button>
-                </>
-              ) : (
-                webSites.map((site, idx) => {
-                  const isBusy = redirectingSite === site
-                  const isPrimary = idx === 0
-                  return (
-                    <Button
-                      key={site}
-                      type="button"
-                      variant={isPrimary ? "default" : "outline"}
-                      disabled={redirectingSite !== null}
-                      className="h-12 w-full justify-between rounded-xl px-4"
-                      onClick={() => void handleStart(site)}
+                    <span className="flex items-center gap-2 font-medium">
+                      {isBusy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                      {siteLabel(site)}
+                    </span>
+                    <span
+                      className={
+                        isPrimary
+                          ? "font-mono text-xs opacity-75"
+                          : "font-mono text-xs text-muted-foreground"
+                      }
                     >
-                      <span className="flex items-center gap-2 font-medium">
-                        {isBusy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-                        {siteLabel(site)}
-                      </span>
-                      <span
-                        className={
-                          isPrimary
-                            ? "font-mono text-xs opacity-75"
-                            : "font-mono text-xs text-muted-foreground"
-                        }
-                      >
-                        {tokensHostLabel(site)}
-                      </span>
-                    </Button>
-                  )
-                })
-              )}
+                      {tokensHostLabel(site)}
+                    </span>
+                  </Button>
+                )
+              })}
             </div>
 
-            {canUseDeviceFlow &&
+            {allowCustomSite &&
               (!showCustom ? (
                 <div className="flex justify-center pt-1">
                   <button
@@ -248,7 +239,7 @@ export function TokensConnectDialog({
           <div className="space-y-4 pt-1">
             {tokensDeviceFlow.status === "waiting" && tokensDeviceFlow.userCode ? (
               <>
-                <div className="flex flex-col items-center gap-2 rounded-2xl bg-muted/45 px-4 py-5 text-center">
+                <div className="flex flex-col items-center gap-2.5 rounded-2xl bg-muted/45 px-4 py-5 text-center">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-2xl font-semibold tracking-[0.2em] text-foreground tabular-nums">
                       {tokensDeviceFlow.userCode}
@@ -263,13 +254,15 @@ export function TokensConnectDialog({
                       {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
                     </Button>
                   </div>
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <p className="max-w-xs text-sm text-balance text-muted-foreground">
+                    {t("assistant.tokensDeviceWaiting")}
+                  </p>
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin" />
-                    <span>{t("assistant.tokensDeviceWaiting")}</span>
                     <CountdownBadge key={tokensDeviceFlow.userCode} expiresAt={tokensDeviceFlow.expiresAt} />
                   </div>
                 </div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Button
                     type="button"
                     variant="ghost"

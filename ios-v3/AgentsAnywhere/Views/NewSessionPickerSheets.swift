@@ -62,7 +62,7 @@ struct NewSessionDeviceSheet: View {
         let isPaired = appModel.isDevicePaired(device.id)
         let isDowngraded = appModel.isDeviceDowngraded(device)
         let isSelected = device.id == selectedDeviceID
-        let trailingStatus = statusTrailingLabel(device: device, isPaired: isPaired, isDowngraded: isDowngraded)
+        let presentation = statusPresentation(device: device, isPaired: isPaired, isDowngraded: isDowngraded)
 
         return Button {
             guard isOnline else { return }
@@ -80,22 +80,33 @@ struct NewSessionDeviceSheet: View {
                 )
                 .frame(width: 22, alignment: .center)
 
-                Text(device.name)
-                    .font(.body.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(
-                        isOnline
-                            ? AppTheme.primaryText(colorScheme)
-                            : AppTheme.secondaryText(colorScheme)
-                    )
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.name)
+                        .font(.body.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(
+                            isOnline
+                                ? AppTheme.primaryText(colorScheme)
+                                : AppTheme.secondaryText(colorScheme)
+                        )
+                        .lineLimit(1)
+
+                    if let subtitle = presentation.subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .layoutPriority(1)
 
                 Spacer(minLength: 8)
 
-                if let trailingStatus {
-                    Text(trailingStatus.text)
+                if let trailing = presentation.trailing {
+                    Text(trailing.text)
                         .font(.subheadline)
-                        .foregroundStyle(trailingStatus.isWarning ? Color.orange : .secondary)
+                        .foregroundStyle(trailing.isWarning ? Color.orange : .secondary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if isSelected {
@@ -111,23 +122,23 @@ struct NewSessionDeviceSheet: View {
         .opacity(isOnline ? 1 : 0.65)
     }
 
-    private func statusTrailingLabel(
+    private func statusPresentation(
         device: ListDevicesResponseDeviceRecord,
         isPaired: Bool,
         isDowngraded: Bool
-    ) -> (text: String, isWarning: Bool)? {
-        guard device.presence == "online" else { return ("离线", false) }
+    ) -> (subtitle: String?, trailing: (text: String, isWarning: Bool)?) {
+        guard device.presence == "online" else { return (nil, ("离线", false)) }
         switch appModel.deviceConnectionKind(device.id) {
         case .lanDirect:
-            return ("本地直连", false)
+            return (nil, ("本地直连", false))
         case .lanRelayed(let meta, _):
-            return ("经由 \(meta.relayHostName)", false)
+            return ("经由 \(meta.relayHostName)", nil)
         case .cloud:
-            if isDowngraded { return ("安全异常", true) }
+            if isDowngraded { return (nil, ("安全异常", true)) }
             if device.modeHint == "encrypted" {
-                return isPaired ? ("已加密", false) : ("待配对", true)
+                return (nil, isPaired ? ("已加密", false) : ("待配对", true))
             }
-            return ("在线", false)
+            return (nil, ("在线", false))
         }
     }
 }

@@ -39,10 +39,17 @@ export interface LocalAdminUser {
 import { readLocalAdminDiscovery } from "../storage/lock.js";
 import { StateDb } from "../storage/state-db.js";
 import { assertNotWedged } from "./offline-ops.js";
+import {
+  ORCHES_CACHE_LOCK_SUFFIX,
+  OrchesCacheLockError,
+  withOrchesCacheLockSync,
+} from "./orches-cache-lock.js";
 
 export const ORCHES_MCP_AUTH_FILE = "orches-mcp-auth.json";
 export const ORCHES_CONFIG_FILE = "orches-config.json";
 export const ORCHES_CACHE_FILE = "orches-cache.json";
+export const ORCHES_CACHE_LOCK_FILE = `${ORCHES_CACHE_FILE}${ORCHES_CACHE_LOCK_SUFFIX}`;
+export const ORCHES_CACHE_VERSION = 2;
 export const ORCHES_SESSION_CACHE_TTL_MS = 30 * 60_000;
 export const ORCHES_LAST_LIST_TTL_MS = 15 * 60_000;
 const MAX_CACHED_SESSIONS = 200;
@@ -261,7 +268,12 @@ export function clearOrchesMcpCache(dataDir: string): boolean {
   }
 }
 
-// ── Shared lookup cache (`orches-cache.json`, v1 additive schema shared with Go `orches-cli`) ────────────────────
+// ── Shared lookup cache (`orches-cache.json`, v2 composite-keyed schema shared with Go `orches-cli`) ─────────────
+
+/** Canonical composite cache key for a (deviceId, sessionId) pair (shared with Go `orches-cli`). */
+export function sessionCacheKey(deviceId: string, sessionId: string): string {
+  return `${deviceId}\0${sessionId}`;
+}
 
 export interface CachedDeviceEntry {
   id: string;
@@ -271,6 +283,7 @@ export interface CachedDeviceEntry {
 }
 
 export interface CachedSessionDevice {
+  session_id?: string;
   device_id: string;
   device_name?: string;
   title?: string;
@@ -306,7 +319,7 @@ export interface CachedSessionList {
 }
 
 export interface OrchesLookupCache {
-  v: 1;
+  v: 1 | 2;
   devices_mode?: string;
   devices_fetched_ms?: number;
   devices?: CachedDeviceEntry[];
@@ -328,20 +341,67 @@ function lookupCachePath(dataDir: string): string {
   return path.join(dataDir, ORCHES_CACHE_FILE);
 }
 
+function normalizeLookupSessions(
+  rawSessions: Record<string, CachedSessionDevice>,
+): Record<string, CachedSessionDevice> {
+  const normalized: Record<string, CachedSessionDevice> = {};
+  for (const [rawKey, rawEntry] of Object.entries(rawSessions)) {
+    if (!rawEntry || typeof rawEntry !== "object") continue;
+    let devId = typeof rawEntry.device_id === "string" ? rawEntry.device_id.trim() : "";
+    let sid = typeof rawEntry.session_id === "string" ? rawEntry.session_id.trim() : "";
+    const nulIdx = rawKey.indexOf("\0");
+    if (nulIdx >= 0) {
+      if (!devId) devId = rawKey.slice(0, nulIdx).trim();
+      if (!sid) sid = rawKey.slice(nulIdx + 1).trim();
+    } else if (!sid) {
+      // Legacy v1 cache keyed by bare sessionId.
+      sid = rawKey.trim();
+    }
+    if (!devId || !sid) continue;
+
+    const entry: CachedSessionDevice = {
+      session_id: sid,
+      device_id: devId,
+      ...(typeof rawEntry.device_name === "string" && rawEntry.device_name ? { device_name: rawEntry.device_name } : {}),
+      ...(typeof rawEntry.title === "string" && rawEntry.title ? { title: rawEntry.title } : {}),
+      ...(typeof rawEntry.agent === "string" && rawEntry.agent ? { agent: rawEntry.agent } : {}),
+      ...(typeof rawEntry.handle === "string" && rawEntry.handle ? { handle: rawEntry.handle } : {}),
+      updated_at_ms: typeof rawEntry.updated_at_ms === "number" ? rawEntry.updated_at_ms : 0,
+    };
+
+    const canonKey = sessionCacheKey(devId, sid);
+    const prev = normalized[canonKey];
+    if (prev) {
+      const [newer, older] = entry.updated_at_ms >= prev.updated_at_ms ? [entry, prev] : [prev, entry];
+      normalized[canonKey] = {
+        ...newer,
+        ...(!newer.handle && older.handle ? { handle: older.handle } : {}),
+        ...(!newer.device_name && older.device_name ? { device_name: older.device_name } : {}),
+        ...(!newer.title && older.title ? { title: older.title } : {}),
+        ...(!newer.agent && older.agent ? { agent: older.agent } : {}),
+      };
+    } else {
+      normalized[canonKey] = entry;
+    }
+  }
+  return normalized;
+}
+
 export function readOrchesLookupCache(dataDir: string): OrchesLookupCache {
   try {
     const raw = JSON.parse(readFileSync(lookupCachePath(dataDir), "utf8")) as Partial<OrchesLookupCache>;
-    if (raw && raw.v === 1) {
+    if (raw && (raw.v === 1 || raw.v === ORCHES_CACHE_VERSION)) {
+      const rawSessions =
+        raw.sessions && typeof raw.sessions === "object" && !Array.isArray(raw.sessions)
+          ? (raw.sessions as Record<string, CachedSessionDevice>)
+          : {};
       return {
-        v: 1,
+        v: ORCHES_CACHE_VERSION,
         ...(typeof raw.devices_mode === "string" ? { devices_mode: raw.devices_mode } : {}),
         ...(typeof raw.devices_fetched_ms === "number" ? { devices_fetched_ms: raw.devices_fetched_ms } : {}),
         ...(Array.isArray(raw.devices) ? { devices: raw.devices } : {}),
         ...(typeof raw.next_handle_seq === "number" ? { next_handle_seq: raw.next_handle_seq } : {}),
-        sessions:
-          raw.sessions && typeof raw.sessions === "object" && !Array.isArray(raw.sessions)
-            ? (raw.sessions as Record<string, CachedSessionDevice>)
-            : {},
+        sessions: normalizeLookupSessions(rawSessions),
         ...(raw.last_session && typeof raw.last_session === "object" ? { last_session: raw.last_session } : {}),
         ...(raw.last_list && typeof raw.last_list === "object" ? { last_list: raw.last_list } : {}),
       };
@@ -349,15 +409,12 @@ export function readOrchesLookupCache(dataDir: string): OrchesLookupCache {
   } catch {
     // missing or corrupt cache -> start clean
   }
-  return { v: 1, sessions: {} };
+  return { v: ORCHES_CACHE_VERSION, sessions: {} };
 }
 
-function writeOrchesLookupCacheQuiet(dataDir: string, cache: OrchesLookupCache): void {
-  try {
-    writeAtomicFileSync(lookupCachePath(dataDir), JSON.stringify(cache), 0o600);
-  } catch {
-    // best-effort local cache
-  }
+function writeOrchesLookupCache(dataDir: string, cache: OrchesLookupCache): void {
+  cache.v = ORCHES_CACHE_VERSION;
+  writeAtomicFileSync(lookupCachePath(dataDir), JSON.stringify(cache), 0o600);
 }
 
 function parseHandleSeq(handle: string | undefined): number {
@@ -376,6 +433,12 @@ function ensureNextHandleSeq(cache: OrchesLookupCache): void {
     const seq = parseHandleSeq(cache.last_session.handle);
     if (seq > maxSeq) maxSeq = seq;
   }
+  if (cache.last_list?.items) {
+    for (const item of cache.last_list.items) {
+      const seq = parseHandleSeq(item.handle);
+      if (seq > maxSeq) maxSeq = seq;
+    }
+  }
   if (maxSeq < 0) maxSeq = 0;
   cache.next_handle_seq = Math.max(1, maxSeq + 1);
 }
@@ -385,23 +448,58 @@ function deviceNameFromCache(cache: OrchesLookupCache, deviceId: string): string
   return hit?.name ?? "";
 }
 
+function handleUsedByOtherSession(
+  cache: OrchesLookupCache,
+  selfKey: string,
+  handle: string | undefined,
+  now: number,
+): boolean {
+  const want = handle?.trim().toLowerCase();
+  if (!want) return false;
+  for (const [k, entry] of Object.entries(cache.sessions)) {
+    if (k === selfKey) continue;
+    if (now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
+    if (entry.handle?.trim().toLowerCase() === want) return true;
+  }
+  return false;
+}
+
+function confirmedPersistedHandle(
+  cache: OrchesLookupCache,
+  deviceId: string,
+  sessionId: string,
+  now: number,
+): string {
+  const key = sessionCacheKey(deviceId, sessionId);
+  const existing = cache.sessions[key];
+  if (!existing || !existing.handle || now - existing.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) {
+    return "";
+  }
+  if (handleUsedByOtherSession(cache, key, existing.handle, now)) {
+    return "";
+  }
+  return existing.handle;
+}
+
 function upsertSessionIntoCache(
   cache: OrchesLookupCache,
   item: SessionCacheUpsert,
   now: number,
 ): CachedSessionDevice {
-  const existing = cache.sessions[item.sessionId];
-  const deviceId = item.deviceId || existing?.device_id || "";
+  const key = sessionCacheKey(item.deviceId, item.sessionId);
+  const existing = cache.sessions[key];
+  const deviceId = item.deviceId;
   const deviceName = item.deviceName || existing?.device_name || (deviceId ? deviceNameFromCache(cache, deviceId) : "");
   const title = item.title || existing?.title || "";
   const agent = item.agent || existing?.agent || "";
   let handle = existing?.handle || "";
-  if (!handle) {
+  if (!handle || handleUsedByOtherSession(cache, key, handle, now)) {
     ensureNextHandleSeq(cache);
     handle = `s${cache.next_handle_seq}`;
     cache.next_handle_seq = (cache.next_handle_seq ?? 1) + 1;
   }
   const next: CachedSessionDevice = {
+    session_id: item.sessionId,
     device_id: deviceId,
     ...(deviceName ? { device_name: deviceName } : {}),
     ...(title ? { title } : {}),
@@ -409,25 +507,31 @@ function upsertSessionIntoCache(
     handle,
     updated_at_ms: now,
   };
-  cache.sessions[item.sessionId] = next;
+  cache.sessions[key] = next;
   return next;
 }
 
 function pruneSessionsCache(cache: OrchesLookupCache, now: number): void {
-  for (const [sid, entry] of Object.entries(cache.sessions)) {
+  for (const [key, entry] of Object.entries(cache.sessions)) {
     if (now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) {
-      delete cache.sessions[sid];
+      delete cache.sessions[key];
     }
   }
   const entries = Object.entries(cache.sessions);
   if (entries.length > MAX_CACHED_SESSIONS) {
-    entries.sort((a, b) => b[1].updated_at_ms - a[1].updated_at_ms);
+    entries.sort((a, b) => {
+      if (b[1].updated_at_ms !== a[1].updated_at_ms) return b[1].updated_at_ms - a[1].updated_at_ms;
+      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    });
     const trimmed: Record<string, CachedSessionDevice> = {};
-    for (const [sid, entry] of entries.slice(0, MAX_CACHED_SESSIONS)) {
-      trimmed[sid] = entry;
+    for (const [key, entry] of entries.slice(0, MAX_CACHED_SESSIONS)) {
+      trimmed[key] = entry;
     }
-    if (cache.last_session && cache.sessions[cache.last_session.session_id]) {
-      trimmed[cache.last_session.session_id] = cache.sessions[cache.last_session.session_id]!;
+    if (cache.last_session?.device_id && cache.last_session?.session_id) {
+      const lastKey = sessionCacheKey(cache.last_session.device_id, cache.last_session.session_id);
+      if (cache.sessions[lastKey]) {
+        trimmed[lastKey] = cache.sessions[lastKey]!;
+      }
     }
     cache.sessions = trimmed;
   }
@@ -438,11 +542,21 @@ export function saveOrchesDevicesCache(
   mode: string,
   devices: readonly CachedDeviceEntry[],
 ): void {
-  const cache = readOrchesLookupCache(dataDir);
-  cache.devices_mode = mode;
-  cache.devices_fetched_ms = Date.now();
-  cache.devices = [...devices];
-  writeOrchesLookupCacheQuiet(dataDir, cache);
+  try {
+    withOrchesCacheLockSync(lookupCachePath(dataDir), (lock) => {
+      const cache = readOrchesLookupCache(dataDir);
+      cache.v = ORCHES_CACHE_VERSION;
+      cache.devices_mode = mode;
+      cache.devices_fetched_ms = Date.now();
+      cache.devices = [...devices];
+      if (!lock.stillOwned()) {
+        throw new OrchesCacheLockError("lock_lost", "Lost Orches cache lock before commit");
+      }
+      writeOrchesLookupCache(dataDir, cache);
+    });
+  } catch {
+    // best-effort local cache
+  }
 }
 
 export function lookupCachedDeviceName(dataDir: string, deviceId: string): string {
@@ -452,20 +566,33 @@ export function lookupCachedDeviceName(dataDir: string, deviceId: string): strin
 
 export function upsertOrchesSessionsCache(dataDir: string, items: readonly SessionCacheUpsert[]): string[] {
   if (items.length === 0) return [];
-  const cache = readOrchesLookupCache(dataDir);
-  const now = Date.now();
-  const handles: string[] = [];
-  for (const item of items) {
-    if (!item.sessionId || !item.deviceId) {
-      handles.push("");
-      continue;
-    }
-    const saved = upsertSessionIntoCache(cache, item, now);
-    handles.push(saved.handle ?? "");
+  const handles = items.map(() => "");
+  const confirmed = items.map(() => "");
+  try {
+    withOrchesCacheLockSync(lookupCachePath(dataDir), (lock) => {
+      const cache = readOrchesLookupCache(dataDir);
+      cache.v = ORCHES_CACHE_VERSION;
+      const now = Date.now();
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
+        if (!item.sessionId || !item.deviceId) {
+          continue;
+        }
+        confirmed[i] = confirmedPersistedHandle(cache, item.deviceId, item.sessionId, now);
+        const saved = upsertSessionIntoCache(cache, item, now);
+        handles[i] = saved.handle ?? "";
+      }
+      pruneSessionsCache(cache, now);
+      if (!lock.stillOwned()) {
+        throw new OrchesCacheLockError("lock_lost", "Lost Orches cache lock before commit");
+      }
+      writeOrchesLookupCache(dataDir, cache);
+    });
+    return handles;
+  } catch {
+    // Persistence failed: never return an unconfirmed newly-allocated handle.
+    return confirmed;
   }
-  pruneSessionsCache(cache, now);
-  writeOrchesLookupCacheQuiet(dataDir, cache);
-  return handles;
 }
 
 export function recordOrchesSessionList(
@@ -473,62 +600,98 @@ export function recordOrchesSessionList(
   offset: number,
   items: readonly SessionCacheUpsert[],
 ): string[] {
-  const cache = readOrchesLookupCache(dataDir);
-  const now = Date.now();
-  const handles: string[] = [];
-  const listItems: CachedListEntry[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i]!;
-    if (!item.sessionId || !item.deviceId) {
-      handles.push("");
-      continue;
-    }
-    const saved = upsertSessionIntoCache(cache, item, now);
-    handles.push(saved.handle ?? "");
-    listItems.push({
-      index: offset + i + 1,
-      session_id: item.sessionId,
-      device_id: saved.device_id,
-      ...(saved.device_name ? { device_name: saved.device_name } : {}),
-      ...(saved.title ? { title: saved.title } : {}),
-      ...(saved.agent ? { agent: saved.agent } : {}),
-      ...(saved.handle ? { handle: saved.handle } : {}),
+  const handles = items.map(() => "");
+  const confirmed = items.map(() => "");
+  try {
+    withOrchesCacheLockSync(lookupCachePath(dataDir), (lock) => {
+      const cache = readOrchesLookupCache(dataDir);
+      cache.v = ORCHES_CACHE_VERSION;
+      const now = Date.now();
+      const listItems: CachedListEntry[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]!;
+        if (!item.sessionId || !item.deviceId) {
+          continue;
+        }
+        confirmed[i] = confirmedPersistedHandle(cache, item.deviceId, item.sessionId, now);
+        const saved = upsertSessionIntoCache(cache, item, now);
+        handles[i] = saved.handle ?? "";
+        listItems.push({
+          index: offset + i + 1,
+          session_id: item.sessionId,
+          device_id: saved.device_id,
+          ...(saved.device_name ? { device_name: saved.device_name } : {}),
+          ...(saved.title ? { title: saved.title } : {}),
+          ...(saved.agent ? { agent: saved.agent } : {}),
+          ...(saved.handle ? { handle: saved.handle } : {}),
+        });
+      }
+      cache.last_list = { updated_at_ms: now, offset, items: listItems };
+      pruneSessionsCache(cache, now);
+      if (!lock.stillOwned()) {
+        throw new OrchesCacheLockError("lock_lost", "Lost Orches cache lock before commit");
+      }
+      writeOrchesLookupCache(dataDir, cache);
     });
+    return handles;
+  } catch {
+    // Persistence failed: never return an unconfirmed newly-allocated handle.
+    return confirmed;
   }
-  cache.last_list = { updated_at_ms: now, offset, items: listItems };
-  pruneSessionsCache(cache, now);
-  writeOrchesLookupCacheQuiet(dataDir, cache);
-  return handles;
 }
 
 export function recordOrchesLastSession(dataDir: string, item: SessionCacheUpsert): CachedSessionRef | null {
   if (!item.sessionId || !item.deviceId) return null;
-  const cache = readOrchesLookupCache(dataDir);
-  const now = Date.now();
-  const saved = upsertSessionIntoCache(cache, item, now);
-  const ref: CachedSessionRef = {
+  let fallbackRef: CachedSessionRef = {
     session_id: item.sessionId,
-    device_id: saved.device_id,
-    ...(saved.device_name ? { device_name: saved.device_name } : {}),
-    ...(saved.title ? { title: saved.title } : {}),
-    ...(saved.agent ? { agent: saved.agent } : {}),
-    ...(saved.handle ? { handle: saved.handle } : {}),
-    updated_at_ms: now,
+    device_id: item.deviceId,
+    ...(item.deviceName ? { device_name: item.deviceName } : {}),
+    ...(item.title ? { title: item.title } : {}),
+    ...(item.agent ? { agent: item.agent } : {}),
+    updated_at_ms: Date.now(),
   };
-  cache.last_session = ref;
-  pruneSessionsCache(cache, now);
-  writeOrchesLookupCacheQuiet(dataDir, cache);
-  return ref;
+  try {
+    return withOrchesCacheLockSync(lookupCachePath(dataDir), (lock) => {
+      const cache = readOrchesLookupCache(dataDir);
+      cache.v = ORCHES_CACHE_VERSION;
+      const now = Date.now();
+      const prevConfirmed = confirmedPersistedHandle(cache, item.deviceId, item.sessionId, now);
+      const saved = upsertSessionIntoCache(cache, item, now);
+      const ref: CachedSessionRef = {
+        session_id: item.sessionId,
+        device_id: saved.device_id,
+        ...(saved.device_name ? { device_name: saved.device_name } : {}),
+        ...(saved.title ? { title: saved.title } : {}),
+        ...(saved.agent ? { agent: saved.agent } : {}),
+        ...(saved.handle ? { handle: saved.handle } : {}),
+        updated_at_ms: now,
+      };
+      fallbackRef = {
+        session_id: item.sessionId,
+        device_id: saved.device_id,
+        ...(saved.device_name ? { device_name: saved.device_name } : {}),
+        ...(saved.title ? { title: saved.title } : {}),
+        ...(saved.agent ? { agent: saved.agent } : {}),
+        ...(prevConfirmed ? { handle: prevConfirmed } : {}),
+        updated_at_ms: now,
+      };
+      cache.last_session = ref;
+      pruneSessionsCache(cache, now);
+      if (!lock.stillOwned()) {
+        throw new OrchesCacheLockError("lock_lost", "Lost Orches cache lock before commit");
+      }
+      writeOrchesLookupCache(dataDir, cache);
+      return ref;
+    });
+  } catch {
+    return fallbackRef;
+  }
 }
 
-export function lookupCachedSession(dataDir: string, sessionId: string): CachedSessionRef | null {
-  const cache = readOrchesLookupCache(dataDir);
-  const entry = cache.sessions[sessionId];
-  if (!entry || !entry.device_id) return null;
-  if (Date.now() - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) return null;
+function cachedEntryToRef(cache: OrchesLookupCache, entry: CachedSessionDevice): CachedSessionRef {
   const devName = entry.device_name || deviceNameFromCache(cache, entry.device_id);
   return {
-    session_id: sessionId,
+    session_id: entry.session_id ?? "",
     device_id: entry.device_id,
     ...(devName ? { device_name: devName } : {}),
     ...(entry.title ? { title: entry.title } : {}),
@@ -538,27 +701,62 @@ export function lookupCachedSession(dataDir: string, sessionId: string): CachedS
   };
 }
 
+export function lookupCachedSessionOnDevice(
+  dataDir: string,
+  deviceId: string,
+  sessionId: string,
+): CachedSessionRef | null {
+  if (!deviceId || !sessionId) return null;
+  const cache = readOrchesLookupCache(dataDir);
+  const entry = cache.sessions[sessionCacheKey(deviceId, sessionId)];
+  if (!entry || !entry.device_id || !entry.session_id) return null;
+  if (Date.now() - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) return null;
+  return cachedEntryToRef(cache, entry);
+}
+
+export function lookupCachedSessionsById(dataDir: string, sessionId: string): CachedSessionRef[] {
+  if (!sessionId) return [];
+  const cache = readOrchesLookupCache(dataDir);
+  const now = Date.now();
+  const matches: CachedSessionRef[] = [];
+  for (const entry of Object.values(cache.sessions)) {
+    if (!entry.device_id || entry.session_id !== sessionId) continue;
+    if (now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
+    matches.push(cachedEntryToRef(cache, entry));
+  }
+  matches.sort((a, b) => {
+    if (b.updated_at_ms !== a.updated_at_ms) return b.updated_at_ms - a.updated_at_ms;
+    return a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0;
+  });
+  return matches;
+}
+
+export function lookupCachedSession(dataDir: string, sessionId: string): CachedSessionRef | null {
+  const matches = lookupCachedSessionsById(dataDir, sessionId);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
 export function lookupSessionByHandle(dataDir: string, handle: string): CachedSessionRef | null {
   const want = handle.trim().toLowerCase();
   if (!want) return null;
   const cache = readOrchesLookupCache(dataDir);
   const now = Date.now();
-  for (const [sid, entry] of Object.entries(cache.sessions)) {
+  let bestKey = "";
+  let best: CachedSessionDevice | null = null;
+  for (const [key, entry] of Object.entries(cache.sessions)) {
     if (now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
-    if (entry.handle?.toLowerCase() === want && entry.device_id) {
-      const devName = entry.device_name || deviceNameFromCache(cache, entry.device_id);
-      return {
-        session_id: sid,
-        device_id: entry.device_id,
-        ...(devName ? { device_name: devName } : {}),
-        ...(entry.title ? { title: entry.title } : {}),
-        ...(entry.agent ? { agent: entry.agent } : {}),
-        ...(entry.handle ? { handle: entry.handle } : {}),
-        updated_at_ms: entry.updated_at_ms,
-      };
+    if (entry.handle?.trim().toLowerCase() === want && entry.device_id && entry.session_id) {
+      if (
+        !best ||
+        entry.updated_at_ms > best.updated_at_ms ||
+        (entry.updated_at_ms === best.updated_at_ms && key < bestKey)
+      ) {
+        bestKey = key;
+        best = entry;
+      }
     }
   }
-  return null;
+  return best ? cachedEntryToRef(cache, best) : null;
 }
 
 export function lookupSessionByListIndex(dataDir: string, index: number): CachedSessionRef | null {
@@ -567,7 +765,7 @@ export function lookupSessionByListIndex(dataDir: string, index: number): Cached
   if (!cache.last_list || Date.now() - cache.last_list.updated_at_ms > ORCHES_LAST_LIST_TTL_MS) return null;
   const item = cache.last_list.items?.find((it) => it.index === index);
   if (!item || !item.session_id || !item.device_id) return null;
-  const cached = cache.sessions[item.session_id];
+  const cached = cache.sessions[sessionCacheKey(item.device_id, item.session_id)];
   const devName = item.device_name || cached?.device_name || deviceNameFromCache(cache, item.device_id);
   const title = item.title || cached?.title;
   const agent = item.agent || cached?.agent;
@@ -588,7 +786,7 @@ export function lookupLastSession(dataDir: string): CachedSessionRef | null {
   const last = cache.last_session;
   if (!last || !last.session_id || !last.device_id) return null;
   if (Date.now() - last.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) return null;
-  const cached = cache.sessions[last.session_id];
+  const cached = cache.sessions[sessionCacheKey(last.device_id, last.session_id)];
   const devName = last.device_name || cached?.device_name || deviceNameFromCache(cache, last.device_id);
   const title = last.title || cached?.title;
   const agent = last.agent || cached?.agent;
@@ -608,20 +806,15 @@ export function listFreshCachedSessions(dataDir: string): CachedSessionRef[] {
   const cache = readOrchesLookupCache(dataDir);
   const now = Date.now();
   const out: CachedSessionRef[] = [];
-  for (const [sid, entry] of Object.entries(cache.sessions)) {
-    if (!entry.device_id || now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
-    const devName = entry.device_name || deviceNameFromCache(cache, entry.device_id);
-    out.push({
-      session_id: sid,
-      device_id: entry.device_id,
-      ...(devName ? { device_name: devName } : {}),
-      ...(entry.title ? { title: entry.title } : {}),
-      ...(entry.agent ? { agent: entry.agent } : {}),
-      ...(entry.handle ? { handle: entry.handle } : {}),
-      updated_at_ms: entry.updated_at_ms,
-    });
+  for (const entry of Object.values(cache.sessions)) {
+    if (!entry.device_id || !entry.session_id || now - entry.updated_at_ms > ORCHES_SESSION_CACHE_TTL_MS) continue;
+    out.push(cachedEntryToRef(cache, entry));
   }
-  out.sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+  out.sort((a, b) => {
+    if (b.updated_at_ms !== a.updated_at_ms) return b.updated_at_ms - a.updated_at_ms;
+    if (a.device_id !== b.device_id) return a.device_id < b.device_id ? -1 : 1;
+    return a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : 0;
+  });
   return out;
 }
 

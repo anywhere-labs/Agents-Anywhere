@@ -396,3 +396,73 @@ test("DefaultFrpcRunner reports actionable ENOENT message and logs spawn failure
   const frpcLogs = logStore.list({ source: "frpc" }).entries;
   assert.ok(frpcLogs.some((e) => e.message.includes("frpc binary not found")));
 });
+
+test("PreviewManager.update never emits updated after a concurrent close completes", async (t) => {
+  const events: PreviewEvent[] = [];
+  let updateStartedResolve!: () => void;
+  const updateStarted = new Promise<void>((r) => {
+    updateStartedResolve = r;
+  });
+  let releaseUpdate!: () => void;
+  const updateGate = new Promise<void>((r) => {
+    releaseUpdate = r;
+  });
+
+  const controlApi: PreviewControlApi = {
+    async createSlot(input) {
+      return {
+        preview_id: "pv_race_1",
+        url: "https://pv-race-1.aa-preview.test",
+        subdomain: "pv-race-1",
+        frp_server_addr: "frp.aa-preview.test:7000",
+        frp_tls_config: { enable: true, server_name: "frp.aa-preview.test" },
+        preview_ticket: "ticket_race",
+        visibility: input.visibility,
+        expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+        title: input.title,
+      };
+    },
+    async updateSlot(input) {
+      updateStartedResolve();
+      await updateGate;
+      return {
+        preview_id: input.preview_id,
+        visibility: input.visibility ?? "public",
+        title: input.title ?? "Should Not Broadcast",
+      };
+    },
+    async closeSlot() {},
+  };
+
+  const frpcRunner: FrpcRunner = {
+    async start() {
+      return { pid: 55_001, async stop() {} };
+    },
+  };
+
+  const manager = new PreviewManager({ controlApi, frpcRunner });
+  t.after(async () => {
+    await manager.disposeAll();
+  });
+
+  const unsub = manager.subscribe((ev) => events.push(ev));
+  t.after(unsub);
+
+  await manager.open({ local_port: 3000, title: "Initial" });
+  const updatePromise = manager.update("pv_race_1", { visibility: "public", title: "After Close" });
+  await updateStarted;
+
+  await manager.close("pv_race_1");
+  releaseUpdate();
+
+  await assert.rejects(
+    updatePromise,
+    (err: unknown) => err instanceof PreviewError && err.code === "preview_not_found",
+  );
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["snapshot", "opened", "closed"],
+    "closed preview must never emit a trailing updated event",
+  );
+  assert.equal(manager.list().length, 0);
+});

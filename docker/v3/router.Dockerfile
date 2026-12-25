@@ -1,12 +1,18 @@
-# MeshCall Router v0.5.1 for the AA v3 stack (static Go binary from npm platform package).
-FROM node:22-alpine AS fetch
-ARG MESHCALL_VERSION=0.5.1
+# MeshCall Router v0.5.3 for the AA v3 stack (static Go binary from GitHub Release with SHA-256 verification).
+FROM alpine:3.21 AS fetch
+ARG MESHCALL_VERSION=0.5.3
 ARG TARGETARCH
 RUN set -eux; \
-    case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; esac; \
-    cd /tmp && npm pack --silent "meshcall-router-linux-${arch}@${MESHCALL_VERSION}" >/dev/null; \
-    tar -xzf meshcall-router-linux-*.tgz; \
-    install -m 0755 package/bin/meshcall-router /meshcall-router; \
+    case "$TARGETARCH" in amd64|arm64) arch="$TARGETARCH" ;; *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; esac; \
+    apk add --no-cache curl tar; \
+    cd /tmp; \
+    tarball="meshcall-router_${MESHCALL_VERSION}_linux_${arch}.tar.gz"; \
+    base="https://github.com/t4wefan/meshcall/releases/download/v${MESHCALL_VERSION}"; \
+    curl -fsSL --retry 3 -o "$tarball" "${base}/${tarball}"; \
+    curl -fsSL --retry 3 -o checksums.txt "${base}/checksums.txt"; \
+    grep "  ${tarball}\$" checksums.txt | sha256sum -c -; \
+    tar -xzf "$tarball"; \
+    install -m 0755 meshcall-router /meshcall-router; \
     /meshcall-router -version
 
 FROM scratch

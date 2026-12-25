@@ -116,6 +116,7 @@ export interface OidcPublicConfig {
 
 export interface AuthConfigResponse {
   auth_mode: AuthMode
+  channel?: "release" | "alpha"
   needs_bootstrap: boolean
   registration_open: boolean
   oauth_enabled: boolean
@@ -343,6 +344,41 @@ export interface OpenTunnelResponse {
   mode: DeviceMode
 }
 
+export type PushEventType =
+  | "started"
+  | "progress"
+  | "approval"
+  | "question"
+  | "activity"
+  | "error"
+  | "interrupted"
+
+export interface PendingInteractionSummary {
+  id: string
+  role: string
+  blocking: boolean
+  title: string
+  created_at: string
+}
+
+export interface PushPreferencesView {
+  notify_shared_activity: boolean
+  notify_on_approval?: boolean
+  notify_on_question?: boolean
+  notify_on_complete?: boolean
+  notify_on_error?: boolean
+  notify_sound?: boolean
+}
+
+export interface PutPushPreferencesRequest {
+  notify_shared_activity?: boolean
+  notify_on_approval?: boolean
+  notify_on_question?: boolean
+  notify_on_complete?: boolean
+  notify_on_error?: boolean
+  notify_sound?: boolean
+}
+
 export interface SessionSummary {
   id: string
   title: string
@@ -365,6 +401,10 @@ export interface SessionSummary {
   last_actor_user_id?: string | null
   /** Set when the session's latest active turn was manually interrupted (`aa/last_interrupted_at`). */
   last_interrupted_at?: string | null
+  /** Parent composite session ID when this session was forked from another session on the same device. */
+  forked_from?: string | null
+  /** Unresolved live interactions (`aa/pending_interactions`) emitted by Connector v3 for approval & question alerts. */
+  pending_interactions?: PendingInteractionSummary[]
   updated_at: Instant
 }
 
@@ -551,6 +591,18 @@ export type ToolKind =
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed"
 export type PermissionOptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always"
 
+export type ConfigTone = "default" | "accent" | "success" | "warning" | "danger"
+
+export interface ConfigOptionChoice {
+  value: string
+  name: string
+  short_label?: string
+  description?: string
+  group?: string
+  tone?: ConfigTone
+  badges?: string[]
+}
+
 export interface ConfigOption {
   id: string
   name: string
@@ -558,11 +610,12 @@ export interface ConfigOption {
   category?: "mode" | "model" | "thought_level" | "model_config" | (string & {})
   kind?: "single" | "multi" | "toggle"
   placement?: "primary" | "overflow"
+  tone?: ConfigTone
   disabled?: boolean
   disabled_reason?: string
   current: string
   values?: string[]
-  options: { value: string; name: string; description?: string; group?: string }[]
+  options: ConfigOptionChoice[]
 }
 
 /** A way to sign in the device offers. `agent`: the agent does it when asked to; `terminal`: in a terminal. */
@@ -640,11 +693,16 @@ export interface AgentEntry {
   default_scratch_dirs?: string[]
   /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Antigravity only: transport mode (`"acp"` default vs experimental `"native"`). */
+  agy_transport?: AgyTransport
+  /** Codex only: experimental local Go desktop bridge integration. */
+  codex_desktop_bridge?: boolean
   /** Absent when the agent has no configurable title generator. */
   auto_title?: boolean
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
+export type AgyTransport = "acp" | "native"
 
 export type ProviderApiFormat =
   | "anthropic-messages"
@@ -840,21 +898,28 @@ export interface AgentUpdateInfo {
   can_update: boolean
   update_method: AgentUpdateMethodKind | null
   update_command: string | null
+  /** Desktop app that owns this installation's updates (e.g. Codex bundled inside ChatGPT.app). */
+  update_managed_by?: "chatgpt_app" | "codex_app"
   checked_at: string | null
   cached: boolean
   error: string | null
 }
 
+export type AgentUpdateOutcome = "updated" | "up_to_date" | "unchanged" | "unverified" | "failed"
+
 export interface UpdateAgentPackageResult {
   agent_id: string
   method: string
   state: "succeeded" | "failed"
+  outcome?: AgentUpdateOutcome
+  installed?: boolean
   exit_code: number | null
   error: string | null
   output: string
   previous_version: string | null
   version: string | null
   restarted: boolean
+  restart_error?: string | null
 }
 
 export type DeviceRemoteUpdateStatus =
@@ -955,6 +1020,10 @@ export interface AgentUpdate {
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Antigravity only: transport mode (`null`: reset to default `"acp"`). */
+  agy_transport?: AgyTransport | null
+  /** Codex only: experimental local Go desktop bridge integration (`null`: reset to `false`). */
+  codex_desktop_bridge?: boolean | null
   auto_title?: boolean | null
   /** Per-agent outbound proxy configuration (`null`: reset to `system`). */
   proxy?: AgentProxyConfig | null
@@ -974,6 +1043,17 @@ export interface PreparedAgent {
   expires_at: Instant
 }
 
+export interface SessionProviderOption {
+  id: string
+  name: string
+}
+
+export interface SessionProviderLock {
+  thread_provider?: string
+  active_provider?: string
+  available_providers: SessionProviderOption[]
+}
+
 export interface Session {
   id: ID
   title: string
@@ -983,12 +1063,16 @@ export interface Session {
   branch?: string
   created_at: Instant
   updated_at: Instant
+  /** Fractional sort key assigned by Connector (`aa/sort_key`), preserved on optimistic prepend. */
+  sort_key?: string
   message_count: number
   config: ConfigOption[]
   capabilities?: SessionCapabilitiesView
   commands?: CommandDescriptorView[]
   /** Side panel layout saved with this conversation on the device (from `aa/layout`). */
   layout?: SessionLayout | null
+  /** Populated when the session's recorded model provider is not configured in the agent (e.g. Codex). */
+  provider_lock?: SessionProviderLock
   forked_from?: { session_id: ID; message_id: ID }
 }
 
@@ -1196,7 +1280,7 @@ export interface Control {
 }
 
 export type WatchEvent =
-  | { type: "snapshot"; session: Session; messages: Message[]; has_more: boolean; control: Control }
+  | { type: "snapshot"; session: Session; messages: Message[]; has_more: boolean; control: Control; aap_epoch?: string }
   | { type: "message"; message: Message }
   | { type: "item"; message: Message }
   | { type: "control"; control: Control }
@@ -1236,6 +1320,8 @@ export interface DeviceSettings {
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
   terminal_proxy?: ProxySettings | null
+  telemetry_enabled?: boolean
+  telemetry_env_disabled?: boolean
 }
 
 export interface DirEntry {
@@ -1627,8 +1713,14 @@ export interface AssistantConversationDetail extends AssistantConversationMeta {
   ciphertext: string | null
 }
 
+export interface AssistantConversationTombstone {
+  id: string
+  deleted_at: number
+}
+
 export interface ListAssistantConversationsResponse {
   conversations: AssistantConversationMeta[]
+  tombstones?: AssistantConversationTombstone[]
   max_conversations: number
   max_conversation_bytes: number
 }
@@ -1657,4 +1749,21 @@ export interface AssistantTokensBalanceView {
   tokens_url?: string | null
   billing_url?: string | null
   reason?: string | null
+}
+
+export interface AssistantTokensDeviceStartView {
+  tokens_url: string
+  client_id: string
+  device_code: string
+  user_code: string
+  verification_uri: string
+  verification_uri_complete: string
+  expires_in: number
+  interval: number
+}
+
+export interface AssistantTokensDevicePollView {
+  status: "pending" | "approved" | "denied" | "expired"
+  interval?: number | null
+  tokens?: AssistantTokensView | null
 }

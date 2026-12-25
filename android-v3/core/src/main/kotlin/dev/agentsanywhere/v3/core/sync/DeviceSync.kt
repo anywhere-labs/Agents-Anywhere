@@ -1,3 +1,16 @@
+/*
+ * Pure device-list reconciliation, name/color preference sync, and share/agent metadata mappers
+ * shared between `AppState` and `:core` unit tests (`android-v3` counterpart of `web-v3` `device-sync.ts`).
+ *
+ * Invariants:
+ * - Keeps structural/visual equality checks stable across periodic device presence heartbeats so
+ *   Compose screens do not recompose unnecessarily on volatile timestamps.
+ * - Preserves locally pinned E2EE trust hints without letting remote metadata downgrade `requireE2ee`.
+ *
+ * Gotchas:
+ * - Any new UI-visible field added to device records must be reflected in reconciliation helpers
+ *   so live `watch_devices` updates propagate to the sidebar and device settings sheets.
+ */
 package dev.agentsanywhere.v3.core.sync
 
 import dev.agentsanywhere.v3.core.auth.DeviceShareInviteView
@@ -56,6 +69,8 @@ data class CachedDeviceSettings(
     val idleSleepSeconds: Long? = null,
     val sortMode: String = "recent",
     val defaultCwd: String? = null,
+    val telemetryEnabled: Boolean? = null,
+    val telemetryEnvDisabled: Boolean? = null,
 ) {
     companion object {
         const val DEFAULT_MAX_RPC_FILE_BYTES: Long = 10L * 1024L * 1024L
@@ -174,6 +189,8 @@ data class CachedDeviceInfoState(
             idleSleepSeconds = deviceSettings.idleSleepSeconds,
             sortMode = deviceSettings.sortMode.ifBlank { "recent" },
             defaultCwd = deviceSettings.defaultCwd,
+            telemetryEnabled = deviceSettings.telemetryEnabled,
+            telemetryEnvDisabled = deviceSettings.telemetryEnvDisabled,
         )
 
         val nextStatus = CachedDeviceStatus(
@@ -236,6 +253,22 @@ data class CachedDeviceInfoState(
             }
         }
         return if (changed) copy(status = nextStatus, settings = nextSettings) else this
+    }
+
+    /** Patches cached device telemetry settings in place (supports optimistic toggle & error revert). */
+    fun patchTelemetry(
+        telemetryEnabled: Boolean?,
+        telemetryEnvDisabled: Boolean? = settings?.telemetryEnvDisabled,
+    ): CachedDeviceInfoState {
+        val base = settings ?: CachedDeviceSettings(
+            mode = status?.mode ?: "normal",
+            allowMcp = status?.allowMcp ?: false,
+        )
+        val nextSettings = base.copy(
+            telemetryEnabled = telemetryEnabled,
+            telemetryEnvDisabled = telemetryEnvDisabled,
+        )
+        return if (settings == nextSettings) this else copy(settings = nextSettings)
     }
 
     fun bumpPairedClients(): CachedDeviceInfoState =

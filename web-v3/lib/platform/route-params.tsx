@@ -11,7 +11,28 @@ import { Fragment, type ReactNode } from "react"
 
 import { desktopExport } from "@/lib/platform/export-params"
 
-/** Match `pathname` against a pattern such as `/sessions/[deviceId]/[sessionId]`. */
+/** Safely decode a single URL path segment once without throwing on bare `%` sequences. */
+export function safeDecodeRouteParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+/** Single-decode Next.js `useParams()` values so Web and Desktop `useRouteParams` have identical semantics. */
+export function decodeRouteParams<T extends Record<string, string>>(
+  raw: Record<string, string | string[] | undefined>
+): T {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const first = Array.isArray(v) ? (v[0] ?? "") : (v ?? "")
+    out[k] = safeDecodeRouteParam(first)
+  }
+  return out as T
+}
+
+/** Match `pathname` against a pattern such as `/sessions/[deviceId]/[sessionId]`. Returns single-decoded values. */
 export function matchRouteParams(pattern: string, pathname: string): Record<string, string> | null {
   const want = pattern.split("/").filter(Boolean)
   const have = pathname.split("/").filter(Boolean)
@@ -22,11 +43,7 @@ export function matchRouteParams(pattern: string, pathname: string): Record<stri
     const h = have[i]!
     const m = /^\[(.+)\]$/.exec(w)
     if (m) {
-      try {
-        out[m[1]!] = decodeURIComponent(h)
-      } catch {
-        out[m[1]!] = h
-      }
+      out[m[1]!] = safeDecodeRouteParam(h)
     } else if (w !== h) {
       return null
     }
@@ -34,11 +51,15 @@ export function matchRouteParams(pattern: string, pathname: string): Record<stri
   return out
 }
 
+/**
+ * Return dynamic route params with a uniform single-decode contract across both Web (`useParams`)
+ * and Desktop static export (`matchRouteParams`). Callers must NOT call `decodeURIComponent` again.
+ */
 export function useRouteParams<T extends Record<string, string>>(pattern: string): T {
-  const params = useParams<T>()
+  const params = useParams<Record<string, string | string[] | undefined>>()
   const pathname = usePathname()
-  if (!desktopExport) return params
-  return (matchRouteParams(pattern, pathname ?? "") as T | null) ?? params
+  if (!desktopExport) return decodeRouteParams<T>(params)
+  return (matchRouteParams(pattern, pathname ?? "") as T | null) ?? decodeRouteParams<T>(params)
 }
 
 /**

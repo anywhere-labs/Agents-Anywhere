@@ -19,6 +19,7 @@ import {
   RadioIcon,
   SearchIcon,
   SlidersHorizontalIcon,
+  SmartphoneIcon,
   SparklesIcon,
   SquarePenIcon,
   ZapIcon,
@@ -35,7 +36,10 @@ import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { useIsMobileWeb } from "@/hooks/use-mobile"
+import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { isDesktopApp } from "@/lib/platform/desktop"
+import { shouldShowMobileConnectNav } from "@/lib/platform/download-url"
 import { isImeComposing } from "@/lib/ui/ime"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
@@ -136,6 +140,11 @@ export function CommandPalette({
   )
   const { conversations, selectConversation } = useAssistant()
   const { openOnboarding, openSettings, openSignIn, toggleOrches } = useWorkbenchUi()
+  const isMobileWeb = useIsMobileWeb()
+  const showMobileConnect = shouldShowMobileConnectNav({
+    isMobileWeb,
+    isMobileEmbed: isNativeMobileBridgeActive(),
+  })
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -178,8 +187,8 @@ export function CommandPalette({
               key: "act:orches-cli",
               group: gActions,
               icon: <OrchesIcon />,
-              label: t("orches.cliTitle"),
-              haystack: `${t("orches.cliTitle")} orches cli skill mcp`,
+              label: orchesAssistantEnabled ? t("palette.openOrchesPage") : t("orches.cliTitle"),
+              haystack: `${t("palette.openOrchesPage")} ${t("orches.cliTitle")} orches cli skill mcp`,
               run: () => router.push("/orches"),
             },
           ]
@@ -190,9 +199,9 @@ export function CommandPalette({
               key: "act:assistant",
               group: gActions,
               icon: <OrchesIcon />,
-              label: t("shell.quickAssistant"),
+              label: t("palette.toggleOrchesSidebar"),
               hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
-              haystack: `${t("shell.quickAssistant")} orches assistant pi`,
+              haystack: `${t("palette.toggleOrchesSidebar")} ${t("shell.quickAssistant")} orches assistant pi`,
               run: () => toggleOrches(),
             },
           ]
@@ -219,6 +228,18 @@ export function CommandPalette({
               run: () => openSignIn(),
             },
           ]),
+      ...(showMobileConnect
+        ? [
+            {
+              key: "act:mobile-connect",
+              group: gActions,
+              icon: <SmartphoneIcon />,
+              label: t("shell.navMobileConnect"),
+              haystack: `${t("shell.navMobileConnect")} ${t("mobileConnect.scanLoginAction")} ${t("mobileConnect.scanDownloadAction")} mobile phone qr scan ios android app 手机 连接 扫码 下载`,
+              run: () => router.push("/mobile"),
+            },
+          ]
+        : []),
       {
         key: "act:previews",
         group: gActions,
@@ -462,6 +483,7 @@ export function CommandPalette({
     openSignIn,
     orchesEnabled,
     orchesAssistantEnabled,
+    showMobileConnect,
     previewEnabled,
     toggleOrches,
     onRegisterDevice,

@@ -310,8 +310,167 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
         return raw
     }
 
+    /// True when the session's recorded model provider is not configured in the agent (e.g. Codex).
+    public var isProviderUnavailable: Bool {
+        guard let sendCap = capabilities["send"] else { return false }
+        return sendCap.supported && !sendCap.available && sendCap.reason == "model_provider_not_configured"
+    }
+
+    /// Optional Codex provider-lock metadata projected via `ext["codex/*"]` (nil on older Connectors or unlocked sessions).
+    public var providerLock: AAPProviderLock? {
+        let rawThread = ext?["codex/thread_model_provider"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let threadProvider = (rawThread?.isEmpty == false) ? rawThread : nil
+        guard isProviderUnavailable || threadProvider != nil else { return nil }
+        let rawActive = ext?["codex/active_model_provider"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeProvider = (rawActive?.isEmpty == false) ? rawActive : nil
+        var seen = Set<String>()
+        var options: [AAPProviderOption] = []
+        for item in ext?["codex/available_model_providers"]?.arrayValue ?? [] {
+            guard let obj = item.objectValue,
+                  let rawID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawID.isEmpty,
+                  seen.insert(rawID).inserted
+            else { continue }
+            let rawName = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawName?.isEmpty == false) ? rawName! : rawID
+            options.append(AAPProviderOption(id: rawID, name: name))
+        }
+        return AAPProviderLock(
+            threadProvider: threadProvider,
+            activeProvider: activeProvider,
+            availableProviders: options
+        )
+    }
+
+    /// Optional additive checklist/todo progress overlays projected by future Connector releases
+    /// (`ext["aa/todo_done"]`, `ext["aa/todo_total"]`, `ext["aa/todo_detail"]`). Safely `nil` on older Connectors.
+    public var todoDone: Int? {
+        ext?["aa/todo_done"]?.intValue.map { max(0, Int($0)) }
+    }
+
+    public var todoTotal: Int? {
+        ext?["aa/todo_total"]?.intValue.map { max(0, Int($0)) }
+    }
+
+    public var todoDetail: String? {
+        guard let raw = ext?["aa/todo_detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
+    /// Optional additive pending interaction summaries projected by Connector v3 via `ext["aa/pending_interactions"]`.
+    /// Empty when talking to older Connectors that omit this field.
+    public var pendingInteractions: [AAPPendingInteractionSummary] {
+        guard let rawArray = ext?["aa/pending_interactions"]?.arrayValue, !rawArray.isEmpty else {
+            return []
+        }
+        var seen = Set<String>()
+        var result: [AAPPendingInteractionSummary] = []
+        for entry in rawArray {
+            guard let obj = entry.objectValue,
+                  let rawID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawID.isEmpty,
+                  seen.insert(rawID).inserted
+            else { continue }
+            let role = obj["role"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let blocking = obj["blocking"]?.boolValue ?? true
+            let title = obj["title"]?.stringValue ?? ""
+            let createdAt = obj["created_at"]?.stringValue ?? ""
+            result.append(AAPPendingInteractionSummary(
+                id: rawID,
+                role: (role?.isEmpty == false) ? role! : "permission",
+                blocking: blocking,
+                title: title,
+                createdAt: createdAt
+            ))
+        }
+        return result
+    }
+
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
+    }
+}
+
+/// Compact summary of one pending AAP interaction projected in `Session.ext["aa/pending_interactions"]`.
+/// Matches `connector-v3/src/runtime/agents/session-interaction-watcher.ts` `PendingInteractionSummary` 1:1.
+public struct AAPPendingInteractionSummary: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var role: String
+    public var blocking: Bool
+    public var title: String
+    public var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, blocking, title
+        case createdAt = "created_at"
+    }
+
+    public init(
+        id: String,
+        role: String = "permission",
+        blocking: Bool = true,
+        title: String = "",
+        createdAt: String = ""
+    ) {
+        self.id = id
+        self.role = role
+        self.blocking = blocking
+        self.title = title
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        let decodedRole = try c.decodeIfPresent(String.self, forKey: .role)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.role = (decodedRole?.isEmpty == false) ? decodedRole! : "permission"
+        self.blocking = try c.decodeIfPresent(Bool.self, forKey: .blocking) ?? true
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    /// True when this interaction is a non-blocking agent question (`blocking == false && role == "question"`).
+    public var isNonBlockingQuestion: Bool {
+        !blocking && role.lowercased() == "question"
+    }
+
+    /// Classifies this interaction into the canonical notification kind (`approval` vs `question` vs `nil`).
+    /// Matches `classifyInteractionEvent` in `connector-v3/src/runtime/agents/session-interaction-watcher.ts`.
+    public var notificationKind: SessionNotificationKind? {
+        if !blocking {
+            return role.lowercased() == "question" ? .question : nil
+        }
+        return .approval
+    }
+}
+
+public struct AAPProviderOption: Codable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public struct AAPProviderLock: Sendable, Hashable {
+    public let threadProvider: String?
+    public let activeProvider: String?
+    public let availableProviders: [AAPProviderOption]
+
+    public init(
+        threadProvider: String?,
+        activeProvider: String?,
+        availableProviders: [AAPProviderOption]
+    ) {
+        self.threadProvider = threadProvider
+        self.activeProvider = activeProvider
+        self.availableProviders = availableProviders
     }
 }
 

@@ -9,8 +9,8 @@ import {
 } from "node:crypto";
 
 import {
-  DEFAULT_LAN_PORT,
   LAN_TUNNEL_PROOF_DOMAIN,
+  resolveDefaultLanPort,
   type LanEndpointKind,
   type LanEndpointSpec,
   type LanPairingUriPayload,
@@ -124,7 +124,7 @@ export function formatWsMeshUrl(host: string, port: number, wsPath = "/mesh"): s
  */
 export function parseEndpointString(
   raw: string,
-  defaultPort: number = DEFAULT_LAN_PORT,
+  defaultPort: number = resolveDefaultLanPort(),
   kind: LanEndpointKind = "custom",
 ): LanEndpointSpec | null {
   let trimmed = raw.trim();
@@ -215,7 +215,7 @@ export function parseLanPairingUri(raw: string): LanPairingUriPayload | null {
   const e2ePublicKey = url.searchParams.get("pk")?.trim() ?? "";
   const portRaw = url.searchParams.get("p")?.trim() ?? "";
   const hostsRaw = url.searchParams.get("h")?.trim() ?? "";
-  const port = Number.parseInt(portRaw || String(DEFAULT_LAN_PORT), 10);
+  const port = Number.parseInt(portRaw || String(resolveDefaultLanPort()), 10);
   if (!deviceId || !e2ePublicKey || !Number.isInteger(port) || port < 1 || port > 65535) {
     return null;
   }

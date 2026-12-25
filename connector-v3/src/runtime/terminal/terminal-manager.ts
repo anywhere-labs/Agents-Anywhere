@@ -1,3 +1,19 @@
+/**
+ * Interactive PTY (`node-pty`) and pipe-fallback shell manager backed by `@xterm/headless` +
+ * `@xterm/addon-serialize` for lossless reconnect snapshots, bounded scrollback logs, and
+ * multi-viewer / single-controller streaming attachments (`aa.v3.Terminals`).
+ *
+ * Invariants:
+ * - Single-controller generation lock: `mayDrive` rejects stale generations or non-controllers;
+ *   attaching with `mode="control"` never steals control from an active or in-grace controller.
+ * - Agent-owned terminals (`owner === "agent"`) always reject interactive user control (`agent_owned`).
+ * - `resumeSeq` replays delta chunks when within the backlog window and falls back to a serialized
+ *   screen snapshot + tail chunks otherwise.
+ *
+ * Gotchas:
+ * - Unix PTY teardown must clean up process groups (`disposeAll` snapshots process trees to avoid
+ *   orphaned children); `maxTerminals` and `maxBacklogBytes` bounds must hold even on spawn failure.
+ */
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
@@ -14,6 +30,7 @@ import headlessModule from "@xterm/headless";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, resolveSpawnCommand } from "../../common/executable.js";
+import { loginShell } from "../../common/login-shell.js";
 import { resolveUserPath } from "../device/device-ops.js";
 
 const HeadlessTerminalCtor =
@@ -723,6 +740,8 @@ export class TerminalManager {
     const requestedMode: TerminalMode = opts.mode ?? "pty";
 
     const baseEnv: Record<string, string> = opts.baseEnv ? { ...opts.baseEnv } : inheritedEnv();
+    // Like SSH, a default terminal tells programs in it which login shell it is running.
+    if (opts.shell === undefined && !IS_WINDOWS) baseEnv.SHELL = shell;
     if (opts.env) {
       for (const [k, v] of Object.entries(opts.env)) {
         if (typeof v !== "string") {
@@ -1784,7 +1803,7 @@ function signalName(sigNum: number): string {
 
 function defaultShell(): string {
   if (IS_WINDOWS) return process.env.ComSpec || "cmd.exe";
-  return process.env.SHELL || "/bin/sh";
+  return loginShell();
 }
 
 function resolveExecutable(command: string, pathEnv: string | undefined): string | undefined {

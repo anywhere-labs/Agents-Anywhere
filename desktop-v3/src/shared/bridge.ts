@@ -33,6 +33,7 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 } from "../../generated/local-admin.js";
@@ -64,6 +65,7 @@ export type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 };
@@ -84,6 +86,7 @@ export const IPC = {
   connectorRestart: "aa:connector:restart",
   connectorResolveConflict: "aa:connector:resolve-conflict",
   connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
+  connectorSetTelemetry: "aa:connector:set-telemetry",
   connectorStateEvent: "aa:connector:state-event",
   connectorLocalConnectionEvent: "aa:connector:local-connection-event",
 
@@ -174,6 +177,8 @@ export const IPC = {
   // Native desktop notifications & Dock / taskbar unread badge
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
+  notificationsIsWindowFocused: "aa:notifications:is-window-focused",
+  notificationsWindowFocusEvent: "aa:notifications:window-focus-event",
 
   // Independent LAN / VPN service & outbound LAN peers (delegated to LocalAdmin)
   lanStatus: "aa:lan:status",
@@ -277,6 +282,10 @@ export interface DesktopSettings {
   serviceProxyUrl?: string | null;
   /** Comma-separated bypass hosts/suffixes (`NO_PROXY` syntax) for custom service proxy. */
   serviceProxyNoProxy?: string | null;
+  /** Persisted unofficial server origins explicitly trusted for automatic update downloads. */
+  trustedUpdateOrigins?: string[];
+  /** Runtime-computed (not persisted): compiled built-in official control server URL from `config.json`. */
+  defaultControlUrl?: string;
   /** Runtime-computed (not persisted): whether this OS supports native window translucency (macOS / Win 11 22H2+). */
   sidebarTranslucencySupported?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
@@ -308,6 +317,11 @@ export type DesktopUpdateErrorCode =
 export interface DesktopUpdatePreferences {
   autoDownload?: boolean;
   allowPrerelease?: boolean;
+  /** Explicitly trust or untrust an unofficial server origin for automatic update downloads. */
+  trustUnofficialOrigin?: {
+    origin: string;
+    trusted: boolean;
+  };
 }
 
 export interface DesktopUpdateState {
@@ -322,6 +336,14 @@ export interface DesktopUpdateState {
   canAutoInstall: boolean;
   autoDownload: boolean;
   allowPrerelease: boolean;
+  /** Normalized origin of the currently connected unofficial/self-hosted server, or null when offline/official. */
+  unofficialServerOrigin?: string | null;
+  /** Whether the currently connected unofficial server origin is explicitly trusted for auto-downloads. */
+  unofficialAutoDownloadTrusted?: boolean;
+  /** Normalized origin serving the currently discovered/staged update, if any. */
+  updateSourceOrigin?: string | null;
+  /** True when the currently discovered/staged update comes from a non-official source. */
+  isUnofficialUpdate?: boolean;
   ignored: boolean;
   dialogOpen: boolean;
   progressPercent: number | null;
@@ -518,11 +540,18 @@ export interface DesktopNotificationPayload {
   urgent?: boolean;
   /** Optional PNG data URL (`data:image/png;base64,...`) rendering the sidebar-matching Agent + device color icon. */
   iconDataUrl?: string;
+  /** Optional cross-channel notification tag (e.g. `aa-ev-<eventId>`) for dedup / replacement. */
+  tag?: string;
+  /** Optional canonical stable event identifier for bounded cross-retry deduplication. */
+  eventId?: string;
 }
 
 export interface DesktopBridge {
   readonly version: string;
   readonly platform: NodeJS.Platform;
+  readonly channel?: "release" | "alpha";
+  readonly appName?: string;
+  readonly deepLinkScheme?: string;
   readonly secureStore: {
     available(): Promise<boolean>;
     get(key: string): Promise<string | null>;
@@ -538,6 +567,7 @@ export interface DesktopBridge {
     restart(): Promise<DesktopStateSnapshot>;
     resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>;
     refreshLocalConnection(): Promise<DesktopLocalConnection>;
+    setTelemetry(enabled: boolean): Promise<LocalAdminTelemetryResponse>;
     onState(listener: (state: DesktopStateSnapshot) => void): () => void;
     onLocalConnection(listener: (conn: DesktopLocalConnection | null) => void): () => void;
   };
@@ -640,6 +670,8 @@ export interface DesktopBridge {
   readonly notifications: {
     show(payload: DesktopNotificationPayload): Promise<boolean>;
     setBadge(count: number): Promise<void>;
+    isWindowFocused(): Promise<boolean>;
+    onWindowFocusChange(listener: (focused: boolean) => void): () => void;
   };
   readonly clipboard: {
     readText(): Promise<string>;

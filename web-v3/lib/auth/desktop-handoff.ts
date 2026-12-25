@@ -1,10 +1,18 @@
-// Web-to-Desktop Deep Link Login helpers (`dev.agentsanywhere.desktop.v3://auth/desktop-login`).
+// Web-to-Desktop Deep Link Login helpers (`<desktop-scheme>://auth/desktop-login`).
 //
 // Security invariant: the Deep Link carries ONLY the single-use `aaml_` login token (never access or
 // refresh tokens). The local Desktop app claims it via `POST /auth/mobile-login/request` and waits
 // until the signed-in Web browser tab explicitly clicks "Approve Sign-In".
 
-export const DESKTOP_DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3"
+import {
+  extractHostnameFromUrl,
+  resolveAppChannel,
+  resolveDesktopDeepLinkScheme,
+  type AppChannel,
+} from "@/lib/channel"
+import { getDesktopBridge } from "@/lib/platform/desktop"
+
+export const DESKTOP_DEEP_LINK_SCHEME = resolveDesktopDeepLinkScheme()
 
 export interface DesktopLoginHandoffParams {
   serverUrl: string
@@ -28,11 +36,79 @@ export function normalizeServerUrlForCompare(raw: string | null | undefined): st
   return trimmed.replace(/\/+$/u, "").toLowerCase()
 }
 
+export function extractServerOrigin(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? "").trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
+    if (parsed.username || parsed.password) return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Returns true iff `serverUrl` shares the exact `http(s)` origin of the built-in official
+ * control server URL (so `https://v3.agents-anywhere.com` and
+ * `https://v3.agents-anywhere.com/api/control` both match cleanly, while any other host,
+ * scheme, or port is treated as unofficial).
+ */
+export function isOfficialControlServer(
+  serverUrl: string | null | undefined,
+  officialControlUrl: string | null | undefined
+): boolean {
+  const targetOrigin = extractServerOrigin(serverUrl)
+  const officialOrigin = extractServerOrigin(officialControlUrl)
+  if (!targetOrigin || !officialOrigin) return false
+  return targetOrigin === officialOrigin
+}
+
+export type DesktopLoginHandoffDecision =
+  | "same_account"
+  | "upgrade_same_account"
+  | "confirm_switch"
+  | "confirm_login"
+
+/**
+ * Classifies an incoming external `/auth/desktop-login` deep link.
+ *
+ * Security invariant: EVERY external launch requires explicit confirmation in Desktop
+ * (`confirm_login` or `confirm_switch`), EXCEPT when Desktop is already signed in to the exact
+ * same `userId` and normalized `serverUrl` (either already `full` -> `same_account`, or
+ * CLI `device`-tier -> `upgrade_same_account`).
+ */
+export function classifyDesktopLoginHandoff(input: {
+  parsed: Pick<DesktopLoginHandoffParams, "serverUrl" | "userId">
+  status: {
+    logged_in: boolean
+    user?: { id: string } | null
+    server_url?: string | null
+  }
+  authAccessLevel?: string | null
+}): DesktopLoginHandoffDecision {
+  const { parsed, status, authAccessLevel } = input
+  if (status.logged_in && status.user) {
+    const sameUser = status.user.id === parsed.userId
+    const sameServer =
+      normalizeServerUrlForCompare(status.server_url) ===
+      normalizeServerUrlForCompare(parsed.serverUrl)
+    if (sameUser && sameServer) {
+      return authAccessLevel === "full" ? "same_account" : "upgrade_same_account"
+    }
+    return "confirm_switch"
+  }
+  return "confirm_login"
+}
+
 export function buildDesktopLoginDeepLink(input: {
   serverUrl: string
   userId: string
   loginToken: string
   userLabel?: string | null
+  channel?: AppChannel
+  desktopScheme?: string
 }): string {
   const serverUrl = input.serverUrl.trim().replace(/\/+$/u, "")
   const userId = input.userId.trim()
@@ -54,7 +130,24 @@ export function buildDesktopLoginDeepLink(input: {
   if (label) {
     params.set("label", label.slice(0, 128))
   }
-  return `${DESKTOP_DEEP_LINK_SCHEME}://auth/desktop-login?${params.toString()}`
+  const bridge = getDesktopBridge()
+  const browserHost = typeof window !== "undefined" ? window.location.hostname : undefined
+  const serverHost = extractHostnameFromUrl(serverUrl)
+  const resolvedChannel =
+    input.channel ??
+    resolveAppChannel({
+      envChannel: process.env.NEXT_PUBLIC_AA_CHANNEL,
+      hostname:
+        browserHost && browserHost.toLowerCase().startsWith("alpha.")
+          ? browserHost
+          : (serverHost ?? browserHost),
+      desktopChannel: bridge?.channel,
+    })
+  const scheme = resolveDesktopDeepLinkScheme({
+    desktopScheme: input.desktopScheme ?? bridge?.deepLinkScheme,
+    channel: resolvedChannel,
+  })
+  return `${scheme}://auth/desktop-login?${params.toString()}`
 }
 
 export function parseDesktopLoginParams(

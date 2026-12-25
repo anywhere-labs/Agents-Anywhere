@@ -1,3 +1,17 @@
+/**
+ * Pure device state transition classifier, name/color preference reconciliation, and
+ * structural-sharing list/upsert reconcilers for `watch_devices` and `list_projects`.
+ *
+ * Invariants:
+ * - `deviceRecordVisuallyEqual` intentionally ignores volatile heartbeat fields (`last_seen_at`,
+ *   `summary`) so 20s heartbeats keep `DeviceRecord` object identity stable and avoid re-renders.
+ * - `reconcileDeviceColorPreferences` clears local overrides when server explicitly sets `null`
+ *   and ignores `undefined`; `resolveEmbedDeviceName` never prioritizes `.local` hostnames.
+ *
+ * Gotchas:
+ * - Adding any UI-visible field to `DeviceRecord` requires updating `deviceRecordVisuallyEqual`
+ *   or the UI will silently skip re-rendering updates to that field.
+ */
 import type { ClientDeviceTrustRecord, DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
 
 export interface DeviceUpsertTransition {
@@ -186,4 +200,106 @@ export function projectRecordsEqual(
     if (!projectRecordEqual(prev[i]!, next[i]!)) return false
   }
   return true
+}
+
+export interface CloudDevicesRefreshScope<
+  TControl extends { listDevices(): Promise<DeviceRecord[]> } = {
+    listDevices(): Promise<DeviceRecord[]>
+  },
+  TTunnels = unknown,
+> {
+  control: TControl | null
+  tunnels: TTunnels | null
+  accountId: string | null
+  controlAccountId: string | null
+  projectsAccountId: string
+  accountEpoch: number
+  authGeneration: number
+}
+
+export interface CapturedCloudDevicesRefreshScope<
+  TControl extends { listDevices(): Promise<DeviceRecord[]> },
+  TTunnels,
+> {
+  control: TControl
+  tunnels: TTunnels
+  accountId: string
+  accountEpoch: number
+  authGeneration: number
+}
+
+export type GuardedCloudDevicesRefreshResult =
+  | { applied: true }
+  | { applied: false; reason: "inactive" | "scope_mismatch" | "stale_scope" | "error" }
+
+/**
+ * Executes `control.listDevices()` while freezing the active `(control, tunnels, accountId,
+ * accountEpoch, authGeneration)` scope before the `await` and re-verifying it in BOTH success
+ * and error branches so a slow response from a previous account can never wipe the newly active
+ * account's devices, projects, `deviceGeneration`, or mesh status.
+ */
+export async function runGuardedCloudDevicesRefresh<
+  TControl extends { listDevices(): Promise<DeviceRecord[]> },
+  TTunnels,
+>(params: {
+  getScope: () => CloudDevicesRefreshScope<TControl, TTunnels>
+  isAuthCurrent: (accountId: string, capturedGen: number) => boolean
+  onSuccess: (
+    list: DeviceRecord[],
+    captured: CapturedCloudDevicesRefreshScope<TControl, TTunnels>
+  ) => Promise<void> | void
+  onError: (
+    err: unknown,
+    captured: CapturedCloudDevicesRefreshScope<TControl, TTunnels>
+  ) => void
+}): Promise<GuardedCloudDevicesRefreshResult> {
+  const start = params.getScope()
+  if (!start.control || !start.tunnels || !start.accountId) {
+    return { applied: false, reason: "inactive" }
+  }
+  if (
+    start.controlAccountId !== start.accountId ||
+    start.projectsAccountId !== start.accountId
+  ) {
+    return { applied: false, reason: "scope_mismatch" }
+  }
+  if (!params.isAuthCurrent(start.accountId, start.authGeneration)) {
+    return { applied: false, reason: "stale_scope" }
+  }
+
+  const captured: CapturedCloudDevicesRefreshScope<TControl, TTunnels> = {
+    control: start.control,
+    tunnels: start.tunnels,
+    accountId: start.accountId,
+    accountEpoch: start.accountEpoch,
+    authGeneration: start.authGeneration,
+  }
+
+  const isStillCurrent = (): boolean => {
+    const now = params.getScope()
+    return (
+      now.control === captured.control &&
+      now.tunnels === captured.tunnels &&
+      now.accountId === captured.accountId &&
+      now.controlAccountId === captured.accountId &&
+      now.projectsAccountId === captured.accountId &&
+      now.accountEpoch === captured.accountEpoch &&
+      params.isAuthCurrent(captured.accountId, captured.authGeneration)
+    )
+  }
+
+  try {
+    const list = await captured.control.listDevices()
+    if (!isStillCurrent()) {
+      return { applied: false, reason: "stale_scope" }
+    }
+    await params.onSuccess(list, captured)
+    return { applied: true }
+  } catch (err) {
+    if (!isStillCurrent()) {
+      return { applied: false, reason: "stale_scope" }
+    }
+    params.onError(err, captured)
+    return { applied: false, reason: "error" }
+  }
 }

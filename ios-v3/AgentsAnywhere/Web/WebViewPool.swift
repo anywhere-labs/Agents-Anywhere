@@ -43,20 +43,45 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         var encodingStarted: Bool = false
     }
 
-    @ObservationIgnored var isKeyboardTransitioning: Bool = false
+    @ObservationIgnored private(set) var isKeyboardTransitioning: Bool = false
+    @ObservationIgnored private var wasAnchoredAtBottomBeforeKeyboardTransition: Bool = false
+    @ObservationIgnored private var jsSuppressIntentUntil: CFAbsoluteTime = 0
     @ObservationIgnored private var nextPendingOlderID = 0
     @ObservationIgnored private var pendingOlderDeliveries: [PendingOlderDelivery] = []
     @ObservationIgnored private var pendingOlderSettleTask: Task<Void, Never>?
     @ObservationIgnored private var pendingOlderRecheckTask: Task<Void, Never>?
+    @ObservationIgnored private var jsNativeScrollActive: Bool = false
+    @ObservationIgnored private var jsNativeTouchHeld: Bool = false
+    @ObservationIgnored private var nativeScrollIdleTask: Task<Void, Never>?
+    @ObservationIgnored private var nativeScrollRecheckTask: Task<Void, Never>?
     @ObservationIgnored private var suppressBottomFollowUntil: CFAbsoluteTime = 0
     @ObservationIgnored private var sendFollowBottomUntil: CFAbsoluteTime = 0
+    @ObservationIgnored private var sendFollowHandedOffToJS: Bool = false
+    @ObservationIgnored private var scrollToBottomRelayActive: Bool = false
+    @ObservationIgnored private var scrollToBottomRelayForSend: Bool = false
+    @ObservationIgnored private var scrollToBottomRelayLastY: CGFloat = -.greatestFiniteMagnitude
+    @ObservationIgnored private var scrollToBottomRelayLastAdvanceAt: CFAbsoluteTime = 0
+    @ObservationIgnored private var scrollToBottomRelayTask: Task<Void, Never>?
+    @ObservationIgnored private var scrollToBottomRelayGeneration: UInt64 = 0
 
     var isFollowingSendToBottom: Bool {
         CFAbsoluteTimeGetCurrent() < sendFollowBottomUntil
     }
 
+    func beginKeyboardTransition() {
+        if !isKeyboardTransitioning {
+            wasAnchoredAtBottomBeforeKeyboardTransition = webReportedAtBottom && !showsEndButton
+        }
+        isKeyboardTransitioning = true
+    }
+
+    func endKeyboardTransitionFlagOnly() {
+        isKeyboardTransitioning = false
+    }
+
     func beginSendFollowToBottom(durationSeconds: TimeInterval = 2.2) {
         suppressBottomFollowUntil = 0
+        sendFollowHandedOffToJS = false
         sendFollowBottomUntil = max(sendFollowBottomUntil, CFAbsoluteTimeGetCurrent() + durationSeconds)
     }
 
@@ -67,6 +92,15 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func cancelSendFollowToBottom() {
         sendFollowBottomUntil = 0
+        sendFollowHandedOffToJS = false
+    }
+
+    func cancelScrollToBottomRelay() {
+        scrollToBottomRelayActive = false
+        scrollToBottomRelayForSend = false
+        scrollToBottomRelayGeneration &+= 1
+        scrollToBottomRelayTask?.cancel()
+        scrollToBottomRelayTask = nil
     }
 
     @ObservationIgnored private(set) var webView: WKWebView?
@@ -89,6 +123,20 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored var onMessage: ((WebToNativeMessage) -> Void)?
     @ObservationIgnored var onReady: (() -> Void)?
     @ObservationIgnored var onProcessTerminated: (() -> Void)?
+    /// Non-observed lock mirrored from WebView `chrome.gesture_lock` (`touchstart` inside a
+    /// right-scrolled horizontal table/code block) so gesture evaluation incurs zero SwiftUI invalidations.
+    @ObservationIgnored private(set) var isHorizontalGestureLocked = false
+    @ObservationIgnored var onHorizontalGestureLockChanged: ((Bool) -> Void)?
+
+    func setHorizontalGestureLocked(_ locked: Bool) {
+        guard isHorizontalGestureLocked != locked else { return }
+        isHorizontalGestureLocked = locked
+        onHorizontalGestureLockChanged?(locked)
+    }
+
+    func resetHorizontalGestureLock() {
+        setHorizontalGestureLocked(false)
+    }
 
     /// Optional binary device-file loader powering `aa-app://device-file/<deviceID>?path=...` bypass.
     var deviceFileLoader: StaticBundleSchemeHandler.DeviceFileLoader? {
@@ -203,40 +251,46 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                     let prevH = self.lastObservedContentHeight
                     guard abs(h - prevH) >= 1 else { return }
                     self.lastObservedContentHeight = h
-                    // Follow growing content natively in two situations:
-                    // 1) User just sent a message (`isFollowingSendToBottom`): glide smoothly to the newly
-                    //    rendered user bubble & initial streaming reply even while keyboard is dismissing
-                    //    or after `dynamicBottomInset` reached 0 (bridging JS's transition-suppression window).
-                    // 2) UIKit owns an active dynamic bottom overhang (`dynamicBottomInset > 0`): JS cannot
-                    //    scroll past `scrollHeight - clientHeight`, so native KVO keeps streaming glued.
-                    let followingSend = self.isFollowingSendToBottom
-                    if h > prevH,
-                       prevH > 0,
-                       !sv.isTracking,
-                       !sv.isDragging,
-                       CFAbsoluteTimeGetCurrent() >= self.suppressBottomFollowUntil {
-                        let minY = -sv.adjustedContentInset.top
-                        let newMaxY = max(minY, h + self.dynamicBottomInset - sv.bounds.height)
-                        if followingSend {
-                            if self.isWithinDirectSmoothScrollRange {
-                                if newMaxY > sv.contentOffset.y + 0.5 {
-                                    self.animateScrollToBottomRetarget(on: sv, targetY: newMaxY, duration: 0.20)
-                                }
-                                self.webReportedAtBottom = true
-                                if self.showsEndButton {
-                                    self.showsEndButton = false
-                                }
-                            }
-                        } else if self.dynamicBottomInset > 0,
-                                  self.webReportedAtBottom,
-                                  !self.showsEndButton,
-                                  !self.isKeyboardTransitioning,
-                                  !sv.isDecelerating {
-                            let oldMaxY = max(minY, prevH + self.dynamicBottomInset - sv.bounds.height)
-                            if (oldMaxY - sv.contentOffset.y) <= 64, newMaxY > sv.contentOffset.y + 0.5 {
-                                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: newMaxY)
+                    let now = CFAbsoluteTimeGetCurrent()
+                    let minY = -sv.adjustedContentInset.top
+                    let action = NativeContentSizeFollowPolicy.evaluate(
+                        previousContentHeight: Double(prevH),
+                        currentContentHeight: Double(h),
+                        viewportHeight: Double(sv.bounds.height),
+                        minY: Double(minY),
+                        currentY: Double(sv.contentOffset.y),
+                        dynamicBottomInset: Double(self.dynamicBottomInset),
+                        isKeyboardTransitioning: self.isKeyboardTransitioning,
+                        isUserInteracting: sv.isTracking || sv.isDragging,
+                        isDecelerating: sv.isDecelerating,
+                        isBottomFollowSuppressed: now < self.suppressBottomFollowUntil,
+                        isFollowingSend: self.isFollowingSendToBottom,
+                        isSendFollowHandedOffToJS: self.sendFollowHandedOffToJS,
+                        isJSScrollIntentSuppressed: now < self.jsSuppressIntentUntil,
+                        isWithinDirectSmoothScrollRange: self.isWithinDirectSmoothScrollRange,
+                        webReportedAtBottom: self.webReportedAtBottom,
+                        showsScrollToBottom: self.showsEndButton
+                    )
+                    switch action {
+                    case .none:
+                        break
+                    case .snap(let targetY):
+                        sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: CGFloat(targetY))
+                        if self.isFollowingSendToBottom {
+                            self.webReportedAtBottom = true
+                            if self.showsEndButton {
+                                self.showsEndButton = false
                             }
                         }
+                    case .smoothRetarget(let targetY, let duration):
+                        self.animateScrollToBottomRetarget(on: sv, targetY: CGFloat(targetY), duration: duration)
+                        self.webReportedAtBottom = true
+                        if self.showsEndButton {
+                            self.showsEndButton = false
+                        }
+                    }
+                    if self.scrollToBottomRelayActive {
+                        self.advanceScrollToBottomRelayIfNeeded(fromJSState: false)
                     }
                     self.updateEndButton()
                 }
@@ -254,6 +308,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         displayLink?.invalidate()
         displayLink = nil
         clearPendingOlderDeliveries()
+        resetNativeScrollActivityState(notifyJS: false)
+        cancelScrollToBottomRelay()
+        cancelSendFollowToBottom()
+        wasAnchoredAtBottomBeforeKeyboardTransition = false
+        jsSuppressIntentUntil = 0
         scrollObservations.removeAll()
         if let wv = webView {
             wv.stopLoading()
@@ -271,6 +330,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         hasSentTheme = false
         hasSentLocale = false
         lastPrefs = nil
+        resetHorizontalGestureLock()
         outboundQueue.reset()
     }
 
@@ -308,7 +368,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             lastRoute = route
             if !isSameChatRoute {
                 clearPendingOlderDeliveries()
+                resetNativeScrollActivityState(notifyJS: true)
+                cancelScrollToBottomRelay()
                 cancelSendFollowToBottom()
+                wasAnchoredAtBottomBeforeKeyboardTransition = false
+                resetHorizontalGestureLock()
             }
             if isSameChatRoute {
                 // Returning to the exact same still-mounted chat (e.g. Chat -> NewSession -> Chat):
@@ -434,14 +498,20 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     // MARK: - Dynamic Keyboard / Bottom-Bar Scroll Synchronization & End Pill Hysteresis
 
     private func syncDynamicBottomInsetToJS(_ inset: CGFloat, suppressIntentMs: Int) {
-        guard let webView, isReady else { return }
         let px = Int(max(0, inset.rounded()))
         let suppress = max(0, suppressIntentMs)
+        let now = CFAbsoluteTimeGetCurrent()
+        if suppress > 0 {
+            jsSuppressIntentUntil = max(jsSuppressIntentUntil, now + Double(suppress) / 1000.0)
+        } else {
+            jsSuppressIntentUntil = 0
+        }
+        guard let webView, isReady else { return }
         let js: String
         if suppress > 0 {
-            js = "window.__aaExtraBottomInset=\(px);window.__aaSuppressScrollIntentUntil=performance.now()+\(suppress);"
+            js = "window.__aaExtraBottomInset=\(px);window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+\(suppress));"
         } else {
-            js = "window.__aaExtraBottomInset=\(px);"
+            js = "window.__aaExtraBottomInset=\(px);window.__aaSuppressScrollIntentUntil=0;"
         }
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
@@ -453,14 +523,17 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// Strictly enforces:
     /// - Lift (`delta > 0`) occurs IF AND ONLY IF the user is at the bottom (`!showsEndButton`).
     /// - Restore (`delta < 0`) occurs ONLY if the WebView was previously lifted (or `currentY > newMaxY`
-    ///   requires a smooth clamp), and defers shrinking physical `contentInset.bottom` until animation
-    ///   completion so WebKit never fights or snaps the in-flight downward glide.
+    ///   requires a smooth clamp), and defers shrinking BOTH physical `contentInset.bottom` AND JS
+    ///   `window.__aaExtraBottomInset` until animation completion so WebKit/JS never fights or snaps the
+    ///   in-flight downward glide.
     func applyDynamicBottomInset(
         _ targetInset: CGFloat,
         duration: TimeInterval,
         curveOptions: UIView.AnimationOptions,
         allowOffsetFollow: Bool,
-        forceScrollToBottom: Bool = false
+        forceScrollToBottom: Bool = false,
+        isKeyboardSpring: Bool = false,
+        onSettled: (() -> Void)? = nil
     ) {
         let clampedTarget = max(0, targetInset.rounded())
         guard let scrollView = webView?.scrollView else {
@@ -475,12 +548,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 allowOffsetFollow: false,
                 forceScrollToBottom: false
             )
+            onSettled?()
             return
         }
         let previousInset = dynamicBottomInset
         let insetChanged = abs(clampedTarget - previousInset) >= 0.5
             || abs(scrollView.contentInset.bottom - clampedTarget) >= 0.5
-        guard insetChanged || forceScrollToBottom else { return }
+        guard insetChanged || forceScrollToBottom else {
+            onSettled?()
+            return
+        }
 
         let minY = -scrollView.adjustedContentInset.top
         let currentY = scrollView.contentOffset.y
@@ -505,8 +582,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
 
         let nextInset = CGFloat(plan.nextInset)
-        let suppressMs = duration > 0 ? Int((duration * 1000).rounded()) + 90 : 80
-        syncDynamicBottomInsetToJS(nextInset, suppressIntentMs: suppressMs)
+        let suppressMs = DynamicBottomInsetScrollPlanner.recommendedJSSuppressIntentMs(
+            duration: duration,
+            isKeyboardSpring: isKeyboardSpring,
+            isShrinking: plan.isShrinking
+        )
 
         insetAnimationGeneration &+= 1
         let gen = insetAnimationGeneration
@@ -514,9 +594,12 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         let shouldAnimate = duration > 0 && !UIAccessibility.isReduceMotionEnabled
 
         if plan.isShrinking, shouldAnimate, let targetOffsetY {
-            // Keep `contentInset.bottom` at its previous larger extent during the downward glide so
-            // `contentOffset.y` stays strictly inside `[minY, activeMaxY]` on every frame (preventing
-            // `WKScrollView` from clamping/snapping mid-animation), then commit `nextInset` on completion.
+            // Keep BOTH physical `contentInset.bottom` and JS `window.__aaExtraBottomInset` at their
+            // previous larger extent during the downward glide so `contentOffset.y` stays strictly inside
+            // `[minY, activeMaxY]` on every frame and JS never sees `extraBottomInset == 0` prematurely;
+            // commit both to `nextInset` atomically on completion.
+            let physicalInsetDuringGlide = max(CGFloat(plan.previousInset), scrollView.contentInset.bottom)
+            syncDynamicBottomInsetToJS(physicalInsetDuringGlide, suppressIntentMs: suppressMs)
             UIView.animate(
                 withDuration: duration,
                 delay: 0,
@@ -534,11 +617,17 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                         inset.bottom = nextInset
                         sv.contentInset = inset
                     }
+                    self.syncDynamicBottomInsetToJS(nextInset, suppressIntentMs: 120)
+                    onSettled?()
+                    self.updateEndButton()
                 }
             )
         } else {
             // Growing (or stationary shrink where `targetOffsetY == nil`, or non-animated):
             // expand/commit `contentInset.bottom` immediately so `newMaxY` is valid before animating `contentOffset`.
+            if insetChanged || targetOffsetY != nil {
+                syncDynamicBottomInsetToJS(nextInset, suppressIntentMs: suppressMs)
+            }
             var inset = scrollView.contentInset
             if abs(inset.bottom - nextInset) >= 0.5 {
                 inset.bottom = nextInset
@@ -557,16 +646,27 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                     withDuration: duration,
                     delay: 0,
                     options: [curveOptions, .beginFromCurrentState, .allowUserInteraction],
-                    animations: applyOffsetAndIndicators
+                    animations: applyOffsetAndIndicators,
+                    completion: { [weak self] _ in
+                        guard let self, self.insetAnimationGeneration == gen else { return }
+                        onSettled?()
+                        self.updateEndButton()
+                    }
                 )
             } else {
                 applyOffsetAndIndicators()
+                onSettled?()
             }
         }
         updateEndButton()
     }
 
-    private func animateScrollToBottomRetarget(on scrollView: UIScrollView, targetY: CGFloat, duration: TimeInterval) {
+    private func animateScrollToBottomRetarget(
+        on scrollView: UIScrollView,
+        targetY: CGFloat,
+        duration: TimeInterval,
+        onCompleted: (() -> Void)? = nil
+    ) {
         insetAnimationGeneration &+= 1
         let gen = insetAnimationGeneration
         let finalInset = dynamicBottomInset
@@ -575,6 +675,12 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             inset.bottom = finalInset
             scrollView.contentInset = inset
         }
+        let suppressMs = DynamicBottomInsetScrollPlanner.recommendedJSSuppressIntentMs(
+            duration: duration,
+            isKeyboardSpring: false,
+            isShrinking: false
+        )
+        syncDynamicBottomInsetToJS(finalInset, suppressIntentMs: suppressMs)
         if duration > 0 && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
                 withDuration: duration,
@@ -590,6 +696,8 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                         inset.bottom = finalInset
                         sv.contentInset = inset
                     }
+                    onCompleted?()
+                    self.updateEndButton()
                 }
             )
         } else {
@@ -599,11 +707,30 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 inset.bottom = finalInset
                 scrollView.contentInset = inset
             }
+            onCompleted?()
+        }
+    }
+
+    /// Hands streaming follow ownership cleanly to WebView JS once a send glide or keyboard dismiss settles:
+    /// re-arms JS `stickRef = true` via `.scroll(to: "bottom")` and lifts JS scroll-intent suppression so
+    /// native `contentSize` KVO stops competing when `dynamicBottomInset == 0`.
+    func handoffSendFollowToJSIfActive(force: Bool = false) {
+        guard force || isFollowingSendToBottom else { return }
+        if isFollowingSendToBottom {
+            sendFollowHandedOffToJS = true
+        }
+        syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
+        send(.scroll(to: "bottom"))
+        webReportedAtBottom = true
+        if showsEndButton {
+            showsEndButton = false
         }
     }
 
     func resetDynamicBottomInset() {
         isKeyboardTransitioning = false
+        wasAnchoredAtBottomBeforeKeyboardTransition = false
+        cancelScrollToBottomRelay()
         cancelSendFollowToBottom()
         insetAnimationGeneration &+= 1
         let hadInset = dynamicBottomInset > 0 || (webView?.scrollView.contentInset.bottom ?? 0) > 0
@@ -616,7 +743,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             indicators.bottom = restingBottomIndicatorInset
             scrollView.verticalScrollIndicatorInsets = indicators
         }
-        if hadInset {
+        if hadInset || jsSuppressIntentUntil > 0 {
             syncDynamicBottomInsetToJS(0, suppressIntentMs: 0)
         }
     }
@@ -641,26 +768,216 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
     }
 
+    /// Unified scroll-to-bottom entry point for both the "↓ 到底部" button and sending a message from anywhere
+    /// in history (including > 3.5 viewports up while the keyboard or a blocking approval dock is visible).
+    func scrollToBottom(forSend: Bool) {
+        cancelScrollToBottomRelay()
+        guard let sv = webView?.scrollView else {
+            send(.scroll(to: "bottom"))
+            return
+        }
+        if isWithinDirectSmoothScrollRange {
+            webReportedAtBottom = true
+            if showsEndButton {
+                showsEndButton = false
+            }
+            if dynamicBottomInset > 0.5 {
+                let minY = -sv.adjustedContentInset.top
+                let maxY = max(minY, sv.contentSize.height + dynamicBottomInset - sv.bounds.height)
+                animateScrollToBottomRetarget(on: sv, targetY: maxY, duration: 0.28) { [weak self] in
+                    guard let self else { return }
+                    self.handoffSendFollowToJSIfActive(force: true)
+                }
+            } else {
+                if forSend {
+                    sendFollowHandedOffToJS = true
+                }
+                if !isKeyboardTransitioning {
+                    syncDynamicBottomInsetToJS(0, suppressIntentMs: 0)
+                }
+                send(.scroll(to: "bottom"))
+            }
+            return
+        }
+
+        // Far above bottom (> 3.5 viewports): let WebView JS leap to ~2.2 viewports above bottom so
+        // LazyTurns hydrate cleanly without decoding intermediate screens, while native monitors arrival
+        // at `webMaxY` and smoothly finishes gliding into `dynamicBottomInset` (keyboard / approval dock).
+        startLongRangeScrollToBottomRelay(forSend: forSend, scrollView: sv)
+    }
+
+    private func startLongRangeScrollToBottomRelay(forSend: Bool, scrollView: UIScrollView) {
+        scrollToBottomRelayActive = true
+        scrollToBottomRelayForSend = forSend
+        scrollToBottomRelayGeneration &+= 1
+        let gen = scrollToBottomRelayGeneration
+        scrollToBottomRelayLastY = scrollView.contentOffset.y
+        scrollToBottomRelayLastAdvanceAt = CFAbsoluteTimeGetCurrent()
+        webReportedAtBottom = true
+        if showsEndButton {
+            showsEndButton = false
+        }
+        if !isKeyboardTransitioning {
+            syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
+        }
+        send(.scroll(to: "bottom"))
+
+        scrollToBottomRelayTask = Task { @MainActor [weak self] in
+            let deadline = CFAbsoluteTimeGetCurrent() + 2.2
+            while let self, !Task.isCancelled,
+                  self.scrollToBottomRelayActive,
+                  self.scrollToBottomRelayGeneration == gen {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled,
+                      self.scrollToBottomRelayActive,
+                      self.scrollToBottomRelayGeneration == gen
+                else { break }
+                self.advanceScrollToBottomRelayIfNeeded(fromJSState: false)
+                if CFAbsoluteTimeGetCurrent() >= deadline {
+                    if self.scrollToBottomRelayActive, self.scrollToBottomRelayGeneration == gen {
+                        self.advanceScrollToBottomRelayIfNeeded(fromJSState: true)
+                        self.cancelScrollToBottomRelay()
+                        self.updateEndButton()
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private func advanceScrollToBottomRelayIfNeeded(fromJSState: Bool) {
+        guard scrollToBottomRelayActive, let sv = webView?.scrollView else { return }
+        let currentY = sv.contentOffset.y
+        let now = CFAbsoluteTimeGetCurrent()
+        if currentY > scrollToBottomRelayLastY + 1 {
+            scrollToBottomRelayLastY = currentY
+            scrollToBottomRelayLastAdvanceAt = now
+        }
+        let hasJSStalled = fromJSState || (now - scrollToBottomRelayLastAdvanceAt) >= 0.18
+        let minY = -sv.adjustedContentInset.top
+        let action = LongRangeBottomRelayPlanner.evaluate(
+            contentHeight: Double(sv.contentSize.height),
+            viewportHeight: Double(sv.bounds.height),
+            minY: Double(minY),
+            currentY: Double(currentY),
+            dynamicBottomInset: Double(dynamicBottomInset),
+            isUserInteracting: sv.isTracking || sv.isDragging,
+            isKeyboardTransitioning: isKeyboardTransitioning,
+            isWithinDirectSmoothScrollRange: isWithinDirectSmoothScrollRange,
+            hasJSStalled: hasJSStalled,
+            jsReportedAtBottom: webReportedAtBottom,
+            forSend: scrollToBottomRelayForSend
+        )
+        switch action {
+        case .cancel:
+            cancelScrollToBottomRelay()
+        case .waitForJS:
+            break
+        case .completeImmediately:
+            let wasForSend = scrollToBottomRelayForSend
+            cancelScrollToBottomRelay()
+            if wasForSend {
+                handoffSendFollowToJSIfActive(force: true)
+            } else {
+                syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
+            }
+            updateEndButton()
+        case .nativeFinishGlide(let targetY, let duration):
+            let wasForSend = scrollToBottomRelayForSend
+            cancelScrollToBottomRelay()
+            webReportedAtBottom = true
+            if showsEndButton {
+                showsEndButton = false
+            }
+            animateScrollToBottomRetarget(on: sv, targetY: CGFloat(targetY), duration: duration) { [weak self] in
+                guard let self else { return }
+                if wasForSend {
+                    self.handoffSendFollowToJSIfActive(force: true)
+                } else {
+                    self.syncDynamicBottomInsetToJS(self.dynamicBottomInset, suppressIntentMs: 0)
+                    self.send(.scroll(to: "bottom"))
+                }
+            }
+        }
+    }
+
     func refreshEndButtonAfterKeyboardTransition() {
         isKeyboardTransitioning = false
-        if let sv = webView?.scrollView, !sv.isTracking, !sv.isDragging {
-            let minY = -sv.adjustedContentInset.top
-            let maxY = max(minY, sv.contentSize.height + dynamicBottomInset - sv.bounds.height)
-            let gap = maxY - sv.contentOffset.y
-            if isFollowingSendToBottom {
-                if gap > 1, isWithinDirectSmoothScrollRange {
-                    animateScrollToBottomRetarget(on: sv, targetY: maxY, duration: 0.18)
+        let wasAnchored = wasAnchoredAtBottomBeforeKeyboardTransition
+        wasAnchoredAtBottomBeforeKeyboardTransition = false
+
+        if let sv = webView?.scrollView {
+            // If `keyboardDidChangeFrame` fired slightly before the shrinking animation's completion
+            // callback, commit physical `contentInset.bottom` and `__aaExtraBottomInset` cleanly now.
+            let hasPendingInsetCommit = abs(sv.contentInset.bottom - dynamicBottomInset) >= 0.5
+            if scrollToBottomRelayActive {
+                if hasPendingInsetCommit {
+                    insetAnimationGeneration &+= 1
+                    var inset = sv.contentInset
+                    inset.bottom = dynamicBottomInset
+                    sv.contentInset = inset
+                    syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 120)
                 }
+                advanceScrollToBottomRelayIfNeeded(fromJSState: false)
+                updateEndButton()
+                return
+            }
+
+            let minY = -sv.adjustedContentInset.top
+            let action = PostKeyboardTransitionPlanner.evaluate(
+                contentHeight: Double(sv.contentSize.height),
+                viewportHeight: Double(sv.bounds.height),
+                minY: Double(minY),
+                currentY: Double(sv.contentOffset.y),
+                dynamicBottomInset: Double(dynamicBottomInset),
+                isUserInteracting: sv.isTracking || sv.isDragging,
+                isFollowingSend: isFollowingSendToBottom,
+                wasAnchoredAtBottomBeforeTransition: wasAnchored,
+                webReportedAtBottom: webReportedAtBottom,
+                showsScrollToBottom: showsEndButton,
+                isWithinDirectSmoothScrollRange: isWithinDirectSmoothScrollRange
+            )
+            switch action {
+            case .smoothCatchUpAndHandoffToJS(let targetY, let duration, let forSend):
                 webReportedAtBottom = true
                 if showsEndButton {
                     showsEndButton = false
                 }
-                // Re-arm JS `stickRef = true` now that the UIKit keyboard glide has settled so all
-                // subsequent streaming output follows smoothly without competing with UIView.animate.
-                send(.scroll(to: "bottom"))
-            } else if webReportedAtBottom, !showsEndButton, gap > 1.5, gap <= 320 {
-                // Streaming tokens arrived while the keyboard was animating; catch up cleanly.
-                animateScrollToBottomRetarget(on: sv, targetY: maxY, duration: 0.18)
+                animateScrollToBottomRetarget(on: sv, targetY: CGFloat(targetY), duration: duration) { [weak self] in
+                    guard let self else { return }
+                    if forSend {
+                        self.handoffSendFollowToJSIfActive(force: true)
+                    } else if self.dynamicBottomInset <= 0.5 {
+                        self.syncDynamicBottomInsetToJS(0, suppressIntentMs: 0)
+                        self.send(.scroll(to: "bottom"))
+                    } else {
+                        self.syncDynamicBottomInsetToJS(self.dynamicBottomInset, suppressIntentMs: 0)
+                    }
+                }
+            case .handoffToJSImmediately:
+                if hasPendingInsetCommit {
+                    insetAnimationGeneration &+= 1
+                    var inset = sv.contentInset
+                    inset.bottom = dynamicBottomInset
+                    sv.contentInset = inset
+                }
+                handoffSendFollowToJSIfActive(force: true)
+            case .startLongRangeRelay(let forSend):
+                if hasPendingInsetCommit {
+                    insetAnimationGeneration &+= 1
+                    var inset = sv.contentInset
+                    inset.bottom = dynamicBottomInset
+                    sv.contentInset = inset
+                }
+                scrollToBottom(forSend: forSend)
+            case .none:
+                if hasPendingInsetCommit {
+                    insetAnimationGeneration &+= 1
+                    var inset = sv.contentInset
+                    inset.bottom = dynamicBottomInset
+                    sv.contentInset = inset
+                    syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 120)
+                }
             }
         }
         updateEndButton()
@@ -673,7 +990,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     private func updateEndButton() {
-        if isKeyboardTransitioning {
+        if isKeyboardTransitioning || scrollToBottomRelayActive {
             return
         }
         if webReportedAtBottom && !showsEndButton {
@@ -714,6 +1031,12 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #endif
             if !isReady { isReady = true }
             inFlight = false
+            resetHorizontalGestureLock()
+            resetNativeScrollActivityState(notifyJS: false)
+            if shouldDeferOlderPrepend() {
+                let held = (webView?.scrollView.isTracking ?? false) || (webView?.scrollView.isDragging ?? false)
+                syncNativeScrollActiveToJS(true, touchHeld: held)
+            }
             if dynamicBottomInset > 0 {
                 syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
             }
@@ -725,7 +1048,12 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             if webReportedAtBottom != atBottom {
                 webReportedAtBottom = atBottom
             }
+            if scrollToBottomRelayActive {
+                advanceScrollToBottomRelayIfNeeded(fromJSState: true)
+            }
             updateEndButton()
+        case .chromeGestureLock(let horizontal):
+            setHorizontalGestureLocked(horizontal)
         default:
             break
         }
@@ -749,6 +1077,99 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         pendingOlderRecheckTask?.cancel()
         pendingOlderRecheckTask = nil
         pendingOlderDeliveries.removeAll()
+    }
+
+    private func resetNativeScrollActivityState(notifyJS: Bool) {
+        nativeScrollIdleTask?.cancel()
+        nativeScrollIdleTask = nil
+        nativeScrollRecheckTask?.cancel()
+        nativeScrollRecheckTask = nil
+        let wasActive = jsNativeScrollActive
+        let wasHeld = jsNativeTouchHeld
+        jsNativeScrollActive = false
+        jsNativeTouchHeld = false
+        if notifyJS, (wasActive || wasHeld), isReady, let wv = webView {
+            wv.evaluateJavaScript(
+                "window.__aaNativeScrollActive=false;window.__aaNativeTouchHeld=false;window.dispatchEvent(new Event('aa:native-scroll-idle'));",
+                completionHandler: nil
+            )
+        }
+    }
+
+    /// Mirrors UIKit drag/deceleration/overscroll activity & finger-held state into WebContent so
+    /// `LazyTurn`/`LazyBlock` defer hydrating unmeasured above-viewport blocks until velocity reaches 0
+    /// and never force-flush while the user holds their finger stationary on screen.
+    private func syncNativeScrollActiveToJS(_ active: Bool, touchHeld: Bool? = nil) {
+        guard isReady, let wv = webView else {
+            nativeScrollIdleTask?.cancel()
+            nativeScrollIdleTask = nil
+            nativeScrollRecheckTask?.cancel()
+            nativeScrollRecheckTask = nil
+            jsNativeScrollActive = false
+            jsNativeTouchHeld = false
+            return
+        }
+        let nextHeld = active ? (touchHeld ?? jsNativeTouchHeld) : false
+        if active {
+            if !jsNativeScrollActive || jsNativeTouchHeld != nextHeld {
+                jsNativeScrollActive = true
+                jsNativeTouchHeld = nextHeld
+                wv.evaluateJavaScript(
+                    "window.__aaNativeScrollActive=true;window.__aaNativeTouchHeld=\(nextHeld ? "true" : "false");",
+                    completionHandler: nil
+                )
+            }
+            ensureNativeScrollRecheck()
+            return
+        }
+        nativeScrollIdleTask?.cancel()
+        nativeScrollIdleTask = nil
+        nativeScrollRecheckTask?.cancel()
+        nativeScrollRecheckTask = nil
+        guard jsNativeScrollActive || jsNativeTouchHeld else { return }
+        jsNativeScrollActive = false
+        jsNativeTouchHeld = false
+        wv.evaluateJavaScript(
+            "window.__aaNativeScrollActive=false;window.__aaNativeTouchHeld=false;window.dispatchEvent(new Event('aa:native-scroll-idle'));",
+            completionHandler: nil
+        )
+    }
+
+    /// Persistent non-forcing recheck loop (mirroring `schedulePendingOlderRecheck`) kept alive for
+    /// as long as `jsNativeScrollActive == true` so even if UIKit aborts deceleration without firing
+    /// `scrollViewDidEndDecelerating` or `.ready` attaches mid-drag, JS still receives `aa:native-scroll-idle`.
+    private func ensureNativeScrollRecheck() {
+        guard nativeScrollRecheckTask == nil, jsNativeScrollActive else { return }
+        nativeScrollRecheckTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.jsNativeScrollActive {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, self.jsNativeScrollActive else { break }
+                if let sv = self.webView?.scrollView {
+                    let held = sv.isTracking || sv.isDragging
+                    if self.jsNativeTouchHeld != held {
+                        self.syncNativeScrollActiveToJS(true, touchHeld: held)
+                    }
+                }
+                if !self.shouldDeferOlderPrepend() {
+                    self.scheduleNativeScrollIdleFlush(delayMs: 60)
+                }
+            }
+            self?.nativeScrollRecheckTask = nil
+        }
+    }
+
+    private func scheduleNativeScrollIdleFlush(delayMs: Int = 60) {
+        guard jsNativeScrollActive, nativeScrollIdleTask == nil else { return }
+        nativeScrollIdleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled else { return }
+            self.nativeScrollIdleTask = nil
+            if self.shouldDeferOlderPrepend() {
+                self.ensureNativeScrollRecheck()
+            } else {
+                self.syncNativeScrollActiveToJS(false)
+            }
+        }
     }
 
     /// Prepending turns above the viewport while UIKit's `UIScrollView` is actively tracking a touch,
@@ -875,20 +1296,40 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         pendingOlderSettleTask?.cancel()
         pendingOlderSettleTask = nil
+        nativeScrollIdleTask?.cancel()
+        nativeScrollIdleTask = nil
+        syncNativeScrollActiveToJS(true, touchHeld: true)
+        cancelScrollToBottomRelay()
         cancelSendFollowToBottom()
+        wasAnchoredAtBottomBeforeKeyboardTransition = false
         insetPlanner.noteUserDidScroll()
-        if abs(scrollView.contentInset.bottom - dynamicBottomInset) >= 0.5 {
+        let insetWasDeferred = abs(scrollView.contentInset.bottom - dynamicBottomInset) >= 0.5
+        if insetWasDeferred {
             insetAnimationGeneration &+= 1
             var inset = scrollView.contentInset
             inset.bottom = dynamicBottomInset
             scrollView.contentInset = inset
         }
+        if insetWasDeferred || jsSuppressIntentUntil > CFAbsoluteTimeGetCurrent() {
+            syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollToBottomRelayActive {
+            advanceScrollToBottomRelayIfNeeded(fromJSState: false)
+        }
         updateEndButton()
+        let deferring = shouldDeferOlderPrepend()
+        if deferring {
+            nativeScrollIdleTask?.cancel()
+            nativeScrollIdleTask = nil
+            syncNativeScrollActiveToJS(true, touchHeld: scrollView.isTracking || scrollView.isDragging)
+        } else if jsNativeScrollActive {
+            scheduleNativeScrollIdleFlush(delayMs: 60)
+        }
         guard !pendingOlderDeliveries.isEmpty else { return }
-        if shouldDeferOlderPrepend() {
+        if deferring {
             pendingOlderSettleTask?.cancel()
             pendingOlderSettleTask = nil
         } else {
@@ -897,15 +1338,32 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate && !pendingOlderDeliveries.isEmpty && !shouldDeferOlderPrepend() {
-            schedulePendingOlderSettleFlush()
+        if jsNativeScrollActive {
+            syncNativeScrollActiveToJS(true, touchHeld: false)
+        }
+        if !decelerate {
+            if !shouldDeferOlderPrepend() {
+                scheduleNativeScrollIdleFlush(delayMs: 60)
+                if !pendingOlderDeliveries.isEmpty {
+                    schedulePendingOlderSettleFlush()
+                }
+            } else {
+                ensureNativeScrollRecheck()
+            }
+        } else {
+            ensureNativeScrollRecheck()
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        scheduleNativeScrollIdleFlush(delayMs: 60)
         if !pendingOlderDeliveries.isEmpty && !shouldDeferOlderPrepend() {
             schedulePendingOlderSettleFlush()
         }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        scheduleNativeScrollIdleFlush(delayMs: 60)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -918,8 +1376,14 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     // MARK: - WKNavigationDelegate
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        resetHorizontalGestureLock()
+        resetNativeScrollActivityState(notifyJS: false)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+        resetHorizontalGestureLock()
     }
 
     func webView(
@@ -958,7 +1422,13 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         showsEndButton = false
         hasSentTheme = false
         hasSentLocale = false
+        resetHorizontalGestureLock()
+        cancelScrollToBottomRelay()
+        cancelSendFollowToBottom()
+        wasAnchoredAtBottomBeforeKeyboardTransition = false
+        jsSuppressIntentUntil = 0
         clearPendingOlderDeliveries()
+        resetNativeScrollActivityState(notifyJS: false)
         let prevPrefs = lastPrefs
         lastPrefs = nil
         pageEpoch += 1
@@ -1400,6 +1870,68 @@ final class PrewarmedSettingsWebHost {
                         deviceID: deviceID,
                         initialSection: parsedSection
                     )
+                }
+
+            case .navOpenSession(let deviceID, let sessionID):
+                self.onDismissSheet?()
+                Task { await self.model.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
+                }
+
+            case .navOpenNewSession(let deviceID, let agentID, let cwd):
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
+                }
+
+            case .navOpenDrive(let refOrPath):
+                if self.model.isLanOnlyMode {
+                    self.overlays?.presentToast(message: "云盘需要登录云端账号后使用。", tone: "info")
+                    return
+                }
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .drive(path: refOrPath)
+                }
+
+            case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
+                switch kind {
+                case "device":
+                    guard let deviceID, !deviceID.isEmpty else { return }
+                    if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
+                        self.onDismissSheet?()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            self.model.deviceSettingsTarget = DeviceSettingsRequest(
+                                deviceID: deviceID,
+                                initialSection: parsedSection
+                            )
+                        }
+                        return
+                    }
+                    if let validTab = AppModel.validatedDeviceTab(tab) {
+                        self.model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                    }
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.destination = .device(deviceID: deviceID)
+                    }
+                case "orches":
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.destination = .orches
+                    }
+                case "settings":
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.pendingSettingsSection = section
+                        self.model.showingSettings = true
+                    }
+                case "help":
+                    let url = self.model.helpCenterURL(slug: slug)
+                    self.overlays?.presentSafari(urlString: url.absoluteString)
+                default:
+                    break
                 }
 
             case .uiConfirm(let reqID, let title, let message, let confirmLabel, let cancelLabel, let destructive, let anchor):

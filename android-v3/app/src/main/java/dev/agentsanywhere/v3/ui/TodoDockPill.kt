@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,21 +36,22 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.core.aap.AapChecklistEntry
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassCapsule
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassCapsule
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.ContinuousCapsule
 
 /**
  * 1:1 Android counterpart to iOS `TodoDockPill.swift`:
@@ -74,7 +74,7 @@ fun ConversationFloatingPillRow(
     onScrollToBottom: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
     val effectiveExpanded = showsTodo && isTodoExpanded && progress != null
@@ -90,24 +90,26 @@ fun ConversationFloatingPillRow(
         // Expanded floating Liquid Glass checklist card
         AnimatedVisibility(
             visible = effectiveExpanded,
-            enter = fadeIn(AAMotion.iosTween(170)) + scaleIn(
+            enter = fadeIn(UIKitMotion.iosTween(170)) + scaleIn(
                 animationSpec = iosSpring(0.23f, 0.90f),
                 initialScale = 0.94f,
                 transformOrigin = TransformOrigin(0.5f, 1f),
             ),
-            exit = fadeOut(AAMotion.iosTween(120)) + scaleOut(
-                animationSpec = AAMotion.iosTween(120),
+            exit = fadeOut(UIKitMotion.iosTween(120)) + scaleOut(
+                animationSpec = UIKitMotion.iosTween(120),
                 targetScale = 0.96f,
                 transformOrigin = TransformOrigin(0.5f, 1f),
             ),
         ) {
             val prog = progress ?: return@AnimatedVisibility
+            val cardShape = continuousRect(24.dp)
             Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
                     .claimTouches()
-                    .glass(continuousRect(24.dp)),
+                    .glass(cardShape)
+                    .clip(cardShape),
             ) {
                 // Header
                 Row(
@@ -117,16 +119,16 @@ fun ConversationFloatingPillRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AASymbol("FileText", size = 15.dp, tint = c.controlSecondaryLabel)
-                    AAText("待办事项", font = AAFonts.subheadline, weight = 600, color = c.label, maxLines = 1)
+                    UIKitSymbol("FileText", size = 15.dp, tint = c.controlSecondaryLabel)
+                    UIKitText("待办事项", font = UIKitFonts.subheadline, weight = 600, color = c.label, maxLines = 1)
                     if (prog.total > 0) {
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(ContinuousCapsule)
                                 .background(softFill)
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            AAText("${prog.done}/${prog.total}", font = AAFonts.caption, weight = 600, color = c.label)
+                            UIKitText("${prog.done}/${prog.total}", font = UIKitFonts.caption, weight = 600, color = c.label)
                         }
                     }
                     Spacer(Modifier.weight(1f))
@@ -138,7 +140,7 @@ fun ConversationFloatingPillRow(
                             .background(softFill),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("X", size = 13.dp, tint = c.controlSecondaryLabel)
+                        UIKitSymbol("X", size = 13.dp, tint = c.controlSecondaryLabel)
                     }
                 }
 
@@ -172,7 +174,7 @@ fun ConversationFloatingPillRow(
                                 entries.forEachIndexed { idx, entry ->
                                     ChecklistEntryRow(entry)
                                     if (idx < entries.lastIndex) {
-                                        AAHairline(indent = 28.dp, color = hairline)
+                                        UIKitHairline(indent = 28.dp, color = hairline)
                                     }
                                 }
                             }
@@ -198,22 +200,22 @@ fun ConversationFloatingPillRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AASymbol("CircleAlert", size = 15.dp, tint = c.red)
-                            AAText(
+                            UIKitSymbol("CircleAlert", size = 15.dp, tint = c.red)
+                            UIKitText(
                                 todoError.ifBlank { "无法加载待办事项" },
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 color = c.controlSecondaryLabel,
                                 maxLines = 2,
                                 modifier = Modifier.weight(1f),
                             )
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(ContinuousCapsule)
                                     .background(softFill)
                                     .pressable(Press.Dim, onClick = onRetryTodo)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                AAText("重试", font = AAFonts.footnote, weight = 600, color = c.label)
+                                UIKitText("重试", font = UIKitFonts.footnote, weight = 600, color = c.label)
                             }
                         }
                     }
@@ -225,8 +227,8 @@ fun ConversationFloatingPillRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AASpinner(14.dp)
-                            AAText("正在加载待办事项…", font = AAFonts.footnote, color = c.controlSecondaryLabel)
+                            UIKitSpinner(14.dp)
+                            UIKitText("正在加载待办事项…", font = UIKitFonts.footnote, color = c.controlSecondaryLabel)
                         }
                     }
                 }
@@ -242,8 +244,8 @@ fun ConversationFloatingPillRow(
         ) {
             AnimatedVisibility(
                 visible = showsTodo && progress != null,
-                enter = fadeIn(AAMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.85f),
-                exit = fadeOut(AAMotion.iosTween(110)) + scaleOut(AAMotion.iosTween(110), targetScale = 0.85f),
+                enter = fadeIn(UIKitMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.85f),
+                exit = fadeOut(UIKitMotion.iosTween(110)) + scaleOut(UIKitMotion.iosTween(110), targetScale = 0.85f),
             ) {
                 val prog = progress ?: return@AnimatedVisibility
                 val chevronRot by animateFloatAsState(
@@ -265,18 +267,18 @@ fun ConversationFloatingPillRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             when {
-                                prog.hasFailed -> AASymbol("CircleAlert", size = 14.dp, tint = c.red)
-                                prog.hasInProgress -> AASpinner(14.dp, color = c.label)
-                                else -> AASymbol("FileText", size = 14.dp, tint = c.controlSecondaryLabel)
+                                prog.hasFailed -> UIKitSymbol("CircleAlert", size = 14.dp, tint = c.red)
+                                prog.hasInProgress -> UIKitSpinner(14.dp, color = c.label)
+                                else -> UIKitSymbol("FileText", size = 14.dp, tint = c.controlSecondaryLabel)
                             }
-                            AAText(
+                            UIKitText(
                                 if (prog.total > 0) "待办 ${prog.done}/${prog.total}" else "待办事项",
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 weight = 500,
                                 color = c.label,
                                 maxLines = 1,
                             )
-                            AASymbol(
+                            UIKitSymbol(
                                 "ChevronDown",
                                 size = 12.dp,
                                 tint = c.controlSecondaryLabel,
@@ -289,8 +291,8 @@ fun ConversationFloatingPillRow(
 
             AnimatedVisibility(
                 visible = showsScrollToBottom,
-                enter = fadeIn(AAMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.85f),
-                exit = fadeOut(AAMotion.iosTween(110)) + scaleOut(AAMotion.iosTween(110), targetScale = 0.85f),
+                enter = fadeIn(UIKitMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.85f),
+                exit = fadeOut(UIKitMotion.iosTween(110)) + scaleOut(UIKitMotion.iosTween(110), targetScale = 0.85f),
             ) {
                 val compactCircle = showsTodo && progress != null
                 Box(Modifier.padding(bottom = 10.dp)) {
@@ -305,7 +307,7 @@ fun ConversationFloatingPillRow(
                                 .glass(CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol("ArrowDown", size = 15.dp, tint = c.label)
+                            UIKitSymbol("ArrowDown", size = 15.dp, tint = c.label)
                         }
                     } else {
                         GlassCapsule(
@@ -320,8 +322,8 @@ fun ConversationFloatingPillRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AASymbol("ArrowDown", size = 14.dp, tint = c.label)
-                                AAText("到底部", font = AAFonts.footnote, weight = 500, color = c.label, maxLines = 1)
+                                UIKitSymbol("ArrowDown", size = 14.dp, tint = c.label)
+                                UIKitText("到底部", font = UIKitFonts.footnote, weight = 500, color = c.label, maxLines = 1)
                             }
                         }
                     }
@@ -333,7 +335,7 @@ fun ConversationFloatingPillRow(
 
 @Composable
 private fun ChecklistEntryRow(entry: AapChecklistEntry) {
-    val c = AA.colors
+    val c = UIKit.colors
     val completed = entry.status == "completed"
     val skipped = entry.status == "skipped"
     Row(
@@ -345,16 +347,16 @@ private fun ChecklistEntryRow(entry: AapChecklistEntry) {
     ) {
         Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
             when (entry.status) {
-                "completed" -> AASymbol("CircleCheck", size = 15.dp, tint = c.green)
-                "in_progress" -> AASpinner(14.dp, color = c.label)
-                "failed" -> AASymbol("CircleAlert", size = 15.dp, tint = c.red)
-                "skipped" -> AASymbol("CircleMinus", size = 15.dp, tint = c.tertiaryLabel)
-                else -> AASymbol("Circle", size = 14.dp, tint = c.tertiaryLabel)
+                "completed" -> UIKitSymbol("CircleCheck", size = 15.dp, tint = c.green)
+                "in_progress" -> UIKitSpinner(14.dp, color = c.label)
+                "failed" -> UIKitSymbol("CircleAlert", size = 15.dp, tint = c.red)
+                "skipped" -> UIKitSymbol("CircleMinus", size = 15.dp, tint = c.tertiaryLabel)
+                else -> UIKitSymbol("Circle", size = 14.dp, tint = c.tertiaryLabel)
             }
         }
-        AAText(
+        UIKitText(
             text = entry.text,
-            font = AAFonts.footnote,
+            font = UIKitFonts.footnote,
             color = if (completed || skipped) c.secondaryLabel else c.label,
             weight = if (entry.status == "in_progress") 500 else 400,
             modifier = Modifier.weight(1f),

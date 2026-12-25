@@ -15,6 +15,8 @@ import { loadDeviceImage } from "@/lib/attachments/previews"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { fileRefOfUrl, resolveOpenTarget } from "@/lib/file-refs"
+import { useI18n } from "@/components/i18n-provider"
+import { dispatchAppRouteToMobileBridge } from "@/lib/nav-links"
 import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
 import { isNativeExternalDocumentPath } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
@@ -57,6 +59,7 @@ function extractLayout(rawSession: unknown): SessionLayout | null {
 }
 
 function EmbedPanelContent({ route }: { route: BridgeRoute }) {
+  const { t } = useI18n()
   const { bridge, theme } = useMobileEmbed()
   const { tunnelManager, activeAccount } = useWorkbench()
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
@@ -774,7 +777,12 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       answer: () => undefined,
       open: (target: OpenTarget) => {
         const resolved = resolveOpenTarget(target, getActiveSessionCwd())
-        if (resolved.kind === "url") bridge.navOpenLink(resolved.url)
+        if (resolved.kind === "app_route") {
+          bridge.haptic("light")
+          dispatchAppRouteToMobileBridge(bridge, resolved.route, {
+            unsupportedMessage: t("nav.updateAppForLink"),
+          })
+        } else if (resolved.kind === "url") bridge.navOpenLink(resolved.url)
         else if (resolved.kind === "drive") bridge.navOpenDrive(resolved.ref)
         else if (resolved.path) openPath(resolved.path, resolved.line)
       },
@@ -800,7 +808,12 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
             title: "",
           }
         : undefined,
-      markdownControls: false,
+      markdownControls: {
+        table: { copy: true, download: false, fullscreen: false },
+        code: true,
+        mermaid: false,
+        image: false,
+      },
     }),
     [
       bridge,
@@ -811,6 +824,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       route.me,
       sessionCwd,
       sessionId,
+      t,
       tunnelDevice,
       tunnelManager,
     ]

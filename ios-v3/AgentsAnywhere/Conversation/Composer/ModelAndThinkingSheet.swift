@@ -18,10 +18,13 @@ struct ModelAndThinkingSheet: View {
     var agentLabel: String = "Agent"
     let appModel: AppModel
     var canCompact: Bool = false
+    var canEditSelections: Bool = true
+    var selectionError: String? = nil
     let onSelectOption: (_ id: String, _ value: JSONValue) -> Void
     var onCompactContext: (() -> Void)? = nil
 
     @State private var usageExpanded: Bool
+    @State private var draggingThoughtLabel: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -33,6 +36,8 @@ struct ModelAndThinkingSheet: View {
         agentLabel: String = "Agent",
         appModel: AppModel,
         canCompact: Bool = false,
+        canEditSelections: Bool = true,
+        selectionError: String? = nil,
         onSelectOption: @escaping (_ id: String, _ value: JSONValue) -> Void,
         onCompactContext: (() -> Void)? = nil
     ) {
@@ -43,6 +48,8 @@ struct ModelAndThinkingSheet: View {
         self.agentLabel = agentLabel
         self.appModel = appModel
         self.canCompact = canCompact
+        self.canEditSelections = canEditSelections
+        self.selectionError = selectionError
         self.onSelectOption = onSelectOption
         self.onCompactContext = onCompactContext
         let initialExpanded: Bool = {
@@ -145,6 +152,19 @@ struct ModelAndThinkingSheet: View {
     var body: some View {
         NavigationStack {
             WebAlignedList {
+                if let selectionError, !selectionError.isEmpty {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            AppSymbol("exclamationmark.triangle", size: 16)
+                                .foregroundStyle(Color.orange)
+                            Text(selectionError)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 if showsDirectModelList, let model = partition.model {
                     modelListSections(for: model, dismissOnPick: true)
                 } else if showsDirectPermissionList, let mode = partition.mode {
@@ -157,6 +177,8 @@ struct ModelAndThinkingSheet: View {
                                     ModelOptionListSubpage(
                                         selection: model,
                                         title: model.label.isEmpty ? "模型" : model.label,
+                                        cleanLabels: true,
+                                        canEditSelections: canEditSelections,
                                         onSelect: { val in onSelectOption(model.id, val) },
                                         onCloseAll: { dismiss() }
                                     )
@@ -169,7 +191,7 @@ struct ModelAndThinkingSheet: View {
                                         )
                                     )
                                 }
-                                .disabled(model.disabled == true)
+                                .disabled(!canEditSelections || model.disabled == true || (model.options ?? []).isEmpty)
                             }
 
                             if let thought = partition.thought {
@@ -247,7 +269,9 @@ struct ModelAndThinkingSheet: View {
 
     private func permissionNavigationRow(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
-        let level = ComposerModeLevel.resolve(value: current)
+        let curOpt = ComposerSelectionPartition.currentOption(for: mode)
+        let level = ComposerModeLevel.resolve(value: current, tone: curOpt?.tone ?? mode.tone)
+        let isWarning = ComposerSelectionPartition.isModeWarning(mode)
         let currentLabel = ComposerSelectionPartition.displayLabel(for: mode)
         let rowTitle = mode.label.isEmpty ? "权限" : mode.label
 
@@ -255,6 +279,7 @@ struct ModelAndThinkingSheet: View {
             PermissionOptionListSubpage(
                 selection: mode,
                 agentLabel: agentLabel,
+                canEditSelections: canEditSelections,
                 onSelect: { val in onSelectOption(mode.id, val) },
                 onCloseAll: { dismiss() }
             )
@@ -262,7 +287,7 @@ struct ModelAndThinkingSheet: View {
             HStack(spacing: 12) {
                 AppSymbol(level.symbolName, size: 18)
                     .foregroundStyle(
-                        level.isElevatedWarning
+                        isWarning
                             ? Color.orange
                             : AppTheme.mutedForeground(colorScheme)
                     )
@@ -274,13 +299,13 @@ struct ModelAndThinkingSheet: View {
                 Spacer(minLength: 8)
                 Text(currentLabel)
                     .font(.subheadline)
-                    .foregroundStyle(level.isElevatedWarning ? Color.orange : .secondary)
+                    .foregroundStyle(isWarning ? Color.orange : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             .padding(.vertical, 2)
         }
-        .disabled(mode.disabled == true || (mode.options ?? []).isEmpty)
+        .disabled(!canEditSelections || mode.disabled == true || (mode.options ?? []).isEmpty)
     }
 
     // MARK: - Direct Inline Sections (Single-Tap Mode)
@@ -325,7 +350,7 @@ struct ModelAndThinkingSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.disabled == true)
+                    .disabled(!canEditSelections || model.disabled == true)
                 }
             } header: {
                 if showGroupHeaders, let name = group.name, !name.isEmpty {
@@ -338,11 +363,18 @@ struct ModelAndThinkingSheet: View {
     private func permissionListSection(for mode: AAPSelection, dismissOnPick: Bool) -> some View {
         let options = mode.options ?? []
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
+        let anyOptionHasTone = options.contains { $0.tone != nil }
 
         return Section {
             ForEach(options, id: \.value) { opt in
                 let selected = opt.value == current
-                let level = ComposerModeLevel.resolve(value: opt.value)
+                let level = ComposerModeLevel.resolve(value: opt.value, tone: opt.tone ?? mode.tone)
+                let isWarning = ComposerModeLevel.isElevatedWarning(
+                    value: opt.value,
+                    choiceTone: opt.tone,
+                    optionTone: mode.tone,
+                    anyOptionHasTone: anyOptionHasTone
+                )
                 Button {
                     if !selected {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -353,7 +385,7 @@ struct ModelAndThinkingSheet: View {
                     HStack(alignment: .center, spacing: 12) {
                         AppSymbol(level.symbolName, size: 18)
                             .foregroundStyle(
-                                level.isElevatedWarning
+                                isWarning
                                     ? Color.orange
                                     : AppTheme.mutedForeground(colorScheme)
                             )
@@ -383,7 +415,7 @@ struct ModelAndThinkingSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(mode.disabled == true)
+                .disabled(!canEditSelections || mode.disabled == true)
             }
         } footer: {
             if let reason = mode.disabledReason, !reason.isEmpty, mode.disabled == true {
@@ -397,7 +429,7 @@ struct ModelAndThinkingSheet: View {
     private func thoughtSliderRow(_ thought: AAPSelection) -> some View {
         let options = thought.options ?? []
         let current = ComposerSelectionPartition.currentStringValue(for: thought)
-        let activeLabel = ComposerSelectionPartition.displayLabel(for: thought)
+        let activeLabel = draggingThoughtLabel ?? ComposerSelectionPartition.displayLabel(for: thought)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -410,7 +442,7 @@ struct ModelAndThinkingSheet: View {
                 Spacer(minLength: 8)
                 Text(activeLabel)
                     .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondaryText(colorScheme))
+                    .foregroundStyle(draggingThoughtLabel != nil ? AppTheme.primaryText(colorScheme) : AppTheme.secondaryText(colorScheme))
                     .lineLimit(1)
             }
 
@@ -418,7 +450,10 @@ struct ModelAndThinkingSheet: View {
                 WebAlignedEffortSlider(
                     options: options,
                     currentValue: current,
-                    disabled: thought.disabled == true
+                    disabled: !canEditSelections || thought.disabled == true,
+                    onDragLabelChange: { label in
+                        draggingThoughtLabel = label
+                    }
                 ) { nextValue in
                     onSelectOption(thought.id, .string(nextValue))
                 }
@@ -668,14 +703,16 @@ struct ModelAndThinkingSheet: View {
                 get: { sel.boolValue ?? false },
                 set: { onSelectOption(sel.id, .bool($0)) }
             ))
-            .disabled(sel.disabled == true)
+            .appToggleTint()
+            .disabled(!canEditSelections || sel.disabled == true)
         } else if let pair = ComposerSelectionPartition.switchPair(for: sel) {
             let isOn = ComposerSelectionPartition.currentStringValue(for: sel) == pair.on
             Toggle(sel.label, isOn: Binding(
                 get: { isOn },
                 set: { onSelectOption(sel.id, .string($0 ? pair.on : pair.off)) }
             ))
-            .disabled(sel.disabled == true)
+            .appToggleTint()
+            .disabled(!canEditSelections || sel.disabled == true)
         } else if sel.kind == "multi" {
             let options = sel.options ?? []
             let selected = Set(sel.values ?? (sel.stringValue.map { [$0] } ?? []))
@@ -689,29 +726,30 @@ struct ModelAndThinkingSheet: View {
             NavigationLink {
                 MultiOptionListSubpage(
                     selection: sel,
+                    canEditSelections: canEditSelections,
                     onSelect: { val in onSelectOption(sel.id, val) },
                     onCloseAll: { dismiss() }
                 )
             } label: {
                 SettingsRow(title: sel.label, symbol: "layers", value: summary)
             }
-            .disabled(sel.disabled == true || options.isEmpty)
+            .disabled(!canEditSelections || sel.disabled == true || options.isEmpty)
         } else {
             let options = sel.options ?? []
-            let summary = ComposerSelectionPartition.cleanModelName(
-                ComposerSelectionPartition.displayLabel(for: sel)
-            )
+            let summary = ComposerSelectionPartition.displayLabel(for: sel)
             NavigationLink {
                 ModelOptionListSubpage(
                     selection: sel,
                     title: sel.label,
+                    cleanLabels: false,
+                    canEditSelections: canEditSelections,
                     onSelect: { val in onSelectOption(sel.id, val) },
                     onCloseAll: { dismiss() }
                 )
             } label: {
                 SettingsRow(title: sel.label, symbol: "layers", value: summary)
             }
-            .disabled(sel.disabled == true || options.isEmpty)
+            .disabled(!canEditSelections || sel.disabled == true || options.isEmpty)
         }
     }
 
@@ -785,6 +823,7 @@ struct ModelAndThinkingSheet: View {
 private struct PermissionOptionListSubpage: View {
     let selection: AAPSelection
     let agentLabel: String
+    var canEditSelections: Bool = true
     let onSelect: (_ value: JSONValue) -> Void
     let onCloseAll: () -> Void
 
@@ -794,12 +833,19 @@ private struct PermissionOptionListSubpage: View {
     var body: some View {
         let options = selection.options ?? []
         let current = ComposerSelectionPartition.currentStringValue(for: selection)
+        let anyOptionHasTone = options.contains { $0.tone != nil }
 
         WebAlignedList {
             Section {
                 ForEach(options, id: \.value) { opt in
                     let selected = opt.value == current
-                    let level = ComposerModeLevel.resolve(value: opt.value)
+                    let level = ComposerModeLevel.resolve(value: opt.value, tone: opt.tone ?? selection.tone)
+                    let isWarning = ComposerModeLevel.isElevatedWarning(
+                        value: opt.value,
+                        choiceTone: opt.tone,
+                        optionTone: selection.tone,
+                        anyOptionHasTone: anyOptionHasTone
+                    )
                     Button {
                         if !selected {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -810,7 +856,7 @@ private struct PermissionOptionListSubpage: View {
                         HStack(alignment: .center, spacing: 12) {
                             AppSymbol(level.symbolName, size: 18)
                                 .foregroundStyle(
-                                    level.isElevatedWarning
+                                    isWarning
                                         ? Color.orange
                                         : AppTheme.mutedForeground(colorScheme)
                                 )
@@ -840,7 +886,7 @@ private struct PermissionOptionListSubpage: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(selection.disabled == true)
+                    .disabled(!canEditSelections || selection.disabled == true)
                 }
             } footer: {
                 if let reason = selection.disabledReason, !reason.isEmpty, selection.disabled == true {
@@ -861,6 +907,8 @@ private struct PermissionOptionListSubpage: View {
 private struct ModelOptionListSubpage: View {
     let selection: AAPSelection
     let title: String
+    var cleanLabels: Bool = true
+    var canEditSelections: Bool = true
     let onSelect: (_ value: JSONValue) -> Void
     let onCloseAll: () -> Void
 
@@ -886,7 +934,7 @@ private struct ModelOptionListSubpage: View {
                         } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(ComposerSelectionPartition.cleanModelName(opt.label))
+                                    Text(cleanLabels ? ComposerSelectionPartition.cleanModelName(opt.label) : opt.label)
                                         .font(.body.weight(selected ? .semibold : .regular))
                                         .foregroundStyle(AppTheme.primaryText(colorScheme))
                                         .lineLimit(2)
@@ -907,7 +955,7 @@ private struct ModelOptionListSubpage: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(selection.disabled == true)
+                        .disabled(!canEditSelections || selection.disabled == true)
                     }
                 } header: {
                     if showGroupHeaders, let name = group.name, !name.isEmpty {
@@ -928,6 +976,7 @@ private struct ModelOptionListSubpage: View {
 
 private struct MultiOptionListSubpage: View {
     let selection: AAPSelection
+    var canEditSelections: Bool = true
     let onSelect: (_ value: JSONValue) -> Void
     let onCloseAll: () -> Void
 
@@ -970,7 +1019,7 @@ private struct MultiOptionListSubpage: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(selection.disabled == true)
+                    .disabled(!canEditSelections || selection.disabled == true)
                 }
             }
         }
@@ -988,6 +1037,7 @@ private struct WebAlignedEffortSlider: View {
     let options: [AAPSelectionOption]
     let currentValue: String
     let disabled: Bool
+    var onDragLabelChange: ((_ label: String?) -> Void)? = nil
     let onChange: (_ value: String) -> Void
 
     @State private var dragIndex: Int?
@@ -1001,8 +1051,16 @@ private struct WebAlignedEffortSlider: View {
 
     private var lastIndex: Int { max(0, options.count - 1) }
 
+    private var rawCommittedIndex: Int? {
+        options.firstIndex(where: { $0.value == currentValue })
+    }
+
     private var committedIndex: Int {
-        max(0, options.firstIndex(where: { $0.value == currentValue }) ?? 0)
+        max(0, rawCommittedIndex ?? 0)
+    }
+
+    private var hasMatchedValue: Bool {
+        dragIndex != nil || rawCommittedIndex != nil
     }
 
     private var activeIndex: Int {
@@ -1013,7 +1071,7 @@ private struct WebAlignedEffortSlider: View {
         VStack(spacing: 6) {
             GeometryReader { geo in
                 let width = max(edge * 2 + 1, geo.size.width)
-                let ratio: CGFloat = lastIndex == 0 ? 0 : CGFloat(activeIndex) / CGFloat(lastIndex)
+                let ratio: CGFloat = (lastIndex == 0 || !hasMatchedValue) ? 0 : CGFloat(activeIndex) / CGFloat(lastIndex)
                 let fillWidth = edge * 2 + ratio * (width - edge * 2)
                 let thumbCenterX = edge + ratio * (width - edge * 2)
 
@@ -1022,16 +1080,18 @@ private struct WebAlignedEffortSlider: View {
                         .fill(AppTheme.secondaryFill(colorScheme))
                         .frame(height: trackHeight)
 
-                    Capsule()
-                        .fill(AppTheme.primaryText(colorScheme))
-                        .frame(width: fillWidth, height: trackHeight)
+                    if hasMatchedValue {
+                        Capsule()
+                            .fill(AppTheme.primaryText(colorScheme))
+                            .frame(width: fillWidth, height: trackHeight)
+                    }
 
                     ForEach(0..<options.count, id: \.self) { idx in
                         let stopRatio: CGFloat = lastIndex == 0 ? 0 : CGFloat(idx) / CGFloat(lastIndex)
                         let stopX = edge + stopRatio * (width - edge * 2)
                         Circle()
                             .fill(
-                                idx <= activeIndex
+                                (hasMatchedValue && idx <= activeIndex)
                                     ? AppTheme.appBackground(colorScheme).opacity(0.45)
                                     : AppTheme.primaryText(colorScheme).opacity(0.25)
                             )
@@ -1039,11 +1099,13 @@ private struct WebAlignedEffortSlider: View {
                             .position(x: stopX, y: trackHeight / 2)
                     }
 
-                    Capsule()
-                        .fill(colorScheme == .dark ? AppTheme.secondaryFill(colorScheme) : AppTheme.appBackground(colorScheme))
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
-                        .frame(width: thumbWidth, height: thumbHeight)
-                        .position(x: thumbCenterX, y: trackHeight / 2)
+                    if hasMatchedValue {
+                        Capsule()
+                            .fill(colorScheme == .dark ? AppTheme.secondaryFill(colorScheme) : AppTheme.appBackground(colorScheme))
+                            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
+                            .frame(width: thumbWidth, height: thumbHeight)
+                            .position(x: thumbCenterX, y: trackHeight / 2)
+                    }
                 }
                 .frame(height: trackHeight)
                 .contentShape(Rectangle())
@@ -1056,14 +1118,17 @@ private struct WebAlignedEffortSlider: View {
                                 UISelectionFeedbackGenerator().selectionChanged()
                             }
                             dragIndex = next
+                            onDragLabelChange?(options[next].label)
                         }
                         .onEnded { value in
                             guard !disabled else {
                                 dragIndex = nil
+                                onDragLabelChange?(nil)
                                 return
                             }
                             let next = nearestIndex(for: value.location.x, width: width)
                             dragIndex = nil
+                            onDragLabelChange?(nil)
                             let target = options[next]
                             if target.value != currentValue {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()

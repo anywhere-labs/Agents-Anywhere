@@ -59,6 +59,7 @@ export interface SideBrowserManagerOptions {
   openExternal: (url: string) => Promise<void>;
   tr: (zh: string, en: string) => string;
   onEvent: (event: SideBrowserEvent) => void;
+  onFocusChange?: () => void;
 }
 
 const MAX_SIDE_BROWSER_VIEWS = 16;
@@ -69,6 +70,7 @@ export class SideBrowserManager extends EventEmitter {
   private readonly openExternal: (url: string) => Promise<void>;
   private readonly tr: (zh: string, en: string) => string;
   private readonly onEvent: (event: SideBrowserEvent) => void;
+  private readonly onFocusChange?: () => void;
   private readonly views = new Map<string, ManagedView>();
   private browserSession: Session | null = null;
   private activeTabId: string | null = null;
@@ -83,6 +85,17 @@ export class SideBrowserManager extends EventEmitter {
     this.openExternal = options.openExternal;
     this.tr = options.tr;
     this.onEvent = options.onEvent;
+    this.onFocusChange = options.onFocusChange;
+  }
+
+  /** True when any attached side-browser WebContentsView currently holds keyboard focus. */
+  hasFocusedView(): boolean {
+    for (const entry of this.views.values()) {
+      if (entry.attached && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private ensureSession(): Session {
@@ -199,6 +212,8 @@ export class SideBrowserManager extends EventEmitter {
     this.views.set(cleanId, entry);
 
     const wc = view.webContents;
+    wc.on("focus", () => this.onFocusChange?.());
+    wc.on("blur", () => this.onFocusChange?.());
     wc.on("will-attach-webview", (event) => event.preventDefault());
     wc.on("will-navigate", (event, url) => {
       if (!isAllowedSideBrowserNavigation(url)) {

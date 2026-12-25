@@ -5,187 +5,637 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.core.aap.AapSession
+import dev.agentsanywhere.v3.core.composer.ExportContextFilters
+import dev.agentsanywhere.v3.core.composer.ExportContextToolCategory
+import dev.agentsanywhere.v3.core.composer.ExportContextToolDetail
+import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
-import dev.agentsanywhere.v3.core.composer.SessionExportBuilder
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AASwitch
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.pressable
-import kotlinx.serialization.json.JsonElement
+import dev.agentsanywhere.v3.core.composer.toArtifact
+import dev.agentsanywhere.v3.core.generated.ExportSessionContextResponse
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GroupedActionRow
+import dev.anywherelabs.uikit.GroupedCheckRow
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedNavigationRow
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedToggleRow
+import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.pressable
+import kotlinx.coroutines.CancellationException
+import java.text.NumberFormat
+import java.util.Locale
+
+private const val LARGE_TOKEN_THRESHOLD = 40_000L
+private val TOOL_CHAR_LIMITS = listOf(500, 1500, 4000, 0)
+
+private sealed interface ExportLoadState {
+    data object Loading : ExportLoadState
+    data class Ready(val response: ExportSessionContextResponse) : ExportLoadState
+    data object Unsupported : ExportLoadState
+    data class Failed(val message: String) : ExportLoadState
+}
 
 /**
- * 1:1 Android counterpart to iOS `ExportContextSheet.swift` (`导出上下文`).
+ * Backend-driven native Android counterpart to iOS `ExportContextSheet.swift` (`导出对话上下文`).
+ *
+ * Calls `aa.v3.Device/export_session_context` so full history is loaded and filtered on the device host
+ * with smart adaptive stops defaulting to the ~50% midpoint. Older Connectors show a clear update notice
+ * instead of running a divergent local fallback.
  */
 @Composable
 fun ExportContextSheet(
     visible: Boolean,
-    snapshot: JsonElement?,
-    session: AapSession?,
-    deviceName: String?,
+    deviceId: String?,
+    sessionId: String?,
+    onExportRequest: suspend (deviceId: String, sessionId: String, maxTurns: Int?, filters: ExportContextFilters) -> ExportSessionContextCallResult,
     onHandoffNewSession: (SessionExportArtifact) -> Unit,
     onCopyMarkdown: (SessionExportArtifact) -> Unit,
     onShareFile: (SessionExportArtifact) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = UIKit.colors
         val haptics = LocalHapticFeedback.current
-        var includeMetadata by remember(visible) { mutableStateOf(true) }
-        var includeToolSummary by remember(visible) { mutableStateOf(true) }
 
-        val artifact = remember(snapshot, session, deviceName, includeMetadata, includeToolSummary) {
-            SessionExportBuilder.buildContextMarkdown(
-                snapshot = snapshot,
-                session = session,
-                deviceName = deviceName,
-                includeMetadata = includeMetadata,
-                includeToolSummary = includeToolSummary,
-            )
+        var loadState by remember(visible, deviceId, sessionId) { mutableStateOf<ExportLoadState>(ExportLoadState.Loading) }
+        var filters by remember(visible, deviceId, sessionId) { mutableStateOf(ExportContextFilters.Default) }
+        var displayStopIndex by remember(visible, deviceId, sessionId) { mutableStateOf<Int?>(null) }
+        var requestedMaxTurns by remember(visible, deviceId, sessionId) { mutableStateOf<Int?>(null) }
+        var requestNonce by remember(visible, deviceId, sessionId) { mutableIntStateOf(0) }
+        var refreshing by remember(visible, deviceId, sessionId) { mutableStateOf(false) }
+        var refreshError by remember(visible, deviceId, sessionId) { mutableStateOf<String?>(null) }
+        var previewExpanded by remember(visible, deviceId, sessionId) { mutableStateOf(false) }
+        var showFiltersPage by remember(visible, deviceId, sessionId) { mutableStateOf(false) }
+
+        LaunchedEffect(visible, deviceId, sessionId, requestedMaxTurns, filters, requestNonce) {
+            if (!visible || deviceId.isNullOrBlank() || sessionId.isNullOrBlank()) return@LaunchedEffect
+            val hadReady = loadState is ExportLoadState.Ready
+            if (hadReady) {
+                refreshing = true
+            } else {
+                loadState = ExportLoadState.Loading
+            }
+            refreshError = null
+            try {
+                when (val result = onExportRequest(deviceId, sessionId, requestedMaxTurns, filters)) {
+                    ExportSessionContextCallResult.Unsupported -> {
+                        loadState = ExportLoadState.Unsupported
+                        showFiltersPage = false
+                    }
+                    is ExportSessionContextCallResult.Supported -> {
+                        val resp = result.response
+                        loadState = ExportLoadState.Ready(resp)
+                        if (displayStopIndex == null) {
+                            displayStopIndex = resp.selectedStopIndex.toInt()
+                        }
+                        refreshError = null
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "请稍后重试"
+                if (hadReady) {
+                    refreshError = msg
+                } else {
+                    loadState = ExportLoadState.Failed(msg)
+                }
+            } finally {
+                refreshing = false
+            }
         }
 
-        SheetHeader(title = "导出上下文") { onDismiss() }
+        val currentReady = (loadState as? ExportLoadState.Ready)?.response
 
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // Section 1: Content options
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AAText("内容选项", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 8.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                        .background(c.sheetCard)
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AAText("包含对话信息", font = AAFonts.body, color = c.label)
-                            AAText("标题、设备、Agent 与工作目录", font = AAFonts.caption, color = c.secondaryLabel)
+        if (showFiltersPage && currentReady != null) {
+            SheetHeader(title = "高级筛选", back = true) { showFiltersPage = false }
+            ExportContextFiltersPage(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                filters = filters,
+                response = currentReady,
+                onChangeFilters = { next ->
+                    filters = next
+                },
+            )
+            return@ModalSheet
+        }
+
+        SheetHeader(title = "导出对话上下文") { onDismiss() }
+
+        when (val state = loadState) {
+            ExportLoadState.Loading -> {
+                InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 16.dp) {
+                    GroupedSection {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UIKitSpinner(18.dp)
+                            UIKitText("正在整理对话上下文…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                         }
-                        AASwitch(checked = includeMetadata, onChange = { includeMetadata = it })
                     }
-                    AAHairline()
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AAText("包含工具调用摘要", font = AAFonts.body, color = c.label)
-                            AAText("保留工具名称与执行结果概览", font = AAFonts.caption, color = c.secondaryLabel)
+                }
+            }
+
+            ExportLoadState.Unsupported -> {
+                InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 16.dp) {
+                    GroupedSection {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            UIKitSymbol("ArrowUp", size = 26.dp, tint = c.secondaryLabel)
+                            UIKitText(
+                                "需要更新设备上的 Agents Anywhere",
+                                font = UIKitFonts.headline,
+                                color = c.label,
+                                align = TextAlign.Center,
+                            )
+                            UIKitText(
+                                "这台设备上的版本较旧，暂不支持导出对话上下文。请先更新该设备上的应用后再试。",
+                                font = UIKitFonts.subheadline,
+                                color = c.secondaryLabel,
+                                align = TextAlign.Center,
+                            )
                         }
-                        AASwitch(checked = includeToolSummary, onChange = { includeToolSummary = it })
                     }
                 }
             }
 
-            // Section 2: Preview
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AAText(artifact.fileName, font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1, modifier = Modifier.weight(1f))
-                    AAText("约 ${artifact.estimatedTokens} tokens", font = AAFonts.caption, color = c.secondaryLabel, mono = true)
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                        .background(c.sheetCard)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                ) {
-                    AAText(artifact.content, font = AAFonts.caption, color = c.label, mono = true)
-                }
-            }
-
-            // Section 3: Actions
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AAText("操作", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 8.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                        .background(c.sheetCard)
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
-                ) {
-                    ExportActionRow("交接给新对话", "SquarePen") {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onDismiss()
-                        onHandoffNewSession(artifact)
-                    }
-                    AAHairline()
-                    ExportActionRow("复制 Markdown", "Copy") {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCopyMarkdown(artifact)
-                        onDismiss()
-                    }
-                    AAHairline()
-                    ExportActionRow("导出文件…", "Share2") {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onDismiss()
-                        onShareFile(artifact)
+            is ExportLoadState.Failed -> {
+                InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 16.dp) {
+                    GroupedSection {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            UIKitSymbol("CircleAlert", size = 26.dp, tint = c.red)
+                            UIKitText(
+                                "无法导出对话上下文",
+                                font = UIKitFonts.headline,
+                                color = c.label,
+                                align = TextAlign.Center,
+                            )
+                            UIKitText(
+                                state.message,
+                                font = UIKitFonts.caption,
+                                color = c.secondaryLabel,
+                                align = TextAlign.Center,
+                            )
+                            GlassButton(
+                                title = "重试",
+                                symbol = "RefreshCw",
+                                onClick = { requestNonce += 1 },
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            is ExportLoadState.Ready -> {
+                val response = state.response
+                if (response.totalTurns == 0L) {
+                    InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 16.dp) {
+                        GroupedSection {
+                            Box(
+                                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                UIKitText("这个对话里还没有可导出的内容。", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                            }
+                        }
+                    }
+                    return@ModalSheet
+                }
+
+                val stops = response.turnStops.map { it.toInt() }
+                val lastIndex = (stops.size - 1).coerceAtLeast(0)
+                val activeIndex = if (stops.isEmpty()) 0 else (displayStopIndex ?: response.selectedStopIndex.toInt()).coerceIn(0, lastIndex)
+                val selectedTurns = stops.getOrElse(activeIndex) { response.includedTurns.toInt() }
+                val isAllTurns = stops.isEmpty() || activeIndex >= lastIndex
+                val totalTurns = response.totalTurns.toInt()
+                val largeTokens = response.estimatedTokens >= LARGE_TOKEN_THRESHOLD
+                val actionsDisabled = refreshing || response.charCount == 0L
+
+                InsetGroupedList(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    sectionSpacing = 14.dp,
+                ) {
+                    // 1. Recent turns pill slider card
+                    GroupedSection {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                UIKitText(
+                                    "导出轮数",
+                                    font = UIKitFonts.subheadline,
+                                    weight = 600,
+                                    color = c.label,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!isAllTurns) {
+                                    UIKitText(
+                                        "选全部",
+                                        font = UIKitFonts.caption,
+                                        color = c.secondaryLabel,
+                                        modifier = Modifier
+                                            .pressable(Press.Dim, label = "选全部") {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                displayStopIndex = lastIndex
+                                                requestedMaxTurns = 0
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                                UIKitText(
+                                    formatStopLabel(selectedTurns, totalTurns, isAllTurns),
+                                    font = UIKitFonts.subheadline,
+                                    weight = 600,
+                                    color = c.label,
+                                    tabularNums = true,
+                                )
+                            }
+
+                            PillStopSlider(
+                                stopCount = stops.size,
+                                selectedIndex = activeIndex,
+                                disabled = stops.size < 2,
+                                leadingLabel = "最近 1 轮",
+                                trailingLabel = "全部 $totalTurns 轮",
+                                onScrubIndex = { idx -> displayStopIndex = idx },
+                                onCommitIndex = { idx ->
+                                    displayStopIndex = idx
+                                    requestedMaxTurns = if (idx >= lastIndex) 0 else stops[idx]
+                                },
+                            )
+                        }
+                    }
+
+                    // 2. Compact live estimate + Advanced Filters entry
+                    GroupedSection {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (refreshing) {
+                                UIKitSpinner(13.dp)
+                            }
+                            UIKitText(
+                                "${response.includedTurns} 轮 · ${formatNumber(response.charCount)} 字 · 约 ${formatNumber(response.estimatedTokens)} tokens",
+                                font = UIKitFonts.caption,
+                                color = if (largeTokens) c.orange else c.secondaryLabel,
+                                tabularNums = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (
+                                response.modifiedFiles.isNotEmpty() &&
+                                filters.includeTools &&
+                                ExportContextToolCategory.EDIT in filters.enabledCategories
+                            ) {
+                                UIKitText(
+                                    "${response.modifiedFiles.size} 个修改文件",
+                                    font = UIKitFonts.caption,
+                                    color = c.secondaryLabel,
+                                    tabularNums = true,
+                                )
+                            }
+                        }
+
+                        GroupedDivider(indent = 18.dp)
+
+                        GroupedNavigationRow(
+                            title = if (filters.isDefault) "包含内容" else "包含内容 · 已自定义",
+                            subtitle = filterSummaryText(filters),
+                            value = "高级筛选",
+                            onClick = { showFiltersPage = true },
+                        )
+
+                        if (!refreshError.isNullOrBlank()) {
+                            GroupedDivider(indent = 18.dp)
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                UIKitText(
+                                    refreshError.orEmpty(),
+                                    font = UIKitFonts.caption,
+                                    color = c.red,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                UIKitText(
+                                    "重试",
+                                    font = UIKitFonts.caption,
+                                    weight = 600,
+                                    color = c.label,
+                                    modifier = Modifier
+                                        .pressable(Press.Dim, label = "重试") { requestNonce += 1 }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+
+                        if (largeTokens) {
+                            GroupedDivider(indent = 18.dp)
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                UIKitSymbol("TriangleAlert", size = 15.dp, tint = c.orange, modifier = Modifier.padding(top = 1.dp))
+                                UIKitText(
+                                    "预估 Token 较大，建议缩小导出轮数范围或在高级筛选中精简工具详情。",
+                                    font = UIKitFonts.caption,
+                                    color = c.orange,
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Collapsible Markdown preview
+                    GroupedSection {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .pressable(Press.Dim, label = "预览导出内容") { previewExpanded = !previewExpanded }
+                                .padding(horizontal = 18.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            UIKitSymbol(
+                                if (previewExpanded) "ChevronDown" else "ChevronRight",
+                                size = 14.dp,
+                                tint = c.secondaryLabel,
+                            )
+                            UIKitText(
+                                "预览导出内容（${response.fileName}）",
+                                font = UIKitFonts.subheadline,
+                                color = c.secondaryLabel,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (previewExpanded) {
+                            GroupedDivider(indent = 18.dp)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp),
+                            ) {
+                                UIKitText(
+                                    response.markdown,
+                                    font = UIKitFonts.caption,
+                                    color = c.secondaryLabel,
+                                    mono = true,
+                                )
+                            }
+                        }
+                    }
+
+                    // 4. Primary actions
+                    GroupedSection(header = "操作") {
+                        val artifact = response.toArtifact()
+                        GroupedActionRow(
+                            title = "交接给新对话",
+                            symbol = "SquarePen",
+                            enabled = !actionsDisabled,
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismiss()
+                            onHandoffNewSession(artifact)
+                        }
+                        GroupedDivider(indent = 56.dp)
+                        GroupedActionRow(
+                            title = "复制 Markdown",
+                            symbol = "Copy",
+                            enabled = !actionsDisabled,
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCopyMarkdown(artifact)
+                            onDismiss()
+                        }
+                        GroupedDivider(indent = 56.dp)
+                        GroupedActionRow(
+                            title = "导出文件…",
+                            symbol = "Share2",
+                            enabled = !actionsDisabled,
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismiss()
+                            onShareFile(artifact)
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ExportActionRow(title: String, symbol: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .pressable(Press.Dim, onClick = onClick)
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AASymbol(symbol, size = 18.dp, tint = AA.colors.secondaryLabel)
-        AAText(title, font = AAFonts.body, color = AA.colors.label, modifier = Modifier.weight(1f))
+private fun ExportContextFiltersPage(
+    modifier: Modifier,
+    filters: ExportContextFilters,
+    response: ExportSessionContextResponse,
+    onChangeFilters: (ExportContextFilters) -> Unit,
+) {
+    val c = UIKit.colors
+    InsetGroupedList(modifier = modifier, sectionSpacing = 14.dp) {
+        GroupedSection(header = "内容选项") {
+            GroupedToggleRow(
+                title = "对话基本信息",
+                subtitle = "标题、源 Agent、设备与工作目录",
+                checked = filters.includeMetadata,
+                onCheckedChange = { onChangeFilters(filters.copy(includeMetadata = it)) },
+            )
+            GroupedDivider(indent = 18.dp)
+            GroupedToggleRow(
+                title = "附件与文件引用清单",
+                checked = filters.includeUserAttachments,
+                onCheckedChange = { onChangeFilters(filters.copy(includeUserAttachments = it)) },
+            )
+            GroupedDivider(indent = 18.dp)
+            GroupedToggleRow(
+                title = "思考过程",
+                subtitle = if (response.availableThinkingCount > 0L) {
+                    "可能显著增加 Token 数 · ${response.availableThinkingCount}"
+                } else {
+                    "可能显著增加 Token 数"
+                },
+                checked = filters.includeThinking,
+                onCheckedChange = { onChangeFilters(filters.copy(includeThinking = it)) },
+            )
+            GroupedDivider(indent = 18.dp)
+            GroupedToggleRow(
+                title = "任务计划与压缩摘要",
+                checked = filters.includePlans && filters.includeCompactions,
+                onCheckedChange = { onChangeFilters(filters.copy(includePlans = it, includeCompactions = it)) },
+            )
+            GroupedDivider(indent = 18.dp)
+            GroupedToggleRow(
+                title = "工具与文件改动",
+                subtitle = "记录修改的文件与工具运行情况",
+                checked = filters.includeTools,
+                onCheckedChange = { onChangeFilters(filters.copy(includeTools = it)) },
+            )
+        }
+
+        if (filters.includeTools) {
+            GroupedSection(header = "工具详细程度") {
+                GroupedCheckRow(
+                    title = "仅文件与次数",
+                    subtitle = "仅列修改的文件路径与各工具运行次数，不含 Diff 或输出内容",
+                    selected = filters.toolDetail == ExportContextToolDetail.COMPACT,
+                    onClick = { onChangeFilters(filters.copy(toolDetail = ExportContextToolDetail.COMPACT)) },
+                )
+                GroupedDivider(indent = 18.dp)
+                GroupedCheckRow(
+                    title = "逐条标题",
+                    selected = filters.toolDetail == ExportContextToolDetail.SUMMARY,
+                    onClick = { onChangeFilters(filters.copy(toolDetail = ExportContextToolDetail.SUMMARY)) },
+                )
+                GroupedDivider(indent = 18.dp)
+                GroupedCheckRow(
+                    title = "含输入输出与 Diff",
+                    selected = filters.toolDetail == ExportContextToolDetail.FULL,
+                    onClick = { onChangeFilters(filters.copy(toolDetail = ExportContextToolDetail.FULL)) },
+                )
+            }
+
+            if (filters.toolDetail == ExportContextToolDetail.FULL) {
+                GroupedSection(header = "单条工具内容截断上限") {
+                    TOOL_CHAR_LIMITS.forEachIndexed { idx, limit ->
+                        if (idx > 0) GroupedDivider(indent = 18.dp)
+                        GroupedCheckRow(
+                            title = if (limit == 0) "不截断" else "${formatNumber(limit.toLong())} 字",
+                            selected = filters.maxToolChars == limit,
+                            onClick = { onChangeFilters(filters.copy(maxToolChars = limit)) },
+                        )
+                    }
+                }
+            }
+
+            GroupedSection(header = "工具类型") {
+                val categoryRows = listOf(
+                    Triple(ExportContextToolCategory.READ_SEARCH, "读取与搜索", response.availableToolCounts.readSearch),
+                    Triple(ExportContextToolCategory.EDIT, "文件改动", response.availableToolCounts.edit),
+                    Triple(ExportContextToolCategory.EXECUTE, "终端命令", response.availableToolCounts.execute),
+                    Triple(ExportContextToolCategory.WEB_OTHER, "网页与其他", response.availableToolCounts.webOther),
+                    Triple(ExportContextToolCategory.SUBAGENT, "子代理", response.availableToolCounts.subagent),
+                )
+                categoryRows.forEachIndexed { idx, (category, label, count) ->
+                    if (idx > 0) GroupedDivider(indent = 18.dp)
+                    val enabled = category in filters.enabledCategories
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pressable(Press.Dim, label = label) {
+                                val nextSet = filters.enabledCategories.toMutableSet()
+                                if (enabled) nextSet.remove(category) else nextSet.add(category)
+                                onChangeFilters(filters.copy(enabledCategories = nextSet))
+                            }
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        UIKitText(label, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                        Box(
+                            Modifier
+                                .clip(ContinuousCapsule)
+                                .background(c.groupedFill)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            UIKitText(count.toString(), font = UIKitFonts.caption, color = c.secondaryLabel, tabularNums = true)
+                        }
+                        if (enabled) {
+                            UIKitSymbol("CircleCheck", size = 19.dp, tint = c.label)
+                        } else {
+                            Box(
+                                Modifier
+                                    .alpha(0.35f)
+                                    .padding(2.dp),
+                            ) {
+                                UIKitSymbol("Check", size = 15.dp, tint = c.tertiaryLabel)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!filters.isDefault) {
+            GroupedSection {
+                GroupedActionRow("恢复默认筛选", centered = true) {
+                    onChangeFilters(ExportContextFilters.Default)
+                }
+            }
+        }
     }
+}
+
+private fun formatStopLabel(turns: Int, total: Int, isAll: Boolean): String = when {
+    total <= 0 -> "全部 0 轮"
+    isAll -> "全部 $total 轮"
+    turns == 1 -> "最近 1 轮"
+    else -> "最近 $turns 轮"
+}
+
+private fun formatNumber(n: Long): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
+
+private fun filterSummaryText(filters: ExportContextFilters): String {
+    if (filters.isDefault) return "对话内容、修改文件记录、工具次数摘要"
+    val parts = mutableListOf<String>()
+    if (filters.includeTools) {
+        when (filters.toolDetail) {
+            ExportContextToolDetail.COMPACT -> {
+                if (ExportContextToolCategory.EDIT in filters.enabledCategories) parts.add("修改文件记录")
+                parts.add("工具次数摘要")
+            }
+            ExportContextToolDetail.SUMMARY -> parts.add("逐条工具标题")
+            ExportContextToolDetail.FULL -> parts.add("完整工具与 Diff")
+        }
+    }
+    if (filters.includeThinking) parts.add("思考过程")
+    if (filters.includePlans || filters.includeCompactions) parts.add("任务计划")
+    return if (parts.isEmpty()) "仅对话内容" else parts.joinToString("、")
 }

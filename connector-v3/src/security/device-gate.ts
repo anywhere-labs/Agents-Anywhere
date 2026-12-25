@@ -1,3 +1,24 @@
+/**
+ * Central authorization & caller-identity gate enforcing physical isolation across `LocalMesh`,
+ * `RemoteMesh`, and `LanMesh`, `Noise_IK` E2EE peer verification, collaborator ACLs, and
+ * instantaneous live revocation.
+ *
+ * Invariants:
+ * - Surface isolation: `LocalMesh` never serves `aa.v3.DeviceAdmin`; `RemoteMesh` never serves
+ *   `aa.v3.LocalAdmin`. `DIRECT_CALL_FORBIDDEN_SERVICES` (`Agents`, `Logs`, `Previews`) never open
+ *   to MCP/control-plane direct calls.
+ * - Mandatory pure `Noise_IK`: `authorizeE2EPeer` / `authorizeLanE2EPeer` require `ctx.tunnel.sealed`,
+ *   non-empty `peerKey`, and absent `pairingId` (rejecting `Noise_IKpsk2` and `Noise_NK`).
+ * - Shrink-only collaborator role: `paired.role === "collaborator"` stays pinned to collaborator
+ *   even if the control plane asserts an owner principal; `COLLABORATOR_ALLOWED_METHODS` must mirror
+ *   `server-v3`'s `COLLABORATOR_TUNNEL_SERVICE_METHODS` 1:1 (`aa.v3.Logs` is owner-only).
+ * - Live revocation: `revokeClient` immediately aborts all tracked in-flight calls/streams via
+ *   per-peer `AbortController`.
+ *
+ * Gotchas:
+ * - `LAN_DEVICE_RELAY_METHODS` are allowed strictly at `hop === 0`; `AsyncLocalStorage` (`runWithCaller`)
+ *   carries `CallerIdentity` to downstream handlers.
+ */
 import {
   PermissionDeniedError,
   UnauthenticatedError,
@@ -155,6 +176,7 @@ export const COLLABORATOR_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<strin
       "reorder_session_tabs",
       "rename_session",
       "set_session_archived",
+      "export_session_context",
       "watch",
     ]),
   ],
@@ -192,6 +214,11 @@ export const LAN_DEVICE_BASE_METHODS: ReadonlySet<string> = new Set([
   "reorder_session_tabs",
   "rename_session",
   "set_session_archived",
+  "export_session_context",
+  "get_orches_setup_status",
+  "install_orches_cli",
+  "uninstall_orches_cli",
+  "install_orches_skills",
   "fs_list",
   "fs_search",
   "fs_stat",

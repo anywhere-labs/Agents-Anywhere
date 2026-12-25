@@ -243,9 +243,11 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       expect(store.get().messages.map((message) => message.id)).toEqual(["item_current"])
       expect(store.get().has_more).toBe(true)
 
+      // Even before the older page is loaded (`has_more: true`), rewinding the first visible turn
+      // fetches the true predecessor turn instead of silently sending `after_turn_id: null` and wiping earlier turns.
       await manager.rewindSession(device, sessionId, "item_current")
       expect(unary).toHaveBeenLastCalledWith(expect.any(String), "rewind", expect.objectContaining({
-        after_turn_id: null,
+        after_turn_id: "turn_older",
       }), expect.anything())
 
       await load()
@@ -254,6 +256,10 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
       await manager.rewindSession(device, sessionId, "item_current")
       expect(unary).toHaveBeenLastCalledWith(expect.any(String), "rewind", expect.objectContaining({
         after_turn_id: "turn_older",
+      }), expect.anything())
+      await manager.rewindSession(device, sessionId, "item_older")
+      expect(unary).toHaveBeenLastCalledWith(expect.any(String), "rewind", expect.objectContaining({
+        after_turn_id: null,
       }), expect.anything())
     } finally {
       await watch.return()

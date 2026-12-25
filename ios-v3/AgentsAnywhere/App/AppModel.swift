@@ -163,6 +163,7 @@ enum MainDestination: Hashable {
     case conversation(deviceID: String, sessionID: String)
     case device(deviceID: String)
     case drive(path: String)
+    case orches
 }
 
 struct SidebarProjectGroup: Identifiable, Hashable {
@@ -222,10 +223,12 @@ final class AppModel {
     let push: PushCoordinator
     let liveActivity: LiveActivityCoordinator
     let updateChecker: AppUpdateChecker
+    let telemetry: TelemetryReporter
     @ObservationIgnored weak var observedConversation: ConversationModel?
 
     var cache: LocalCache?
     var merger = SessionMerger()
+    var projectsStore = DeviceProjectsStore()
     private var devicesWatchTask: Task<Void, Never>?
     private var sessionsTask: Task<Void, Never>?
     private var deviceSessionWatchTasks: [String: Task<Void, Never>] = [:]
@@ -241,9 +244,13 @@ final class AppModel {
     private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
     private var lastNetworkSignature: String?
     private var reconnectDebounceTask: Task<Void, Never>?
-    @ObservationIgnored private var interruptTracker = SessionInterruptTracker()
-    @ObservationIgnored private var observedSessionStates: [String: String] = [:]
-    @ObservationIgnored private var lastPublishedBadgeCount: Int?
+    @ObservationIgnored var interruptTracker = SessionInterruptTracker()
+    @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
+    @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
+    @ObservationIgnored var lastPublishedBadgeCount: Int?
+    @ObservationIgnored var isHydratingPushPreferences = false
+    @ObservationIgnored var hasRecordedPushTelemetryThisSession = false
+    var telemetryEnabled: Bool = UserDefaultsTelemetryPreferencesStore().isEnabled()
 
     static let lanWorkbenchActiveKey = "aa.v3.lanWorkbenchActive"
     var hasResolvedAuth = false
@@ -266,6 +273,7 @@ final class AppModel {
     var lanRelayedPeersByHost: [String: [LanRelayedDeviceMeta]] = [:]
     var lanRelayedPeers: [String: LanRelayedDeviceMeta] = [:]
     var lanRevision: UInt64 = 0
+    @ObservationIgnored var authSessionEpoch: UInt64 = 0
     var connectivityEpoch: Int = 0
     var currentUser: UserView?
     var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
@@ -275,6 +283,45 @@ final class AppModel {
     var helpCenterURL: URL {
         HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText)
     }
+
+    /// Resolves a Help Center URL with an optional validated kebab-case slug (e.g. `orches`, `agents/codex`).
+    func helpCenterURL(slug: String?) -> URL {
+        guard let slug = Self.validatedHelpSlug(slug) else {
+            return helpCenterURL
+        }
+        return HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText, path: "/help/\(slug)")
+    }
+
+    static func validatedHelpSlug(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        for part in parts {
+            guard !part.isEmpty, part.count <= 64,
+                  let first = part.first, (first.isASCII && (first.isLowercase || first.isNumber)),
+                  part.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") })
+            else { return nil }
+        }
+        return parts.map(String.init).joined(separator: "/")
+    }
+
+    static func validatedDeviceTab(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "overview", "conversations", "terminals", "files", "previews", "logs":
+            return key
+        case "sessions":
+            return "conversations"
+        default:
+            return nil
+        }
+    }
+
+    /// Pending initial tab requested for `.device(deviceID:)` via `aa://devices/<id>?tab=<tab>`.
+    @ObservationIgnored var pendingDeviceTab: (deviceID: String, tab: String)?
 
     /// Resolves `currentUser.avatarURL` (supporting both absolute OIDC avatar URLs and server-relative paths).
     var currentUserAvatarURL: URL? {
@@ -346,10 +393,15 @@ final class AppModel {
         didSet {
             liveActivity.handleEnteredDestination(destination)
             syncLiveActivity()
+            if destination != oldValue {
+                recordTelemetryDestination(destination)
+            }
         }
     }
     let subscriptionUsageStore = SubscriptionUsageStore()
     var showingSettings = false
+    /// Optional target section when opening Settings via an `aa://settings/<section>` navigation link.
+    var pendingSettingsSection: String? = nil
     var showingAddDevice = false
     var showingUpdateSheet = false
     var updateState: AppUpdateState
@@ -451,6 +503,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnlyWhenBackground, forKey: "aa.v3.notifyOnlyWhenBackground")
             broadcastChromePrefs()
+            schedulePreferenceSyncToServer()
         }
     }
 
@@ -458,6 +511,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifySound, forKey: "aa.v3.notifySound")
             broadcastChromePrefs()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifySound: notifySound))
         }
     }
 
@@ -465,6 +519,23 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnApproval, forKey: "aa.v3.notifyOnApproval")
             broadcastChromePrefs()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnApproval: notifyOnApproval))
+        }
+    }
+
+    var notifyOnQuestion: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnQuestion") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifyOnQuestion, forKey: "aa.v3.notifyOnQuestion")
+            broadcastChromePrefs()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnQuestion: notifyOnQuestion))
+        }
+    }
+
+    var notifyQuestionSound: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyQuestionSound") as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(notifyQuestionSound, forKey: "aa.v3.notifyQuestionSound")
+            broadcastChromePrefs()
+            schedulePreferenceSyncToServer()
         }
     }
 
@@ -472,6 +543,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnComplete, forKey: "aa.v3.notifyOnComplete")
             broadcastChromePrefs()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnComplete: notifyOnComplete))
         }
     }
 
@@ -479,6 +551,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnError, forKey: "aa.v3.notifyOnError")
             broadcastChromePrefs()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnError: notifyOnError))
         }
     }
 
@@ -495,12 +568,28 @@ final class AppModel {
     var liveActivitiesEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivitiesEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveActivitiesEnabled, forKey: "aa.v3.liveActivitiesEnabled")
-            syncLiveActivity()
+            schedulePreferenceSyncToServer()
+        }
+    }
+
+    var liveActivityPushToStartEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityPushToStartEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveActivityPushToStartEnabled, forKey: "aa.v3.liveActivityPushToStartEnabled")
+            schedulePreferenceSyncToServer()
+        }
+    }
+
+    var liveActivityExpandOnProgress: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityExpandOnProgress") as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(liveActivityExpandOnProgress, forKey: "aa.v3.liveActivityExpandOnProgress")
+            schedulePreferenceSyncToServer()
         }
     }
 
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
     @ObservationIgnored var onPresentToast: ((_ message: String, _ tone: String, _ actionTitle: String?, _ onAction: (() -> Void)?) -> Void)?
+    @ObservationIgnored var onEnsurePushPermissionIfSupported: ((IosPushRoute) -> Void)?
+    @ObservationIgnored var onEnsureLocalNotificationPermission: (() -> Void)?
 
     func showToast(
         _ message: String,
@@ -522,6 +611,8 @@ final class AppModel {
             "notify_only_when_background": .bool(notifyOnlyWhenBackground),
             "notify_sound": .bool(notifySound),
             "notify_on_approval": .bool(notifyOnApproval),
+            "notify_on_question": .bool(notifyOnQuestion),
+            "notify_question_sound": .bool(notifyQuestionSound),
             "notify_on_complete": .bool(notifyOnComplete),
             "notify_on_error": .bool(notifyOnError),
             "notify_shared_activity": .bool(notifySharedActivity),
@@ -547,11 +638,19 @@ final class AppModel {
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let liveActivity = LiveActivityCoordinator(auth: auth)
+        let notificationDedup = SharedNotificationEventDedup()
+        let liveActivity = LiveActivityCoordinator(auth: auth, eventDedup: notificationDedup)
+        let telemetry = Self.makeTelemetryReporter(auth: auth)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
-        let updateChecker = AppUpdateChecker(currentVersion: currentVersion, preferences: updatePrefs)
-        let initialAllowPrerelease = updatePrefs.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(currentVersion)
+        let updateChecker = AppUpdateChecker(
+            currentVersion: currentVersion,
+            preferences: updatePrefs,
+            alphaOnly: AppChannelConfig.current.isAlpha
+        )
+        let initialAllowPrerelease = AppChannelConfig.current.isAlpha
+            ? true
+            : (updatePrefs.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(currentVersion))
         let initialUpdateState = AppUpdateState(
             currentVersion: currentVersion,
             status: .idle,
@@ -572,11 +671,28 @@ final class AppModel {
         self.tunnels = tunnels
         self.pairing = pairing
         self.push = push
+        self.notificationDedup = notificationDedup
         self.liveActivity = liveActivity
         self.updateChecker = updateChecker
+        self.telemetry = telemetry
         self.updateState = initialUpdateState
         let weakBox = WeakAppModelBox(self)
-        Task { [tunnels] in
+        liveActivity.onActivityStarted = {
+            Task { @MainActor in
+                weakBox.value?.recordTelemetryFeature(.liveActivity)
+            }
+        }
+        Task { [tunnels, telemetry] in
+            await tunnels.setConnectionResultHandler { connection, outcome, latencyMs, errorCode in
+                Task {
+                    await telemetry.recordConnectionResult(
+                        connection: connection,
+                        outcome: outcome,
+                        latencyMs: latencyMs,
+                        errorCode: errorCode
+                    )
+                }
+            }
             await tunnels.setClientRevokedHandler { deviceID in
                 Task { @MainActor in
                     await weakBox.value?.handleRemoteClientRevoked(deviceID: deviceID)
@@ -674,12 +790,13 @@ final class AppModel {
             return
         }
         #endif
-        updateState = next
+        let live = await updateChecker.currentState()
+        updateState = live == next ? next : live
     }
 
     func setAllowPrereleaseUpdates(_ allow: Bool) async {
         let next = await updateChecker.setAllowPrerelease(allow)
-        updateState = next
+        updateState = await updateChecker.currentState()
         if next.status == .idle {
             await checkForAppUpdates(manual: false)
         }
@@ -690,8 +807,8 @@ final class AppModel {
         #if DEBUG
         debugPinnedUpdatePreview = false
         #endif
-        let next = await updateChecker.ignoreVersion(version)
-        updateState = next
+        _ = await updateChecker.ignoreVersion(version)
+        updateState = await updateChecker.currentState()
         showingUpdateSheet = false
     }
 
@@ -715,8 +832,9 @@ final class AppModel {
 
     func applyDebugUpdatePreview(version: String, openSheet: Bool = false) {
         debugPinnedUpdatePreview = true
+        let appDisplayName = AppChannelConfig.current.displayName
         let sampleHTML = """
-        <h2>Agents Anywhere v\(version)</h2>
+        <h2>\(appDisplayName) v\(version)</h2>
         <h3>主要更新</h3>
         <ul>
           <li><strong>应用内更新提醒</strong>：自动检测 GitHub Releases 新版本，侧边栏底部账号右侧安静提示并支持查看完整更新说明。</li>
@@ -731,7 +849,7 @@ final class AppModel {
         let release = GitHubReleaseEntry(
             tag: tag,
             version: version.hasPrefix("v") ? String(version.dropFirst()) : version,
-            title: "Agents Anywhere \(tag)",
+            title: "\(appDisplayName) \(tag)",
             htmlURL: URL(string: "https://github.com/anywhere-labs/Agents-Anywhere/releases/tag/\(tag)")!,
             releaseDate: "2026-12-15T08:00:00Z",
             releaseNotes: cleaned.markdown,
@@ -777,6 +895,7 @@ final class AppModel {
 
     func bootstrap() async {
         defer { hasResolvedAuth = true }
+        startTelemetryIfNeeded()
         startAppUpdateChecksIfNeeded()
         #if DEBUG
         if await DebugLaunch.apply(to: self) {
@@ -913,6 +1032,7 @@ final class AppModel {
             self.serverWebOrigin = nil
         }
         self.currentUser = user
+        self.authSessionEpoch &+= 1
         await tunnels.setClientUserName(user.displayName)
         if activateImmediately {
             self.isSignedIn = true
@@ -978,8 +1098,14 @@ final class AppModel {
 
     private static let isoFormatter = ISO8601DateFormatter()
 
-    func prependSession(_ session: AAPSession, deviceID: String, previewTitle: String? = nil) {
+    func prependSession(
+        _ session: AAPSession,
+        deviceID: String,
+        previewTitle: String? = nil,
+        forkedFromSessionID: String? = nil
+    ) {
         let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+        seedForkedOrCreatedSession(item, inheritedFrom: forkedFromSessionID)
         merger.prependSession(item, previewTitle: previewTitle)
         let nextMerged = merger.mergedSessions(sortMode: sortMode)
         if mergedSessions != nextMerged {
@@ -1001,6 +1127,7 @@ final class AppModel {
     }
 
     func signOut() async {
+        authSessionEpoch &+= 1
         devicesWatchTask?.cancel()
         devicesWatchTask = nil
         sessionsTask?.cancel()
@@ -1011,7 +1138,7 @@ final class AppModel {
         if let cid = try? await auth.clientID() {
             await push.unregister(clientID: cid)
         }
-        liveActivity.endAll()
+        await liveActivity.handleSignOut()
         await tunnels.setClientUserName(nil)
         await tunnels.closeAll()
         await control.close()
@@ -1031,6 +1158,7 @@ final class AppModel {
         self.remoteSharedDeviceColors = [:]
         self.merger = SessionMerger()
         self.mergedSessions = []
+        self.projectsStore.resetAll()
         self.deviceProjects = [:]
         self.deviceSortModes = [:]
         self.deviceScratchRoots = [:]
@@ -1045,8 +1173,10 @@ final class AppModel {
         self.deviceAgentMetadataLoaded = []
         self.subscriptionUsageStore.clearAll()
         self.interruptTracker.removeAll()
-        self.observedSessionStates.removeAll()
+        self.sessionNotificationTracker.removeAll()
+        self.notificationDedup.removeAll()
         self.lastPublishedBadgeCount = nil
+        self.hasRecordedPushTelemetryThisSession = false
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
         self.destination = .newSession()
         self.devicesLoaded = false
@@ -1057,10 +1187,12 @@ final class AppModel {
         isAppInForeground = false
         backgroundedAt = Date()
         stopAllDeviceSessionWatchers()
+        handleTelemetryDidEnterBackground()
     }
 
     func handleForegroundWake() async {
         isAppInForeground = true
+        handleTelemetryForegroundWake()
         let awayDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         Task { [weak self] in
@@ -1073,7 +1205,9 @@ final class AppModel {
         observedConversation?.prepareForForegroundResume(awayDuration: awayDuration)
         await recoverConnections(forceWatcherRestart: true, awayDuration: awayDuration)
         if isSignedIn {
-            await syncPushRegistration()
+            await syncPushRegistration(ensureSystemPermission: true)
+        } else if isLanOnlyMode, pushEnabledByUser {
+            onEnsureLocalNotificationPermission?()
         }
     }
 
@@ -1126,172 +1260,6 @@ final class AppModel {
         lastSidebarProjectsRefreshAt = now
         for device in devices where isDeviceAccessible(device) {
             Task { await self.refreshDeviceProjects(deviceID: device.id) }
-        }
-    }
-
-    func handleAPNsDeviceToken(_ tokenData: Data) async {
-        await push.setAPNsDeviceToken(tokenData)
-        await syncPushRegistration()
-    }
-
-    func handleJPushRegistrationID(_ registrationID: String) async {
-        await push.setJPushRegistrationID(registrationID)
-        await syncPushRegistration()
-    }
-
-    func setPushEnabled(_ enabled: Bool) async {
-        pushEnabledByUser = enabled
-        UserDefaults.standard.set(enabled, forKey: "aa.v3.pushEnabled")
-        await syncPushRegistration()
-    }
-
-    func syncPushRegistration() async {
-        guard isSignedIn, let cid = try? await auth.clientID() else { return }
-        pushState = await push.syncRegistration(clientID: cid, enabledByUser: pushEnabledByUser)
-    }
-
-    /// Hydrates synced shared/collaborator notification preference (`GET /push/preferences`).
-    /// Silently preserves the local preference when talking to older servers (404/405) or offline.
-    func hydratePushPreferences() async {
-        guard isSignedIn else { return }
-        if let remote = try? await auth.fetchPushPreferences() {
-            if notifySharedActivity != remote.notifySharedActivity {
-                notifySharedActivity = remote.notifySharedActivity
-            }
-        }
-    }
-
-    /// Optimistically toggles shared/collaborator notifications and syncs `PUT /push/preferences`.
-    /// Silently degrades to local-only persistence on older servers (404/405), and rolls back on real errors.
-    func setNotifySharedActivity(_ enabled: Bool) async {
-        let previous = notifySharedActivity
-        notifySharedActivity = enabled
-        guard isSignedIn else { return }
-        isSavingNotifySharedActivity = true
-        defer { isSavingNotifySharedActivity = false }
-        do {
-            if let remote = try await auth.updatePushPreferences(notifySharedActivity: enabled) {
-                if notifySharedActivity != remote.notifySharedActivity {
-                    notifySharedActivity = remote.notifySharedActivity
-                }
-            }
-        } catch {
-            notifySharedActivity = previous
-            showToast("无法同步共享通知偏好，请检查网络后重试", tone: "error")
-        }
-    }
-
-    func markSessionInterrupted(deviceID: String, sessionID: String) {
-        interruptTracker.markInterrupted(deviceID: deviceID, sessionID: sessionID)
-    }
-
-    func clearSessionInterrupted(deviceID: String, sessionID: String) {
-        interruptTracker.clear(deviceID: deviceID, sessionID: sessionID)
-    }
-
-    func syncUnreadBadgeCount() {
-        let sharedDeviceIDs = Set(devices.filter(\.isShared).map(\.id))
-        let count = SessionNotificationPolicy.computeUnreadBadgeCount(
-            sessions: mergedSessions,
-            sharedDeviceIDs: sharedDeviceIDs,
-            currentUserID: currentUser?.id,
-            notifyEnabled: isSignedIn && pushEnabledByUser,
-            notifySharedActivity: notifySharedActivity
-        )
-        guard lastPublishedBadgeCount != count else { return }
-        lastPublishedBadgeCount = count
-        Task {
-            try? await UNUserNotificationCenter.current().setBadgeCount(count)
-        }
-    }
-
-    private func seedObservedSessionStates(_ sessions: [MergedSessionItem]) {
-        for session in sessions {
-            observedSessionStates[session.compositeKey] = session.state
-        }
-    }
-
-    private func evaluateLiveSessionNotification(deviceID: String, session: MergedSessionItem) {
-        let key = session.compositeKey
-        let previousState = observedSessionStates[key]
-        observedSessionStates[key] = session.state
-        guard let kind = SessionNotificationPolicy.detectTransition(
-            previousState: previousState,
-            nextState: session.state
-        ) else {
-            return
-        }
-
-        let locallyInterrupted = (kind == .complete || kind == .error)
-            ? interruptTracker.consumeIfRecent(deviceID: deviceID, sessionID: session.sessionID)
-            : false
-        if SessionNotificationPolicy.shouldSuppressManualInterrupt(
-            kind: kind,
-            locallyInterrupted: locallyInterrupted,
-            lastInterruptedAt: session.lastInterruptedAt
-        ) {
-            return
-        }
-
-        let dev = devices.first(where: { $0.id == deviceID })
-        let isSharedActivity = SessionNotificationPolicy.isSharedActivitySession(
-            isSharedDevice: dev?.isShared == true,
-            lastActorRole: session.lastActorRole,
-            lastActorUserID: session.lastActorUserID,
-            currentUserID: currentUser?.id
-        )
-        let isViewingTarget: Bool
-        if case .conversation(let activeDeviceID, let activeSessionID) = destination {
-            isViewingTarget = activeDeviceID == deviceID && activeSessionID == session.sessionID
-        } else {
-            isViewingTarget = false
-        }
-        let prefs = SessionNotificationPreferences(
-            enabled: pushEnabledByUser,
-            onApproval: notifyOnApproval,
-            onComplete: notifyOnComplete,
-            onError: notifyOnError,
-            notifySharedActivity: notifySharedActivity,
-            onlyWhenBackground: notifyOnlyWhenBackground
-        )
-        guard SessionNotificationPolicy.shouldDeliver(
-            kind: kind,
-            prefs: prefs,
-            isSharedActivity: isSharedActivity,
-            isAppForeground: isAppInForeground,
-            isViewingTarget: isViewingTarget
-        ) else {
-            return
-        }
-
-        let encrypted = dev?.modeHint == "encrypted"
-        let deviceName = resolveDeviceDisplayName(deviceID: deviceID)
-        let agentDisplay = SessionAgentIcon.displayName(for: session.agent)
-        let resolvedColor = DevicePalette.resolve(deviceID: deviceID, customColorID: dev?.color).id
-        let title: String
-        switch kind {
-        case .approval: title = "等待审批"
-        case .complete: title = "回复已完成"
-        case .error: title = "运行出错"
-        }
-        let sessionLabel = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = sessionLabel.isEmpty
-            ? "\(agentDisplay) · \(deviceName)"
-            : "\(sessionLabel) · \(deviceName)"
-        let soundEnabled = notifySound
-        Task {
-            try? await LocalNotificationDispatcher.postSessionAlert(
-                title: title,
-                body: body,
-                deviceID: deviceID,
-                sessionID: encrypted ? nil : session.sessionID,
-                eventType: kind.pushEventType,
-                encryptedDevice: encrypted,
-                agentID: encrypted ? nil : session.agent,
-                deviceColor: resolvedColor,
-                soundEnabled: soundEnabled,
-                forceForegroundBanner: true
-            )
         }
     }
 
@@ -1393,19 +1361,6 @@ final class AppModel {
             destination = .newSession()
         }
         syncLiveActivity()
-    }
-
-    func syncLiveActivity() {
-        guard hasActiveWorkspace else { return }
-        liveActivity.sync(
-            enabled: liveActivitiesEnabled,
-            devices: devices,
-            mergedSessions: mergedSessions,
-            currentDestination: destination,
-            observedConversation: observedConversation,
-            notifySharedActivity: notifySharedActivity,
-            currentUserID: currentUser?.id
-        )
     }
 
     func notifyTrustStateChanged() {
@@ -1733,98 +1688,6 @@ final class AppModel {
         }
     }
 
-    func ensureProjectID(deviceID: String, cwd: String, name: String) async throws -> String {
-        if let existing = deviceProjects[deviceID]?.first(where: { !$0.archived && SidebarTree.projectCwdOf($0.cwd) == SidebarTree.projectCwdOf(cwd) }) {
-            return existing.id
-        }
-        let created = try await createProject(deviceID: deviceID, cwd: cwd, name: name)
-        return created.id
-    }
-
-    func reorderProject(
-        _ project: ResolvedSidebarProject,
-        within list: [ResolvedSidebarProject],
-        toIndex: Int
-    ) async throws {
-        let samePartition = list.filter { $0.deviceID == project.deviceID && $0.pinned == project.pinned }
-        guard let fromIndex = samePartition.firstIndex(where: { $0.id == project.id }),
-              toIndex >= 0, toIndex < samePartition.count, fromIndex != toIndex
-        else { return }
-
-        let targetID = try await ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
-        var without = samePartition
-        without.remove(at: fromIndex)
-        let insertAt = min(toIndex, without.count)
-        let prevProj = insertAt > 0 ? without[insertAt - 1] : nil
-        let nextProj = insertAt < without.count ? without[insertAt] : nil
-        let prevID: String? = if let prevProj {
-            try await ensureProjectID(deviceID: prevProj.deviceID, cwd: prevProj.cwd, name: prevProj.name)
-        } else { nil }
-        let nextID: String? = if let nextProj {
-            try await ensureProjectID(deviceID: nextProj.deviceID, cwd: nextProj.cwd, name: nextProj.name)
-        } else { nil }
-
-        let devID = project.deviceID
-        let shouldSetManual = !project.pinned && deviceSortModes[devID] != .manual
-        try await tunnels.withDeviceClient(for: devID) { client in
-            _ = try await client.reorderProject(id: targetID, prevID: prevID, nextID: nextID)
-            if shouldSetManual {
-                _ = try? await client.updateSettings(sortMode: "manual")
-            }
-        }
-        if shouldSetManual {
-            deviceSortModes[devID] = .manual
-        }
-        await refreshDeviceProjects(deviceID: devID)
-    }
-
-    func reorderSession(
-        _ session: MergedSessionItem,
-        within list: [MergedSessionItem],
-        toIndex: Int
-    ) async throws {
-        let samePartition = list.filter { $0.deviceID == session.deviceID && $0.pinned == session.pinned }
-        guard let fromIndex = samePartition.firstIndex(where: { $0.id == session.id }),
-              toIndex >= 0, toIndex < samePartition.count, fromIndex != toIndex
-        else { return }
-
-        var without = samePartition
-        without.remove(at: fromIndex)
-        let insertAt = min(toIndex, without.count)
-        let prevID = insertAt > 0 ? without[insertAt - 1].id : nil
-        let nextID = insertAt < without.count ? without[insertAt].id : nil
-
-        let devID = session.deviceID
-        let sessID = session.id
-        let shouldSetManual = !session.pinned && deviceSortModes[devID] != .manual
-        try await tunnels.withDeviceClient(for: devID) { client in
-            _ = try await client.reorderSession(sessionID: sessID, prevID: prevID, nextID: nextID)
-            if shouldSetManual {
-                _ = try? await client.updateSettings(sortMode: "manual")
-            }
-        }
-        if shouldSetManual {
-            deviceSortModes[devID] = .manual
-        }
-        await refreshDeviceSessionsDirect(deviceID: devID)
-    }
-
-    func setDeviceSortMode(deviceID: String, mode: SessionSortMode) async {
-        deviceSortModes[deviceID] = mode
-        let rawMode = mode.rawValue
-        do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.updateSettings(sortMode: rawMode)
-            }
-            await refreshDeviceProjects(deviceID: deviceID)
-            if mode == .manual {
-                await refreshDeviceSessionsDirect(deviceID: deviceID)
-            }
-        } catch {
-            // Keep optimistic state if offline.
-        }
-    }
-
     func refreshDeviceSessionsDirect(deviceID: String) async {
         do {
             let (sessions, _) = try await tunnels.withAAPSessions(for: deviceID) { sessionsClient in
@@ -1836,213 +1699,9 @@ final class AppModel {
             merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
             seedObservedSessionStates(items)
             await cache?.saveSessionSlice(slice, deviceID: deviceID)
-            let nextMerged = merger.mergedSessions(sortMode: sortMode)
-            if mergedSessions != nextMerged {
-                mergedSessions = nextMerged
-                syncLiveActivity()
-            }
+            publishMergedSessionsFromMerger(syncLiveActivity: true)
         } catch {
             refreshSessionLists()
-        }
-    }
-
-    func toggleSessionPinned(_ item: MergedSessionItem) async {
-        let next = !item.pinned
-        if let idx = mergedSessions.firstIndex(where: { $0.compositeKey == item.compositeKey }) {
-            mergedSessions[idx].pinned = next
-        }
-        do {
-            let sessID = item.sessionID
-            _ = try await tunnels.withDeviceClient(for: item.deviceID) { client in
-                try await client.setSessionPinned(sessionID: sessID, pinned: next)
-            }
-            refreshSessionLists()
-        } catch {
-            if let idx = mergedSessions.firstIndex(where: { $0.compositeKey == item.compositeKey }) {
-                mergedSessions[idx].pinned = item.pinned
-            }
-        }
-    }
-
-    func markSessionRead(deviceID: String, sessionID: String) async {
-        if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }),
-           mergedSessions[idx].unread {
-            mergedSessions[idx].unread = false
-            do {
-                let client = try await tunnels.deviceClient(for: deviceID)
-                _ = try await client.markSessionRead(sessionID: sessionID, unread: false)
-            } catch {
-                // Non-fatal if device is temporarily offline.
-            }
-        }
-    }
-
-    func renameSession(deviceID: String, sessionID: String, title: String) async throws {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let idx = mergedSessions.firstIndex(where: { $0.deviceID == deviceID && $0.id == sessionID }) {
-            mergedSessions[idx].title = trimmed
-        }
-        _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-            try await client.renameSession(sessionID: sessionID, title: trimmed, alsoAgent: true)
-        }
-        refreshSessionLists()
-    }
-
-    func hideProject(
-        deviceID: String,
-        projectID: String?,
-        cwd: String,
-        name: String
-    ) async throws -> String {
-        let pid: String
-        if let projectID {
-            pid = projectID
-        } else {
-            pid = try await ensureProjectID(deviceID: deviceID, cwd: cwd, name: name)
-        }
-        let previous = deviceProjects[deviceID]
-        if var list = deviceProjects[deviceID], let idx = list.firstIndex(where: { $0.id == pid }) {
-            list[idx].archived = true
-            list[idx].pinned = false
-            deviceProjects[deviceID] = list
-        }
-        do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.updateProject(id: pid, pinned: false, archived: true)
-            }
-            await refreshDeviceProjects(deviceID: deviceID)
-            return pid
-        } catch {
-            if let previous { deviceProjects[deviceID] = previous }
-            throw error
-        }
-    }
-
-    func unhideProject(deviceID: String, projectID: String) async throws {
-        let previous = deviceProjects[deviceID]
-        if var list = deviceProjects[deviceID], let idx = list.firstIndex(where: { $0.id == projectID }) {
-            list[idx].archived = false
-            deviceProjects[deviceID] = list
-        }
-        do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.updateProject(id: projectID, archived: false)
-            }
-            await refreshDeviceProjects(deviceID: deviceID)
-        } catch {
-            if let previous { deviceProjects[deviceID] = previous }
-            throw error
-        }
-    }
-
-    /// Unified conversation Hide / Restore matching `web-v3` (`setDeviceSessionHidden`):
-    /// - Hiding unpins (if pinned) and marks `archived = true` (leaving local history intact).
-    /// - Restoring marks `archived = false` and automatically restores a hidden parent project if present.
-    @discardableResult
-    func setSessionHidden(
-        deviceID: String,
-        sessionID: String,
-        hidden: Bool,
-        unpin: Bool? = nil
-    ) async throws -> ProjectsListResponseProjectRecord? {
-        let existing = mergedSessions.first(where: { $0.deviceID == deviceID && $0.id == sessionID })
-        let shouldUnpin = hidden && (unpin ?? existing?.pinned ?? false)
-        let prevArchived = existing?.archived ?? false
-        let prevPinned = existing?.pinned ?? false
-
-        merger.patchSessionMeta(
-            deviceID: deviceID,
-            sessionID: sessionID,
-            archived: hidden,
-            pinned: hidden ? false : nil
-        )
-        mergedSessions = merger.mergedSessions(sortMode: sortMode)
-
-        do {
-            _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-                if shouldUnpin {
-                    _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: false)
-                }
-                return try await client.setSessionArchived(sessionID: sessionID, archived: hidden, alsoAgent: false)
-            }
-
-            var restoredParent: ProjectsListResponseProjectRecord?
-            if !hidden, let existing {
-                let records = (deviceProjects[deviceID] ?? []).map(SidebarProjectInput.init(record:))
-                if let hiddenParent = SidebarTree.findHiddenParentProject(
-                    deviceID: deviceID,
-                    session: existing,
-                    records: records,
-                    deviceScratchRoot: deviceScratchRoots[deviceID]
-                ) {
-                    let parentBefore = deviceProjects[deviceID]?.first(where: { $0.id == hiddenParent.id })
-                    try await unhideProject(deviceID: deviceID, projectID: hiddenParent.id)
-                    restoredParent = deviceProjects[deviceID]?.first(where: { $0.id == hiddenParent.id }) ?? parentBefore
-                }
-            }
-
-            if hidden, destination == .conversation(deviceID: deviceID, sessionID: sessionID) {
-                destination = .newSession(deviceID: deviceID)
-            }
-            await refreshDeviceSessionsDirect(deviceID: deviceID)
-            return restoredParent
-        } catch {
-            merger.patchSessionMeta(
-                deviceID: deviceID,
-                sessionID: sessionID,
-                archived: prevArchived,
-                pinned: prevPinned
-            )
-            mergedSessions = merger.mergedSessions(sortMode: sortMode)
-            throw error
-        }
-    }
-
-    func deleteSession(deviceID: String, sessionID: String) async throws {
-        let sessions = try await tunnels.aapSessions(for: deviceID)
-        try await sessions.delete(sessionID: sessionID)
-        mergedSessions.removeAll { $0.deviceID == deviceID && $0.id == sessionID }
-        if destination == .conversation(deviceID: deviceID, sessionID: sessionID) {
-            destination = .newSession(deviceID: deviceID)
-        }
-        refreshSessionLists()
-    }
-
-    func createProject(deviceID: String, cwd: String, name: String?) async throws -> ProjectRecord {
-        let created = try await tunnels.withDeviceClient(for: deviceID) { client in
-            try await client.ensureProject(cwd: cwd, name: name)
-        }
-        await refreshDeviceProjects(deviceID: deviceID)
-        return created
-    }
-
-    func updateProject(
-        deviceID: String,
-        projectID: String,
-        name: String? = nil,
-        pinned: Bool? = nil,
-        archived: Bool? = nil
-    ) async throws {
-        _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-            try await client.updateProject(id: projectID, name: name, pinned: pinned, archived: archived)
-        }
-        await refreshDeviceProjects(deviceID: deviceID)
-    }
-
-    func deleteProject(deviceID: String, projectID: String) async throws {
-        _ = try await tunnels.withDeviceClient(for: deviceID) { client in
-            try await client.deleteProject(id: projectID)
-        }
-        await refreshDeviceProjects(deviceID: deviceID)
-    }
-
-    func markAllSessionsRead(deviceID: String? = nil) async {
-        let unreadItems = visibleMergedSessions.filter { item in
-            item.unread && (deviceID == nil || item.deviceID == deviceID)
-        }
-        for item in unreadItems {
-            await markSessionRead(deviceID: item.deviceID, sessionID: item.sessionID)
         }
     }
 
@@ -2126,14 +1785,20 @@ final class AppModel {
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
         await cache?.deleteSessionSlice(deviceID: deviceID)
-        if case .device(let currentID) = destination, currentID == deviceID {
+        switch destination {
+        case .device(let currentID) where currentID == deviceID,
+             .conversation(let currentID, _) where currentID == deviceID,
+             .newSession(let currentID?, _, _) where currentID == deviceID:
             destination = .newSession()
+        default:
+            break
         }
         await cache?.saveDevices(cloudDevices)
         syncLiveActivity()
     }
 
     func clearCachedDeviceState(deviceID: String) {
+        projectsStore.clearDevice(deviceID)
         deviceProjects.removeValue(forKey: deviceID)
         deviceSortModes.removeValue(forKey: deviceID)
         deviceScratchRoots.removeValue(forKey: deviceID)
@@ -2143,27 +1808,13 @@ final class AppModel {
         deviceAgents.removeValue(forKey: deviceID)
         deviceAgentMetadataLoaded.remove(deviceID)
         subscriptionUsageStore.invalidateDevice(deviceID)
+        sessionNotificationTracker.removeDevice(deviceID)
         merger.removeDevice(deviceID)
-        let nextMerged = merger.mergedSessions(sortMode: sortMode)
-        if mergedSessions != nextMerged {
-            mergedSessions = nextMerged
-        }
-    }
-
-    func refreshDeviceProjects(deviceID: String) async {
-        do {
-            let resp = try await tunnels.withDeviceClient(for: deviceID) { client in
-                try await client.listProjects(includeArchived: true)
-            }
-            if deviceProjects[deviceID] != resp.projects {
-                deviceProjects[deviceID] = resp.projects
-            }
-        } catch {
-            // Keep existing project list on transient offline state.
-        }
+        publishMergedSessionsFromMerger()
     }
 
     func refreshDeviceMetadata(deviceID: String) async {
+        let refreshToken = projectsStore.beginRefresh(deviceID: deviceID)
         do {
             let (info, projResp, agentsResp) = try await tunnels.withTunnel(for: deviceID) { pooled in
                 let deviceClient = DeviceClient(pooled.rpc, instance: deviceID)
@@ -2173,6 +1824,7 @@ final class AppModel {
                 async let agentsTask = agentsClient.list()
                 return (try? await infoTask, try await projectsTask, try? await agentsTask)
             }
+            guard projectsStore.isCurrentDeviceLifecycle(refreshToken) else { return }
             if let info {
                 let watchInfo = DeviceWatchEventDeviceInfo(
                     deviceID: info.deviceID,
@@ -2200,8 +1852,8 @@ final class AppModel {
                     Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
                 }
             }
-            if deviceProjects[deviceID] != projResp.projects {
-                deviceProjects[deviceID] = projResp.projects
+            if projectsStore.applyRefreshSnapshot(refreshToken, projects: projResp.projects) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
             }
             if let agentsResp {
                 updateAgentUsageCapabilities(deviceID: deviceID, agents: agentsResp.agents)
@@ -2299,6 +1951,8 @@ final class AppModel {
     // MARK: - Live Streams & Offline Hydration
 
     private func startConnectedSession() async {
+        self.projectsStore.resetAll()
+        self.deviceProjects = [:]
         await tunnels.setClientUserName(currentUser?.displayName)
         Task { [weak self] in
             guard let self else { return }
@@ -2329,7 +1983,7 @@ final class AppModel {
             }
         }
 
-        await syncPushRegistration()
+        await syncPushRegistration(ensureSystemPermission: true)
         Task { [weak self] in
             await self?.hydratePushPreferences()
         }
@@ -2719,6 +2373,7 @@ final class AppModel {
                 }
 
                 let streamStartedAt = Date()
+                let watchToken = self.projectsStore.beginWatchStream(deviceID: deviceID)
                 var activeTunnel: DeviceTunnelPool.PooledTunnel?
                 do {
                     let (pooled, stream) = try await self.tunnels.openDeviceWatchStream(for: deviceID)
@@ -2728,7 +2383,7 @@ final class AppModel {
                         if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
                             backoffSeconds = 1.0
                         }
-                        self.applyDeviceStreamEvent(deviceID: deviceID, event: event)
+                        self.applyDeviceStreamEvent(deviceID: deviceID, event: event, watchToken: watchToken)
                     }
                 } catch {
                     if Task.isCancelled { return }
@@ -2764,18 +2419,25 @@ final class AppModel {
         }
     }
 
-    private func applyDeviceStreamEvent(deviceID: String, event: DeviceWatchEvent) {
+    private func applyDeviceStreamEvent(
+        deviceID: String,
+        event: DeviceWatchEvent,
+        watchToken: ProjectWatchStreamToken
+    ) {
+        guard projectsStore.isCurrentDeviceLifecycle(watchToken) else { return }
         switch event.type {
         case "snapshot":
-            if let projects = event.projects, deviceProjects[deviceID] != projects {
-                deviceProjects[deviceID] = projects
+            if let projects = event.projects,
+               projectsStore.applyWatchSnapshot(watchToken, projects: projects) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
             }
             if let info = event.info {
                 applyDeviceInfoUpdate(deviceID: deviceID, info: info, propagateAppearanceToDeviceList: true)
             }
         case "projects_updated":
-            if let projects = event.projects, deviceProjects[deviceID] != projects {
-                deviceProjects[deviceID] = projects
+            if let projects = event.projects,
+               projectsStore.applyWatchProjectsUpdated(watchToken, projects: projects) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
             }
         case "settings_updated":
             if let info = event.info {
@@ -2892,39 +2554,42 @@ final class AppModel {
 
     private func applySessionWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) {
         let changed = merger.applyWatchEvent(deviceID: deviceID, event: event)
+        var didSyncLiveActivity = false
         if changed {
             let nextMerged = merger.mergedSessions(sortMode: sortMode)
             if mergedSessions != nextMerged {
                 mergedSessions = nextMerged
-                syncLiveActivity()
             }
             scheduleSessionSliceCacheSave(deviceID: deviceID)
         }
         switch event.type {
-        case "snapshot":
+        case "sessions_snapshot", "snapshot":
             if let slice = merger.slices[deviceID] {
-                seedObservedSessionStates(slice.sessions)
+                seedObservedSessionStates(slice.sessions, deviceID: deviceID)
             }
         case "session_upsert":
             if let session = event.session {
                 let mergedItem = MergedSessionItem(aapSession: session, deviceID: deviceID)
-                evaluateLiveSessionNotification(deviceID: deviceID, session: mergedItem)
+                didSyncLiveActivity = evaluateLiveSessionUpsert(deviceID: deviceID, session: mergedItem)
                 refreshDeviceProjectsIfUnknownCwd(
                     deviceID: deviceID,
                     cwd: session.cwd ?? "",
                     agent: session.agent.id
                 )
             }
-        case "session_delete":
+        case "session_deleted", "session_delete":
             if let sessionID = event.sessionID {
-                observedSessionStates.removeValue(forKey: "\(deviceID):\(sessionID)")
+                removeObservedSessionState(deviceID: deviceID, sessionID: sessionID)
             }
         default:
             break
         }
+        if changed && !didSyncLiveActivity {
+            syncLiveActivity()
+        }
     }
 
-    private func scheduleSessionSliceCacheSave(deviceID: String) {
+    func scheduleSessionSliceCacheSave(deviceID: String) {
         sessionCacheSaveTasks[deviceID]?.cancel()
         sessionCacheSaveTasks[deviceID] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))

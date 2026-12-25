@@ -50,10 +50,18 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     }
 
     static func fromBridgeSection(_ raw: String?) -> DeviceSettingsSection? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !clean.isEmpty else {
             return nil
         }
-        return DeviceSettingsSection(rawValue: raw)
+        switch clean {
+        case "general": return .general
+        case "lan", "lan_connection", "local-network", "network": return .lan
+        case "encryption", "remote", "security": return .encryption
+        case "permissions", "mcp", "external": return .permissions
+        case "sharing", "share", "collaborators": return .sharing
+        case "hidden", "archived": return .hidden
+        default: return DeviceSettingsSection(rawValue: clean)
+        }
     }
 }
 
@@ -75,6 +83,8 @@ struct DeviceSettingsSheet: View {
     @State private var path: [DeviceSettingsSection] = []
     @State private var didSeedInitialSection = false
     @State private var confirmsUnpair = false
+    @State private var confirmsSignOutDevice = false
+    @State private var signingOutDevice = false
     @State private var webHost: PrewarmedSettingsWebHost
 
     init(model: AppModel, request: DeviceSettingsRequest) {
@@ -212,20 +222,18 @@ struct DeviceSettingsSheet: View {
                                         .foregroundStyle(AppTheme.mutedForeground(colorScheme))
                                 }
                             }
-                            Button {
+                            AppGlassButton(
+                                "以标准保护重新连接",
+                                systemImage: "exclamationmark.shield",
+                                style: .prominent,
+                                controlSize: .regular
+                            ) {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 dismiss()
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                                     model.requestNormalModeFallbackPrompt(deviceID: device.id)
                                 }
-                            } label: {
-                                Text("以标准保护重新连接")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.orange)
                         }
                         .padding(.vertical, 4)
                     }
@@ -286,6 +294,10 @@ struct DeviceSettingsSheet: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 10, trailing: 0))
                 }
 
+                if !isShared {
+                    DeviceTelemetrySettingsSection(model: model, deviceID: request.deviceID)
+                }
+
                 if !isLan && isEncrypted && model.isDevicePaired(request.deviceID) {
                     Section {
                         Button(role: .destructive) {
@@ -304,6 +316,28 @@ struct DeviceSettingsSheet: View {
                         }
                     } footer: {
                         Text("取消配对将断开与该设备的加密连接并清除本地信任与缓存；如需彻底撤销远端记录，也可在「远程与加密」中移除本端。")
+                    }
+                }
+
+                if !isLan && !isShared {
+                    Section {
+                        Button(role: .destructive) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            confirmsSignOutDevice = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                AppSymbol("rectangle.portrait.and.arrow.forward", size: 17)
+                                    .foregroundStyle(.red)
+                                    .frame(width: 22, alignment: .center)
+                                Text(signingOutDevice ? "正在登出…" : "在此设备上登出")
+                                    .font(.body)
+                                    .foregroundStyle(.red)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .disabled(signingOutDevice)
+                    } footer: {
+                        Text("将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。")
                     }
                 }
             }
@@ -417,6 +451,11 @@ struct DeviceSettingsSheet: View {
             }
             .task {
                 webHost.configureDismiss { dismiss() }
+                webHost.configureNavigation { tab, _, _ in
+                    if tab == "sign_out_device", !isLan, !isShared {
+                        confirmsSignOutDevice = true
+                    }
+                }
                 if let dev = device, model.isDeviceAccessible(dev) {
                     Task { await model.refreshDeviceProjects(deviceID: request.deviceID) }
                 }
@@ -440,9 +479,31 @@ struct DeviceSettingsSheet: View {
         } message: {
             Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
         }
+        .alert("在「\(deviceName)」上登出？", isPresented: $confirmsSignOutDevice) {
+            Button("取消", role: .cancel) {}
+            Button("登出", role: .destructive) {
+                guard !signingOutDevice else { return }
+                signingOutDevice = true
+                let targetID = request.deviceID
+                let targetName = deviceName
+                Task {
+                    defer { signingOutDevice = false }
+                    do {
+                        try await model.deleteDevice(deviceID: targetID)
+                        model.showToast("已在「\(targetName)」上登出。", tone: "success")
+                        dismiss()
+                    } catch {
+                        model.showToast(error.localizedDescription, tone: "danger")
+                    }
+                }
+            }
+        } message: {
+            Text("将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。你的本地项目与历史对话不会受影响。")
+        }
         .onDisappear {
             webHost.teardown()
             Task { [model, deviceID = request.deviceID] in
+                guard model.devices.contains(where: { $0.id == deviceID }) else { return }
                 await model.refreshDeviceMetadata(deviceID: deviceID)
             }
         }
@@ -902,7 +963,7 @@ private struct DeviceShareSettingsView: View {
                 } else {
                     HStack(spacing: 10) {
                         Toggle("允许分享这台电脑", isOn: masterToggleBinding)
-                            .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                            .appToggleTint()
                             .disabled((loading && !loaded) || disabling)
                         if (loading && !loaded) || disabling {
                             WebSpinner(size: 14)
@@ -996,7 +1057,7 @@ private struct DeviceShareSettingsView: View {
                                                 Circle()
                                                     .fill(
                                                         connected
-                                                            ? Color(red: 0x19 / 255.0, green: 0x9E / 255.0, blue: 0x70 / 255.0)
+                                                            ? AppTheme.statusPositive
                                                             : AppTheme.mutedForeground(colorScheme).opacity(0.45)
                                                     )
                                                     .frame(width: 6, height: 6)
@@ -1122,9 +1183,7 @@ private struct DeviceShareSettingsView: View {
                     model.showToast("已复制邀请链接。", tone: "success")
                 }
             )
-            .presentationDetents([.medium])
-            .presentationDragIndicator(.visible)
-            .interactiveDismissDisabled(creating)
+            .tint(.primary)
         }
         .alert("关闭这台电脑的共享？", isPresented: $disableConfirmOpen) {
             Button("取消", role: .cancel) {}
@@ -1369,142 +1428,6 @@ private struct DeviceShareSettingsView: View {
             }
         } catch {
             model.showToast(error.localizedDescription, tone: "error")
-        }
-    }
-}
-
-private struct CreateShareLinkSheet: View {
-    @Binding var expiryHours: Int
-    let creating: Bool
-    @Binding var createdShareURL: String?
-    let onCreate: () async -> Void
-    let onCopy: (String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var copiedRecently = false
-
-    private func expiryLabel(for hours: Int) -> String {
-        switch hours {
-        case 1: return "1 小时"
-        case 24: return "24 小时"
-        case 168: return "7 天"
-        case 720: return "30 天"
-        default: return "\(hours) 小时"
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            WebAlignedList {
-                if let shareURL = createdShareURL {
-                    Section {
-                        Text(shareURL)
-                            .font(.system(.footnote, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .lineLimit(4)
-                            .padding(.vertical, 2)
-
-                        HStack(spacing: 10) {
-                            Button {
-                                onCopy(shareURL)
-                                copiedRecently = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.5))
-                                    copiedRecently = false
-                                }
-                            } label: {
-                                Label(copiedRecently ? "已复制" : "复制链接", systemImage: copiedRecently ? "checkmark" : "doc.on.doc")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-
-                            if let url = URL(string: shareURL) {
-                                ShareLink(item: url) {
-                                    Label("分享", systemImage: "square.and.arrow.up")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        Text("邀请链接（请仅发给可信任的人）")
-                    } footer: {
-                        Text("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。")
-                    }
-
-                    Section {
-                        Button("再生成一个") {
-                            copiedRecently = false
-                            createdShareURL = nil
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    Section {
-                        Picker("链接有效期", selection: $expiryHours) {
-                            ForEach(DeviceSharingPolicy.expiryHourOptions, id: \.self) { hours in
-                                Text(expiryLabel(for: hours)).tag(hours)
-                            }
-                        }
-                        .disabled(creating)
-                    } header: {
-                        Text("链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。")
-                            .textCase(nil)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } footer: {
-                        Text("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。")
-                    }
-
-                    Section {
-                        Button {
-                            Task { await onCreate() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if creating {
-                                    WebSpinner(size: 14)
-                                } else {
-                                    AppSymbol("link", size: 16)
-                                }
-                                Text(creating ? "正在生成…" : "生成链接")
-                                    .font(.body.weight(.semibold))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 2)
-                        }
-                        .disabled(creating)
-                    }
-                }
-            }
-            .navigationTitle("生成分享链接")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if createdShareURL != nil {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            dismiss()
-                        }
-                    }
-                } else {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") {
-                            dismiss()
-                        }
-                        .disabled(creating)
-                    }
-                }
-            }
         }
     }
 }

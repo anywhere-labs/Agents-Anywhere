@@ -5,10 +5,82 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/config"
 	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/mcp"
 )
+
+func isMarkdownSafeNavUnescaped(b byte) bool {
+	if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	return b == '-' || b == '.'
+}
+
+// encodeMarkdownSafeNavComponent leaves only `A-Z a-z 0-9 - .` unescaped (and escapes any trailing `.`
+// as `%2E`) so `_`, `~`, `!`, `'`, `(`, `)`, `*`, and trailing dots never break bare Markdown links.
+func encodeMarkdownSafeNavComponent(s string) string {
+	const hex = "0123456789ABCDEF"
+	trailDotsStart := len(s)
+	for trailDotsStart > 0 && s[trailDotsStart-1] == '.' {
+		trailDotsStart--
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isMarkdownSafeNavUnescaped(c) && !(c == '.' && i >= trailDotsStart) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0x0F])
+		}
+	}
+	return b.String()
+}
+
+func encodeNavSegment(raw string) (string, bool) {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	s := strings.Trim(raw, " ")
+	if s == "" || s == "." || s == ".." || utf8.RuneCountInString(s) > 256 {
+		return "", false
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) || r == '/' || r == '\\' {
+			return "", false
+		}
+	}
+	return encodeMarkdownSafeNavComponent(s), true
+}
+
+// SessionNavLink returns the canonical clickable `aa://sessions/<dev>/<sid>` URL, or "" if invalid.
+func SessionNavLink(deviceID, sessionID string) string {
+	devEnc, ok1 := encodeNavSegment(deviceID)
+	sidEnc, ok2 := encodeNavSegment(sessionID)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	return "aa://sessions/" + devEnc + "/" + sidEnc
+}
+
+// DeviceNavLink returns the canonical clickable `aa://devices/<dev>` URL, or "" if invalid.
+func DeviceNavLink(deviceID string) string {
+	devEnc, ok := encodeNavSegment(deviceID)
+	if !ok {
+		return ""
+	}
+	return "aa://devices/" + devEnc
+}
 
 func asMap(v any) map[string]any {
 	if m, ok := v.(map[string]any); ok {
@@ -151,7 +223,11 @@ func Devices(data any, st Style) string {
 		if name == "" {
 			name = id
 		}
-		fmt.Fprintf(&b, "%d. %s [%s, %s] — id: %s\n", i+1, st.Bold(name), st.Status(presence), platform, st.Cyan(id))
+		if link := DeviceNavLink(id); link != "" {
+			fmt.Fprintf(&b, "%d. %s [%s, %s] — id: %s — %s\n", i+1, st.Bold(name), st.Status(presence), platform, st.Cyan(id), st.Dim(link))
+		} else {
+			fmt.Fprintf(&b, "%d. %s [%s, %s] — id: %s\n", i+1, st.Bold(name), st.Status(presence), platform, st.Cyan(id))
+		}
 	}
 	if boolVal(m, "has_more") {
 		if next, ok := int64Val(m, "next_offset"); ok {
@@ -283,7 +359,7 @@ func Sessions(data any, st Style) string {
 			if handle != "" {
 				firstHandle = handle
 			} else {
-				firstHandle = ShortSessionID(sid)
+				firstHandle = sid
 			}
 		}
 		title := Truncate(strVal(s, "title"), 72)
@@ -308,10 +384,13 @@ func Sessions(data any, st Style) string {
 				int(offset)+i+1, st.Cyan(handle), st.Status(state), updated, agent, dev, st.Bold(title), st.Dim(shortSID))
 		} else {
 			fmt.Fprintf(&b, "%d. [%s, %s, %s on %s] \"%s\" (%s)",
-				int(offset)+i+1, st.Status(state), updated, agent, dev, st.Bold(title), st.Cyan(shortSID))
+				int(offset)+i+1, st.Status(state), updated, agent, dev, st.Bold(title), st.Cyan(sid))
 		}
 		if cwd != "" {
 			fmt.Fprintf(&b, ", cwd: %s", st.Dim(cwd))
+		}
+		if link := SessionNavLink(strVal(s, "device_id"), sid); link != "" {
+			fmt.Fprintf(&b, " — %s", st.Dim(link))
 		}
 		b.WriteString("\n")
 	}
@@ -351,13 +430,17 @@ func SessionTranscript(data any, st Style) string {
 		handle = strVal(m, "handle")
 	}
 	shortSID := ShortSessionID(sid)
-	cmdRef := shortSID
+	cmdRef := sid
 	if handle != "" {
 		cmdRef = handle
 	}
 	title := strVal(sess, "title")
 	if title == "" {
-		title = shortSID
+		if handle != "" {
+			title = shortSID
+		} else {
+			title = sid
+		}
 	}
 	agent := normalizeAgentDisplay(strVal(sess, "agent"), sid)
 	state := strVal(sess, "status")
@@ -379,7 +462,7 @@ func SessionTranscript(data any, st Style) string {
 	if handle != "" {
 		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s (%s)", st.Bold(title), st.Status(state), agent, st.Cyan(handle), st.Dim(shortSID))
 	} else {
-		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s", st.Bold(title), st.Status(state), agent, st.Cyan(shortSID))
+		fmt.Fprintf(&b, "%s [%s] — agent: %s, session: %s", st.Bold(title), st.Status(state), agent, st.Cyan(sid))
 	}
 	if devName != "" {
 		fmt.Fprintf(&b, ", device: %s", devName)
@@ -390,6 +473,9 @@ func SessionTranscript(data any, st Style) string {
 		fmt.Fprintf(&b, ", cwd: %s", cwd)
 	}
 	b.WriteString("\n")
+	if link := SessionNavLink(devID, sid); link != "" {
+		fmt.Fprintf(&b, "Link: %s\n", st.Dim(link))
+	}
 
 	if boolVal(m, "timed_out") {
 		waited, ok := int64Val(m, "waited_seconds")

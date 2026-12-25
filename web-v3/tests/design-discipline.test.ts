@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url"
 
 import { describe, expect, it } from "vitest"
 
+import { cn } from "@/lib/utils"
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function walk(dir: string, extensions: readonly string[]): string[] {
@@ -49,7 +51,19 @@ describe("Anywhere UI design discipline", () => {
     expect(css).toContain("--radius: 0.75rem;")
     expect(css).toContain("--radius-card-max: 32px;")
     expect(css).toContain("--radius-card: min(var(--radius-4xl), var(--radius-card-max));")
+    expect(css).toContain("[data-composer-editor]")
+    expect(css).toContain("[data-composer-shell]")
     expect(css).toContain('"HarmonyOS Sans SC", "SF Pro Text"')
+
+    // Ensure custom `rounded-card` token merges cleanly with Tailwind built-in radius utilities
+    // so components like `InputGroup` (`rounded-full`) and `Skeleton` (`rounded-card`) never leak stale classes.
+    expect(cn("rounded-full", "rounded-card")).toBe("rounded-card")
+    expect(cn("rounded-card", "rounded-2xl")).toBe("rounded-2xl")
+    expect(cn("rounded-t-2xl", "rounded-t-card")).toBe("rounded-t-card")
+
+    const composer = readFileSync(path.join(root, "components/conversation/composer.tsx"), "utf8")
+    expect(composer).toContain('data-composer-shell=""')
+    expect(composer).toContain("has-data-[align=block-end]:rounded-[25px]")
   })
 
   it("loads HarmonyOS Sans SC for CJK only without overriding Latin/ASCII", () => {
@@ -117,5 +131,45 @@ describe("Anywhere UI design discipline", () => {
       }
     }
     expect(offenders).toEqual([])
+  })
+
+  it("forbids hardcoded Tailwind palette color classes in TSX (semantic tokens only)", () => {
+    expect(componentFiles.length).toBeGreaterThan(20)
+    const paletteRe =
+      /\b(?:bg|text|border|ring|from|to|via)-(?:emerald|green|amber|yellow|sky|blue|red|rose|indigo|purple|violet|pink|cyan|teal|lime|orange)-\d{2,3}\b/
+    const offenders: string[] = []
+    for (const file of componentFiles) {
+      readFileSync(file, "utf8")
+        .split("\n")
+        .forEach((line, index) => {
+          if (paletteRe.test(line)) {
+            offenders.push(`${path.relative(root, file)}:${index + 1}`)
+          }
+        })
+    }
+    expect(offenders).toEqual([])
+  })
+
+  it("keeps chart series borders out of non-chart UI and prevents BrandWordmark clipping", () => {
+    const borderSeriesOffenders: string[] = []
+    const wordmarkClipOffenders: string[] = []
+    for (const file of componentFiles) {
+      const source = readFileSync(file, "utf8")
+      const rel = path.relative(root, file)
+      if (!rel.startsWith(`components${path.sep}admin${path.sep}`) && /\bborder-series-\d\b/.test(source)) {
+        borderSeriesOffenders.push(rel)
+      }
+      if (/<[a-zA-Z]+[^>]*\b(?:truncate|overflow-hidden)\b[^>]*>\s*<BrandWordmark\b/.test(source)) {
+        wordmarkClipOffenders.push(rel)
+      }
+    }
+    expect(borderSeriesOffenders).toEqual([])
+    expect(wordmarkClipOffenders).toEqual([])
+  })
+
+  it("enforces the Web Grey Lock redline on /share/accept (green lock only inside Desktop app)", () => {
+    const shareAccept = readFileSync(path.join(root, "app/share/accept/page.tsx"), "utf8")
+    expect(shareAccept).toContain("isDesktopApp()")
+    expect(shareAccept).not.toContain('variant={encrypted ? "success" : "secondary"}')
   })
 })

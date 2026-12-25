@@ -223,6 +223,168 @@ async function renderSwNotificationIcon(payload) {
   }
 }
 
+const SW_LIVE_ACTIVITY_ONLY_EVENTS = new Set(["started", "progress", "interrupted"])
+
+const SW_PUSH_AUTH_DB = "aa-v3-push-auth"
+const SW_PUSH_AUTH_DB_VERSION = 1
+const SW_PUSH_AUTH_STORE = "state"
+const SW_PUSH_AUTH_KEY = "allowlist"
+
+function getSwIndexedDb() {
+  if (self && self.indexedDB) return self.indexedDB
+  if (typeof indexedDB !== "undefined") return indexedDB
+  return null
+}
+
+function readSwPushAllowlist(idb) {
+  return new Promise((resolve, reject) => {
+    let req
+    try {
+      req = idb.open(SW_PUSH_AUTH_DB, SW_PUSH_AUTH_DB_VERSION)
+    } catch (err) {
+      reject(err)
+      return
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(SW_PUSH_AUTH_STORE)) {
+        db.createObjectStore(SW_PUSH_AUTH_STORE)
+      }
+    }
+    req.onerror = () => reject(req.error || new Error("Failed to open push auth IDB"))
+    req.onblocked = () => reject(new Error("Push auth IDB open blocked"))
+    req.onsuccess = () => {
+      const db = req.result
+      let settled = false
+      const finish = (ok, value) => {
+        if (settled) return
+        settled = true
+        try {
+          db.close()
+        } catch {
+          // Ignore close failures.
+        }
+        if (ok) resolve(value)
+        else reject(value)
+      }
+      try {
+        const tx = db.transaction(SW_PUSH_AUTH_STORE, "readonly")
+        const getReq = tx.objectStore(SW_PUSH_AUTH_STORE).get(SW_PUSH_AUTH_KEY)
+        getReq.onsuccess = () => finish(true, getReq.result || null)
+        getReq.onerror = () => finish(false, getReq.error || new Error("Failed to read push allowlist"))
+        tx.onabort = () => finish(false, tx.error || new Error("Push allowlist transaction aborted"))
+      } catch (err) {
+        finish(false, err)
+      }
+    }
+  })
+}
+
+async function getCurrentSwPushEndpoint() {
+  try {
+    const pm = self.registration && self.registration.pushManager
+    if (!pm || typeof pm.getSubscription !== "function") return ""
+    const sub = await pm.getSubscription()
+    return sub && typeof sub.endpoint === "string" ? sub.endpoint.trim() : ""
+  } catch {
+    return ""
+  }
+}
+
+async function isSwPushAuthorized(payload) {
+  const idb = getSwIndexedDb()
+  if (!idb) {
+    // Minimal non-browser unit-test sandboxes without IndexedDB fall through cleanly.
+    return true
+  }
+  let state = null
+  try {
+    state = await readSwPushAllowlist(idb)
+  } catch {
+    return false
+  }
+  if (!state || typeof state !== "object" || !Array.isArray(state.bindings) || state.bindings.length === 0) {
+    return false
+  }
+
+  const currentEndpoint = await getCurrentSwPushEndpoint()
+  const payloadUserId =
+    typeof payload.user_id === "string" && payload.user_id.trim()
+      ? payload.user_id.trim()
+      : typeof payload.account_id === "string" && payload.account_id.trim()
+        ? payload.account_id.trim()
+        : ""
+  const payloadClientId =
+    typeof payload.client_id === "string" && payload.client_id.trim() ? payload.client_id.trim() : ""
+  const payloadSubVersion =
+    typeof payload.subscription_version === "string" && payload.subscription_version.trim()
+      ? payload.subscription_version.trim()
+      : ""
+
+  const endpointMatches = (binding) => {
+    if (!currentEndpoint) return true
+    const boundEndpoint =
+      typeof binding.endpoint === "string" && binding.endpoint.trim() ? binding.endpoint.trim() : ""
+    return !boundEndpoint || boundEndpoint === currentEndpoint
+  }
+
+  if (payloadUserId) {
+    return state.bindings.some((binding) => {
+      if (!binding || typeof binding !== "object") return false
+      const bUser = typeof binding.userId === "string" ? binding.userId.trim() : ""
+      const bAcct = typeof binding.accountId === "string" ? binding.accountId.trim() : ""
+      if (bUser !== payloadUserId && bAcct !== payloadUserId) return false
+      if (payloadClientId) {
+        const bClient = typeof binding.clientId === "string" ? binding.clientId.trim() : ""
+        if (bClient && bClient !== payloadClientId) return false
+      }
+      const bVer =
+        typeof binding.subscriptionVersion === "string" ? binding.subscriptionVersion.trim() : ""
+      if (bVer && bVer !== payloadSubVersion) return false
+      return endpointMatches(binding)
+    })
+  }
+
+  if (payloadClientId) {
+    return state.bindings.some((binding) => {
+      if (!binding || typeof binding !== "object") return false
+      const bClient = typeof binding.clientId === "string" ? binding.clientId.trim() : ""
+      if (bClient !== payloadClientId) return false
+      const bVer =
+        typeof binding.subscriptionVersion === "string" ? binding.subscriptionVersion.trim() : ""
+      if (bVer && bVer !== payloadSubVersion) return false
+      return endpointMatches(binding)
+    })
+  }
+
+  // Legacy pre-upgrade payload without user_id/client_id: allow only while an authorized
+  // legacy binding (lacking subscriptionVersion) remains active on this browser.
+  return state.bindings.some((binding) => {
+    if (!binding || typeof binding !== "object") return false
+    const bVer =
+      typeof binding.subscriptionVersion === "string" ? binding.subscriptionVersion.trim() : ""
+    return !bVer && endpointMatches(binding)
+  })
+}
+
+function normalizeRoutePath(rawUrl) {
+  try {
+    const pathname = new URL(rawUrl, "https://aa.local").pathname
+    return pathname
+      .split("/")
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg)
+        } catch {
+          return seg
+        }
+      })
+      .join("/")
+  } catch {
+    return ""
+  }
+}
+
 self.addEventListener("push", (event) => {
   let payload = {
     title: "Agents Anywhere",
@@ -230,6 +392,8 @@ self.addEventListener("push", (event) => {
     event_type: "activity",
     url: "/",
     tag: "aa-notification",
+    event_id: "",
+    silent: undefined,
     encrypted: false,
     device_id: "",
     agent_id: "",
@@ -254,12 +418,27 @@ self.addEventListener("push", (event) => {
 
   const targetUrl = safeRelativeUrl(payload.url)
   const eventType = typeof payload.event_type === "string" ? payload.event_type : "activity"
+  if (SW_LIVE_ACTIVITY_ONLY_EVENTS.has(eventType)) {
+    return
+  }
   const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : "Agents Anywhere"
   const body = typeof payload.body === "string" ? payload.body.trim() : ""
-  const tag = typeof payload.tag === "string" && payload.tag.trim() ? payload.tag.trim() : `aa-${eventType}`
+  const eventId = typeof payload.event_id === "string" && payload.event_id.trim() ? payload.event_id.trim() : ""
+  // Align cross-channel tag with live Web `Notification` (`aa-ev-<event_id>`) so browser/SW never double-pop.
+  const tag = eventId
+    ? `aa-ev-${eventId}`
+    : typeof payload.tag === "string" && payload.tag.trim()
+      ? payload.tag.trim()
+      : `aa-${eventType}`
+  // Honor explicit `payload.silent`; non-blocking questions default to silent unless explicitly `false`.
+  const silent = payload.silent === true || (payload.silent !== false && eventType === "question")
+  const targetNormPath = normalizeRoutePath(targetUrl)
 
   event.waitUntil(
     (async () => {
+      const authorized = await isSwPushAuthorized(payload)
+      if (!authorized) return
+
       const windowClients = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
@@ -271,7 +450,9 @@ self.addEventListener("push", (event) => {
         try {
           const clientPath = new URL(client.url).pathname
           if (targetUrl === "/") return true
-          return clientPath === targetUrl
+          if (clientPath === targetUrl) return true
+          const clientNormPath = normalizeRoutePath(client.url)
+          return Boolean(targetNormPath) && clientNormPath === targetNormPath
         } catch {
           return false
         }
@@ -285,11 +466,15 @@ self.addEventListener("push", (event) => {
         icon,
         badge: "/icon-192.png",
         tag,
-        renotify: eventType === "approval" || eventType === "error",
+        silent,
+        // Chromium rejects `renotify: true` combined with `silent: true`; guard strictly.
+        renotify: !silent && (eventType === "approval" || eventType === "error"),
         requireInteraction: eventType === "approval",
         data: {
           url: targetUrl,
           event_type: eventType,
+          ...(eventId ? { event_id: eventId } : {}),
+          silent,
           agent_id: payload.encrypted ? undefined : payload.agent_id || undefined,
           device_color: payload.device_color || undefined,
         },

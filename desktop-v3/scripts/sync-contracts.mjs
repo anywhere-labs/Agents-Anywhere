@@ -12,14 +12,21 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const contractPath = path.resolve(rootDir, "..", "connector-v3", "generated", "aa-v3-connector.meshcall.json");
+const isAlphaDir =
+  path.basename(rootDir).endsWith("-alpha") || path.basename(path.dirname(rootDir)) === "alpha";
+const alphaConnectorDir = path.resolve(rootDir, "..", "connector-alpha");
+const connectorDir =
+  isAlphaDir && existsSync(alphaConnectorDir)
+    ? alphaConnectorDir
+    : path.resolve(rootDir, "..", "connector-v3");
+const contractPath = path.join(connectorDir, "generated", "aa-v3-connector.meshcall.json");
 const outPath = path.join(rootDir, "generated", "local-admin.ts");
 
 function resolveMeshcallBin() {
   const binName = process.platform === "win32" ? "meshcall.cmd" : "meshcall";
   const local = path.join(rootDir, "node_modules", ".bin", binName);
   if (existsSync(local)) return local;
-  const sibling = path.resolve(rootDir, "..", "connector-v3", "node_modules", ".bin", binName);
+  const sibling = path.join(connectorDir, "node_modules", ".bin", binName);
   if (existsSync(sibling)) return sibling;
   throw new Error("meshcall binary not found; run 'corepack yarn install' first");
 }

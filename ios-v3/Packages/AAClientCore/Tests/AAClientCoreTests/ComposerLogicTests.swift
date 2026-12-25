@@ -293,8 +293,118 @@ struct ComposerLogicTests {
         #expect(ComposerSelectionPartition.cleanModelName("Claude Opus 5.5 · routing group") == "Claude Opus 5.5")
         #expect(ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere/claude-opus-5-5") == "claude-opus-5-5")
         #expect(ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere~MiniMax-M4") == "MiniMax-M4")
+        #expect(ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere/auto/gpt-5") == "gpt-5")
+        #expect(ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere/openai/gpt-5") == "openai/gpt-5")
         #expect(ComposerSelectionPartition.cleanModelName("custom_provider:magpie/gpt-6.3-astra") == "gpt-6.3-astra")
         #expect(ComposerSelectionPartition.cleanModelName("magpie/gemini-4-carbon") == "gemini-4-carbon")
         #expect(ComposerSelectionPartition.cleanModelName("Claude Opus 5.5") == "Claude Opus 5.5")
+    }
+
+    @Test("ComposerModeLevel honors AAP tone and distinguishes elevated vs neutral modes")
+    func modeLevelRespectsToneAndKnownModes() {
+        // Explicit neutral tone (e.g. WorkBuddy standard mode with value "bypassPermissions") must NOT warn.
+        #expect(ComposerModeLevel.resolve(value: "bypassPermissions", tone: "default") == .auto)
+        #expect(ComposerModeLevel.isElevatedWarning(value: "bypassPermissions", choiceTone: "default") == false)
+        // Explicit warning/danger tone overrides otherwise neutral value.
+        #expect(ComposerModeLevel.resolve(value: "custom-fast", tone: "warning") == .auto)
+        #expect(ComposerModeLevel.resolve(value: "custom-fast", tone: "danger") == .all)
+        #expect(ComposerModeLevel.isElevatedWarning(value: "custom-fast", choiceTone: "warning") == true)
+        #expect(ComposerModeLevel.isElevatedWarning(value: "custom-fast", choiceTone: "danger") == true)
+        // Antigravity request-review maps to ask (non-warning); Claude dontAsk with warning tone maps to auto (warning).
+        #expect(ComposerModeLevel.resolve(value: "request-review", tone: nil) == .ask)
+        #expect(ComposerModeLevel.isElevatedWarning(value: "request-review") == false)
+        #expect(ComposerModeLevel.resolve(value: "dontAsk", tone: "warning") == .auto)
+        #expect(ComposerModeLevel.isElevatedWarning(value: "dontAsk", choiceTone: "warning") == true)
+
+        let neutralBypass = AAPSelection(
+            id: "mode",
+            kind: "single",
+            role: "permission",
+            label: "权限",
+            placement: nil,
+            tone: nil,
+            disabled: nil,
+            disabledReason: nil,
+            value: .string("bypassPermissions"),
+            values: nil,
+            options: [
+                AAPSelectionOption(value: "bypassPermissions", label: "标准模式", shortLabel: nil, description: nil, group: nil, tone: "default", badges: nil),
+            ],
+            ext: nil
+        )
+        #expect(ComposerSelectionPartition.isModeWarning(neutralBypass) == false)
+    }
+
+    @Test("applyDraftPick clears dependent effort on model change and respects disabled/empty-string options")
+    func draftPickCascadeAndValidation() {
+        let model = makeSelection(
+            id: "model",
+            role: "model",
+            value: .string("m1"),
+            options: [
+                AAPSelectionOption(value: "m1", label: "Model 1", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                AAPSelectionOption(value: "m2", label: "Model 2", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+        let effort = makeSelection(
+            id: "effort",
+            role: "thought_level",
+            value: .string("high"),
+            options: [
+                AAPSelectionOption(value: "", label: "默认", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                AAPSelectionOption(value: "high", label: "高", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+            ]
+        )
+        let locked = AAPSelection(
+            id: "mode",
+            kind: "single",
+            role: "permission",
+            label: "权限",
+            placement: nil,
+            tone: nil,
+            disabled: true,
+            disabledReason: "locked",
+            value: .string("ask"),
+            values: nil,
+            options: [
+                AAPSelectionOption(value: "ask", label: "询问", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+                AAPSelectionOption(value: "auto", label: "自动", shortLabel: nil, description: nil, group: nil, tone: nil, badges: nil),
+            ],
+            ext: nil
+        )
+        let selections = [model, effort, locked]
+
+        // Picking "" (a valid empty-string option) is preserved.
+        let pickedEmpty = ComposerSelectionDiff.applyDraftPick(
+            [:],
+            id: "effort",
+            value: .string(""),
+            selections: selections
+        )
+        #expect(pickedEmpty["effort"] == .string(""))
+        let shownEmpty = ComposerSelectionDiff.withPicks(selections, picks: pickedEmpty)
+        #expect(shownEmpty[1].stringValue == "")
+        let changedEmpty = ComposerSelectionDiff.changedPicks(baseline: selections, shown: shownEmpty, explicitPicks: pickedEmpty)
+        #expect(changedEmpty == ["effort": .string("")])
+
+        // Changing model drops dependent effort pick.
+        let pickedModel = ComposerSelectionDiff.applyDraftPick(
+            ["effort": .string("high"), "mode": .string("auto")],
+            id: "model",
+            value: .string("m2"),
+            selections: selections
+        )
+        #expect(pickedModel["model"] == .string("m2"))
+        #expect(pickedModel["effort"] == nil)
+
+        // Disabled selection is ignored by withPicks, changedPicks, and pruneDraftPicks.
+        let shownLocked = ComposerSelectionDiff.withPicks(selections, picks: ["mode": .string("auto")])
+        #expect(shownLocked[2].stringValue == "ask")
+        let pruned = ComposerSelectionDiff.pruneDraftPicks(["mode": .string("auto"), "model": .string("m2")], against: selections)
+        #expect(pruned == ["model": .string("m2")])
+
+        // Empty model label falls back to localized default rather than duplicating the row title.
+        let emptyModel = makeSelection(id: "model", role: "model", value: .string(""), options: [])
+        #expect(ComposerSelectionPartition.displayLabel(for: emptyModel) == "默认模型")
     }
 }

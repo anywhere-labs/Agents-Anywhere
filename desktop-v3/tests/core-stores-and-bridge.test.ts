@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { DEFAULT_DESKTOP_CHANNEL, getDesktopChannelProfile } from "../src/main/channel.js";
 import { isCompatibleConnectorVersion } from "../src/main/connector-supervisor.js";
 import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
 import { resolveTrayIconPath } from "../src/main/paths.js";
@@ -120,6 +121,13 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
     theme: "light",
     locale: "en",
     localOnlyProfiles: ["prof-1", "prof-1"],
+    trustedUpdateOrigins: [
+      "https://selfhost.example.test/api/control",
+      "https://SELFHOST.EXAMPLE.TEST/",
+      "ftp://invalid.test",
+      "https://user:pass@bad.test",
+    ],
+    defaultControlUrl: "https://spoofed.example.test",
     windowBounds: { x: 100, y: 80, width: 1280, height: 800, maximized: false },
   });
   const reloaded = new SettingsStore(path.join(dir, "settings.json"), { controlUrl: "" });
@@ -127,31 +135,51 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
   assert.equal(reloaded.get().theme, "light");
   assert.equal(reloaded.get().locale, "en");
   assert.deepEqual(reloaded.get().localOnlyProfiles, ["prof-1"]);
+  assert.deepEqual(reloaded.get().trustedUpdateOrigins, ["https://selfhost.example.test"]);
+  assert.equal(reloaded.get().defaultControlUrl, undefined, "runtime-only defaultControlUrl must never persist");
   assert.deepEqual(reloaded.get().windowBounds, { x: 100, y: 80, width: 1280, height: 800, maximized: false });
+
+  // Factory reset clears trustedUpdateOrigins cleanly.
+  const resetDefaults = reloaded.reset();
+  assert.equal(resetDefaults.trustedUpdateOrigins, undefined);
 });
 
 test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
+  const scheme = getDesktopChannelProfile(DEFAULT_DESKTOP_CHANNEL).deepLinkScheme;
   assert.equal(
-    deepLinkRoute("dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=abc&state=1"),
+    deepLinkRoute(`${scheme}://oauth/tokens/callback?code=abc&state=1`),
     "/oauth/tokens/callback?code=abc&state=1",
   );
   assert.equal(
     deepLinkRoute(
-      "dev.agentsanywhere.desktop.v3://auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
+      `${scheme}://auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890`,
     ),
     "/auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
   );
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://settings#encryption"), "/settings#encryption");
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches"), "/orches");
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches/conv-1"), "/orches/conv-1");
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/dev-1"), "/devices/dev-1");
-  assert.equal(deepLinkRoute("https://evil.test/settings"), null);
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://unknown/route"), null);
-  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/.."), null);
+  assert.equal(deepLinkRoute(`${scheme}://settings#encryption`), "/settings#encryption");
+  assert.equal(deepLinkRoute(`${scheme}://claim?code=K7M2-9P4X`), "/claim?code=K7M2-9P4X");
+  assert.equal(deepLinkRoute(`${scheme}://orches`), "/orches");
+  assert.equal(deepLinkRoute(`${scheme}://orches/conv-1`), "/orches/conv-1");
+  assert.equal(deepLinkRoute(`${scheme}://sessions/dev-1/ses-2`), "/sessions/dev-1/ses-2");
+  assert.equal(deepLinkRoute(`${scheme}://devices/dev-1`), "/devices/dev-1");
+  assert.equal(deepLinkRoute(`${scheme}://new?device=dev-1&agent=codex`), "/new?device=dev-1&agent=codex");
   assert.equal(
-    deepLinkFromArgv(["electron", ".", "dev.agentsanywhere.desktop.v3://settings"]),
+    deepLinkRoute(`${scheme}://new?device=dev-1&cwd=/Users/alice/c++`),
+    "/new?device=dev-1&cwd=%2FUsers%2Falice%2Fc%2B%2B",
+  );
+  assert.equal(deepLinkRoute(`${scheme}://drive?path=%2FExports`), "/drive?path=%2FExports");
+  assert.equal(deepLinkRoute(`${scheme}://help/agents/codex`), "/help/agents/codex");
+  assert.equal(deepLinkRoute(`${scheme}://help/a/b/c`), null);
+  assert.equal(deepLinkRoute(`${scheme}://help/-x`), null);
+  assert.equal(deepLinkRoute(`${scheme}://help/${"a".repeat(65)}`), null);
+  assert.equal(deepLinkRoute(`${scheme}://sessions/dev-1/%2e%2e`), null);
+  assert.equal(deepLinkRoute(`${scheme}://sessions/dev-1/../settings`), null);
+  assert.equal(deepLinkRoute(`${scheme}://new?cwd=%0A/etc`), null);
+  assert.equal(deepLinkRoute("https://evil.test/settings"), null);
+  assert.equal(deepLinkRoute(`${scheme}://unknown/route`), null);
+  assert.equal(deepLinkRoute(`${scheme}://devices/..`), null);
+  assert.equal(
+    deepLinkFromArgv(["electron", ".", `${scheme}://settings`]),
     "/settings",
   );
 
@@ -198,7 +226,12 @@ test("resolveTrayIconPath uses browser favicon (>_) across macOS, Windows, and L
   assert.equal(existsSync(winLight), true, "tray-light.png must exist for light Windows taskbars");
 
   // Windows tray icons must match the browser favicon PNGs byte-for-byte.
-  const webPublic = path.resolve(DESKTOP_ROOT, "..", "web-v3", "public");
+  const webRoot =
+    (path.basename(DESKTOP_ROOT).endsWith("-alpha") || path.basename(path.resolve(DESKTOP_ROOT, "..")) === "alpha") &&
+    existsSync(path.resolve(DESKTOP_ROOT, "..", "web-alpha"))
+      ? path.resolve(DESKTOP_ROOT, "..", "web-alpha")
+      : path.resolve(DESKTOP_ROOT, "..", "web-v3");
+  const webPublic = path.join(webRoot, "public");
   assert.deepEqual(
     readFileSync(winDark),
     readFileSync(path.join(webPublic, "favicon-dark-mode.png")),

@@ -3,6 +3,7 @@ import { installSqliteWarningFilter } from "./common/warnings.js";
 installSqliteWarningFilter();
 
 export * from "./common/caller.js";
+export * from "./common/channel.js";
 export * from "./common/crockford.js";
 export * from "./common/fractional-index.js";
 export * from "./common/network-proxy.js";
@@ -99,6 +100,7 @@ export * from "./runtime/agents/multi-agent-aap-hub.js";
 export * from "./runtime/agents/subscription-usage.js";
 export * from "./runtime/mcp/local-mcp-server.js";
 export * from "./runtime/lan/index.js";
+export * from "./runtime/telemetry/telemetry-reporter.js";
 export * from "./services/agents-service.js";
 export * from "./host/connector-host.js";
 export * from "../generated/clients/index.js";

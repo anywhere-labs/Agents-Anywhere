@@ -1,0 +1,143 @@
+name: PR Structure Advisor
+
+# Non-blocking structural evolution advisor:
+# - Celebrates lines moved out of >1500-line source files into smaller sibling modules.
+# - Offers calm, domain-aware "touch-and-move" destination hints when a >1500-line file
+#   has >50 lines changed.
+# - Never scores, never grades, and NEVER blocks merge.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-structure-advisor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advise:
+    name: Structural evolution hint (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Ensure PR base and head commits are available
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "refs/pull/${PR_NUMBER}/head" || true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      - name: Analyze PR structural delta
+        run: |
+          node scripts/pr-structure-advisor.mjs \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --markdown-out /tmp/advisor.md
+
+      - name: Upsert or clean up sticky advisory comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const marker = "<!-- aa-structure-advisor -->";
+            const pr = context.payload.pull_request;
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+
+            let body = "";
+            if (fs.existsSync("/tmp/advisor.md")) {
+              body = fs.readFileSync("/tmp/advisor.md", "utf8").trim();
+            }
+
+            const writeSummary = (note) => {
+              if (!summaryPath) return;
+              const chunks = [];
+              if (body) chunks.push(body);
+              if (note) chunks.push(`\n_${note}_`);
+              if (chunks.length > 0) {
+                fs.appendFileSync(summaryPath, `${chunks.join("\n")}\n`, "utf8");
+              }
+            };
+
+            const isForkPr = Boolean(
+              pr?.head?.repo?.fork ||
+                (pr?.head?.repo?.full_name &&
+                  pr?.base?.repo?.full_name &&
+                  pr.head.repo.full_name !== pr.base.repo.full_name),
+            );
+
+            if (isForkPr) {
+              core.info("Fork PR detected; skipping PR comment and writing summary instead.");
+              writeSummary("Fork PR: advisory published to job summary only.");
+              return;
+            }
+
+            try {
+              const { owner, repo } = context.repo;
+              const issue_number = pr.number;
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              });
+              const existing = comments.find((c) => typeof c.body === "string" && c.body.includes(marker));
+
+              if (body) {
+                if (existing) {
+                  if ((existing.body || "").trim() !== body) {
+                    await github.rest.issues.updateComment({
+                      owner,
+                      repo,
+                      comment_id: existing.id,
+                      body,
+                    });
+                    core.info(`Updated sticky structure advisor comment #${existing.id}.`);
+                  } else {
+                    core.info(`Sticky structure advisor comment #${existing.id} is already up to date.`);
+                  }
+                } else {
+                  const created = await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body,
+                  });
+                  core.info(`Created sticky structure advisor comment #${created.data.id}.`);
+                }
+                writeSummary();
+              } else if (existing) {
+                await github.rest.issues.deleteComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                });
+                core.info(`Removed stale structure advisor comment #${existing.id}.`);
+              } else {
+                core.info("No structural advisory comment needed for this PR.");
+              }
+            } catch (err) {
+              const status = err && typeof err === "object" ? err.status : undefined;
+              const msg = err instanceof Error ? err.message : String(err);
+              core.info(
+                `Unable to update PR comment (status=${status ?? "unknown"}): ${msg}. Falling back to step summary.`,
+              );
+              writeSummary("PR comment skipped due to token permissions; advisory written to job summary.");
+            }

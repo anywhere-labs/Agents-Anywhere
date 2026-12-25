@@ -1,3 +1,17 @@
+/*
+ * Typed `aa.native/3` bidirectional JSON wire protocol (`WebToNativeMessage` / `NativeToWebMessage`,
+ * `v: 3`, `snake_case`) shared between `web-v3/lib/mobile-embed/` and `android-v3` (`docs/v3/mobile-bridge-v3.md`).
+ *
+ * Invariants:
+ * - Forward tolerance: unknown message `type` values (e.g. newer `web-embed` sending new chrome/nav
+ *   hints to an older native shell) decode safely to `Unknown` / ignore without throwing.
+ * - Wire parity: every `type` string and payload field name must stay 1:1 with `web-v3` and iOS
+ *   `NativeWebBridge.swift`, covered by `BridgeProtocolTest.kt`.
+ *
+ * Gotchas:
+ * - Adding a new message variant requires updating `web-v3/lib/mobile-embed/`, iOS `AAClientCore`,
+ *   `docs/v3/mobile-bridge-v3.md`, and adding an unknown-message backward-compat unit test.
+ */
 package dev.agentsanywhere.v3.core.bridge
 
 import dev.agentsanywhere.v3.core.AAJson
@@ -49,7 +63,7 @@ data class BridgeTheme(
 
 @Serializable
 data class BridgeRoute(
-    val kind: String, // "chat" | "device" | "drive" | "panel" | "providers" | "sheet"
+    val kind: String, // "chat" | "device" | "drive" | "orches" | "panel" | "providers" | "sheet"
     @SerialName("device_id") val deviceId: String? = null,
     @SerialName("session_id") val sessionId: String? = null,
     val tab: String? = null,
@@ -61,7 +75,10 @@ data class BridgeRoute(
     val paired: Boolean? = null,
     val me: String? = null,
     @SerialName("user_id") val userId: String? = null,
+    @SerialName("is_shared") val isShared: Boolean? = null,
+    @SerialName("shared_owner_name") val sharedOwnerName: String? = null,
     val devices: JsonElement? = null,
+    @SerialName("paired_device_ids") val pairedDeviceIds: List<String>? = null,
 )
 
 @Serializable
@@ -113,6 +130,7 @@ sealed interface NativeToWebMessage {
             put("font_scale", theme.fontScale)
             put("reduce_motion", theme.reduceMotion)
             put("high_contrast", theme.highContrast)
+            put("host_capabilities", JsonArray(listOf(JsonPrimitive("nav.open_route"), JsonPrimitive("nav.export_context"))))
         }
     }
 
@@ -148,7 +166,12 @@ sealed interface NativeToWebMessage {
             route.paired?.let { put("paired", it) }
             route.me?.let { put("me", it) }
             route.userId?.let { put("user_id", it) }
+            route.isShared?.let { put("is_shared", it) }
+            route.sharedOwnerName?.let { put("shared_owner_name", it) }
             route.devices?.let { put("devices", it) }
+            route.pairedDeviceIds?.let { ids ->
+                put("paired_device_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+            }
         }
     }
 
@@ -320,6 +343,8 @@ sealed interface WebToNativeMessage {
 
     data class ChromeModal(val open: Boolean) : WebToNativeMessage
 
+    data class ChromeGestureLock(val horizontal: Boolean) : WebToNativeMessage
+
     data class ChromeNavState(
         val canGoBack: Boolean,
         val title: String? = null,
@@ -343,6 +368,7 @@ sealed interface WebToNativeMessage {
 
     data class AapOpenSlot(val deviceId: String, val sessionId: String, val slotId: String) : WebToNativeMessage
     data class NavOpenFile(val deviceId: String, val path: String, val line: Int? = null) : WebToNativeMessage
+    data class NavDownloadFile(val deviceId: String, val path: String, val filename: String? = null) : WebToNativeMessage
     data class NavOpenPanel(
         val tab: String,
         val path: String? = null,
@@ -373,6 +399,15 @@ sealed interface WebToNativeMessage {
 
     data class NavOpenDeviceSettings(val deviceId: String, val section: String? = null) : WebToNativeMessage
     data class NavPairDevice(val deviceId: String) : WebToNativeMessage
+    data class NavExportContext(val deviceId: String, val sessionId: String) : WebToNativeMessage
+    data class NavOpenRoute(
+        val kind: String,
+        val deviceId: String? = null,
+        val tab: String? = null,
+        val section: String? = null,
+        val slug: String? = null,
+        val canonicalUrl: String? = null,
+    ) : WebToNativeMessage
 
     data class UiConfirm(
         val reqId: String,
@@ -471,6 +506,7 @@ sealed interface WebToNativeMessage {
                     )
                 }
                 "chrome.modal" -> ChromeModal(open = raw["open"].bool ?: false)
+                "chrome.gesture_lock" -> ChromeGestureLock(horizontal = raw["horizontal"].bool ?: false)
                 "chrome.nav_state" -> ChromeNavState(
                     canGoBack = raw["can_go_back"].bool ?: false,
                     title = raw["title"].str,
@@ -503,6 +539,11 @@ sealed interface WebToNativeMessage {
                     val deviceId = raw["device_id"].str ?: return null
                     val path = raw["path"].str ?: return null
                     NavOpenFile(deviceId, path, raw["line"].int)
+                }
+                "nav.download_file" -> {
+                    val deviceId = raw["device_id"].str ?: return null
+                    val path = raw["path"].str ?: return null
+                    NavDownloadFile(deviceId, path, raw["filename"].str)
                 }
                 "nav.open_panel" -> NavOpenPanel(
                     tab = raw["tab"].str ?: "files",
@@ -548,6 +589,22 @@ sealed interface WebToNativeMessage {
                 "nav.pair_device" -> {
                     val deviceId = raw["device_id"].str ?: return null
                     NavPairDevice(deviceId)
+                }
+                "nav.export_context" -> {
+                    val deviceId = raw["device_id"].str?.takeIf { it.isNotEmpty() } ?: return null
+                    val sessionId = raw["session_id"].str?.takeIf { it.isNotEmpty() } ?: return null
+                    NavExportContext(deviceId, sessionId)
+                }
+                "nav.open_route" -> {
+                    val kind = raw["kind"].str?.takeIf { it.isNotEmpty() } ?: return null
+                    NavOpenRoute(
+                        kind = kind,
+                        deviceId = raw["device_id"].str,
+                        tab = raw["tab"].str,
+                        section = raw["section"].str,
+                        slug = raw["slug"].str,
+                        canonicalUrl = raw["canonical_url"].str,
+                    )
                 }
                 "ui.confirm" -> {
                     val reqId = raw["req_id"].str ?: return null
@@ -668,10 +725,49 @@ class BridgeOutboundQueue {
             } else {
                 pending.add(json)
             }
-        } else {
-            pending.add(json)
+            return@synchronized ready
         }
+        // Coalesce consecutive intra-frame `item_upsert` bursts for the same `(device, session, turn, item)`
+        // (AAP v0.1 `item_upsert` carries full cumulative item state, 1:1 iOS `NativeWebBridge.swift`).
+        // Stop scanning at any non-`item_upsert` boundary so strict ordering across snapshots, turn
+        // lifecycle events, and control updates is preserved.
+        if (type == "aap.event") {
+            val upsertKey = itemUpsertCoalesceKey(json)
+            if (upsertKey != null) {
+                var idx = pending.lastIndex
+                while (idx >= 0) {
+                    val candidate = pending[idx]
+                    if (candidate["type"].str != "aap.event") break
+                    val candidateKey = itemUpsertCoalesceKey(candidate) ?: break
+                    if (candidateKey == upsertKey) {
+                        pending[idx] = json
+                        return@synchronized ready
+                    }
+                    idx -= 1
+                }
+            }
+        }
+        pending.add(json)
         ready
+    }
+
+    /**
+     * Patches any queued `chrome.theme` envelope's `insets.bottom` in place so an already-queued
+     * theme message can never flush a stale `--aa-inset-bottom` over a newer IME / Composer update.
+     */
+    fun patchPendingChromeThemeBottom(bottomDp: Double) = synchronized(lock) {
+        val idx = pending.indexOfLast { it["type"].str == "chrome.theme" }
+        if (idx < 0) return@synchronized
+        val current = pending[idx]
+        val existingInsets = current["insets"].asObj
+        val updatedInsets = buildJsonObject {
+            existingInsets?.forEach { (k, v) -> put(k, v) }
+            put("bottom", bottomDp)
+        }
+        pending[idx] = buildJsonObject {
+            current.forEach { (k, v) -> put(k, v) }
+            put("insets", updatedInsets)
+        }
     }
 
     /** Marks the page ready and drains all messages buffered before `ready`. */
@@ -717,6 +813,51 @@ class BridgeOutboundQueue {
             "http.response",
             "rpc.unary.result",
         )
+
+        private fun itemUpsertCoalesceKey(envelope: JsonObject): String? {
+            val event = envelope["event"].asObj ?: return null
+            if (event["type"].str != "item_upsert") return null
+            val deviceId = envelope["device_id"].str ?: return null
+            val sessionId = envelope["session_id"].str ?: return null
+            val turnId = event["turn_id"].str ?: return null
+            val itemId = event["item"].asObj?.get("id").str?.takeIf { it.isNotEmpty() } ?: return null
+            return "$deviceId|$sessionId|$turnId|$itemId"
+        }
+
+        /** True when [envelope] contains an `aap.older` prepend that inserts historical turns into DOM. */
+        fun envelopeContainsOlderPrepend(envelope: JsonObject): Boolean {
+            fun isNonEmptyOlder(obj: JsonObject): Boolean {
+                if (obj["type"].str != "aap.older") return false
+                val turns = obj["slice"].asObj?.get("turns").asArr
+                // Empty `turns: []` only releases `loadingOlder` on error without mutating DOM height.
+                return turns == null || turns.isNotEmpty()
+            }
+            val type = envelope["type"].str ?: return false
+            if (type == "aap.older") return isNonEmptyOlder(envelope)
+            if (type == "batch") {
+                val items = envelope["messages"].asArr ?: return false
+                return items.any { it.asObj?.let(::isNonEmptyOlder) == true }
+            }
+            return false
+        }
+
+        /** Returns the last `chrome.theme` `insets.bottom` value embedded in [envelope], or `null`. */
+        fun envelopeChromeThemeBottomDp(envelope: JsonObject): Double? {
+            val type = envelope["type"].str ?: return null
+            if (type == "chrome.theme") {
+                return envelope["insets"].asObj?.get("bottom").double
+            }
+            if (type == "batch") {
+                val items = envelope["messages"].asArr ?: return null
+                for (idx in items.lastIndex downTo 0) {
+                    val item = items[idx].asObj ?: continue
+                    if (item["type"].str == "chrome.theme") {
+                        return item["insets"].asObj?.get("bottom").double
+                    }
+                }
+            }
+            return null
+        }
 
         /** True when serializing [envelope] should move off the main UI thread to preserve 120Hz frame timing. */
         fun isHeavyEnvelope(envelope: JsonObject): Boolean {

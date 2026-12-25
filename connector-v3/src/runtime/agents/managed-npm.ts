@@ -8,15 +8,16 @@
  * `node` or `npm` is absent.
  */
 
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
+import { DEFAULT_APP_CHANNEL, getChannelProfile, resolveChannel } from "../../common/channel.js";
 import { compactEnv } from "../../common/network-proxy.js";
-import { findExecutable } from "../../common/executable.js";
-import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 export const NPM_MIRROR_REGISTRY = "https://registry.npmmirror.com";
 export const NPM_OFFICIAL_REGISTRY = "https://registry.npmjs.org";
@@ -52,26 +53,55 @@ export interface ParsedNpmInstallCommand {
   extraFlags: string[];
 }
 
-export function resolveManagedToolsRoot(homeDir: string = os.homedir()): string {
-  return path.join(homeDir, ".agents-anywhere", "tools");
+export function resolveManagedToolsRoot(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const profile = getChannelProfile(resolveChannel({ env }));
+  return path.join(homeDir, profile.dotDirName, "tools");
 }
 
 /** Directories where managed-npm agent executables are placed (searched by `scanAgents`). */
-export function managedToolsBinDirs(homeDir: string = os.homedir()): string[] {
-  const root = resolveManagedToolsRoot(homeDir);
+export function managedToolsBinDirs(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const root = resolveManagedToolsRoot(homeDir, env);
   return [path.join(root, "bin"), path.join(root, "node_modules", ".bin")];
 }
 
+export function managedToolsCatalogFolders(env: NodeJS.ProcessEnv = process.env): readonly string[] {
+  const dotDir = getChannelProfile(resolveChannel({ env })).dotDirName;
+  return [`~/${dotDir}/tools/bin`, `~/${dotDir}/tools/node_modules/.bin`];
+}
+
+export function managedRuntimeBinCatalogFolder(env: NodeJS.ProcessEnv = process.env): string {
+  const dotDir = getChannelProfile(resolveChannel({ env })).dotDirName;
+  return `~/${dotDir}/tools/.runtime-bin`;
+}
+
+const DEFAULT_MANAGED_DOT_DIR = getChannelProfile(DEFAULT_APP_CHANNEL).dotDirName;
+
 /** Relative `~` forms for catalog `folders` arrays so `findExecutable` expands against `env` / `os.homedir()`. */
 export const MANAGED_TOOLS_CATALOG_FOLDERS: readonly string[] = [
-  "~/.agents-anywhere/tools/bin",
-  "~/.agents-anywhere/tools/node_modules/.bin",
+  `~/${DEFAULT_MANAGED_DOT_DIR}/tools/bin`,
+  `~/${DEFAULT_MANAGED_DOT_DIR}/tools/node_modules/.bin`,
 ];
+
+/** Managed runtime bin folder holding AA-controlled `node`, `npm`, and `npx` shims. */
+export const MANAGED_RUNTIME_BIN_CATALOG_FOLDER = `~/${DEFAULT_MANAGED_DOT_DIR}/tools/.runtime-bin`;
+
+export function resolveManagedRuntimeBinDir(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return path.join(resolveManagedToolsRoot(homeDir, env), ".runtime-bin");
+}
 
 export function isManagedToolsPath(filePath: string | null | undefined): boolean {
   if (!filePath) return false;
   const normalized = filePath.replace(/\\/gu, "/");
-  return /(?:^|\/)\.agents-anywhere\/tools\//iu.test(normalized);
+  return /(?:^|\/)\.agents-anywhere(?:-alpha)?\/tools\//iu.test(normalized);
 }
 
 /**
@@ -334,6 +364,11 @@ function isElectronRuntime(): boolean {
   return typeof (process.versions as Record<string, string | undefined>).electron === "string";
 }
 
+/** Escapes literal `%` characters in paths interpolated into Windows `.cmd` batch wrappers. */
+export function escapeWindowsCmdValue(value: string): string {
+  return value.replace(/%/gu, "%%");
+}
+
 function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): string {
   const runtimeBinDir = path.join(toolsRoot, ".runtime-bin");
   mkdirSync(runtimeBinDir, { recursive: true });
@@ -345,7 +380,7 @@ function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): st
     const lines = [
       "@ECHO OFF",
       ...(electron ? ['SET "ELECTRON_RUN_AS_NODE=1"'] : []),
-      `"${execPath}" %*`,
+      `"${escapeWindowsCmdValue(execPath)}" %*`,
       "",
     ];
     writeFileSync(shimPath, lines.join("\r\n"), "utf8");
@@ -361,6 +396,81 @@ function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): st
   return runtimeBinDir;
 }
 
+/**
+ * Writes self-contained `npm` and `npx` shims under `<toolsRoot>/.runtime-bin/` backed by our own
+ * controlled Node/Electron runtime and `<toolsRoot>/.npm-runtime/bin/{npm,npx}-cli.js` so managed
+ * installs and `npx`-based adapters (e.g. `amp-acp`) never depend on system Node/npm.
+ */
+export function ensureManagedNpmRuntimeShims(
+  toolsRoot: string,
+  runtimeBinDir: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const runtimeBin = path.join(toolsRoot, ".npm-runtime", "bin");
+  const execPath = process.execPath;
+  const electron = isElectronRuntime();
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ["npm", path.join(runtimeBin, "npm-cli.js")],
+    ["npx", path.join(runtimeBin, "npx-cli.js")],
+  ];
+
+  for (const [name, cliJs] of pairs) {
+    if (!existsSync(cliJs)) continue;
+    if (platform === "win32") {
+      const shimPath = path.join(runtimeBinDir, `${name}.cmd`);
+      const lines = [
+        "@ECHO OFF",
+        "SETLOCAL",
+        ...(electron ? ['SET "ELECTRON_RUN_AS_NODE=1"'] : []),
+        `SET "PATH=${escapeWindowsCmdValue(runtimeBinDir)};%PATH%"`,
+        `"${escapeWindowsCmdValue(execPath)}" "${escapeWindowsCmdValue(cliJs)}" %*`,
+        "EXIT /B %ERRORLEVEL%",
+        "",
+      ];
+      writeFileSync(shimPath, lines.join("\r\n"), "utf8");
+    } else {
+      const shimPath = path.join(runtimeBinDir, name);
+      const qExec = `'${execPath.replace(/'/gu, "'\\''")}'`;
+      const qCli = `'${cliJs.replace(/'/gu, "'\\''")}'`;
+      const qBin = `'${runtimeBinDir.replace(/'/gu, "'\\''")}'`;
+      const body = electron
+        ? `#!/bin/sh\nPATH=${qBin}:"$PATH" ELECTRON_RUN_AS_NODE=1 exec ${qExec} ${qCli} "$@"\n`
+        : `#!/bin/sh\nPATH=${qBin}:"$PATH" exec ${qExec} ${qCli} "$@"\n`;
+      writeFileSync(shimPath, body, { encoding: "utf8", mode: 0o755 });
+      chmodSync(shimPath, 0o755);
+    }
+  }
+}
+
+const ISOLATED_NPM_ENV_KEYS = new Set([
+  "npm_config_prefix",
+  "npm_config_global",
+  "npm_config_userconfig",
+  "npm_config_globalconfig",
+  "npm_config_registry",
+]);
+
+/**
+ * Strips user-level `NPM_CONFIG_*` overrides (such as custom global prefixes or broken registries)
+ * so AA-managed installs always land deterministically inside `~/.agents-anywhere/tools/`.
+ */
+export function sanitizeManagedNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (ISOLATED_NPM_ENV_KEYS.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function ensureManagedNpmrc(toolsRoot: string): string {
+  const npmrcPath = path.join(toolsRoot, ".npmrc");
+  if (!existsSync(npmrcPath)) {
+    writeFileSync(npmrcPath, "# Managed by Agents Anywhere — isolates tool installs from user ~/.npmrc\n", "utf8");
+  }
+  return npmrcPath;
+}
+
 function prependPath(env: NodeJS.ProcessEnv, dir: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   const sep = platform === "win32" ? ";" : ":";
   const pathKey =
@@ -374,6 +484,51 @@ function prependPath(env: NodeJS.ProcessEnv, dir: string, platform: NodeJS.Platf
     ...env,
     [pathKey]: [dir, ...parts.filter((p) => p !== dir)].join(sep),
   };
+}
+
+const SUPPORTED_SRI_ALGOS = new Set(["sha512", "sha384", "sha256", "sha1"]);
+
+/**
+ * Verifies a downloaded npm tarball against registry `dist.integrity` (SRI, e.g. `sha512-...` / `sha1-...`)
+ * or legacy `dist.shasum` (40-char SHA-1 hex) when provided by metadata.
+ */
+export function verifyNpmTarballIntegrity(
+  buffer: Buffer,
+  dist?: { integrity?: unknown; shasum?: unknown },
+): { ok: true } | { ok: false; reason: string } {
+  const integrity = typeof dist?.integrity === "string" ? dist.integrity.trim() : "";
+  if (integrity) {
+    const tokens = integrity.split(/\s+/u).filter(Boolean);
+    let parsedAnySupported = false;
+    for (const token of tokens) {
+      const dash = token.indexOf("-");
+      if (dash <= 0) continue;
+      const algo = token.slice(0, dash).toLowerCase();
+      const expectedB64 = token.slice(dash + 1);
+      if (!SUPPORTED_SRI_ALGOS.has(algo) || !expectedB64) continue;
+      parsedAnySupported = true;
+      const expected = Buffer.from(expectedB64, "base64");
+      const actual = createHash(algo).update(buffer).digest();
+      if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
+        return { ok: true };
+      }
+    }
+    return {
+      ok: false,
+      reason: parsedAnySupported
+        ? `tarball integrity mismatch (expected ${integrity})`
+        : `unsupported tarball integrity format (${integrity})`,
+    };
+  }
+  const shasum = typeof dist?.shasum === "string" ? dist.shasum.trim().toLowerCase() : "";
+  if (shasum) {
+    const actual = createHash("sha1").update(buffer).digest("hex");
+    if (actual.length === shasum.length && timingSafeEqual(Buffer.from(actual), Buffer.from(shasum))) {
+      return { ok: true };
+    }
+    return { ok: false, reason: `tarball shasum mismatch (expected ${shasum}, got ${actual})` };
+  }
+  return { ok: true };
 }
 
 /**
@@ -403,7 +558,7 @@ async function ensureBootstrappedNpmCli(options: {
     if (!metaRes.ok) {
       throw new Error(`Failed to fetch npm metadata from ${base} (HTTP ${metaRes.status})`);
     }
-    const meta = (await metaRes.json()) as { dist?: { tarball?: unknown } };
+    const meta = (await metaRes.json()) as { dist?: { tarball?: unknown; integrity?: unknown; shasum?: unknown } };
     const tarballUrl = typeof meta?.dist?.tarball === "string" ? meta.dist.tarball : null;
     if (!tarballUrl) {
       throw new Error(`Missing npm tarball URL in metadata from ${base}`);
@@ -413,21 +568,27 @@ async function ensureBootstrappedNpmCli(options: {
       throw new Error(`Failed to download npm runtime tarball (HTTP ${tgzRes.status})`);
     }
     const tgzBuf = Buffer.from(await tgzRes.arrayBuffer());
-    const staging = `${runtimeDir}.tmp-${Date.now()}`;
+    const suffix = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const staging = `${runtimeDir}.tmp-${suffix}`;
+    const tempTarball = `${staging}.tgz`;
     rmSync(staging, { recursive: true, force: true });
+    rmSync(tempTarball, { force: true });
     try {
-      extractTarGz(tgzBuf, staging);
-      rmSync(runtimeDir, { recursive: true, force: true });
       mkdirSync(path.dirname(runtimeDir), { recursive: true });
-      // Rename atomically when on same FS.
+      writeFileSync(tempTarball, tgzBuf);
+      const integrityCheck = verifyNpmTarballIntegrity(tgzBuf, meta.dist);
+      if (!integrityCheck.ok) {
+        throw new Error(`npm runtime tarball integrity check failed from ${base}: ${integrityCheck.reason}`);
+      }
+      extractTarGz(tgzBuf, staging);
       const stagedCli = path.join(staging, "bin", "npm-cli.js");
       if (!existsSync(stagedCli)) {
         throw new Error("Extracted npm runtime is missing bin/npm-cli.js");
       }
-      // Copy/move via fs.renameSync
-      const { renameSync } = await import("node:fs");
+      rmSync(runtimeDir, { recursive: true, force: true });
       renameSync(staging, runtimeDir);
     } finally {
+      rmSync(tempTarball, { force: true });
       rmSync(staging, { recursive: true, force: true });
     }
     return cliJs;
@@ -453,21 +614,31 @@ export function syncManagedToolWrappers(
 
   const entries = readdirSync(dotBin);
   if (platform === "win32") {
+    const cmdBases = new Set(
+      entries.filter((n) => n.toLowerCase().endsWith(".cmd")).map((n) => n.slice(0, -4).toLowerCase()),
+    );
     for (const name of entries) {
-      if (!name.toLowerCase().endsWith(".cmd")) continue;
-      const target = path.join(dotBin, name);
-      const wrapper = path.join(binDir, name);
-      // Only fall back to the Electron-backed `.runtime-bin\node.cmd` shim when system `node.exe`
-      // is absent from PATH — preferring real console `node.exe` avoids GUI-subsystem console popups.
-      const body = [
-        "@ECHO OFF",
-        "SETLOCAL",
-        `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${runtimeBinDir}"`,
-        `CALL "${target}" %*`,
-        "EXIT /B %ERRORLEVEL%",
-        "",
-      ].join("\r\n");
-      writeFileSync(wrapper, body, "utf8");
+      const lower = name.toLowerCase();
+      if (lower.endsWith(".cmd")) {
+        const target = path.join(dotBin, name);
+        const wrapper = path.join(binDir, name);
+        // Prefer real console `node.exe` when present on PATH; fall back to our controlled
+        // `.runtime-bin\node.cmd` (`ELECTRON_RUN_AS_NODE=1`) whenever system Node is absent.
+        const body = [
+          "@ECHO OFF",
+          "SETLOCAL",
+          `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${escapeWindowsCmdValue(runtimeBinDir)}"`,
+          `CALL "${escapeWindowsCmdValue(target)}" %*`,
+          "EXIT /B %ERRORLEVEL%",
+          "",
+        ].join("\r\n");
+        writeFileSync(wrapper, body, "utf8");
+      } else if (lower.endsWith(".exe") && !cmdBases.has(lower.slice(0, -4))) {
+        const target = path.join(dotBin, name);
+        const wrapper = path.join(binDir, `${name.slice(0, -4)}.cmd`);
+        const body = ["@ECHO OFF", `"${escapeWindowsCmdValue(target)}" %*`, ""].join("\r\n");
+        writeFileSync(wrapper, body, "utf8");
+      }
     }
     return;
   }
@@ -511,6 +682,28 @@ function ensureToolsPackageJson(toolsRoot: string): void {
   }
 }
 
+function killManagedNpmTree(child: ChildProcess, force: boolean, platform: NodeJS.Platform): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  const childAlive = child.exitCode === null && child.signalCode === null;
+  if (platform === "win32") {
+    killChildProcessTree(child, { signal: force ? "SIGKILL" : "SIGTERM" });
+    return;
+  }
+  const sig: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    if (childAlive) {
+      try {
+        child.kill(sig);
+      } catch {
+        // already exited
+      }
+    }
+  }
+}
+
 function spawnNpmProcess(
   command: string,
   args: readonly string[],
@@ -538,6 +731,7 @@ function spawnNpmProcess(
         cwd: options.cwd,
         env: compactEnv(options.env),
         stdio: ["ignore", "pipe", "pipe"],
+        detached: options.platform !== "win32",
         windowsHide: true,
         ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
@@ -557,6 +751,13 @@ function spawnNpmProcess(
     child.stderr?.on("data", append);
 
     let settled = false;
+    let killEscalation: NodeJS.Timeout | undefined;
+    const clearEscalation = () => {
+      if (killEscalation) {
+        clearTimeout(killEscalation);
+        killEscalation = undefined;
+      }
+    };
     const finish = (result: ManagedNpmInstallResult) => {
       if (settled) return;
       settled = true;
@@ -565,29 +766,34 @@ function spawnNpmProcess(
       resolve(result);
     };
 
-    const killChild = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // ignore
+    const terminateTree = (errorMessage: string) => {
+      killManagedNpmTree(child, false, options.platform);
+      if (!killEscalation) {
+        killEscalation = setTimeout(() => {
+          killEscalation = undefined;
+          // Escalate to the entire detached process group even if the direct npm child already exited
+          // leaving grandchildren alive holding stdio open.
+          killManagedNpmTree(child, true, options.platform);
+        }, 2_000);
+        killEscalation.unref?.();
       }
+      finish({ exitCode: null, output, error: errorMessage });
     };
-    const onAbort = () => {
-      killChild();
-      finish({ exitCode: null, output, error: "install cancelled" });
-    };
+    const onAbort = () => terminateTree("install cancelled");
     options.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => {
-      killChild();
-      finish({
-        exitCode: null,
-        output,
-        error: `the install did not finish in ${Math.round(options.timeoutMs / 60_000)} minutes`,
-      });
+      terminateTree(`the install did not finish in ${Math.round(options.timeoutMs / 60_000)} minutes`);
     }, options.timeoutMs);
+    timer.unref?.();
 
-    child.on("error", (err) => finish({ exitCode: null, output, error: err.message }));
-    child.on("close", (code) => finish({ exitCode: code, output }));
+    child.on("error", (err) => {
+      clearEscalation();
+      finish({ exitCode: null, output, error: err.message });
+    });
+    child.on("close", (code) => {
+      clearEscalation();
+      finish({ exitCode: code, output });
+    });
   });
 }
 
@@ -614,6 +820,49 @@ function registryHostLabel(registry: string): string {
   }
 }
 
+/** Per-`toolsRoot` FIFO mutex serializing concurrent managed-npm installs/updates. */
+const toolsRootQueues = new Map<string, Promise<void>>();
+
+async function withToolsRootLock<T>(
+  toolsRoot: string,
+  signal: AbortSignal | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = path.resolve(toolsRoot);
+  const prev = toolsRootQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  toolsRootQueues.set(key, tail);
+
+  try {
+    if (signal) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Error("install cancelled"));
+          return;
+        }
+        const onAbort = () => reject(new Error("install cancelled"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        void prev.then(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      });
+    } else {
+      await prev;
+    }
+    return await fn();
+  } finally {
+    release();
+    if (toolsRootQueues.get(key) === tail) {
+      toolsRootQueues.delete(key);
+    }
+  }
+}
+
 /**
  * Installs or updates an npm package into `~/.agents-anywhere/tools/` using the fastest reachable
  * registry, automatically falling back to the secondary registry on failure and bootstrapping
@@ -621,7 +870,35 @@ function registryHostLabel(registry: string): string {
  */
 export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions): Promise<ManagedNpmInstallResult> {
   const platform = options.platform ?? process.platform;
-  const toolsRoot = resolveManagedToolsRoot(options.homeDir);
+  const envHome =
+    platform === "win32"
+      ? options.env?.USERPROFILE?.trim() || options.env?.HOME?.trim()
+      : options.env?.HOME?.trim() || options.env?.USERPROFILE?.trim();
+  const toolsRoot = resolveManagedToolsRoot(
+    options.homeDir ?? envHome ?? os.homedir(),
+    options.env ?? process.env,
+  );
+  if (options.signal?.aborted) {
+    return { exitCode: null, output: "", error: "install cancelled" };
+  }
+
+  try {
+    return await withToolsRootLock(toolsRoot, options.signal, () =>
+      runManagedNpmInstallUnlocked(options, toolsRoot, platform),
+    );
+  } catch (err) {
+    if (options.signal?.aborted) {
+      return { exitCode: null, output: "", error: "install cancelled" };
+    }
+    return { exitCode: null, output: "", error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function runManagedNpmInstallUnlocked(
+  options: RunManagedNpmInstallOptions,
+  toolsRoot: string,
+  platform: NodeJS.Platform,
+): Promise<ManagedNpmInstallResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const emit = (event: ManagedNpmProgressEvent) => {
     try {
@@ -633,13 +910,14 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
 
   emit({ stage: "preparing", progress: 8 });
   ensureToolsPackageJson(toolsRoot);
+  const managedNpmrc = ensureManagedNpmrc(toolsRoot);
 
-  const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  // Always run managed installs with AA's own controlled Node/Electron runtime + bootstrapped
+  // pure-JS npm CLI under `~/.agents-anywhere/tools/.npm-runtime/`, isolated from user `~/.npmrc`
+  // and uncontrolled system `node`/`npm.cmd` installations.
+  const baseEnv: NodeJS.ProcessEnv = sanitizeManagedNpmEnv(options.env ?? process.env);
   const runtimeBinDir = ensureManagedNodeShim(toolsRoot, platform);
-  const hasSystemNode = Boolean(findExecutable(["node"], { env: baseEnv, platform }));
-  const systemNpm = hasSystemNode ? findExecutable(["npm"], { env: baseEnv, platform }) : undefined;
-
-  const childEnv = hasSystemNode ? baseEnv : prependPath(baseEnv, runtimeBinDir, platform);
+  const childEnv = prependPath(baseEnv, runtimeBinDir, platform);
 
   emit({ stage: "probing_registry", progress: 18 });
   const { primary, fallbacks } = await selectFastestNpmRegistry({
@@ -660,37 +938,35 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       return { exitCode: null, output: lastResult.output, error: "install cancelled" };
     }
     const host = registryHostLabel(registry);
-    let spawnCommand: string;
-    let spawnPrefixArgs: string[];
     let execEnv = childEnv;
 
-    if (systemNpm) {
-      spawnCommand = systemNpm;
-      spawnPrefixArgs = [];
-    } else {
+    const cachedNpmCli = path.join(toolsRoot, ".npm-runtime", "bin", "npm-cli.js");
+    if (!existsSync(cachedNpmCli)) {
       emit({ stage: "bootstrapping_runtime", progress: 30, detail: host });
-      let npmCliJs: string;
-      try {
-        npmCliJs = await ensureBootstrappedNpmCli({
-          toolsRoot,
-          registry,
-          fetchImpl,
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-      } catch (err) {
-        lastResult = {
-          exitCode: 1,
-          output: lastResult.output,
-          error: err instanceof Error ? err.message : String(err),
-          registry,
-        };
-        continue;
-      }
-      spawnCommand = process.execPath;
-      spawnPrefixArgs = [npmCliJs];
-      if (isElectronRuntime()) {
-        execEnv = { ...childEnv, ELECTRON_RUN_AS_NODE: "1" };
-      }
+    }
+    let npmCliJs: string;
+    try {
+      npmCliJs = await ensureBootstrappedNpmCli({
+        toolsRoot,
+        registry,
+        fetchImpl,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (err) {
+      lastResult = {
+        exitCode: 1,
+        output: lastResult.output,
+        error: err instanceof Error ? err.message : String(err),
+        registry,
+      };
+      continue;
+    }
+    ensureManagedNpmRuntimeShims(toolsRoot, runtimeBinDir, platform);
+
+    const spawnCommand = process.execPath;
+    const spawnPrefixArgs = [npmCliJs];
+    if (isElectronRuntime()) {
+      execEnv = { ...childEnv, ELECTRON_RUN_AS_NODE: "1" };
     }
 
     const npmArgs = [
@@ -698,6 +974,8 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       "install",
       "--prefix",
       toolsRoot,
+      "--userconfig",
+      managedNpmrc,
       "--registry",
       registry,
       "--no-audit",

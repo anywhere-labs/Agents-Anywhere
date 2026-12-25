@@ -767,7 +767,7 @@ function compareSortKey(a: string | undefined, b: string | undefined): number {
   return 0
 }
 
-/** Sort sessions inside a project or device: pinned first, then manual `sort_key` or `updated_at` desc. */
+/** Sort sessions inside a project or device: pinned first (by `sort_key` ASC), then manual `sort_key` or `updated_at` desc. */
 export function sortDeviceSessions(
   sessions: readonly SessionSummary[],
   sortMode: SortMode = "recent",
@@ -778,7 +778,10 @@ export function sortDeviceSessions(
     const pa = isPinned(a)
     const pb = isPinned(b)
     if (pa !== pb) return pa ? -1 : 1
-    if (sortMode === "manual") {
+    // Pinned items honor their manual sort_key in both modes (aligned with Connector SQL).
+    // Records with a valid sort_key always come before legacy/unranked records lacking sort_key so
+    // older Connector entries never hijack the top above newly created ranked items (and preserve strict transitivity).
+    if (pa || sortMode === "manual") {
       if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
         return compareSortKey(a.sort_key, b.sort_key)
       }
@@ -878,7 +881,7 @@ export function buildProjectGroups(
   }
   return list.toSorted((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-    if (sortMode === "manual") {
+    if (a.pinned || sortMode === "manual") {
       if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
         return compareSortKey(a.sort_key, b.sort_key)
       }
@@ -901,7 +904,7 @@ interface ProjectOrderLike {
 
 function compareProjectOrder(a: ProjectOrderLike, b: ProjectOrderLike, sortMode: SortMode): number {
   if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-  if (sortMode === "manual") {
+  if (a.pinned || sortMode === "manual") {
     if (a.sort_key && b.sort_key && a.sort_key !== b.sort_key) {
       return compareSortKey(a.sort_key, b.sort_key)
     }
@@ -909,7 +912,9 @@ function compareProjectOrder(a: ProjectOrderLike, b: ProjectOrderLike, sortMode:
     if (!a.sort_key && b.sort_key) return 1
   }
   if (Boolean(a.hasRunning) !== Boolean(b.hasRunning)) return a.hasRunning ? -1 : 1
-  if (a.hasRunning) return compareSortKey(a.tieKey, b.tieKey)
+  if (a.hasRunning) {
+    return b.updated_at.localeCompare(a.updated_at) || compareSortKey(a.tieKey, b.tieKey)
+  }
   if (Boolean(a.emptyManual) !== Boolean(b.emptyManual)) return a.emptyManual ? -1 : 1
   return (
     b.updated_at.localeCompare(a.updated_at) ||
@@ -1151,6 +1156,35 @@ function sortSessionsByActivity(sessions: readonly SessionSummary[]): SessionSum
   )
 }
 
+/**
+ * When a user already has a saved cross-device manual `projectOrder` and creates a new project,
+ * keep the exact relative order of `savedOrder` intact while prepending `createdKey` at index 0
+ * ahead of any previously unranked projects from the unfiltered home project list.
+ */
+export function prependCreatedProjectToOrder(
+  savedOrder: readonly string[] | undefined,
+  unfilteredRegularKeys: readonly string[],
+  createdKey: string
+): string[] | undefined {
+  if (!savedOrder || savedOrder.length === 0) return undefined
+  const savedSet = new Set(savedOrder.filter(Boolean))
+  const seen = new Set<string>([createdKey])
+  const merged = [createdKey]
+  for (const key of unfilteredRegularKeys) {
+    if (key && !savedSet.has(key) && !seen.has(key)) {
+      seen.add(key)
+      merged.push(key)
+    }
+  }
+  for (const key of savedOrder) {
+    if (key && !seen.has(key)) {
+      seen.add(key)
+      merged.push(key)
+    }
+  }
+  return merged
+}
+
 function sortCrossDeviceProjects(
   groups: readonly CrossDeviceProjectGroup[],
   singleDeviceManual: boolean,
@@ -1167,8 +1201,9 @@ function sortCrossDeviceProjects(
       const ra = rank.get(a.key)
       const rb = rank.get(b.key)
       if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
-      if (ra !== undefined && rb === undefined) return -1
-      if (ra === undefined && rb !== undefined) return 1
+      // Newly created / newly discovered projects not yet in saved cross-device order float to the top!
+      if (ra === undefined && rb !== undefined) return -1
+      if (ra !== undefined && rb === undefined) return 1
     }
     return compareProjectOrder(
       {
@@ -1465,9 +1500,12 @@ export function buildSidebarSections(args: {
     return Boolean(cwd && archivedCwds.has(cwd))
   }
 
-  // Pinned sessions stay visible even when their parent project is hidden (explicitly hidden sessions are excluded above).
-  const pinnedSessions = sortSessionsByActivity(
-    args.sessions.filter((s) => matchesFilter(s) && isPinnedSession(s))
+  // Pinned sessions stay visible even when their parent project is hidden (explicitly hidden sessions are excluded above),
+  // and honor their manual `sort_key` order (aligned with `sortDeviceSessions` and Connector SQL).
+  const pinnedSessions = sortDeviceSessions(
+    args.sessions.filter((s) => matchesFilter(s) && isPinnedSession(s)),
+    "recent",
+    localPins
   )
   const recentSessions = sortSessionsByActivity(
     args.sessions.filter(

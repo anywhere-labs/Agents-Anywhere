@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
+import dev.agentsanywhere.v3.push.PushRuntimeBridge
 import dev.agentsanywhere.v3.ui.Root
 import kotlinx.coroutines.launch
 
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private var debugOptions by mutableStateOf(DebugLaunchOptions())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        App.configureChannelIdentity()
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
 
@@ -53,6 +55,9 @@ class MainActivity : ComponentActivity() {
                 .windowLayoutInfo(this@MainActivity)
                 .collect { info ->
                     val fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+                    if (fold != null) {
+                        appInstance.state.telemetry.onFoldableFeatureDetected()
+                    }
                     isUnfoldedPosture = fold != null &&
                         (fold.state == FoldingFeature.State.FLAT || fold.state == FoldingFeature.State.HALF_OPENED) &&
                         fold.orientation == FoldingFeature.Orientation.VERTICAL
@@ -129,8 +134,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
-        AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
-            appInstance.state.handlePushDestination(dest)
+        val alreadyEnqueued = intent?.getBooleanExtra(PushRuntimeBridge.EXTRA_ALREADY_ENQUEUED, false) == true
+        if (!alreadyEnqueued) {
+            AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
+                appInstance.state.handlePushDestination(dest)
+            }
         }
+        // Clear consumed notification extras so Activity recreation doesn't re-open stale targets.
+        intent?.removeExtra("aa_device_id")
+        intent?.removeExtra("aa_session_id")
+        intent?.removeExtra(PushRuntimeBridge.EXTRA_ALREADY_ENQUEUED)
     }
 }

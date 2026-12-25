@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.lan.LanConstants
 import dev.agentsanywhere.v3.core.lan.LanDiscoveredService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,7 +103,7 @@ class LanNsdDiscovery(
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (!active.get()) return
-                    if (!serviceInfo.serviceType.orEmpty().contains("_agents-anywhere._tcp", ignoreCase = true)) {
+                    if (!serviceInfo.serviceType.orEmpty().contains(serviceTypeToken, ignoreCase = true)) {
                         return
                     }
                     resolveDiscovered(manager, serviceInfo)
@@ -118,7 +119,7 @@ class LanNsdDiscovery(
             }
             discoveryListener = listener
             runCatching {
-                manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+                manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
             }.onFailure { err ->
                 Log.w(TAG, "NSD discoverServices threw: ${err.message}")
                 _scanning.value = false
@@ -290,6 +291,9 @@ class LanNsdDiscovery(
 
     companion object {
         private const val TAG = "AAv3LanNsd"
-        private const val SERVICE_TYPE = "_agents-anywhere._tcp."
+        private val serviceType: String
+            get() = AppChannelConfig.current.normalizedLanServiceType
+        private val serviceTypeToken: String
+            get() = AppChannelConfig.current.lanServiceTypeToken
     }
 }

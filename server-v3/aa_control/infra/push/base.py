@@ -24,6 +24,17 @@ class PushDeliveryEnvelope:
     live_activity: dict[str, Any] | None = None
     agent_id: str | None = None
     device_color: str | None = None
+    event_id: str | None = None
+    interaction_id: str | None = None
+    interaction_role: str | None = None
+    blocking: bool | None = None
+    silent: bool | None = None
+    apns_environment: str | None = None
+    todo_done: int | None = None
+    todo_total: int | None = None
+    detail: str | None = None
+    user_id: str | None = None
+    push_token_version: str | None = None
 
 
 class PushProvider(Protocol):

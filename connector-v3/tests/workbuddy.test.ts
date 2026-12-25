@@ -13,6 +13,7 @@ import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } f
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import { CacheDb } from "../src/storage/cache-db.js";
 import { StateDb } from "../src/storage/state-db.js";
+import { turnIdFor } from "../src/runtime/agents/workbuddy/model.js";
 import {
   LocalWorkBuddyJsonlStore,
   WbipcClient,
@@ -28,6 +29,7 @@ import {
   computeWbipcTicketId,
   connectWbipcWithAutoStart,
   convertContentPartsToWorkBuddyBlocks,
+  findInstalledWorkBuddyAppPath,
   isWorkBuddyAutoStartDisabled,
   mapPendingToInteraction,
   mapPlanToChecklist,
@@ -37,8 +39,10 @@ import {
   openWorkBuddyEnvelope,
   parseWorkBuddyJsonlTools,
   probeWorkBuddyInstallation,
+  readWbipcDiscovery,
   readWorkBuddyAccountViaWbipc,
   resolveScopeKey,
+  resolveWorkBuddyAppCandidates,
   sealWorkBuddyEnvelope,
   type WorkBuddyChannelCredentials,
   type WorkBuddyRemoteEvent,
@@ -783,9 +787,21 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
           if (row) row.unread = false;
           return { ok: true } as T;
         }
-        case "wb:conversations:configSetModel":
-        case "wb:conversations:configSetPermissionMode":
-        case "wb:conversations:configSetThoughtLevel":
+        case "wb:conversations:configSetModel": {
+          const row = sessions.get(String(args[0])) as { configManager?: Record<string, unknown> } | undefined;
+          if (row?.configManager) row.configManager.model = String(args[1]);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:configSetPermissionMode": {
+          const row = sessions.get(String(args[0])) as { configManager?: Record<string, unknown> } | undefined;
+          if (row?.configManager) row.configManager.permissionMode = String(args[1]);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:configSetThoughtLevel": {
+          const row = sessions.get(String(args[0])) as { configManager?: Record<string, unknown> } | undefined;
+          if (row?.configManager) row.configManager.thoughtLevel = String(args[1]);
+          return { ok: true } as T;
+        }
         case "wb:conversations:configSetMode":
         case "wb:conversations:configSetExpert":
         case "wb:conversations:configSetWorkspace":
@@ -836,6 +852,26 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   assert.equal(ctx.agent.id, "workbuddy");
   assert.ok(ctx.selections.some((s) => s.id === "model"));
   assert.ok(ctx.commands.some((c) => c.id === "wb-status"));
+  // Reasoning effort reports ordered stops without fabricating a default value or reordering options.
+  const initialThought = ctx.selections.find((s) => s.id === "thought_level");
+  assert.ok(initialThought);
+  assert.equal(initialThought.value, undefined);
+  assert.deepEqual(
+    initialThought.options?.map((o) => o.value),
+    ["low", "medium", "high"],
+  );
+  for (const level of ["low", "medium", "high"] as const) {
+    const drafted = await adapter.inspectContext(
+      { agent: "workbuddy", cwd: tmp, draft_selections: { thought_level: level } },
+      CALL_OPTS,
+    );
+    const thoughtSel = drafted.selections.find((s) => s.id === "thought_level");
+    assert.equal(thoughtSel?.value, level);
+    assert.deepEqual(
+      thoughtSel?.options?.map((o) => o.value),
+      ["low", "medium", "high"],
+    );
+  }
 
   // 2. Sessions & snapshot
   const listed = await adapter.getSessions({ agent: "workbuddy" }, CALL_OPTS);
@@ -855,6 +891,13 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   assert.ok(calls.some((c) => c.method === "wb:conversations:configSetModel" && c.args[1] === "gpt-5"));
   assert.ok(calls.some((c) => c.method === "wb:conversations:configSetThoughtLevel" && c.args[1] === "high"));
   assert.ok(calls.some((c) => c.method === "wb:conversations:configSetPermissionMode" && c.args[1] === "fullAccess"));
+  const snapAfterSel = await adapter.getSnapshot({ session_id: "conv_1" }, CALL_OPTS);
+  const activeThought = snapAfterSel.session.selections?.find((s) => s.id === "thought_level");
+  assert.equal(activeThought?.value, "high");
+  assert.deepEqual(
+    activeThought?.options?.map((o) => o.value),
+    ["low", "medium", "high"],
+  );
 
   // 4. Send, native queue, promote, cancel, interrupt
   const sent = await adapter.send(
@@ -924,6 +967,11 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
 
   const created = await adapter.createSession({ agent: "workbuddy", cwd: tmp }, CALL_OPTS);
   assert.equal(created.session.id, "conv_new");
+  assert.equal(
+    calls.some((c) => c.method === "wb:conversations:configSetThoughtLevel" && c.args[0] === "conv_new"),
+    false,
+    "createSession without explicit thought_level should not override WorkBuddy default behavior",
+  );
 
   await adapter.deleteSession({ session_id: "conv_new" }, CALL_OPTS);
   assert.equal(sessions.has("conv_new"), false);
@@ -1290,6 +1338,7 @@ test("WorkBuddyChannel waits briefly for local device online sync right after au
   await assert.rejects(
     () =>
       WorkBuddyChannel.connect({
+        env: { DISPLAY: ":0" },
         configDir,
         appPaths: [appPath],
         autoStart: true,
@@ -1331,6 +1380,7 @@ test("WorkBuddyChannel waits briefly for local device online sync right after au
   await assert.rejects(
     () =>
       WorkBuddyChannel.connect({
+        env: { DISPLAY: ":0" },
         configDir,
         appPaths: [appPath],
         autoStart: true,
@@ -1348,4 +1398,399 @@ test("WorkBuddyChannel waits briefly for local device online sync right after au
     (err: unknown) => err instanceof AapError && err.details?.reason === "workbuddy_remote_disabled",
   );
   assert.equal(disabledChecks, 1);
+});
+
+test("WorkBuddy honors explicit spec.command, deduplicates launch until IPC ready with independent caller cancellation, and retries brief half-written discovery JSON", async (t) => {
+  const tmp = await makeTempDir("aa-wb-p2-7-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const configDir = path.join(tmp, ".workbuddy");
+  const customApp = path.join(tmp, "CustomWorkBuddy.app");
+  const defaultApp = path.join(tmp, "DefaultWorkBuddy.app");
+  await mkdir(path.join(configDir, "wbipc"), { recursive: true });
+  await mkdir(customApp, { recursive: true });
+  await mkdir(defaultApp, { recursive: true });
+
+  // 1. Explicit spec.command takes precedence over default app paths, falls back when missing, and ignores bare placeholder
+  assert.equal(
+    findInstalledWorkBuddyAppPath({ command: customApp, appPaths: [defaultApp], platform: "darwin" }),
+    customApp,
+  );
+  assert.equal(
+    findInstalledWorkBuddyAppPath({ command: path.join(tmp, "Missing.app"), appPaths: [defaultApp], platform: "darwin" }),
+    defaultApp,
+  );
+  assert.equal(
+    findInstalledWorkBuddyAppPath({ command: "workbuddy", appPaths: [defaultApp], platform: "darwin" }),
+    defaultApp,
+  );
+  assert.equal(
+    resolveWorkBuddyAppCandidates({ command: customApp, appPaths: [defaultApp], platform: "darwin" })[0],
+    customApp,
+  );
+
+  // 2. Dedup extends AFTER launchApp returns until IPC is actually ready; cancelling caller #1 does NOT abort caller #2
+  let launchCalls = 0;
+  let ipcReady = false;
+  let launchReturnedResolve!: () => void;
+  const launchReturned = new Promise<void>((r) => {
+    launchReturnedResolve = r;
+  });
+  let makeClientCount = 0;
+  const makeFakeClient = () => {
+    const id = ++makeClientCount;
+    let closed = false;
+    return {
+      id,
+      get closed() {
+        return closed;
+      },
+      pipes: ["wb.request"],
+      connectionEpoch: `e_${id}`,
+      getPipe: async () => ({ channel: "wb.request", methods: ["http.fetch"] }),
+      httpFetch: async <T = Record<string, unknown>>() => ({}) as T,
+      close: () => {
+        closed = true;
+      },
+    };
+  };
+
+  const ac1 = new AbortController();
+  const p1 = connectWbipcWithAutoStart({
+    configDir,
+    command: customApp,
+    appPaths: [defaultApp],
+    platform: "darwin",
+    launchTimeoutMs: 5_000,
+    pollIntervalMs: 15,
+    signal: ac1.signal,
+    launchApp: async (launchedPath) => {
+      assert.equal(launchedPath, customApp, "explicit command must be launched");
+      launchCalls += 1;
+      // Exits immediately like macOS `open -g -j -a`, long before wbipc is ready!
+      launchReturnedResolve();
+    },
+    connectWbipc: async () => {
+      if (!ipcReady) throw new WbipcError("E_NOT_WORKBUDDY", "wbipc still starting");
+      return makeFakeClient();
+    },
+  });
+
+  // Wait until launchApp has already returned while IPC is STILL not ready
+  await launchReturned;
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Caller #2 arrives AFTER launchApp returned, BEFORE IPC is ready -> must join shared dedup entry (NO 2nd launch!)
+  const p2 = connectWbipcWithAutoStart({
+    configDir,
+    command: customApp,
+    appPaths: [defaultApp],
+    platform: "darwin",
+    launchTimeoutMs: 5_000,
+    pollIntervalMs: 15,
+    launchApp: async () => {
+      launchCalls += 1;
+    },
+    connectWbipc: async () => {
+      if (!ipcReady) throw new WbipcError("E_NOT_WORKBUDDY", "wbipc still starting");
+      return makeFakeClient();
+    },
+  });
+
+  // Allow caller #2 to attach to the shared launch entry, then cancel caller #1
+  await new Promise((r) => setTimeout(r, 20));
+  ac1.abort();
+  await assert.rejects(p1, (err: unknown) => err instanceof WbipcError && err.code === "E_REVOKED");
+
+  // Bring IPC up now -> caller #2 must STILL succeed without launching WorkBuddy a second time
+  ipcReady = true;
+  const res2 = await p2;
+  assert.equal(res2.autoLaunched, true);
+  assert.equal(launchCalls, 1, "launchApp must only run once until IPC is ready");
+
+  // 3. readWbipcDiscovery retries briefly on half-written JSON and succeeds once complete
+  const discoveryFile = path.join(configDir, "wbipc", "endpoint.json");
+  await writeFile(discoveryFile, '{"endpoint": "/tmp/wb', "utf8");
+  const rewriteTimer = setTimeout(() => {
+    void writeFile(
+      discoveryFile,
+      JSON.stringify({ endpoint: "/tmp/wb-ok.sock", ticket: "tk_retry_ok" }),
+      "utf8",
+    );
+  }, 20);
+  t.after(() => clearTimeout(rewriteTimer));
+  const discovered = await readWbipcDiscovery(configDir, { retryDelaysMs: [15, 30, 50] });
+  assert.deepEqual(discovered, { endpoint: "/tmp/wb-ok.sock", ticket: "tk_retry_ok" });
+
+  // Permanently corrupted discovery file still throws E_TICKET_INVALID after bounded retries
+  await writeFile(discoveryFile, "{still-broken", "utf8");
+  await assert.rejects(
+    () => readWbipcDiscovery(configDir, { retryDelaysMs: [5, 5] }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_TICKET_INVALID",
+  );
+});
+
+test("WorkBuddyTimelineStore performs O(|page|) unchanged tail refreshes, incremental updates/appends, and scale-stable polling (P2-6)", () => {
+  const store = new WorkBuddyTimelineStore("s_perf");
+  const makeRec = (n: number, text = `msg-${n}`, state = "completed") => ({
+    id: `req_${n}`,
+    requestSeq: n,
+    state,
+    timestamp: 1_765_670_000_000 + n * 1000,
+    userMessage: [{ type: "text", text }],
+    assistantMessage: [{ type: "text", text: `reply-${n}` }],
+  });
+
+  // Initial load + prepend older page
+  const init = store.merge({ records: [makeRec(3), makeRec(4), makeRec(5)], hasOlder: true }, false);
+  assert.equal(init.reset, false);
+  assert.equal(init.dirty.length, 3);
+  const seq3 = store.seqOf("req_3");
+  const seq5 = store.seqOf("req_5");
+
+  const prepended = store.merge({ records: [makeRec(1), makeRec(2)], hasOlder: false }, true);
+  assert.equal(prepended.reset, false);
+  assert.deepEqual(
+    prepended.dirty.map((r) => r.id),
+    ["req_1", "req_2"],
+  );
+  assert.equal(store.seqOf("req_3"), seq3, "prepending older pages must preserve existing absolute seq");
+  assert.equal(store.seqOf("req_5"), seq5);
+  assert.equal(store.seqOf("req_1") + 2, seq3);
+
+  // Unchanged tail refresh returns empty dirty list with zero prefix copy (same array reference).
+  const beforeRef = store.records;
+  const unchanged = store.merge({ records: [makeRec(4), makeRec(5)], hasOlder: true }, false);
+  assert.equal(unchanged.reset, false);
+  assert.deepEqual(unchanged.dirty, []);
+  assert.equal(store.records, beforeRef);
+  assert.deepEqual(store.projectDirty(unchanged.dirty, "2026-12-21T00:00:00Z", new Map()), []);
+
+  // In-place tail mutation + append updates only affected records and keeps seq strictly monotonic.
+  const updatedAndAppended = store.merge(
+    {
+      records: [makeRec(4), makeRec(5, "msg-5-updated", "running"), makeRec(6, "msg-6", "running")],
+      hasOlder: true,
+    },
+    false,
+  );
+  assert.equal(updatedAndAppended.reset, false);
+  assert.deepEqual(
+    updatedAndAppended.dirty.map((r) => r.id),
+    ["req_5", "req_6"],
+  );
+  assert.equal(store.records.length, 6);
+  assert.equal(store.seqOf("req_6"), seq5 + 1);
+  const projected = store.projectDirty(updatedAndAppended.dirty, "2026-12-21T00:00:00Z", new Map());
+  assert.equal(projected.length, 2);
+  assert.equal(projected[0]!.seq, seq5);
+  assert.equal(projected[1]!.seq, seq5 + 1);
+
+  // Synthetic scale check: 10,000 records with 50 unchanged tail refreshes of 20 items stays fast (O(|page|)).
+  const large = new WorkBuddyTimelineStore("s_10k");
+  const total = 10_000;
+  const allRows = Array.from({ length: total }, (_, i) => makeRec(i + 1));
+  large.merge({ records: allRows, hasOlder: false }, false);
+  const tailPage = {
+    records: Array.from({ length: 20 }, (_, i) => makeRec(total - 20 + i + 1)),
+    hasOlder: true,
+  };
+  const largeRef = large.records;
+  const t0 = performance.now();
+  for (let i = 0; i < 50; i += 1) {
+    const res = large.merge(tailPage, false);
+    assert.equal(res.reset, false);
+    assert.equal(res.dirty.length, 0);
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.equal(large.records, largeRef, "unchanged 10k tail polls must not allocate/copy prefix array");
+  assert.ok(elapsedMs < 250, `50 unchanged tail polls over 10k records took ${elapsedMs.toFixed(1)}ms (expected < 250ms)`);
+});
+
+test("WorkBuddyAgentAdapter trims idle unsubscribed history while preserving pagination boundaries, running tasks, and pending approvals (P2-6)", async (t) => {
+  const tmp = await makeTempDir("aa-wb-trim-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const totalRecords = 60;
+  const pageSize = 15;
+  const allRequests = Array.from({ length: totalRecords }, (_, i) => ({
+    id: `req_${String(i + 1).padStart(3, "0")}`,
+    requestSeq: i + 1,
+    state: "completed",
+    timestamp: 1_765_670_000_000 + (i + 1) * 1000,
+    userMessage: [{ type: "text", text: `Prompt ${i + 1}` }],
+    assistantMessage: [{ type: "text", text: `Answer ${i + 1}` }],
+  }));
+
+  const sessionRow: Record<string, unknown> = {
+    id: "conv_trim",
+    title: "Long History",
+    state: "idle",
+    updatedAt: 1_765_670_400_000,
+    createdAt: 1_765_670_000_000,
+    space: { id: "ws_1", name: "repo", cwd: tmp },
+    configManager: { modelId: "claude-sonnet", permissionMode: "bypassPermissions", mode: "agent" },
+  };
+  let pendingInfo: Record<string, unknown> | null = null;
+  const fetchedBeforeIds: Array<string | undefined> = [];
+  const eventListeners = new Set<(event: WorkBuddyRemoteEvent) => void>();
+
+  const mockTransport: WorkBuddyTransport = {
+    target: {
+      uid: "u_trim",
+      accountLabel: "Alice",
+      targetDeviceId: "dev_local",
+      targetDeviceName: "MacBook",
+      appVersion: "5.12.3",
+      isLocalMachine: true,
+      configDir: tmp,
+    },
+    generation: 1,
+    connected: true,
+    ensureConnected: async () => {},
+    onEvent: (fn) => {
+      eventListeners.add(fn);
+      return () => eventListeners.delete(fn);
+    },
+    onDisconnect: () => () => {},
+    close: async () => {},
+    invoke: async <T = unknown>(method: string, args: readonly unknown[] = []): Promise<T> => {
+      switch (method) {
+        case "wb:conversations:list":
+          return { items: [sessionRow] } as T;
+        case "wb:conversations:get":
+          return sessionRow as T;
+        case "wb:conversations:requests": {
+          const opts = (args[1] ?? {}) as { beforeRequestId?: string };
+          fetchedBeforeIds.push(opts.beforeRequestId);
+          if (!opts.beforeRequestId) {
+            return {
+              items: allRequests.slice(totalRecords - pageSize),
+              hasOlder: true,
+            } as T;
+          }
+          const endIdx = allRequests.findIndex((r) => r.id === opts.beforeRequestId);
+          const startIdx = Math.max(0, endIdx - pageSize);
+          return {
+            items: endIdx > 0 ? allRequests.slice(startIdx, endIdx) : [],
+            hasOlder: startIdx > 0,
+          } as T;
+        }
+        case "wb:conversations:getPendingInfo":
+          return (pendingInfo ?? {}) as T;
+        case "wb:conversations:queueItems":
+          return { items: [] } as T;
+        case "wb:models:list":
+          return { items: [{ id: "claude-sonnet", name: "Claude Sonnet" }] } as T;
+        default:
+          return { items: [] } as T;
+      }
+    },
+  };
+
+  const adapter = await WorkBuddyAgentAdapter.connect({
+    transport: mockTransport,
+    defaultCwd: tmp,
+    listPollMs: 60_000,
+    activePollMs: 60_000,
+    idlePollMs: 60_000,
+    maxIdleRetainedRecords: 10,
+  });
+  t.after(() => adapter.close());
+
+  const loadAllHistoryWhileWatching = async () => {
+    const ac = new AbortController();
+    const iter = adapter.watchSession({ session_id: "conv_trim", max_turns: 20 }, { signal: ac.signal })[
+      Symbol.asyncIterator
+    ]();
+    const first = await iter.next();
+    assert.equal(first.done, false);
+    assert.equal(first.value.type, "snapshot");
+    let epoch = first.value.snapshot.epoch;
+    let oldestSeq = first.value.snapshot.turns[0]!.seq;
+    let hasMore = first.value.snapshot.has_more;
+    assert.equal(hasMore, true);
+
+    while (hasMore) {
+      const slice = await adapter.getTimeline(
+        { session_id: "conv_trim", epoch, before_turn_seq: oldestSeq, max_turns: pageSize },
+        CALL_OPTS,
+      );
+      if (slice.turns.length === 0) break;
+      oldestSeq = slice.turns[0]!.seq;
+      hasMore = slice.has_more;
+    }
+    return {
+      closeWatcher: async () => {
+        ac.abort();
+        await iter.return?.();
+      },
+    };
+  };
+
+  // 1. Idle session with all 60 records loaded trims down to 10 on last subscriber detach, preserving pagination boundary.
+  const w1 = await loadAllHistoryWhileWatching();
+  const fullSnap = await adapter.getSnapshot({ session_id: "conv_trim", max_turns: 100 }, CALL_OPTS);
+  assert.equal(fullSnap.turns.length, 60);
+  assert.equal(fullSnap.has_more, false);
+
+  await w1.closeWatcher();
+
+  // After detach, retained tail is bounded to 10 AND has_more is restored to true so scrolling up fetches older pages cleanly.
+  const trimmedSnap = await adapter.getSnapshot({ session_id: "conv_trim", max_turns: 100 }, CALL_OPTS);
+  assert.equal(trimmedSnap.turns.length, 10);
+  assert.equal(trimmedSnap.has_more, true);
+  assert.equal(trimmedSnap.turns[0]!.id, turnIdFor("conv_trim", "req_051"));
+
+  fetchedBeforeIds.length = 0;
+  const olderAfterTrim = await adapter.getTimeline(
+    { session_id: "conv_trim", epoch: trimmedSnap.epoch, before_turn_seq: trimmedSnap.turns[0]!.seq, max_turns: pageSize },
+    CALL_OPTS,
+  );
+  assert.equal(fetchedBeforeIds[0], "req_051");
+  assert.equal(olderAfterTrim.turns.length, pageSize);
+  assert.equal(olderAfterTrim.has_more, true);
+
+  // 2. Running session is NOT trimmed when subscriber detaches.
+  sessionRow.state = "running";
+  allRequests[totalRecords - 1]!.state = "running";
+  await adapter.runSessionAction({ session_id: "conv_trim", action_id: "reload" }, CALL_OPTS);
+  const w2 = await loadAllHistoryWhileWatching();
+  await w2.closeWatcher();
+  const runningSnap = await adapter.getSnapshot({ session_id: "conv_trim", max_turns: 100 }, CALL_OPTS);
+  assert.equal(runningSnap.turns.length, 60, "running session history must not be evicted on detach");
+  assert.equal(runningSnap.session.status, "running");
+
+  // 3. Session with pending approval is NOT trimmed when subscriber detaches, and pending approval survives.
+  sessionRow.state = "idle";
+  allRequests[totalRecords - 1]!.state = "completed";
+  pendingInfo = {
+    pendingId: "p_keep_1",
+    toolName: "Bash",
+    title: "Allow deploy?",
+    options: [{ optionId: "allow_once", label: "Allow" }],
+  };
+  await adapter.runSessionAction({ session_id: "conv_trim", action_id: "reload" }, CALL_OPTS);
+  const w3 = await loadAllHistoryWhileWatching();
+  await w3.closeWatcher();
+  const waitingSnap = await adapter.getSnapshot({ session_id: "conv_trim", max_turns: 100 }, CALL_OPTS);
+  assert.equal(waitingSnap.turns.length, 60, "session with pending approval must not be evicted on detach");
+  assert.equal(waitingSnap.interactions.length, 1);
+  assert.equal(waitingSnap.interactions[0]!.title, "Allow deploy?");
+
+  // 4. Once that unsubscribed session transitions to idle with no pending approval, remote stateChange trims it.
+  pendingInfo = null;
+  for (const fn of eventListeners) {
+    fn({
+      type: "wb.event.v1",
+      event: "wb:conversation:stateChange",
+      deviceId: "dev_local",
+      conversationId: "conv_trim",
+      payload: { conversationId: "conv_trim", to: "idle" },
+    });
+  }
+  await new Promise((r) => setTimeout(r, 40));
+  const afterIdleSnap = await adapter.getSnapshot({ session_id: "conv_trim", max_turns: 100 }, CALL_OPTS);
+  assert.equal(afterIdleSnap.turns.length, 10);
+  assert.equal(afterIdleSnap.has_more, true);
 });

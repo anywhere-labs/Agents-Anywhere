@@ -18,6 +18,22 @@ export function isExcludedConnectorPackage(name) {
   return EXCLUDED_CONNECTOR_PACKAGE_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
+/**
+ * Resolves the channel-matched `codex-bridge` Go source directory for Desktop bundling:
+ * - explicit `AA_CODEX_BRIDGE_SRC` always wins;
+ * - Alpha Desktop (`alpha/desktop-alpha` or `*-alpha`) ALWAYS resolves sibling `codex-bridge-alpha`
+ *   (never silently falling back to Stable's `codex-bridge`);
+ * - Stable Desktop (`desktop-v3`) ALWAYS resolves sibling `codex-bridge`.
+ */
+export function resolveCodexBridgeSourceDir(desktopRoot, { env = process.env } = {}) {
+  const explicit = env.AA_CODEX_BRIDGE_SRC?.trim();
+  if (explicit) return path.resolve(explicit);
+  const resolvedRoot = path.resolve(desktopRoot);
+  const parentDir = path.dirname(resolvedRoot);
+  const isAlpha = path.basename(resolvedRoot).endsWith("-alpha") || path.basename(parentDir) === "alpha";
+  return path.join(parentDir, isAlpha ? "codex-bridge-alpha" : "codex-bridge");
+}
+
 export function findMacUpdateManifestPaths(releaseDir) {
   if (!existsSync(releaseDir)) return [];
   return readdirSync(releaseDir, { withFileTypes: true })

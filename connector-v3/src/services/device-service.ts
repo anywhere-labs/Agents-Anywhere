@@ -1,7 +1,62 @@
+/**
+ * `aa.v3.Device` MeshCall service: exposes device info/settings, persistent projects, session
+ * metadata/layout tabs, filesystem & Git operations, attachment/Cloud Drive transfers, paired
+ * client management, and strict 1-hop LAN jump-host relay RPCs (`lan_list_peers`, `lan_relay_*`).
+ *
+ * Invariants:
+ * - Strict 1-hop LAN relay: `assertLanRelayCaller` rejects `lanHop >= 1`, collaborators, MCP, and
+ *   `control_plane`; sets `forwardHop = 1` for remote/LAN callers and `0` for local Desktop UI.
+ * - Relay calls require BOTH global `lanSettings.allowJumpRelay` and per-peer `peer.allowRelay`.
+ *
+ * Gotchas:
+ * - Extended wire fields on `DeviceInfoSchema` / `DeviceSettingsSchema` (`allow_local_mcp`,
+ *   `allow_cloud_mcp`, `terminal_proxy`, `lan_endpoints`, `lan_relay_enabled`) must stay `.optional()`
+ *   for mixed-version compatibility; run `corepack yarn contracts:generate` after schema edits.
+ */
 import os from "node:os";
 
 import { MeshCallError, mutates, query, service, stream, z, type DuplexChannel, type RpcContext } from "meshcall";
 
+import {
+  getOrchesSetupStatus,
+  installOrchesCli,
+  installOrchesSkillsOnHost,
+  OrchesCliCommandNameSchema,
+  OrchesCliCommandStatusSchema,
+  OrchesCliInstallResponseSchema,
+  OrchesSetupStatusSchema,
+  OrchesSkillInstallEntrySchema,
+  OrchesSkillInstallResponseSchema,
+  OrchesSkillTargetStatusSchema,
+  uninstallOrchesCli,
+  type OrchesCliCommandName,
+  type OrchesCliCommandStatus,
+  type OrchesCliInstallResponse,
+  type OrchesInstallerOptions,
+  type OrchesSetupStatus,
+  type OrchesSkillInstallEntry,
+  type OrchesSkillInstallResponse,
+  type OrchesSkillTargetStatus,
+} from "../cli/orches-installer.js";
+export {
+  OrchesCliCommandNameSchema,
+  OrchesCliCommandStatusSchema,
+  OrchesCliInstallResponseSchema,
+  OrchesSetupStatusSchema,
+  OrchesSkillInstallEntrySchema,
+  OrchesSkillInstallResponseSchema,
+  OrchesSkillTargetStatusSchema,
+};
+export type {
+  OrchesCliCommandName,
+  OrchesCliCommandStatus,
+  OrchesCliInstallResponse,
+  OrchesInstallerOptions,
+  OrchesSetupStatus,
+  OrchesSkillInstallEntry,
+  OrchesSkillInstallResponse,
+  OrchesSkillTargetStatus,
+};
 import {
   collaboratorForbiddenError,
   defaultResolveCaller,
@@ -54,6 +109,19 @@ import {
   type SortMode,
 } from "../contracts/timeline-types.js";
 import {
+  ExportSessionContextResponseSchema,
+  ExportToolCategoriesSchema,
+  ExportToolDetailSchema,
+  type ExportSessionContextRequest,
+  type ExportSessionContextResponse,
+} from "../runtime/agents/session-export.js";
+export {
+  ExportSessionContextResponseSchema,
+  ExportToolCategoriesSchema,
+  ExportToolDetailSchema,
+};
+export type { ExportSessionContextRequest, ExportSessionContextResponse };
+import {
   devicePlatform,
   fetchDriveFile,
   fsList,
@@ -79,6 +147,7 @@ import {
 import type { LanPeerPool } from "../runtime/lan/lan-peer-pool.js";
 import { AttachModeSchema } from "./terminals-service.js";
 import type { AttachMode } from "../runtime/terminal/terminal-manager.js";
+import { isTelemetryDisabledByEnv } from "../runtime/telemetry/telemetry-reporter.js";
 import type { StateDb } from "../storage/state-db.js";
 
 const LanRelayTerminalInputFrameSchema = z
@@ -98,6 +167,10 @@ export const DeviceSettingsSchema = z
     device_color: z.string().nullable(),
     /** Outbound proxy policy for newly opened terminals and terminal commands (optional on wire for <=3.0.0-beta.5 Connectors). */
     terminal_proxy: TerminalProxySettingsSchema.optional(),
+    /** Product Improvement Program (anonymous telemetry & diagnostics) per-device toggle (optional on wire for older Connectors; defaults to true). */
+    telemetry_enabled: z.boolean().optional(),
+    /** Read-only indicator: true when AA_TELEMETRY or DO_NOT_TRACK disables telemetry via environment (optional on wire for older Connectors). */
+    telemetry_env_disabled: z.boolean().optional(),
   })
   .meta({ id: "DeviceSettings" });
 
@@ -343,6 +416,7 @@ export const DeviceWatchEventSchema = z
 export interface DeviceSettingsChangeHints {
   deviceNameChanged?: boolean;
   deviceColorChanged?: boolean;
+  telemetryEnabledChanged?: boolean;
 }
 
 export interface DeviceServiceOptions {
@@ -357,6 +431,12 @@ export interface DeviceServiceOptions {
   onSessionArchive?: (sessionId: string, archived: boolean, alsoAgent: boolean) => void | Promise<void>;
   /** Rename a session in AA; `alsoAgent` also renames it in the agent. */
   onSessionRename?: (sessionId: string, title: string, alsoAgent: boolean) => void | Promise<void>;
+  /** Build filtered conversation context Markdown directly on this device host. */
+  onExportSessionContext?: (
+    request: ExportSessionContextRequest,
+    deviceName: string | undefined,
+    ctx: { signal?: AbortSignal },
+  ) => Promise<ExportSessionContextResponse>;
   onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
   onProjectsChanged?: () => void | Promise<void>;
   getRemoteUpdateState?: () => DeviceRemoteUpdateState;
@@ -373,6 +453,10 @@ export interface DeviceServiceOptions {
   lanPeers?: LanPeerPool;
   /** Optional getter for active LAN advertised endpoints (included in `Device/info` over `LanMesh`). */
   getLanEndpoints?: () => LanEndpointSpec[];
+  /** Optional installer option supplier for remote `orches` CLI & Skill setup RPCs (primarily for tests). */
+  getOrchesInstallerOptions?: () => OrchesInstallerOptions;
+  /** Optional process environment override for telemetry env opt-out detection (primarily for tests). */
+  env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
 }
 
@@ -410,6 +494,11 @@ export class DeviceService {
     title: string,
     alsoAgent: boolean,
   ) => void | Promise<void>;
+  private readonly onExportSessionContext?: (
+    request: ExportSessionContextRequest,
+    deviceName: string | undefined,
+    ctx: { signal?: AbortSignal },
+  ) => Promise<ExportSessionContextResponse>;
   private readonly onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
   private readonly onProjectsChanged?: () => void | Promise<void>;
   private readonly getRemoteUpdateStateFn?: () => DeviceRemoteUpdateState;
@@ -424,8 +513,12 @@ export class DeviceService {
   }) => void;
   private readonly lanPeers?: LanPeerPool;
   private readonly getLanEndpointsFn?: () => LanEndpointSpec[];
+  private readonly getOrchesInstallerOptionsFn?: () => OrchesInstallerOptions;
+  private readonly env?: NodeJS.ProcessEnv;
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
+  private orchesSetupChain: Promise<void> = Promise.resolve();
+  private inFlightOrchesStatus: Promise<OrchesSetupStatus> | null = null;
 
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
@@ -437,6 +530,7 @@ export class DeviceService {
     this.onSessionMetaChanged = options.onSessionMetaChanged;
     this.onSessionArchive = options.onSessionArchive;
     this.onSessionRename = options.onSessionRename;
+    this.onExportSessionContext = options.onExportSessionContext;
     this.onSettingsChanged = options.onSettingsChanged;
     this.onProjectsChanged = options.onProjectsChanged;
     this.getRemoteUpdateStateFn = options.getRemoteUpdateState;
@@ -444,7 +538,22 @@ export class DeviceService {
     this.onDriveUploadProgressFn = options.onDriveUploadProgress;
     this.lanPeers = options.lanPeers;
     this.getLanEndpointsFn = options.getLanEndpoints;
+    this.getOrchesInstallerOptionsFn = options.getOrchesInstallerOptions;
+    this.env = options.env;
     this.fetchImpl = options.fetchImpl;
+  }
+
+  private runSerializedOrchesSetup<T>(work: () => Promise<T>): Promise<T> {
+    this.inFlightOrchesStatus = null;
+    const prev = this.orchesSetupChain;
+    let release!: () => void;
+    this.orchesSetupChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(work).finally(() => {
+      this.inFlightOrchesStatus = null;
+      release();
+    });
   }
 
   /** Push the latest device info & settings to all active `aa.v3.Device/watch` subscribers. */
@@ -531,6 +640,8 @@ export class DeviceService {
         device_name: settings.deviceName,
         device_color: settings.deviceColor,
         terminal_proxy: proxyConfigToWire(settings.terminalProxy),
+        telemetry_enabled: settings.telemetryEnabled,
+        telemetry_env_disabled: isTelemetryDisabledByEnv(this.env ?? process.env),
       },
       ...(lanEndpoints && lanEndpoints.length > 0 ? { lan_endpoints: lanEndpoints } : {}),
       ...(isLan || (caller?.surface === "remote" && caller.role !== "collaborator")
@@ -591,7 +702,7 @@ export class DeviceService {
 
   @mutates({
     description:
-      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.",
+      "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference.",
     idempotent: true,
     input: {
       idle_sleep_seconds: z.number().int().nonnegative().nullable().optional(),
@@ -600,6 +711,7 @@ export class DeviceService {
       device_name: z.string().trim().min(1).max(120).nullable().optional(),
       device_color: z.string().trim().regex(/^[a-z0-9_-]{1,32}$/).nullable().optional(),
       terminal_proxy: TerminalProxySettingsInputSchema.nullable().optional(),
+      telemetry_enabled: z.boolean().optional(),
     },
     output: DeviceSettingsSchema,
   })
@@ -610,9 +722,10 @@ export class DeviceService {
     device_name: string | null | undefined,
     device_color: string | null | undefined,
     terminal_proxy: z.infer<typeof TerminalProxySettingsInputSchema> | null | undefined,
+    telemetry_enabled: boolean | undefined,
     ctx: RpcContext,
   ) {
-    this.assertWriteAllowed(ctx);
+    this.assertOwnerWriteAllowed(ctx, "update_settings");
     try {
       const prev = this.stateDb.getSettings();
       const normalizedCwd =
@@ -644,12 +757,15 @@ export class DeviceService {
         ...(device_name !== undefined ? { deviceName: device_name } : {}),
         ...(device_color !== undefined ? { deviceColor: device_color } : {}),
         ...(normalizedTerminalProxy !== undefined ? { terminalProxy: normalizedTerminalProxy } : {}),
+        ...(telemetry_enabled !== undefined ? { telemetryEnabled: telemetry_enabled } : {}),
       });
       this.notifySettingsChanged();
       if (this.onSettingsChanged) {
         await this.onSettingsChanged({
           deviceNameChanged: device_name !== undefined && updated.deviceName !== prev.deviceName,
           deviceColorChanged: device_color !== undefined && updated.deviceColor !== prev.deviceColor,
+          telemetryEnabledChanged:
+            telemetry_enabled !== undefined && updated.telemetryEnabled !== prev.telemetryEnabled,
         });
       }
       return {
@@ -659,6 +775,8 @@ export class DeviceService {
         device_name: updated.deviceName,
         device_color: updated.deviceColor,
         terminal_proxy: proxyConfigToWire(updated.terminalProxy),
+        telemetry_enabled: updated.telemetryEnabled,
+        telemetry_env_disabled: isTelemetryDisabledByEnv(this.env ?? process.env),
       };
     } catch (err) {
       throw toDeviceMeshCallError(err);
@@ -700,7 +818,11 @@ export class DeviceService {
     this.assertWriteAllowed(ctx);
     try {
       const resolved = canonicalizePath(resolveUserPath(cwd));
-      const record = this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
+      const record = this.stateDb.ensureProjectForCwd(resolved, name, {
+        unarchive: true,
+        manual: true,
+        insertAt: "start",
+      });
       this.notifyProjectsChanged();
       if (this.onProjectsChanged) {
         await this.onProjectsChanged();
@@ -1559,6 +1681,96 @@ export class DeviceService {
     return { accepted: true as const, state };
   }
 
+  // ── Remote Orches CLI & Agent Skill setup (owner-only; denied to collaborators, MCP, and control plane) ──
+
+  @query({
+    description:
+      "Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only).",
+    output: OrchesSetupStatusSchema,
+  })
+  async get_orches_setup_status(ctx: RpcContext): Promise<OrchesSetupStatus> {
+    this.assertOwnerWriteAllowed(ctx, "get_orches_setup_status");
+    if (this.inFlightOrchesStatus) {
+      return this.inFlightOrchesStatus;
+    }
+    const probe = (async () => {
+      try {
+        return await getOrchesSetupStatus(this.getOrchesInstallerOptionsFn?.());
+      } catch (err) {
+        throw toDeviceMeshCallError(err);
+      }
+    })().finally(() => {
+      if (this.inFlightOrchesStatus === probe) {
+        this.inFlightOrchesStatus = null;
+      }
+    });
+    this.inFlightOrchesStatus = probe;
+    return probe;
+  }
+
+  @mutates({
+    description:
+      "Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only).",
+    idempotent: true,
+    output: OrchesCliInstallResponseSchema,
+  })
+  async install_orches_cli(ctx: RpcContext): Promise<OrchesCliInstallResponse> {
+    this.assertOwnerWriteAllowed(ctx, "install_orches_cli");
+    return this.runSerializedOrchesSetup(async () => {
+      try {
+        return await installOrchesCli(this.getOrchesInstallerOptionsFn?.());
+      } catch (err) {
+        throw toDeviceMeshCallError(err);
+      }
+    });
+  }
+
+  @mutates({
+    description:
+      "Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only).",
+    idempotent: true,
+    output: OrchesCliInstallResponseSchema,
+  })
+  async uninstall_orches_cli(ctx: RpcContext): Promise<OrchesCliInstallResponse> {
+    this.assertOwnerWriteAllowed(ctx, "uninstall_orches_cli");
+    return this.runSerializedOrchesSetup(async () => {
+      try {
+        return await uninstallOrchesCli(this.getOrchesInstallerOptionsFn?.());
+      } catch (err) {
+        throw toDeviceMeshCallError(err);
+      }
+    });
+  }
+
+  @mutates({
+    description:
+      "Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only).",
+    idempotent: true,
+    input: {
+      targets: z.array(z.string().min(1).max(32)).max(32).optional(),
+    },
+    output: OrchesSkillInstallResponseSchema,
+  })
+  async install_orches_skills(
+    targets: string[] | undefined,
+    ctx: RpcContext,
+  ): Promise<OrchesSkillInstallResponse> {
+    this.assertOwnerWriteAllowed(ctx, "install_orches_skills");
+    return this.runSerializedOrchesSetup(async () => {
+      try {
+        return await installOrchesSkillsOnHost(this.getOrchesInstallerOptionsFn?.(), targets);
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith("Unknown skill target")) {
+          throw new MeshCallError("invalid_argument", err.message, {
+            retryable: false,
+            details: { field: "targets", reason: "unknown_skill_target" },
+          });
+        }
+        throw toDeviceMeshCallError(err);
+      }
+    });
+  }
+
   // ── 1-hop LAN / Cloud-Account jump relay (local Desktop UI, owner Cloud tunnel, and direct hop=0 LanMesh clients) ──
 
   private resolveRelayHostDeviceId(caller: CallerIdentity): string {
@@ -1837,6 +2049,64 @@ export class DeviceService {
       channel,
       signal: ctx.signal,
     });
+  }
+
+  @query({
+    description:
+      "Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.",
+    input: {
+      session_id: z.string().min(1),
+      max_turns: z.number().int().nonnegative().optional(),
+      include_metadata: z.boolean().optional(),
+      include_user_attachments: z.boolean().optional(),
+      include_thinking: z.boolean().optional(),
+      include_plans: z.boolean().optional(),
+      include_compactions: z.boolean().optional(),
+      include_tools: z.boolean().optional(),
+      tool_detail: ExportToolDetailSchema.optional(),
+      max_tool_chars: z.number().int().nonnegative().optional(),
+      tool_categories: ExportToolCategoriesSchema.optional(),
+    },
+    output: ExportSessionContextResponseSchema,
+  })
+  async export_session_context(
+    session_id: string,
+    max_turns: number | undefined,
+    include_metadata: boolean | undefined,
+    include_user_attachments: boolean | undefined,
+    include_thinking: boolean | undefined,
+    include_plans: boolean | undefined,
+    include_compactions: boolean | undefined,
+    include_tools: boolean | undefined,
+    tool_detail: ExportSessionContextRequest["tool_detail"],
+    max_tool_chars: number | undefined,
+    tool_categories: ExportSessionContextRequest["tool_categories"],
+    ctx: RpcContext,
+  ) {
+    const caller = this.assertWriteAllowed(ctx);
+    if (!this.onExportSessionContext) {
+      throw new MeshCallError("unimplemented", "Session context export is unavailable on this host.", {
+        retryable: false,
+      });
+    }
+    const info = this.buildInfo(caller);
+    return this.onExportSessionContext(
+      {
+        session_id,
+        ...(max_turns !== undefined ? { max_turns } : {}),
+        ...(include_metadata !== undefined ? { include_metadata } : {}),
+        ...(include_user_attachments !== undefined ? { include_user_attachments } : {}),
+        ...(include_thinking !== undefined ? { include_thinking } : {}),
+        ...(include_plans !== undefined ? { include_plans } : {}),
+        ...(include_compactions !== undefined ? { include_compactions } : {}),
+        ...(include_tools !== undefined ? { include_tools } : {}),
+        ...(tool_detail !== undefined ? { tool_detail } : {}),
+        ...(max_tool_chars !== undefined ? { max_tool_chars } : {}),
+        ...(tool_categories !== undefined ? { tool_categories } : {}),
+      },
+      info.device_name,
+      { signal: ctx.signal },
+    );
   }
 
   @stream({

@@ -36,7 +36,7 @@ object AppUpdateManager {
     private const val TAG = "AAv3Update"
     private const val UPDATES_SUBDIR = "updates"
     private const val STALE_APK_AGE_MS = 7L * 24L * 60L * 60L * 1000L
-    private val APK_VERSION_REGEX = Regex("""^AgentsAnywhere-(.+)-android\.apk$""", RegexOption.IGNORE_CASE)
+    private val APK_VERSION_REGEX = Regex("""^AgentsAnywhere(?:Alpha)?-(.+)-android\.apk$""", RegexOption.IGNORE_CASE)
 
     fun detectInstallChannel(context: Context): InstallSourceClassification {
         return try {
@@ -66,14 +66,14 @@ object AppUpdateManager {
         File(updatesCacheDir(context), GitHubReleaseFeed.apkAssetName(version))
 
     /**
-     * Deletes abandoned `.part` downloads and obsolete `.apk` files whose version is
-     * `<= currentVersion` or older than 7 days.
+     * Deletes abandoned `.part` downloads (only when [deletePartFiles] is true or older than 1 hour)
+     * and obsolete `.apk` files whose version is `<= currentVersion` or older than 7 days.
      */
     fun cleanupStaleApks(
         context: Context,
         currentVersion: String,
         keepFile: File? = null,
-        deletePartFiles: Boolean = true,
+        deletePartFiles: Boolean = false,
     ) {
         val dir = File(context.cacheDir, UPDATES_SUBDIR)
         if (!dir.isDirectory) return

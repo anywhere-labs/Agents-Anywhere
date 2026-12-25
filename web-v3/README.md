@@ -20,7 +20,7 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
   - 在 `desktop-v3`（Electron `app://aa/`）内运行时，支持直接通过本机 `LocalRouter`（`127.0.0.1` 普通隧道 `mtun_...`，免配对）访问本机全部 7 个业务服务，并支持在「设备设置 › 本地直连」开启同一 Wi-Fi / Tailscale 局域网端到端直连与严格单跳中转。
   - 「这台电脑」卡片（`components/desktop/this-computer.tsx`）：展示托管 / 附着外部 Connector / 锁冲突状态、RFC 8628 Device Flow 单点登录、首次上线显式无默认二选一（`encrypted` 端到端加密 vs `normal` 标准云端模式）、上线/离线切换、模式切换、MCP 开关与已配对客户端管理。
   - 全局 SAS 审批弹窗（`components/desktop/sas-approval-dialog.tsx`）：远端客户端请求配对时在 Desktop 内任意页面弹出，展示大号 8 位核对码 `XXXX-XXXX` 与同意/拒绝操作。
-- **第一方 AAP v0.1 + 7 个 Connector 业务服务（`lib/aap/`、`lib/mesh/device-tunnel.ts`、`lib/generated/`）**：
+- **第一方 AAP v0.1 + 7 个 Connector 业务服务（`lib/aap/`、`lib/mesh/device-tunnel.ts`、`lib/mesh/tunnel/`、`lib/generated/`）**：
   - `aap.v1.Agents` + `aap.v1.Sessions`：经浏览器安全适配层 `connectAapWeb` 连接，支持多 Agent 复合会话 ID（`<agent_id>:<native_session_id>`）、首帧完整快照 + 整项幂等更新、向上翻页、审批/表单交互、排队/插话/分叉/撤回与上下文压缩。
   - Web 和桌面端新建对话时不传标题。首句只在本地预览，Agent 命名后列表和对话页同步更新。在工作设备的「Codex › 通用 › 自动生成对话标题」中可关闭自动命名。该选项默认开启，首轮完成后会额外调用一次当前模型，所有连接这台工作设备的客户端共用此设置。
   - `aa.v3.Agents`：设备级 19 款内置 Agent 自动发现、安装/更新、启用/禁用/重启、本地覆盖设置、自定义 Agent（`acp` / `aap`）、原生直连模型网关配置与订阅额度读取。
@@ -34,7 +34,7 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
 - **Orches 编排子产品与双工作台模式**：
   - 独立路由 `/orches`（兼容 `/assistant`），经典模式下侧栏点击 Orches 向左翻页钻入，实验性 Orches 模式下点击设备向右翻页钻入，双向对称；`⌘J` / `Ctrl+J` 跳转到 `/orches`（再按一次返回原页面）。
   - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `dev.agentsanywhere.desktop.v3://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
-- **移动端渲染包（[`embed/`](embed/README.md)）**：复用于 iOS / Android WebView（`corepack yarn embed:build`）。
+- **移动端嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3`）**：由纯 Next.js 16 静态导出生成 `out-mobile/`，复用于 iOS / Android 原生 WebView（`AA_MOBILE_EMBED=1 corepack yarn mobile:build`，协议见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)）。历史 Vite 渲染包 `embed/`（`aa.render/2`）已废弃。
 
 ## Desktop 静态导出
 
@@ -43,6 +43,20 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
 ```bash
 AA_DESKTOP_EXPORT=1 corepack yarn build   # 静态产物输出到 .next-desktop/，不影响 next dev
 ```
+
+## 源码目录地图
+
+| 目录 | 职责与边界 |
+| --- | --- |
+| `app/(workbench)/` & `app/embed/` | 工作台主路由（共享 `WorkbenchShell` 0ms 切换，含 `/sessions`、`/devices`、`/drive`、`/orches`、`/settings`）与移动端 `AA_MOBILE_EMBED=1` 嵌入页入口。 |
+| `lib/mesh/` & `lib/mesh/tunnel/` | 控制面 MeshCall 客户端、`DeviceTunnelManager`、以及已抽离的隧道子模块（`types`、`lan-relay`、`mappers`、`sas-pairing`、`sessions-api`、`device-api`、`agents-api`）。 |
+| `lib/aap/` & `lib/timeline/` | AAP v0.1 浏览器适配层（`web-client`、`timeline-adapter`、`interactions`、`parts`、`use-slot-watch`）与时间线状态/自动续页。 |
+| `lib/state/` & `lib/workbench/` | 顶层工作台与 Orches 状态提供者（`workbench-provider`、`assistant-context`），以及跨设备侧栏分组、排序（Fractional Indexing）、`@` 引用、文件引用与统一 Diff 解析。 |
+| `lib/mobile-embed/` & `components/mobile-embed/` | 移动端 `aa.native/3` 双向桥接协议、横向手势锁（`gesture-lock.ts`）与移动端专用嵌入视图（严格隔离于通用 `components/ui/*`）。 |
+| `lib/assistant/` & `lib/providers/` | Orches 便携助手（KEK/DEK 加密、Cloud VFS、QuickJS-WASM 沙箱）与原生模型网关同步。 |
+| `lib/notifications/` & `lib/attachments/` & `lib/drive/` | 实时通知策略与 15s 手动打断抑制、直连/云盘混合附件传输、云盘路径与预签名上传。 |
+| `lib/platform/` & `lib/storage/` & `lib/generated/` | Desktop `window.aaDesktop` 桥接与静态导出路由参数、IndexedDB `aa-v3-vault` 与同步生成的强类型 MeshCall 客户端。 |
+| `components/{workbench,conversation,terminal,drive,desktop,ui}/` | 工作台壳层、对话时间线/Composer、xterm.js 终端、云盘、桌面卡片与 Anywhere UI 基础原语。 |
 
 ## 注意事项
 
@@ -64,8 +78,8 @@ AA_DESKTOP_EXPORT=1 corepack yarn build
 
 ## 相关文档索引
 
-- 全栈 v3 架构基线：[docs/v3/next-architecture-proposal.md](../docs/v3/next-architecture-proposal.md)
-- 跨端测试向量：[contracts/aa-v3/sas-vectors.json](../contracts/aa-v3/sas-vectors.json)、[contracts/aa-v3/session-merge-vectors.json](../contracts/aa-v3/session-merge-vectors.json)
+- 全栈 v3 架构参考：[docs/zh-CN/architecture.md](../docs/zh-CN/architecture.md) · [English](../docs/en/architecture.md)
+- 协议、RPC 与契约速查：[docs/zh-CN/protocols-and-contracts.md](../docs/zh-CN/protocols-and-contracts.md) · [contracts/aa-v3/](../contracts/aa-v3/README.md)
 - Desktop 宿主说明：[desktop-v3/README.md](../desktop-v3/README.md)
 - Connector 说明：[connector-v3/README.md](../connector-v3/README.md)
 - Agent 协作与设计系统护栏：[AGENTS.md](./AGENTS.md)

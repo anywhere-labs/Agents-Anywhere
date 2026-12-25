@@ -17,15 +17,47 @@ object HelpCenterUrls {
     private const val CONTROL_API_SUFFIX = "/api/control"
     private const val HELP_PATH = "/help"
 
-    fun resolveWebOrigin(serverUrl: String?, webOrigin: String? = null): String {
+    val defaultCloudWebOrigin: String
+        get() = dev.agentsanywhere.v3.core.AppChannelConfig.current.defaultCloudWebOrigin
+
+    val defaultCloudHelpUrl: String
+        get() = "$defaultCloudWebOrigin$HELP_PATH"
+
+    fun resolveWebOrigin(
+        serverUrl: String?,
+        webOrigin: String? = null,
+        fallbackCloudOrigin: String = defaultCloudWebOrigin,
+    ): String {
         normalizeBaseUrl(webOrigin, stripControlSuffix = false)?.let { return it }
         normalizeBaseUrl(serverUrl, stripControlSuffix = true)?.let { return it }
+        normalizeBaseUrl(fallbackCloudOrigin, stripControlSuffix = true)?.let { return it }
         return DEFAULT_CLOUD_WEB_ORIGIN
     }
 
-    fun resolveHelpUrl(serverUrl: String?, webOrigin: String? = null): String {
-        val base = resolveWebOrigin(serverUrl = serverUrl, webOrigin = webOrigin)
-        return if (base.endsWith(HELP_PATH, ignoreCase = true)) base else "$base$HELP_PATH"
+    private val HELP_SLUG_SEGMENT_RE = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
+
+    fun validateHelpSlug(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val parts = trimmed.split('/')
+        if (parts.size !in 1..2) return null
+        if (parts.any { !HELP_SLUG_SEGMENT_RE.matches(it) }) return null
+        return parts.joinToString("/")
+    }
+
+    fun resolveHelpUrl(
+        serverUrl: String?,
+        webOrigin: String? = null,
+        slug: String? = null,
+        fallbackCloudOrigin: String = defaultCloudWebOrigin,
+    ): String {
+        val base = resolveWebOrigin(
+            serverUrl = serverUrl,
+            webOrigin = webOrigin,
+            fallbackCloudOrigin = fallbackCloudOrigin,
+        )
+        val root = if (base.endsWith(HELP_PATH, ignoreCase = true)) base else "$base$HELP_PATH"
+        val validSlug = validateHelpSlug(slug) ?: return root
+        return "$root/$validSlug"
     }
 
     private fun normalizeBaseUrl(raw: String?, stripControlSuffix: Boolean): String? {

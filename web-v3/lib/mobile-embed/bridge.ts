@@ -41,7 +41,7 @@ import {
   type WebToNativePayload,
 } from "./protocol"
 
-export type BridgeTransportKind = "ios" | "android-webmsg" | "android-jsi" | "iframe" | "none"
+export type BridgeTransportKind = "ios" | "android-webmsg" | "android-jsi" | "harmony-jsi" | "iframe" | "none"
 
 interface WebKitHost {
   messageHandlers?: {
@@ -64,6 +64,7 @@ interface MobileEmbedWindow extends Window {
   webkit?: WebKitHost
   AndroidAAWebMsg?: AndroidWebMsgHost
   AndroidAA?: AndroidJsiHost
+  HarmonyAA?: AndroidJsiHost
   aa?: { receive: (raw: unknown) => void }
   aaNative?: boolean
   __aaPendingMessages?: unknown[]
@@ -101,6 +102,7 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "ui.toast",
   "ui.image_viewer",
   "nav.open_file",
+  "nav.download_file",
   "nav.open_panel",
   "nav.open_preview",
   "nav.open_link",
@@ -109,6 +111,8 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "nav.open_new_session",
   "nav.open_device_settings",
   "nav.pair_device",
+  "nav.export_context",
+  "nav.open_route",
 ] as const
 
 export function isMobileEmbedBuild(): boolean {
@@ -126,6 +130,9 @@ export function detectBridgeTransport(win?: Window | null): BridgeTransportKind 
   }
   if (typeof target.AndroidAA?.postMessage === "function") {
     return "android-jsi"
+  }
+  if (typeof target.HarmonyAA?.postMessage === "function") {
+    return "harmony-jsi"
   }
   try {
     if (target.parent && target.parent !== target) {
@@ -150,7 +157,7 @@ export function isNativeMobileBridgeActive(): boolean {
   const win = window as MobileEmbedWindow
   if (win.aaNative) return true
   const kind = detectBridgeTransport(win)
-  return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi"
+  return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi" || kind === "harmony-jsi"
 }
 
 /** Reconstruct a typed MeshCallError or PairingError from a bridge error code & message. */
@@ -227,8 +234,10 @@ export class MobileBridge {
   private seq = 0
   private readySent = false
   private disposed = false
+  private hostCapabilities: Set<string> | null = null
   private lastScrollSent: { atBottom: boolean; distance: number } | null = null
   private chromeModalDepth = 0
+  private horizontalGestureLocked = false
   private lastInteractionAnchor: { rect: BridgeAnchorRect; ts: number } | null = null
   private windowMessageHandler: ((ev: MessageEvent) => void) | null = null
   private interactionCaptureHandler: ((ev: Event) => void) | null = null
@@ -395,6 +404,18 @@ export class MobileBridge {
       this.lastScrollSent = null
     }
 
+    // Track native host capabilities advertised via `chrome.theme` so newer Web Embed bundles
+    // can detect older mobile shells and degrade gracefully instead of dropping taps silently.
+    if (msg.type === "chrome.theme") {
+      if (Array.isArray(msg.host_capabilities)) {
+        this.hostCapabilities = new Set(
+          msg.host_capabilities.filter((c): c is string => typeof c === "string")
+        )
+      } else if (this.hostCapabilities === null) {
+        this.hostCapabilities = new Set()
+      }
+    }
+
     // Correlate Channel 2 responses first.
     if (msg.type === "rpc.unary.result") {
       const entry = this.pendingRpc.get(msg.req_id)
@@ -484,6 +505,8 @@ export class MobileBridge {
         win.AndroidAAWebMsg!.postMessage(JSON.stringify(envelope))
       } else if (kind === "android-jsi") {
         win.AndroidAA!.postMessage(JSON.stringify(envelope))
+      } else if (kind === "harmony-jsi") {
+        win.HarmonyAA!.postMessage(JSON.stringify(envelope))
       } else if (kind === "iframe") {
         win.parent.postMessage(envelope, "*")
       }
@@ -551,6 +574,17 @@ export class MobileBridge {
     this.post({ type: "chrome.modal", open })
   }
 
+  /** Signals whether the active touch started inside a scrolled horizontal region (e.g. wide table). */
+  setHorizontalGestureLock(horizontal: boolean): void {
+    if (this.horizontalGestureLocked === horizontal) return
+    this.horizontalGestureLocked = horizontal
+    this.post({ type: "chrome.gesture_lock", horizontal })
+  }
+
+  isHorizontalGestureLocked(): boolean {
+    return this.horizontalGestureLocked
+  }
+
   /** Ref-counted modal chrome lock so nested dialogs never restore native top bar early. */
   acquireChromeModal(): () => void {
     this.chromeModalDepth += 1
@@ -579,11 +613,12 @@ export class MobileBridge {
   reportScrollState(atBottom: boolean, distance: number): void {
     const rounded = Math.max(0, Math.round(distance))
     const prev = this.lastScrollSent
-    // Native hosts read exact scroll offset via UIScrollView KVO; emitting only on `atBottom`
-    // or >160px show-button boundary transitions eliminates per-frame 120Hz scroll IPC chatter.
-    const prevFar = prev ? prev.distance > 160 : false
-    const nextFar = rounded > 160
-    if (prev && prev.atBottom === atBottom && prevFar === nextFar) {
+    // Emit on `atBottom` changes and whenever crossing Android's 96px or iOS's 160px scroll-pill
+    // thresholds, closing the 48-160px dead zone without per-frame 120Hz IPC chatter.
+    const tierOf = (d: number) => (d > 160 ? 2 : d > 96 ? 1 : 0)
+    const prevTier = prev ? tierOf(prev.distance) : -1
+    const nextTier = tierOf(rounded)
+    if (prev && prev.atBottom === atBottom && prevTier === nextTier) {
       return
     }
     this.lastScrollSent = { atBottom, distance: rounded }
@@ -640,6 +675,16 @@ export class MobileBridge {
     })
   }
 
+  navDownloadFile(deviceId: string, path: string, filename?: string): void {
+    const trimmedName = filename?.trim()
+    this.post({
+      type: "nav.download_file",
+      device_id: deviceId,
+      path,
+      ...(trimmedName ? { filename: trimmedName } : {}),
+    })
+  }
+
   navOpenPanel(opts: { tab: string; path?: string; slotId?: string; terminalId?: string }): void {
     this.post({
       type: "nav.open_panel",
@@ -659,8 +704,8 @@ export class MobileBridge {
   }
 
   navOpenDrive(refOrPath: string): void {
-    if (refOrPath.startsWith("drive:")) {
-      this.post({ type: "nav.open_drive", ref: refOrPath })
+    if (/^drive:/iu.test(refOrPath)) {
+      this.post({ type: "nav.open_drive", ref: `drive:${refOrPath.slice(6)}` })
     } else {
       this.post({ type: "nav.open_drive", path: refOrPath })
     }
@@ -695,6 +740,42 @@ export class MobileBridge {
     this.post({
       type: "nav.pair_device",
       device_id: deviceId,
+    })
+  }
+
+  navExportContext(deviceId: string, sessionId: string): void {
+    this.post({
+      type: "nav.export_context",
+      device_id: deviceId,
+      session_id: sessionId,
+    })
+  }
+
+  supportsHostCapability(capability: string): boolean {
+    return this.hostCapabilities === null || this.hostCapabilities.has(capability)
+  }
+
+  /** Strict opt-in check: true only after the native host explicitly advertises `capability`. */
+  hasHostCapability(capability: string): boolean {
+    return this.hostCapabilities?.has(capability) === true
+  }
+
+  navOpenRoute(opts: {
+    kind: "device" | "orches" | "settings" | "help"
+    deviceId?: string
+    tab?: string
+    section?: string
+    slug?: string
+    canonicalUrl?: string
+  }): void {
+    this.post({
+      type: "nav.open_route",
+      kind: opts.kind,
+      ...(opts.deviceId !== undefined ? { device_id: opts.deviceId } : {}),
+      ...(opts.tab !== undefined ? { tab: opts.tab } : {}),
+      ...(opts.section !== undefined ? { section: opts.section } : {}),
+      ...(opts.slug !== undefined ? { slug: opts.slug } : {}),
+      ...(opts.canonicalUrl !== undefined ? { canonical_url: opts.canonicalUrl } : {}),
     })
   }
 

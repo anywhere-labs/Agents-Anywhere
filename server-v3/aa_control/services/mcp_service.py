@@ -1,3 +1,19 @@
+"""Cloud Streamable HTTP MCP service (`/mcp`), OAuth client registration/consent/grants,
+and tool routing (`devices`, `projects`, `sessions`, `files`, `drive`, `shell`, `terminals`).
+
+Invariants:
+- Encrypted devices are strictly excluded from Cloud MCP grants, device listings, and calls.
+- `approvals:answer` scope is never pre-selected by default on the OAuth consent screen.
+- Audit logs are strictly metadata-only: never log prompts, message content, or tool outputs.
+- Write tools deduplicate via in-flight + Redis TTL (`MCP_IDEMPOTENCY_TTL_SECONDS = 900`)
+  idempotency keys; `wait_session` caps each call at `MAX_WAIT_TIMEOUT_SECONDS = 55`.
+
+Gotchas:
+- Preserve backward compatibility across `SUPPORTED_MCP_PROTOCOL_VERSIONS`.
+- Re-authorizing `(user, client_id)` revokes earlier grants so periodic `orches` refreshes
+  do not accumulate unbounded grant records.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +48,7 @@ from aa_control.core.models import (
     CreateDriveUploadRequest,
     ListSessionsRequest,
 )
+from aa_control.core.oauth_redirect import MAX_MCP_REDIRECT_URIS, validate_mcp_redirect_uri
 from aa_control.infra.db.repositories import ControlRepository, DeviceRow, McpClientRow, McpGrantRow
 from aa_control.infra.redis_store import RedisControlStore
 from aa_control.infra.router_pool import (
@@ -614,24 +631,31 @@ class McpService:
     ) -> dict[str, Any]:
         normalized_name = client_name.strip()
         if not normalized_name:
-            raise ValidationError("client_name is required")
+            raise ValidationError("client_name is required", http_status=400)
         if not redirect_uris:
-            raise ValidationError("at least one redirect_uri is required")
+            raise ValidationError("at least one redirect_uri is required", code="invalid_redirect_uri", http_status=400)
+        if len(redirect_uris) > MAX_MCP_REDIRECT_URIS:
+            raise ValidationError(
+                f"at most {MAX_MCP_REDIRECT_URIS} redirect_uris are permitted",
+                code="invalid_redirect_uri",
+                http_status=400,
+            )
+        validated_uris = [validate_mcp_redirect_uri(uri) for uri in redirect_uris]
         row: McpClientRow | None = None
         # Legacy Orches CLI binaries re-register with the generic "Orches CLI" name on every hourly
         # token refresh. Reuse one canonical OAuth client row to prevent unbounded DB table growth.
         if (
             normalized_name == self.LEGACY_GENERIC_ORCHES_CLIENT_NAME
-            and redirect_uris == [self.ORCHES_CLI_REDIRECT_URI]
+            and validated_uris == [self.ORCHES_CLI_REDIRECT_URI]
         ):
             row = await self._repo.find_mcp_oauth_client_by_name_and_redirects(
                 client_name=normalized_name,
-                redirect_uris=redirect_uris,
+                redirect_uris=validated_uris,
             )
         if row is None:
             row = await self._repo.create_mcp_oauth_client(
                 client_name=normalized_name,
-                redirect_uris=redirect_uris,
+                redirect_uris=validated_uris,
             )
         return {
             "client_id": row.client_id,
@@ -1984,6 +2008,7 @@ class McpService:
         return dev
 
     async def _validate_client_redirect(self, client_id: str, redirect_uri: str) -> McpClientRow:
+        validate_mcp_redirect_uri(redirect_uri)
         client = await self._repo.get_mcp_oauth_client(client_id)
         if client is None:
             raise NotFoundError(f"MCP OAuth client {client_id} not found")

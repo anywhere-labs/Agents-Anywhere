@@ -9,14 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,34 +24,41 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.core.aap.AapQueuedMessage
 import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.MenuHost
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.pressable
 
 /**
  * 1:1 Android counterpart to iOS `ConversationChrome.swift` `queuedTray` (`6a2e873cd`):
  * - Exact outer width matching `[+] + [Composer]` (`14.dp` horizontal inset, `maxWidth = 780.dp`).
  * - Single-row height `48.dp` and corner radius `24.dp` matching the resting Composer capsule.
- * - Multi-item unified Liquid Glass card separated by `0.5.dp` inset hairlines, scrollable above 3 rows.
+ * - Multi-item unified Liquid Glass card separated by inset `UIKitHairline`, scrollable above 3 rows.
  * - Trailing `34.dp` circular action buttons aligned with the Composer Send/Stop circle:
  *   `⚡` immediate steer, `✏️` lossless recall into composer (text + attachments), `×` cancel.
- * - Long-press reveals full Chinese label menu (`立即插话` / `编辑并撤回输入框` / `复制内容` / `移出队列`).
+ * - Long-press opens a compact anchored Liquid Glass context menu (`MenuHost`) directly over
+ *   the pressed row instead of a half-screen sheet (`插话引导` / `编辑并撤回输入框` / `复制内容` / `移出队列`).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -64,60 +69,76 @@ fun QueuedMessageBar(
     onEdit: (AapQueuedMessage) -> Unit,
     onCancel: (AapQueuedMessage) -> Unit,
     onCopy: (String) -> Unit,
+    onOpenMenu: ((MenuRequest) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
-    var menuItem by remember { mutableStateOf<AapQueuedMessage?>(null) }
+    var localMenuRequest by remember { mutableStateOf<MenuRequest?>(null) }
 
     val primaryFill = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
     val secondaryFill = if (dark) Color.White.copy(alpha = 0.065f) else Color.Black.copy(alpha = 0.045f)
-    val dividerColor = if (dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.08f)
+
+    fun openContextMenu(item: AapQueuedMessage, anchor: Rect) {
+        val copyText = QueuedMessageRecall.copyableText(item)
+        val menuItems = buildList {
+            if (canSteer) {
+                add(MenuItem("插话引导", "Zap") { onSteer(item) })
+            }
+            add(MenuItem("编辑并撤回输入框", "Pencil") { onEdit(item) })
+            if (copyText.isNotBlank()) {
+                add(MenuItem("复制内容", "Copy") { onCopy(copyText) })
+            }
+            add(MenuItem("移出队列", "Trash2", destructive = true, divider = true) { onCancel(item) })
+        }
+        val req = MenuRequest(anchor = anchor, alignEnd = true, items = menuItems)
+        if (onOpenMenu != null) {
+            onOpenMenu(req)
+        } else {
+            localMenuRequest = req
+        }
+    }
 
     val rowContent: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             items.forEachIndexed { index, item ->
                 if (index > 0) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(0.5.dp)
-                            .background(dividerColor),
-                    )
+                    UIKitHairline(indent = 16.dp)
                 }
                 val preview = QueuedMessageRecall.previewText(item)
                 val attachmentCount = QueuedMessageRecall.attachmentCount(item)
+                var rowBounds by remember(item.id) { mutableStateOf(Rect.Zero) }
 
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .onGloballyPositioned { rowBounds = it.boundsInRoot() }
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {},
                             onLongClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                menuItem = item
+                                openContextMenu(item, rowBounds)
                             },
                         )
                         .padding(start = 16.dp, end = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AASymbol("Clock", size = 17.dp, tint = c.controlSecondaryLabel)
+                    UIKitSymbol("Clock", size = 17.dp, tint = c.controlSecondaryLabel)
 
                     Row(
                         Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AAText(
+                        UIKitText(
                             text = preview,
-                            font = AAFonts.callout,
+                            font = UIKitFonts.callout,
                             color = c.label,
                             maxLines = 1,
                             modifier = Modifier.weight(1f, fill = false),
@@ -125,14 +146,14 @@ fun QueuedMessageBar(
                         if (attachmentCount > 0) {
                             Row(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(ContinuousCapsule)
                                     .background(secondaryFill)
                                     .padding(horizontal = 7.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                AASymbol("File", size = 12.dp, tint = c.controlSecondaryLabel)
-                                AAText("$attachmentCount", font = AAFonts.caption2, color = c.controlSecondaryLabel)
+                                UIKitSymbol("File", size = 12.dp, tint = c.controlSecondaryLabel)
+                                UIKitText("$attachmentCount", font = UIKitFonts.caption2, color = c.controlSecondaryLabel)
                             }
                         }
                     }
@@ -147,7 +168,7 @@ fun QueuedMessageBar(
                                 iconSize = 15.dp,
                                 fill = primaryFill,
                                 tint = c.label,
-                                label = "立即插话",
+                                label = "插话引导",
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSteer(item)
@@ -182,13 +203,15 @@ fun QueuedMessageBar(
         }
     }
 
+    val cardShape = continuousRect(24.dp)
     Box(
         modifier = modifier
             .widthIn(max = 780.dp)
             .fillMaxWidth()
             .padding(horizontal = 14.dp)
             .claimTouches()
-            .glass(continuousRect(24.dp)),
+            .glass(cardShape)
+            .clip(cardShape),
     ) {
         if (items.size > 3) {
             Box(
@@ -204,40 +227,7 @@ fun QueuedMessageBar(
         }
     }
 
-    // Long-press action sheet with full Chinese labels
-    val selected = menuItem
-    AASheet(visible = selected != null, onDismiss = { menuItem = null }, allowsLarge = false) {
-        val current = selected ?: return@AASheet
-        val copyText = QueuedMessageRecall.copyableText(current)
-        SheetHeader(title = "排队消息操作") { menuItem = null }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (canSteer) {
-                QueueMenuOptionRow("立即插话", "Zap", destructive = false) {
-                    menuItem = null
-                    onSteer(current)
-                }
-            }
-            QueueMenuOptionRow("编辑并撤回输入框", "Pencil", destructive = false) {
-                menuItem = null
-                onEdit(current)
-            }
-            if (copyText.isNotBlank()) {
-                QueueMenuOptionRow("复制内容", "Copy", destructive = false) {
-                    menuItem = null
-                    onCopy(copyText)
-                }
-            }
-            QueueMenuOptionRow("移出队列", "Trash2", destructive = true) {
-                menuItem = null
-                onCancel(current)
-            }
-        }
-    }
+    MenuHost(request = localMenuRequest, onDismiss = { localMenuRequest = null })
 }
 
 @Composable
@@ -257,31 +247,6 @@ private fun QueuedCircleAction(
             .background(fill),
         contentAlignment = Alignment.Center,
     ) {
-        AASymbol(symbol, size = iconSize, tint = tint)
-    }
-}
-
-@Composable
-private fun QueueMenuOptionRow(
-    title: String,
-    symbol: String,
-    destructive: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = AA.colors
-    val tint = if (destructive) c.red else c.label
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(continuousRect(14.dp))
-            .background(c.sheetCard)
-            .pressable(Press.Dim, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        AAText(title, font = AAFonts.body, color = tint)
-        AASymbol(symbol, size = 18.dp, tint = if (destructive) c.red else c.secondaryLabel)
+        UIKitSymbol(symbol, size = iconSize, tint = tint)
     }
 }

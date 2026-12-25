@@ -325,7 +325,9 @@ export function OrchesSettings({
                 {cliBusy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
                 {cliStatus?.installed ? t("orches.updatePathBtn") : t("orches.installPathBtn")}
               </Button>
-              {cliStatus?.installed && (
+              {(cliStatus?.installed ||
+                cliStatus?.commands?.orches?.managed ||
+                cliStatus?.commands?.anywhereCli?.managed) && (
                 <Button
                   size="icon-sm"
                   variant="ghost"
@@ -363,7 +365,7 @@ export function OrchesSettings({
               hint={
                 cliStatus
                   ? t("orches.skillInstalledCount", {
-                      count: cliStatus.skillTargets.filter((s) => s.installed).length,
+                      count: (Array.isArray(cliStatus.skillTargets) ? cliStatus.skillTargets : []).filter((s) => s.installed).length,
                     })
                   : t("orches.skillCardDesc")
               }
