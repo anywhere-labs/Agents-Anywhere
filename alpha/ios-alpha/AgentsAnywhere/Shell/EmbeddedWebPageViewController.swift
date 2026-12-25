@@ -315,7 +315,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             fallbackToRoot: true
         ) ?? Scope.root("bridge-main")
         terminalBridge.rebind(bridgeScope: nextScope)
-        bridgeDispatcher = BridgeTransportDispatcher(
+        let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
             tunnels: model.tunnels,
             auth: model.auth,
@@ -352,6 +352,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
             }
         )
+        bridgeDispatcher = dispatcher
+        _ = try? nextScope.provide(DomainKeys.bridgeTransport, dispatcher)
     }
 
     override func viewDidLoad() {

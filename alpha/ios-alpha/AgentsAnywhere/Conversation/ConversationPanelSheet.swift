@@ -145,7 +145,7 @@ final class ConversationPanelViewController: UIViewController {
             fallbackToRoot: true
         ) ?? Scope.root("bridge-panel")
         terminalBridge.rebind(bridgeScope: nextScope)
-        bridgeDispatcher = BridgeTransportDispatcher(
+        let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
             tunnels: model.tunnels,
             auth: model.auth,
@@ -167,6 +167,8 @@ final class ConversationPanelViewController: UIViewController {
                 }
             }
         )
+        bridgeDispatcher = dispatcher
+        _ = try? nextScope.provide(DomainKeys.bridgeTransport, dispatcher)
     }
 
     private func sessionCwd() -> String? {

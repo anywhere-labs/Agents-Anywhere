@@ -9,6 +9,7 @@ import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.services.BridgeTransportDomain
 import dev.agentsanywhere.v3.core.str
 import io.github.t4wefan.meshcall.DuplexCall
 import io.github.t4wefan.meshcall.MeshCallException
@@ -78,7 +79,7 @@ class BridgeTransportDispatcher(
     private val registerHttpBlob: ((bytes: ByteArray, mimeType: String) -> String)? = null,
     private val defaultDeviceId: () -> String? = { null },
     private val onActiveTerminalsChanged: ((Boolean) -> Unit)? = null,
-) {
+) : BridgeTransportDomain {
     private class RouteJob(
         val ownerScope: Scope,
         val job: Job,

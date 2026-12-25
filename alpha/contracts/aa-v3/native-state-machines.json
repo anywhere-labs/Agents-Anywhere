@@ -760,5 +760,292 @@
         }
       ]
     }
+  ],
+  "device_trust_policy": [
+    {
+      "name": "cloud_normal_unpaired_online",
+      "input": {
+        "device_id": "dev-1",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": null,
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "cloud_normal_unpaired_offline",
+      "input": {
+        "device_id": "dev-1",
+        "presence": "offline",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": null,
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "cloud_encrypted_unpaired_online",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": true,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_encrypted_paired_key_matches_online",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_encrypted_paired_offline",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "offline",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_paired_downgraded_to_normal",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": null,
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": true,
+        "key_mismatch": false,
+        "downgraded": true,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_paired_mode_hint_null_blocked",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": null,
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": true,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_paired_pubkey_mismatch_mitm_blocked",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-EVIL",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": true,
+        "downgraded": true,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "lan_direct_online_never_cloud_downgraded",
+      "input": {
+        "device_id": "lan-host",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": "pub-DIFFERENT",
+        "connection_kind": "lan_direct",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "lan_direct_revoked_inaccessible",
+      "input": {
+        "device_id": "lan-host",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "lan_direct",
+        "lan_direct_revoked": true,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "lan_relayed_host_accessible_online_never_cloud_downgraded",
+      "input": {
+        "device_id": "lan-peer",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": "pub-OTHER",
+        "connection_kind": "lan_relayed",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": true,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "lan_relayed_host_unreachable_blocked",
+      "input": {
+        "device_id": "lan-peer",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-B",
+        "connection_kind": "lan_relayed",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    }
   ]
 }

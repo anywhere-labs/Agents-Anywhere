@@ -22,6 +22,7 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.DevicePathResolver
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -117,6 +118,11 @@ internal class AppBridgeCoordinator(
         )
         state.mainHasActiveTerminals = false
         mainBridgeDispatcher = dispatcher
+        try {
+            mainScope.provide(DomainKeys.bridgeTransport, dispatcher)
+        } catch (_: ScopeDisposedException) {
+            // Bridge scope disposed concurrently; ignore safely.
+        }
         state.webPool.main.onMessage = { msg -> handleBridgeMessage(state.webPool.main, dispatcher, msg) }
         state.webPool.main.onReady = { replayCurrentRouteToMain() }
     }
@@ -156,6 +162,11 @@ internal class AppBridgeCoordinator(
             },
         )
         sheetDispatcher = dispatcher
+        try {
+            sheetScope.provide(DomainKeys.bridgeTransport, dispatcher)
+        } catch (_: ScopeDisposedException) {
+            // Bridge scope disposed concurrently; ignore safely.
+        }
         bridge.onMessage = { msg -> handleBridgeMessage(bridge, dispatcher, msg) }
         return bridge
     }

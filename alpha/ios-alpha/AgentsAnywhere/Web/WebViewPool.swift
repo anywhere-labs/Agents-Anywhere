@@ -1615,7 +1615,7 @@ final class PrewarmedSettingsWebHost {
             name: "bridge-settings",
             fallbackToRoot: true
         ) ?? Scope.root("bridge-settings")
-        bridgeDispatcher = BridgeTransportDispatcher(
+        let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
             tunnels: model.tunnels,
             auth: model.auth,
@@ -1632,6 +1632,8 @@ final class PrewarmedSettingsWebHost {
                 }
             }
         )
+        bridgeDispatcher = dispatcher
+        _ = try? nextScope.provide(DomainKeys.bridgeTransport, dispatcher)
     }
 
     var webView: WKWebView? { auxHost.webView }

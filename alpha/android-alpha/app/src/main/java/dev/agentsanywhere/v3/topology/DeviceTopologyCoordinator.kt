@@ -12,6 +12,7 @@ import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.ScopedMeshCallRpc
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
@@ -41,16 +42,28 @@ internal class DeviceTopologyCoordinator(
     private val state: AppState,
     private val ioDispatcher: CoroutineDispatcher,
 ) {
+    private fun connectionKindFor(deviceId: String): DeviceTrustConnectionKind = when {
+        state.isLanDirectDevice(deviceId) -> DeviceTrustConnectionKind.LanDirect
+        state.isLanRelayedDevice(deviceId) -> DeviceTrustConnectionKind.LanRelayed
+        else -> DeviceTrustConnectionKind.Cloud
+    }
+
+    private fun isLanDirectRevoked(deviceId: String): Boolean =
+        state.lanRuntimeById[deviceId]?.status == LanPeerConnectionStatus.REVOKED
+
+    private fun isLanRelayHostAccessible(deviceId: String): Boolean {
+        val entry = state.lanRelayedPeers.firstOrNull { it.peerDeviceId == deviceId } ?: return true
+        return entry.relayHostOnline
+    }
+
     fun isDevicePaired(deviceId: String): Boolean {
-        if (state.isLanDirectDevice(deviceId)) {
-            return state.lanRuntimeById[deviceId]?.status != LanPeerConnectionStatus.REVOKED
-        }
-        if (state.isLanRelayedDevice(deviceId)) {
-            return true
-        }
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        return state.trustStore.record(deviceId) != null
+        return state.deviceTrustService.isPaired(
+            deviceId = deviceId,
+            connectionKind = connectionKindFor(deviceId),
+            lanDirectRevoked = isLanDirectRevoked(deviceId),
+        )
     }
 
     fun isSharedDevice(device: ListDevicesResponseDeviceRecord?): Boolean =
@@ -59,11 +72,19 @@ internal class DeviceTopologyCoordinator(
     fun isSharedDevice(deviceId: String): Boolean =
         DeviceSync.isSharedDevice(state.devices.firstOrNull { it.id == deviceId })
 
-    fun isRemoteEncryptedDevice(device: ListDevicesResponseDeviceRecord): Boolean =
-        !state.isLanDevice(device.id) && DeviceSync.isRemoteEncryptedDevice(device, hasTrust = isDevicePaired(device.id))
+    fun isRemoteEncryptedDevice(device: ListDevicesResponseDeviceRecord): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = state.trustStoreRevision
+        return state.deviceTrustService.evaluate(
+            device = device,
+            connectionKind = connectionKindFor(device.id),
+        ).isolatedSidebar
+    }
 
-    fun isIsolatedSidebarDevice(device: ListDevicesResponseDeviceRecord): Boolean =
-        !state.isLanDevice(device.id) && DeviceSync.isIsolatedSidebarDevice(device, hasTrust = isDevicePaired(device.id))
+    fun isIsolatedSidebarDevice(device: ListDevicesResponseDeviceRecord): Boolean {
+        if (state.isLanDevice(device.id)) return false
+        return isSharedDevice(device) || isRemoteEncryptedDevice(device)
+    }
 
     fun resolveDeviceColor(deviceId: String): String? {
         val dev = state.devices.firstOrNull { it.id == deviceId }
@@ -111,27 +132,32 @@ internal class DeviceTopologyCoordinator(
     }
 
     fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
-        if (state.isLanDevice(device.id)) return false
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        val rec = state.trustStore.record(device.id) ?: return false
-        return rec.requireE2ee && device.modeHint == "normal"
+        return state.deviceTrustService.isNormalDowngraded(
+            device = device,
+            connectionKind = connectionKindFor(device.id),
+        )
     }
 
     fun isDeviceAccessible(device: ListDevicesResponseDeviceRecord): Boolean {
-        if (device.presence != "online") return false
-        if (isDeviceDowngraded(device)) return false
-        return if (device.modeHint == "encrypted") isDevicePaired(device.id) else true
+        @Suppress("UNUSED_VARIABLE")
+        val rev = state.trustStoreRevision
+        return state.deviceTrustService.isAccessible(
+            device = device,
+            connectionKind = connectionKindFor(device.id),
+            lanDirectRevoked = isLanDirectRevoked(device.id),
+            lanRelayHostAccessible = isLanRelayHostAccessible(device.id),
+        )
     }
 
     fun isDeviceDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
-        if (state.isLanDevice(device.id)) return false
         @Suppress("UNUSED_VARIABLE")
         val rev = state.trustStoreRevision
-        val rec = state.trustStore.record(device.id) ?: return false
-        if (rec.requireE2ee && device.modeHint != "encrypted") return true
-        val hint = device.e2ePublicKeyHint
-        return !hint.isNullOrBlank() && hint != rec.devicePub
+        return state.deviceTrustService.isDowngraded(
+            device = device,
+            connectionKind = connectionKindFor(device.id),
+        )
     }
 
     fun resolveDeviceName(deviceId: String): String {

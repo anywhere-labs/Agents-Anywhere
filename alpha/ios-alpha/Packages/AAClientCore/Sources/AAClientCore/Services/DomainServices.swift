@@ -32,27 +32,36 @@ public enum DomainKeys {
 public struct MountedCoreDomains: Sendable {
     public let accountSession: AccountSessionService
     public let deviceTopology: DeviceTopologyService
+    public let deviceTrust: (any DeviceTrustDomain)?
 
     public init(
         accountSession: AccountSessionService,
-        deviceTopology: DeviceTopologyService
+        deviceTopology: DeviceTopologyService,
+        deviceTrust: (any DeviceTrustDomain)? = nil
     ) {
         self.accountSession = accountSession
         self.deviceTopology = deviceTopology
+        self.deviceTrust = deviceTrust
     }
 }
 
-/// Provides `DomainKeys.accountSession` and `DomainKeys.deviceTopology` on `appScope`.
+/// Provides `DomainKeys.accountSession`, `DomainKeys.deviceTopology`, and optional
+/// `DomainKeys.deviceTrust` on `appScope`.
 @discardableResult
 public func mountCoreDomainServices(
     _ appScope: Scope,
     accountSession: AccountSessionService,
-    deviceTopology: DeviceTopologyService
+    deviceTopology: DeviceTopologyService,
+    deviceTrust: (any DeviceTrustDomain)? = nil
 ) throws -> MountedCoreDomains {
     try appScope.provide(DomainKeys.accountSession, accountSession)
     try appScope.provide(DomainKeys.deviceTopology, deviceTopology)
+    if let deviceTrust {
+        try appScope.provide(DomainKeys.deviceTrust, deviceTrust)
+    }
     return MountedCoreDomains(
         accountSession: accountSession,
-        deviceTopology: deviceTopology
+        deviceTopology: deviceTopology,
+        deviceTrust: deviceTrust
     )
 }
