@@ -5,7 +5,7 @@
  */
 
 import Link from "next/link"
-import { Fragment, type ReactNode } from "react"
+import { Fragment, memo, useCallback, useMemo, type ReactNode } from "react"
 import {
   ChevronRightIcon,
   CircleAlertIcon,
@@ -22,7 +22,8 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
-import { KeyedSlot } from "@/lib/kernel"
+import { KeyedSlotList, SlotErrorBoundary, useKeyedSlotMap } from "@/lib/kernel"
+import type { SidebarItemSlotProps } from "@/lib/plugins/slot-contracts"
 import type { SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { sessionKey } from "@/lib/workbench/tree"
@@ -46,7 +47,7 @@ export function recentDayBucket(
   return "older"
 }
 
-export function SessionStatus({
+export const SessionStatus = memo(function SessionStatus({
   state,
   unread,
 }: {
@@ -60,9 +61,9 @@ export function SessionStatus({
   if (state === "error") return <CircleAlertIcon className="size-3.5 text-destructive" />
   if (unread) return <span className="size-2 rounded-full bg-foreground" />
   return null
-}
+})
 
-export function SectionHeader({
+export const SectionHeader = memo(function SectionHeader({
   label,
   open,
   leftExtra,
@@ -110,9 +111,9 @@ export function SectionHeader({
       </div>
     </SidebarGroupLabel>
   )
-}
+})
 
-export function SidebarNewConversationRow({
+export const SidebarNewConversationRow = memo(function SidebarNewConversationRow({
   pathname,
   deviceId,
   closeOnMobile,
@@ -141,10 +142,10 @@ export function SidebarNewConversationRow({
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
-}
+})
 
 /** Recent conversations under day headings (today / yesterday / past week / older), rendered via `sidebar.item`. */
-export function SidebarRecentGroups({
+export const SidebarRecentGroups = memo(function SidebarRecentGroups({
   visible,
   activeSessionKey,
   hideDeviceDot = false,
@@ -154,14 +155,20 @@ export function SidebarRecentGroups({
   hideDeviceDot?: boolean
 }) {
   const { t } = useI18n()
-  const now = new Date()
-  const buckets = new Map<string, SessionSummary[]>()
-  for (const s of visible) {
-    const key = recentDayBucket(s.updated_at, now)
-    const list = buckets.get(key)
-    if (list) list.push(s)
-    else buckets.set(key, [s])
-  }
+  const { entriesByKey, maxSeq } = useKeyedSlotMap("sidebar.item")
+
+  const buckets = useMemo(() => {
+    const now = new Date()
+    const map = new Map<string, SessionSummary[]>()
+    for (const s of visible) {
+      const key = recentDayBucket(s.updated_at, now)
+      const list = map.get(key)
+      if (list) list.push(s)
+      else map.set(key, [s])
+    }
+    return map
+  }, [visible])
+
   const headings = [
     ["today", t("shell.dateToday")],
     ["yesterday", t("shell.dateYesterday")],
@@ -169,13 +176,27 @@ export function SidebarRecentGroups({
     ["older", t("shell.dateOlder")],
   ] as const
 
-  const renderSession = (s: SessionSummary) => (
-    <KeyedSlot
-      key={sessionKey(s)}
-      name="sidebar.item"
-      entryKey="session"
-      props={{ item: { kind: "session", session: s, showAge: true, hideDeviceDot } }}
-    />
+  const getEntryKey = useCallback(() => "session" as const, [])
+  const getItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
+  const getProps = useCallback(
+    (s: SessionSummary): SidebarItemSlotProps => ({
+      item: { kind: "session", session: s, showAge: true, hideDeviceDot },
+    }),
+    [hideDeviceDot],
+  )
+
+  const SessionComponent = entriesByKey.get("session")?.component
+  const renderChunk = useCallback(
+    (chunk: readonly SessionSummary[]) => {
+      if (!SessionComponent) return null
+      return chunk.map((s) => <SessionComponent key={sessionKey(s)} {...getProps(s)} />)
+    },
+    [SessionComponent, getProps],
+  )
+  const isItemPinned = useCallback(
+    (s: SessionSummary) =>
+      sessionKey(s) === activeSessionKey || s.state === "running" || s.state === "waiting",
+    [activeSessionKey],
   )
 
   return (
@@ -189,25 +210,33 @@ export function SidebarRecentGroups({
               <p className="px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground/70">{label}</p>
             </SidebarMenuItem>
             {rows.length <= 20 ? (
-              rows.map(renderSession)
+              <KeyedSlotList
+                name="sidebar.item"
+                items={rows}
+                getEntryKey={getEntryKey}
+                getItemKey={getItemKey}
+                getProps={getProps}
+              />
             ) : (
               <li role="presentation">
-                <VirtualChunkList
-                  items={rows}
-                  scopeKey={`sidebar-recent:${key}`}
-                  chunkSize={16}
-                  threshold={20}
-                  itemEstimatePx={36}
-                  listElement="ul"
-                  className="flex w-full min-w-0 flex-col gap-1"
-                  chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                  isItemPinned={(s) =>
-                    sessionKey(s) === activeSessionKey ||
-                    s.state === "running" ||
-                    s.state === "waiting"
-                  }
-                  renderChunk={(chunk) => chunk.map(renderSession)}
-                />
+                <SlotErrorBoundary
+                  slotName="sidebar.item"
+                  entryId={`recent:${key}`}
+                  entrySeq={maxSeq}
+                >
+                  <VirtualChunkList
+                    items={rows}
+                    scopeKey={`sidebar-recent:${key}`}
+                    chunkSize={16}
+                    threshold={20}
+                    itemEstimatePx={36}
+                    listElement="ul"
+                    className="flex w-full min-w-0 flex-col gap-1"
+                    chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                    isItemPinned={isItemPinned}
+                    renderChunk={renderChunk}
+                  />
+                </SlotErrorBoundary>
               </li>
             )}
           </Fragment>
@@ -215,4 +244,4 @@ export function SidebarRecentGroups({
       })}
     </>
   )
-}
+})

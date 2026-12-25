@@ -5,6 +5,7 @@
  * `OrchesConversationList` shared with assistant-first home mode.
  */
 
+import { memo } from "react"
 import {
   ArrowLeftIcon,
   EllipsisIcon,
@@ -32,7 +33,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
-import { useSidebarContext } from "@/components/workbench/sidebar-context"
+import { useSidebarActions, useSidebarStore } from "@/components/workbench/sidebar-context"
 import { SessionStatus } from "@/components/workbench/sidebar-shared"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import type { SidebarDrillPaneSlotProps } from "@/lib/plugins/slot-contracts"
@@ -40,15 +41,10 @@ import { useAssistant } from "@/lib/state/assistant-context"
 import type { SessionSummary } from "@/lib/types/v3"
 import { shortAgo } from "@/lib/workbench/time"
 
-export function OrchesConversationList() {
+export const OrchesConversationList = memo(function OrchesConversationList() {
   const { t, locale } = useI18n()
-  const {
-    pathname,
-    go,
-    copyText,
-    openRenameOrches,
-    openDeleteOrches,
-  } = useSidebarContext()
+  const { go, copyText, openRenameOrches, openDeleteOrches } = useSidebarActions()
+  const pathname = useSidebarStore((st) => st.pathname)
   const {
     conversations,
     activeConversationId,
@@ -168,11 +164,15 @@ export function OrchesConversationList() {
       })}
     </SidebarMenu>
   )
-}
+})
 
-export function SidebarOrchesDrillPane({ pathname, closeDrill }: SidebarDrillPaneSlotProps) {
+export const SidebarOrchesDrillPane = memo(function SidebarOrchesDrillPane({
+  pathname,
+  closeDrill,
+}: SidebarDrillPaneSlotProps) {
   const { t } = useI18n()
-  const { go, onOrchesRoute } = useSidebarContext()
+  const { go } = useSidebarActions()
+  const onOrchesRoute = useSidebarStore((st) => st.onOrchesRoute)
   const { startNewConversation } = useAssistant()
 
   return (
@@ -216,4 +216,4 @@ export function SidebarOrchesDrillPane({ pathname, closeDrill }: SidebarDrillPan
       </SidebarGroup>
     </>
   )
-}
+})

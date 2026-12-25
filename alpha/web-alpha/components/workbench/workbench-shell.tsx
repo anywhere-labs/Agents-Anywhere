@@ -397,6 +397,18 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const viewport = useViewportWidth()
   const sidebarMax = Math.max(SIDEBAR_WIDTH.min, Math.min(420, Math.round(viewport * 0.32)))
   const sidebarShown = Math.min(sidebarWidth.width, sidebarMax)
+  const sidebarResize = useMemo(
+    () => ({
+      width: sidebarShown,
+      min: SIDEBAR_WIDTH.min,
+      max: sidebarMax,
+      preview: sidebarWidth.preview,
+      commit: sidebarWidth.commit,
+      reset: sidebarWidth.reset,
+      onResizing: setSidebarResizing,
+    }),
+    [sidebarMax, sidebarShown, sidebarWidth.commit, sidebarWidth.preview, sidebarWidth.reset],
+  )
 
   // Web browser requires an active account; Desktop works Local-First offline without sign-in.
   useEffect(() => {
@@ -507,17 +519,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
         className="relative h-dvh min-h-0 overflow-hidden"
       >
-        <WorkbenchSidebar
-          resize={{
-            width: sidebarShown,
-            min: SIDEBAR_WIDTH.min,
-            max: sidebarMax,
-            preview: sidebarWidth.preview,
-            commit: sidebarWidth.commit,
-            reset: sidebarWidth.reset,
-            onResizing: setSidebarResizing,
-          }}
-        />
+        <WorkbenchSidebar resize={sidebarResize} />
 
         <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <StatusCapsuleScope>

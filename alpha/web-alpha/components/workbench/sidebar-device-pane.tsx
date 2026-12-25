@@ -4,9 +4,15 @@
  * Self-contained Left Sidebar Device drill-down pane (`sidebar.drill.pane` key `"device"`).
  * Shared by Assistant-first mode (`assistantPrimary`) and normal mode's remote encrypted / shared
  * device drill-down — renders projects & sessions through `sidebar.item` without shell callbacks.
+ *
+ * Performance invariants:
+ * - Memoized (`memo`) with `useMemo` on `devSessions`, `buildSidebarSections`, and capped lists.
+ * - Uses `useSidebarActions()` + fine-grained `useSidebarStore(...)` + `<KeyedSlotList>` so
+ *   switching sessions or toggling sibling rows never re-runs full section partitioning.
  */
 
 import Link from "next/link"
+import { memo, useCallback, useMemo } from "react"
 import {
   ArrowLeftIcon,
   CheckCheckIcon,
@@ -41,7 +47,11 @@ import {
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
-import { useSidebarContext } from "@/components/workbench/sidebar-context"
+import {
+  useSidebarActions,
+  useSidebarStore,
+  useSidebarUiStore,
+} from "@/components/workbench/sidebar-context"
 import {
   PROJECT_PREVIEW,
   RECENT_SESSION_PREVIEW,
@@ -50,19 +60,24 @@ import {
   SidebarRecentGroups,
 } from "@/components/workbench/sidebar-shared"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { KeyedSlot } from "@/lib/kernel"
+import { KeyedSlotList, SlotErrorBoundary, useKeyedSlotMap } from "@/lib/kernel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type { SidebarDrillPaneSlotProps } from "@/lib/plugins/slot-contracts"
+import type {
+  SidebarDrillPaneSlotProps,
+  SidebarItemSlotProps,
+} from "@/lib/plugins/slot-contracts"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import type { SessionSummary } from "@/lib/types/v3"
 import { useTemporarySessionContext } from "@/lib/workbench/device-info"
 import {
   buildSidebarSections,
   capSidebarSessions,
   deviceHref,
   sessionKey,
+  type CrossDeviceProjectGroup,
 } from "@/lib/workbench/tree"
 
-export function SidebarDeviceDrillPane({
+export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
   target,
   pathname,
   closeDrill,
@@ -79,51 +94,140 @@ export function SidebarDeviceDrillPane({
     retryEncryptedDevice,
   } = useWorkbench()
   const tempContext = useTemporarySessionContext()
-  const sb = useSidebarContext()
+  const actions = useSidebarActions()
+  const sidebarUiStore = useSidebarUiStore()
+  const { entriesByKey, maxSeq } = useKeyedSlotMap("sidebar.item")
 
-  const dev = target.id ? (devices.find((d) => d.id === target.id) ?? null) : null
-  if (!dev) return null
+  const paneUi = useSidebarStore((st) => ({
+    assistantPrimary: st.assistantPrimary,
+    deviceSortModes: st.deviceSortModes,
+    pins: st.pins,
+    showAllProjects: st.showAllProjects,
+    showAllRecent: st.showAllRecent,
+    activeSessionKey: st.activeSessionKey,
+    routeDeviceId: st.routeDeviceId,
+    pinnedSectionOpen: st.pinnedSectionOpen,
+    projectsSectionOpen: st.projectsSectionOpen,
+    recentSectionOpen: st.recentSectionOpen,
+  }))
 
-  const variant: "assistant" | "classic-encrypted" = sb.assistantPrimary
-    ? "assistant"
-    : "classic-encrypted"
-  const unpaired = sb.isUnpairedRemote(dev)
-  const online = dev.presence === "online"
-  const remoteEnc = sb.isRemoteEnc(dev)
-  const shared = sb.isShared(dev)
-  const ownerName = dev.owner_display_name?.trim() || t("devices.sharedBadge")
-  const meshState = remoteEnc ? encryptedMeshStates[dev.id] : undefined
-  const devSessions = sessions.filter((s) => s.device_id === dev.id)
-  const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
-  const devSections = buildSidebarSections({
-    devices: [dev],
-    sessions: devSessions,
-    deviceProjectsMap,
-    deviceSortModes: sb.deviceSortModes,
-    localPins: sb.pins,
-    tempContext,
-  })
-  const devHasPinned =
-    devSections.pinnedProjects.length > 0 || devSections.pinnedSessions.length > 0
-  const devProjectsCapped = (() => {
+  const targetId = target.id ?? null
+  const dev = useMemo(
+    () => (targetId ? (devices.find((d) => d.id === targetId) ?? null) : null),
+    [devices, targetId],
+  )
+
+  const devSessions = useMemo(
+    () => (dev ? sessions.filter((s) => s.device_id === dev.id) : []),
+    [dev, sessions],
+  )
+
+  const devSections = useMemo(() => {
+    if (!dev) return null
+    return buildSidebarSections({
+      devices: [dev],
+      sessions: devSessions,
+      deviceProjectsMap,
+      deviceSortModes: paneUi.deviceSortModes,
+      localPins: paneUi.pins,
+      tempContext,
+    })
+  }, [dev, devSessions, deviceProjectsMap, paneUi.deviceSortModes, paneUi.pins, tempContext])
+
+  const devProjectsCapped = useMemo(() => {
+    if (!devSections) return { visible: [] as CrossDeviceProjectGroup[], hiddenCount: 0 }
     const list = devSections.regularProjects
-    if (sb.showAllProjects || list.length <= PROJECT_PREVIEW) {
+    if (paneUi.showAllProjects || list.length <= PROJECT_PREVIEW) {
       return { visible: list, hiddenCount: 0 }
     }
     const visible = list.slice(0, PROJECT_PREVIEW)
     const activeProject = list.find((g) =>
-      g.sessions.some((s) => sessionKey(s) === sb.activeSessionKey),
+      g.sessions.some((s) => sessionKey(s) === paneUi.activeSessionKey),
     )
     if (activeProject && !visible.some((g) => g.key === activeProject.key)) {
       visible.push(activeProject)
     }
     return { visible, hiddenCount: list.length - visible.length }
-  })()
-  const devRecentCapped = capSidebarSessions(devSections.recentSessions, {
-    expanded: sb.showAllRecent,
-    activeKey: sb.activeSessionKey,
-    limit: RECENT_SESSION_PREVIEW,
-  })
+  }, [devSections, paneUi.activeSessionKey, paneUi.showAllProjects])
+
+  const devRecentCapped = useMemo(() => {
+    if (!devSections) return { visible: [] as SessionSummary[], hiddenCount: 0 }
+    return capSidebarSessions(devSections.recentSessions, {
+      expanded: paneUi.showAllRecent,
+      activeKey: paneUi.activeSessionKey,
+      limit: RECENT_SESSION_PREVIEW,
+    })
+  }, [devSections, paneUi.activeSessionKey, paneUi.showAllRecent])
+
+  const getProjectEntryKey = useCallback(() => "project" as const, [])
+  const getProjectItemKey = useCallback((project: CrossDeviceProjectGroup) => project.key, [])
+  const getPinnedProjectProps = useCallback(
+    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
+      item: {
+        kind: "project",
+        project,
+        sectionList: devSections?.pinnedProjects ?? [],
+        hideDeviceName: true,
+      },
+    }),
+    [devSections?.pinnedProjects],
+  )
+  const getRegularProjectProps = useCallback(
+    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
+      item: {
+        kind: "project",
+        project,
+        sectionList: devSections?.regularProjects ?? [],
+        hideDeviceName: true,
+      },
+    }),
+    [devSections?.regularProjects],
+  )
+  const getSessionEntryKey = useCallback(() => "session" as const, [])
+  const getSessionItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
+  const getPinnedSessionProps = useCallback(
+    (s: SessionSummary): SidebarItemSlotProps => ({
+      item: { kind: "session", session: s, showAge: false, hideDeviceDot: true },
+    }),
+    [],
+  )
+
+  const ProjectComponent = entriesByKey.get("project")?.component
+  const renderProjectChunk = useCallback(
+    (chunk: readonly CrossDeviceProjectGroup[]) => {
+      if (!ProjectComponent) return null
+      return chunk.map((project) => (
+        <ProjectComponent key={project.key} {...getRegularProjectProps(project)} />
+      ))
+    },
+    [ProjectComponent, getRegularProjectProps],
+  )
+  const isProjectPinnedInVirtual = useCallback(
+    (project: CrossDeviceProjectGroup) => {
+      const snap = sidebarUiStore.getSnapshot()
+      return (
+        snap.expandedProjects.has(project.key) ||
+        snap.openProjectMenuKey === project.key ||
+        (snap.dragState?.kind === "project" && snap.dragState.projectKey === project.key)
+      )
+    },
+    [sidebarUiStore],
+  )
+
+  if (!dev || !devSections) return null
+
+  const variant: "assistant" | "classic-encrypted" = paneUi.assistantPrimary
+    ? "assistant"
+    : "classic-encrypted"
+  const unpaired = actions.isUnpairedRemote(dev)
+  const online = dev.presence === "online"
+  const remoteEnc = actions.isRemoteEnc(dev)
+  const shared = actions.isShared(dev)
+  const ownerName = dev.owner_display_name?.trim() || t("devices.sharedBadge")
+  const meshState = remoteEnc ? encryptedMeshStates[dev.id] : undefined
+  const hasAnyData = (deviceProjectsMap[dev.id]?.length ?? 0) > 0 || devSessions.length > 0
+  const devHasPinned =
+    devSections.pinnedProjects.length > 0 || devSections.pinnedSessions.length > 0
   const devRecentUnread = devSections.recentSessions.some((s) => s.unread)
   const subtitle = shared
     ? remoteEnc
@@ -151,7 +255,7 @@ export function SidebarDeviceDrillPane({
   const backLabel =
     variant === "assistant" ? t("shell.backToAssistantList") : t("shell.backToWorkbench")
   const handleBack = () =>
-    closeDrill(variant === "assistant" ? false : sb.routeDeviceId === dev.id || pathname === "/new")
+    closeDrill(variant === "assistant" ? false : paneUi.routeDeviceId === dev.id || pathname === "/new")
   const showBody =
     !unpaired &&
     !(meshState?.status === "connecting" && !hasAnyData) &&
@@ -175,14 +279,14 @@ export function SidebarDeviceDrillPane({
                     id: "open-device",
                     label: t("conv.openDevice"),
                     icon: "laptop",
-                    onSelect: () => sb.go(deviceHref(dev.id)),
+                    onSelect: () => actions.go(deviceHref(dev.id)),
                   },
                   online && !unpaired
                     ? {
                         id: "new-conversation",
                         label: t("wb.newConversation"),
                         icon: "square-pen",
-                        onSelect: () => sb.go(`/new?device=${encodeURIComponent(dev.id)}`),
+                        onSelect: () => actions.go(`/new?device=${encodeURIComponent(dev.id)}`),
                       }
                     : null,
                   { type: "separator" },
@@ -190,7 +294,7 @@ export function SidebarDeviceDrillPane({
                     id: "copy-id",
                     label: t("devices.copyId"),
                     icon: "copy",
-                    onSelect: () => sb.copyText(dev.id),
+                    onSelect: () => actions.copyText(dev.id),
                   },
                 ])
               }
@@ -217,7 +321,7 @@ export function SidebarDeviceDrillPane({
                   render={
                     <SidebarMenuAction
                       showOnHover
-                      className="top-1/2! -translate-y-1/2"
+                      className="top-1/2! right-1.5! -translate-y-1/2"
                       aria-label={t("conv.more")}
                     />
                   }
@@ -225,12 +329,14 @@ export function SidebarDeviceDrillPane({
                   <EllipsisIcon />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="right" align="start" className="w-52">
-                  <DropdownMenuItem onClick={() => sb.go(deviceHref(dev.id))}>
+                  <DropdownMenuItem onClick={() => actions.go(deviceHref(dev.id))}>
                     <LaptopIcon />
                     {t("conv.openDevice")}
                   </DropdownMenuItem>
                   {online && !unpaired && (
-                    <DropdownMenuItem onClick={() => sb.go(`/new?device=${encodeURIComponent(dev.id)}`)}>
+                    <DropdownMenuItem
+                      onClick={() => actions.go(`/new?device=${encodeURIComponent(dev.id)}`)}
+                    >
                       <SquarePenIcon />
                       {t("wb.newConversation")}
                     </DropdownMenuItem>
@@ -271,7 +377,7 @@ export function SidebarDeviceDrillPane({
                 size="sm"
                 variant="outline"
                 className="w-full"
-                onClick={() => sb.openPairDevice(dev)}
+                onClick={() => actions.openPairDevice(dev)}
               >
                 {t("devices.sasStartButton")}
               </Button>
@@ -303,7 +409,12 @@ export function SidebarDeviceDrillPane({
                   {t("devices.normalFallbackAction")}
                 </Button>
               ) : (
-                <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void retryEncryptedDevice(dev.id)}
+                >
                   {t("devices.sidebarRetryMesh")}
                 </Button>
               )}
@@ -326,7 +437,12 @@ export function SidebarDeviceDrillPane({
                     {t("devices.normalFallbackAction")}
                   </Button>
                 ) : (
-                  <Button type="button" size="xs" variant="outline" onClick={() => void retryEncryptedDevice(dev.id)}>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void retryEncryptedDevice(dev.id)}
+                  >
                     {t("devices.sidebarRetryMesh")}
                   </Button>
                 )}
@@ -337,38 +453,27 @@ export function SidebarDeviceDrillPane({
           {devHasPinned && (
             <SidebarGroup>
               <Collapsible
-                open={sb.pinnedSectionOpen}
-                onOpenChange={(open) => sb.setPrefs({ pinnedSectionOpen: open })}
+                open={paneUi.pinnedSectionOpen}
+                onOpenChange={(open) => actions.setPrefs({ pinnedSectionOpen: open })}
               >
-                <SectionHeader label={t("shell.navPinned")} open={sb.pinnedSectionOpen} />
+                <SectionHeader label={t("shell.navPinned")} open={paneUi.pinnedSectionOpen} />
                 <CollapsibleContent className="-mx-1 px-1">
                   <SidebarGroupContent className="py-1">
                     <SidebarMenu>
-                      {devSections.pinnedProjects.map((project) => (
-                        <KeyedSlot
-                          key={project.key}
-                          name="sidebar.item"
-                          entryKey="project"
-                          props={{
-                            item: {
-                              kind: "project",
-                              project,
-                              sectionList: devSections.pinnedProjects,
-                              hideDeviceName: true,
-                            },
-                          }}
-                        />
-                      ))}
-                      {devSections.pinnedSessions.map((s) => (
-                        <KeyedSlot
-                          key={sessionKey(s)}
-                          name="sidebar.item"
-                          entryKey="session"
-                          props={{
-                            item: { kind: "session", session: s, showAge: false, hideDeviceDot: true },
-                          }}
-                        />
-                      ))}
+                      <KeyedSlotList
+                        name="sidebar.item"
+                        items={devSections.pinnedProjects}
+                        getEntryKey={getProjectEntryKey}
+                        getItemKey={getProjectItemKey}
+                        getProps={getPinnedProjectProps}
+                      />
+                      <KeyedSlotList
+                        name="sidebar.item"
+                        items={devSections.pinnedSessions}
+                        getEntryKey={getSessionEntryKey}
+                        getItemKey={getSessionItemKey}
+                        getProps={getPinnedSessionProps}
+                      />
                     </SidebarMenu>
                   </SidebarGroupContent>
                 </CollapsibleContent>
@@ -378,12 +483,12 @@ export function SidebarDeviceDrillPane({
 
           <SidebarGroup>
             <Collapsible
-              open={sb.projectsSectionOpen}
-              onOpenChange={(open) => sb.setPrefs({ projectsSectionOpen: open })}
+              open={paneUi.projectsSectionOpen}
+              onOpenChange={(open) => actions.setPrefs({ projectsSectionOpen: open })}
             >
               <SectionHeader
                 label={t("shell.navProjects")}
-                open={sb.projectsSectionOpen}
+                open={paneUi.projectsSectionOpen}
                 actions={
                   online ? (
                     <Tooltip>
@@ -392,7 +497,7 @@ export function SidebarDeviceDrillPane({
                           <button
                             type="button"
                             aria-label={t("projects.createTitle")}
-                            onClick={() => sb.openCreateProject(dev.id)}
+                            onClick={() => actions.openCreateProject(dev.id)}
                             className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
                           />
                         }
@@ -416,63 +521,40 @@ export function SidebarDeviceDrillPane({
                     ) : (
                       <>
                         {devProjectsCapped.visible.length <= 20 ? (
-                          devProjectsCapped.visible.map((project) => (
-                            <KeyedSlot
-                              key={project.key}
-                              name="sidebar.item"
-                              entryKey="project"
-                              props={{
-                                item: {
-                                  kind: "project",
-                                  project,
-                                  sectionList: devSections.regularProjects,
-                                  hideDeviceName: true,
-                                },
-                              }}
-                            />
-                          ))
+                          <KeyedSlotList
+                            name="sidebar.item"
+                            items={devProjectsCapped.visible}
+                            getEntryKey={getProjectEntryKey}
+                            getItemKey={getProjectItemKey}
+                            getProps={getRegularProjectProps}
+                          />
                         ) : (
                           <li role="presentation">
-                            <VirtualChunkList
-                              items={devProjectsCapped.visible}
-                              scopeKey={`sidebar-dev-projects:${dev.id}`}
-                              chunkSize={10}
-                              threshold={20}
-                              itemEstimatePx={40}
-                              listElement="ul"
-                              className="flex w-full min-w-0 flex-col gap-1"
-                              chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                              isItemPinned={(project) =>
-                                sb.expandedProjects.has(project.key) ||
-                                sb.openProjectMenuKey === project.key ||
-                                (sb.dragState?.kind === "project" &&
-                                  sb.dragState.projectKey === project.key)
-                              }
-                              renderChunk={(chunk) =>
-                                chunk.map((project) => (
-                                  <KeyedSlot
-                                    key={project.key}
-                                    name="sidebar.item"
-                                    entryKey="project"
-                                    props={{
-                                      item: {
-                                        kind: "project",
-                                        project,
-                                        sectionList: devSections.regularProjects,
-                                        hideDeviceName: true,
-                                      },
-                                    }}
-                                  />
-                                ))
-                              }
-                            />
+                            <SlotErrorBoundary
+                              slotName="sidebar.item"
+                              entryId={`dev-projects:${dev.id}`}
+                              entrySeq={maxSeq}
+                            >
+                              <VirtualChunkList
+                                items={devProjectsCapped.visible}
+                                scopeKey={`sidebar-dev-projects:${dev.id}`}
+                                chunkSize={10}
+                                threshold={20}
+                                itemEstimatePx={40}
+                                listElement="ul"
+                                className="flex w-full min-w-0 flex-col gap-1"
+                                chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                                isItemPinned={isProjectPinnedInVirtual}
+                                renderChunk={renderProjectChunk}
+                              />
+                            </SlotErrorBoundary>
                           </li>
                         )}
                         {devProjectsCapped.hiddenCount > 0 && (
                           <SidebarMenuItem>
                             <button
                               type="button"
-                              onClick={() => sb.setShowAllProjects(true)}
+                              onClick={() => actions.setShowAllProjects(true)}
                               className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
                             >
                               {t("projects.showMoreProjects", { count: devProjectsCapped.hiddenCount })}
@@ -490,12 +572,12 @@ export function SidebarDeviceDrillPane({
           {devSections.recentSessions.length > 0 && (
             <SidebarGroup>
               <Collapsible
-                open={sb.recentSectionOpen}
-                onOpenChange={(open) => sb.setPrefs({ recentSectionOpen: open })}
+                open={paneUi.recentSectionOpen}
+                onOpenChange={(open) => actions.setPrefs({ recentSectionOpen: open })}
               >
                 <SectionHeader
                   label={t("shell.navRecent")}
-                  open={sb.recentSectionOpen}
+                  open={paneUi.recentSectionOpen}
                   actions={
                     devRecentUnread ? (
                       <Tooltip>
@@ -505,7 +587,9 @@ export function SidebarDeviceDrillPane({
                               type="button"
                               aria-label={t("wb.markAllRead")}
                               onClick={() =>
-                                void sb.markAllRead(devSections.recentSessions.filter((s) => s.unread))
+                                void actions.markAllRead(
+                                  devSections.recentSessions.filter((s) => s.unread),
+                                )
                               }
                               className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
                             />
@@ -523,14 +607,14 @@ export function SidebarDeviceDrillPane({
                     <SidebarMenu>
                       <SidebarRecentGroups
                         visible={devRecentCapped.visible}
-                        activeSessionKey={sb.activeSessionKey}
+                        activeSessionKey={paneUi.activeSessionKey}
                         hideDeviceDot
                       />
                       {devRecentCapped.hiddenCount > 0 && (
                         <SidebarMenuItem>
                           <button
                             type="button"
-                            onClick={() => sb.setShowAllRecent(true)}
+                            onClick={() => actions.setShowAllRecent(true)}
                             className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
                           >
                             {t("projects.showMoreSessions", { count: devRecentCapped.hiddenCount })}
@@ -547,4 +631,4 @@ export function SidebarDeviceDrillPane({
       )}
     </>
   )
-}
+})

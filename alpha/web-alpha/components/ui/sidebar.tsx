@@ -529,6 +529,23 @@ const sidebarMenuButtonVariants = cva(
   }
 )
 
+function SidebarMenuButtonTooltipContent({
+  tooltip,
+}: {
+  tooltip: string | React.ComponentProps<typeof TooltipContent>
+}) {
+  const { isMobile, state } = useSidebar()
+  const contentProps = typeof tooltip === "string" ? { children: tooltip } : tooltip
+  return (
+    <TooltipContent
+      side="right"
+      align="center"
+      hidden={state !== "collapsed" || isMobile}
+      {...contentProps}
+    />
+  )
+}
+
 function SidebarMenuButton({
   render,
   isActive = false,
@@ -542,7 +559,6 @@ function SidebarMenuButton({
     isActive?: boolean
     tooltip?: string | React.ComponentProps<typeof TooltipContent>
   } & VariantProps<typeof sidebarMenuButtonVariants>) {
-  const { isMobile, state } = useSidebar()
   const comp = useRender({
     defaultTagName: "button",
     props: mergeProps<"button">(
@@ -564,21 +580,10 @@ function SidebarMenuButton({
     return comp
   }
 
-  if (typeof tooltip === "string") {
-    tooltip = {
-      children: tooltip,
-    }
-  }
-
   return (
     <Tooltip>
       {comp}
-      <TooltipContent
-        side="right"
-        align="center"
-        hidden={state !== "collapsed" || isMobile}
-        {...tooltip}
-      />
+      <SidebarMenuButtonTooltipContent tooltip={tooltip} />
     </Tooltip>
   )
 }
