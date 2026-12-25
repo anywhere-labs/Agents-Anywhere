@@ -16,10 +16,15 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.sync.WatchBackoffController
+import dev.agentsanywhere.v3.core.sync.WatchErrorClassifier
+import dev.agentsanywhere.v3.core.sync.WatchErrorKind
+import dev.agentsanywhere.v3.core.sync.WatchRetryPolicy
 import dev.agentsanywhere.v3.core.ui.UiErrorFormatter
-import io.github.t4wefan.meshcall.PermissionDeniedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +68,12 @@ internal class WorkspaceSyncController(
     private val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
     private var controlWatchJob: Job? = null
     private var devicesPersistJob: Job? = null
+    private val systemClock = SystemClockService()
+    private val retryClock: ClockService = object : ClockService {
+        override fun nowMs(): Long = this@WorkspaceSyncController.nowMs()
+        override fun monotonicMs(): Long = this@WorkspaceSyncController.nowMs()
+        override suspend fun sleep(ms: Long, scope: Scope?) = systemClock.sleep(ms, scope)
+    }
 
     val isControlWatchActive: Boolean
         get() = controlWatchJob?.isActive == true
@@ -129,12 +140,12 @@ internal class WorkspaceSyncController(
         controlWatchJob?.cancel()
         val accountScope = host.accountScope()
         controlWatchJob = launchOn(accountScope) {
-            var attempt = 0
+            val backoff = WatchBackoffController(retryClock, CONTROL_WATCH_RETRY_POLICY)
             while (isActive && !accountScope.isDisposed && host.isSignedIn) {
                 try {
                     host.watchControlDevices().collect { ev ->
                         if (accountScope.isDisposed) return@collect
-                        attempt = 0
+                        backoff.reset()
                         host.lastError = null
                         host.devicesError = null
                         host.devicesLoaded = true
@@ -147,8 +158,7 @@ internal class WorkspaceSyncController(
                     val msg = UiErrorFormatter.formatUserMessage(err, "无法连接到服务器")
                     host.lastError = msg
                     host.devicesError = msg
-                    delay((1_500L shl attempt.coerceAtMost(4)).coerceAtMost(20_000L))
-                    attempt += 1
+                    retryClock.sleep(backoff.nextDelayMs(), scope = accountScope)
                 }
             }
         }
@@ -212,11 +222,11 @@ internal class WorkspaceSyncController(
     }
 
     private suspend fun runDeviceSessionsWatchLoop(devScope: Scope, deviceId: String) {
-        var attempt = 0
+        val backoff = WatchBackoffController(retryClock, SESSIONS_WATCH_RETRY_POLICY)
         while (devScope.coroutineScope.isActive && !devScope.isDisposed && host.canEnterWorkspace && host.shouldKeepSessionWatchersAlive) {
             val dev = host.devices.firstOrNull { it.id == deviceId }
             if (dev == null || !host.isDeviceAccessible(dev)) return
-            val streamStartedAt = nowMs()
+            backoff.markStreamStarted()
             var tunnelId: String? = null
             try {
                 val (openedTunnelId, flow) = host.openAapSessionsWatchStream(deviceId)
@@ -228,9 +238,7 @@ internal class WorkspaceSyncController(
                 }
                 flow.collect { ev ->
                     if (devScope.isDisposed) return@collect
-                    if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                        attempt = 0
-                    }
+                    backoff.onEventReceived()
                     host.observeWatchSessionNotification(deviceId, ev)
                     if (host.applySessionsWatchEvent(deviceId, ev)) {
                         scheduleSlicePersist(deviceId)
@@ -241,18 +249,15 @@ internal class WorkspaceSyncController(
                 throw e
             } catch (err: Throwable) {
                 if (devScope.isDisposed) return
-                if (DeviceSync.isMethodNotFoundError(err)) {
-                    // Older Connector doesn't support watch_sessions; stop reconnecting cleanly.
-                    return
-                }
                 if (err is PairingException) {
                     if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
                         host.encryptedConnectionErrorByDevice = host.encryptedConnectionErrorByDevice + (deviceId to err.message)
                     }
                     return
                 }
-                if (err is PermissionDeniedException) {
-                    return
+                when (WatchErrorClassifier.classify(err)) {
+                    WatchErrorKind.Unsupported, WatchErrorKind.Terminal -> return
+                    WatchErrorKind.Retryable -> Unit
                 }
                 host.logWarn("watch_sessions($deviceId) dropped: ${err.message}")
                 tunnelId?.let { idToInvalidate ->
@@ -260,11 +265,7 @@ internal class WorkspaceSyncController(
                 }
             }
             if (devScope.isDisposed || !host.canEnterWorkspace || !host.shouldKeepSessionWatchersAlive) return
-            if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                attempt = 0
-            }
-            delay((2_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
-            attempt += 1
+            retryClock.sleep(backoff.nextDelayMs(), scope = devScope)
         }
     }
 
@@ -277,11 +278,11 @@ internal class WorkspaceSyncController(
      * - Legacy Connector `method_not_found`: exits gracefully without busy-looping.
      */
     private suspend fun runDeviceWatchLoop(devScope: Scope, deviceId: String) {
-        var attempt = 0
+        val backoff = WatchBackoffController(retryClock, DEVICE_WATCH_RETRY_POLICY)
         while (devScope.coroutineScope.isActive && !devScope.isDisposed && host.canEnterWorkspace && host.isAppForegrounded) {
             val dev = host.devices.firstOrNull { it.id == deviceId }
             if (dev == null || !host.isDeviceAccessible(dev)) return
-            val streamStartedAt = nowMs()
+            backoff.markStreamStarted()
             var tunnelId: String? = null
             val watchToken = host.beginProjectsWatchStream(deviceId)
             try {
@@ -294,9 +295,7 @@ internal class WorkspaceSyncController(
                 }
                 flow.collect { ev ->
                     if (devScope.isDisposed || !host.isProjectsWatchCurrent(watchToken)) return@collect
-                    if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                        attempt = 0
-                    }
+                    backoff.onEventReceived()
                     when (ev.type) {
                         "snapshot", "projects_updated" -> {
                             ev.projects?.let { list ->
@@ -335,11 +334,6 @@ internal class WorkspaceSyncController(
                 throw e
             } catch (err: Throwable) {
                 if (devScope.isDisposed) return
-                if (DeviceSync.isMethodNotFoundError(err)) {
-                    deviceWatchUnsupported.add(deviceId)
-                    host.logInfo("Device/watch($deviceId) not supported by older Connector; using fallback polling")
-                    return
-                }
                 if (err is PairingException) {
                     if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
                         val current = host.deviceInfoById[deviceId] ?: CachedDeviceInfoState()
@@ -348,18 +342,20 @@ internal class WorkspaceSyncController(
                     }
                     return
                 }
-                if (err is PermissionDeniedException) {
-                    return
+                when (WatchErrorClassifier.classify(err)) {
+                    WatchErrorKind.Unsupported -> {
+                        deviceWatchUnsupported.add(deviceId)
+                        host.logInfo("Device/watch($deviceId) not supported by older Connector; using fallback polling")
+                        return
+                    }
+                    WatchErrorKind.Terminal -> return
+                    WatchErrorKind.Retryable -> Unit
                 }
                 host.logWarn("Device/watch($deviceId) dropped: ${err.message}")
                 withContext(ioDispatcher) { host.invalidateTunnel(deviceId, tunnelId) }
             }
             if (devScope.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
-            if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                attempt = 0
-            }
-            delay((1_000L shl attempt.coerceAtMost(4)).coerceAtMost(30_000L))
-            attempt += 1
+            retryClock.sleep(backoff.nextDelayMs(), scope = devScope)
         }
     }
 
@@ -455,12 +451,12 @@ internal class WorkspaceSyncController(
         onAgentsUpdated: (List<AgentsListResponseAgentInfo>) -> Unit,
     ) {
         val boundAccount = host.accountScope()
-        var attempt = 0
+        val backoff = WatchBackoffController(retryClock, AGENTS_WATCH_RETRY_POLICY)
         val byId = LinkedHashMap<String, AgentsListResponseAgentInfo>()
         while (!boundAccount.isDisposed && host.canEnterWorkspace && host.isAppForegrounded) {
             val dev = host.devices.firstOrNull { it.id == deviceId }
             if (dev == null || !host.isDeviceAccessible(dev)) return
-            val streamStartedAt = nowMs()
+            backoff.markStreamStarted()
             var tunnelId: String? = null
             try {
                 val (openedTunnelId, flow) = host.openAgentsWatchStream(deviceId)
@@ -468,9 +464,7 @@ internal class WorkspaceSyncController(
                 if (boundAccount.isDisposed) return
                 flow.collect { ev ->
                     if (boundAccount.isDisposed) return@collect
-                    if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                        attempt = 0
-                    }
+                    backoff.onEventReceived()
                     val updated = DeviceSync.applyAgentsWatchEvent(byId, ev)
                     byId.clear()
                     byId.putAll(updated)
@@ -488,7 +482,7 @@ internal class WorkspaceSyncController(
                 throw e
             } catch (err: Throwable) {
                 if (boundAccount.isDisposed) return
-                if (DeviceSync.isMethodNotFoundError(err) || err is PairingException || err is PermissionDeniedException) {
+                if (err is PairingException || WatchErrorClassifier.classify(err) != WatchErrorKind.Retryable) {
                     return
                 }
                 tunnelId?.let { idToInvalidate ->
@@ -496,11 +490,7 @@ internal class WorkspaceSyncController(
                 }
             }
             if (boundAccount.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
-            if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
-                attempt = 0
-            }
-            delay((2_000L shl attempt.coerceAtMost(3)).coerceAtMost(15_000L))
-            attempt += 1
+            retryClock.sleep(backoff.nextDelayMs(), scope = boundAccount)
         }
     }
 
@@ -783,6 +773,19 @@ internal class WorkspaceSyncController(
     companion object {
         private const val SLICE_PERSIST_DEBOUNCE_MS = 600L
         private const val DEVICES_PERSIST_DEBOUNCE_MS = 250L
-        private const val HEALTHY_WATCH_RESET_MS = 10_000L
+        private val CONTROL_WATCH_RETRY_POLICY = WatchRetryPolicy(
+            initialBackoffMs = 1_500L,
+            maxBackoffMs = 20_000L,
+            healthyResetMs = 0L,
+            maxJitterMs = 0L,
+        )
+        private val SESSIONS_WATCH_RETRY_POLICY = WatchRetryPolicy.SessionsWatch.copy(maxJitterMs = 0L)
+        private val DEVICE_WATCH_RETRY_POLICY = WatchRetryPolicy.DeviceWatch.copy(maxJitterMs = 0L)
+        private val AGENTS_WATCH_RETRY_POLICY = WatchRetryPolicy(
+            initialBackoffMs = 2_000L,
+            maxBackoffMs = 15_000L,
+            healthyResetMs = 10_000L,
+            maxJitterMs = 0L,
+        )
     }
 }

@@ -19,6 +19,8 @@ import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
 import dev.agentsanywhere.v3.core.services.MockHttpService
 import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
+import dev.agentsanywhere.v3.core.sync.ConversationSyncService
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
 import dev.agentsanywhere.v3.core.topology.DeviceEffectiveRoute
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -607,6 +610,105 @@ class NativeDomainIntegrationTest {
         assertTrue(bridgeScope.isDisposed)
         accountScope.dispose()
         assertNull(bridgeScope.get(DomainKeys.bridgeTransport))
+
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `6 all 6 of 6 DomainKeys resolve lexically collaborate end to end and leave zero abort leaks on sign out`() = runBlocking {
+        val appScope = Scope.root("app")
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), fakeClock)
+
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) { DeviceFakeRpc(it) }
+        val deviceTrust = DeviceTrustService(TrustStore(InMemorySecureStore(), "acct-all-6"))
+        val workspaceSync = WorkspaceSyncService(appScope, accountSession, deviceTopology, fakeClock)
+        val conversationSync = ConversationSyncService(appScope, accountSession, fakeClock)
+        val mounted = mountCoreDomainServices(
+            appScope = appScope,
+            accountSession = accountSession,
+            deviceTopology = deviceTopology,
+            deviceTrust = deviceTrust,
+            workspaceSync = workspaceSync,
+            conversationSync = conversationSync,
+        )
+        assertSame(workspaceSync, mounted.workspaceSync)
+        assertSame(conversationSync, mounted.conversationSync)
+
+        val accountScope = accountSession.rotateAccountScope("cloud:u-6")
+        deviceTopology.setCloudDevices(listOf(CloudDeviceInput("dev-1", online = true)))
+        val (deviceScope, slots) = assertNotNull(workspaceSync.ensureDeviceSlots("dev-1"))
+        val conversation = assertNotNull(conversationSync.openConversation("dev-1", "sess-1"))
+        val bridgeScope = accountScope.fork("bridge-main")
+        val dispatcher = BridgeTransportDispatcher(
+            bridgeScope = bridgeScope,
+            sendToWeb = {},
+            invokeUnary = { _, _, _, _ -> JsonObject(emptyMap()) },
+            openStream = { _, _, _, _ -> flow {} },
+            proxyHttp = { _, _, _, _ -> ProxiedHttpResponse(status = 200, headers = emptyMap(), body = ByteArray(0)) },
+        )
+        bridgeScope.provide(DomainKeys.bridgeTransport, dispatcher)
+
+        // All 6/6 DomainKeys resolve lexically across the Scope tree.
+        assertSame(accountSession, bridgeScope.require(DomainKeys.accountSession))
+        assertSame(deviceTopology, bridgeScope.require(DomainKeys.deviceTopology))
+        assertSame(deviceTrust, bridgeScope.require(DomainKeys.deviceTrust))
+        assertSame(workspaceSync, deviceScope.require(DomainKeys.workspaceSync))
+        assertSame(conversationSync, conversation.scope.require(DomainKeys.conversationSync))
+        assertSame(dispatcher, bridgeScope.require(DomainKeys.bridgeTransport))
+
+        // Park tasks across workspaceSync & conversationSync via FakeClockService.
+        val controlCancelled = CompletableDeferred<Unit>()
+        val cacheSaveCancelled = CompletableDeferred<Unit>()
+        val syncClearCount = AtomicInteger(0)
+
+        workspaceSync.controlWatchSlot.replace(accountScope, "control") { scope ->
+            try {
+                fakeClock.sleep(30_000L, scope = scope)
+            } catch (e: CancellationException) {
+                controlCancelled.complete(Unit)
+                throw e
+            }
+        }
+        slots.cacheSave.replace(deviceScope, "cache-save") { scope ->
+            try {
+                fakeClock.sleep(600L, scope = scope)
+            } catch (e: CancellationException) {
+                cacheSaveCancelled.complete(Unit)
+                throw e
+            }
+        }
+        conversationSync.scheduleSyncClear(delayMs = 50L) { syncClearCount.incrementAndGet() }
+
+        withTimeout(3_000L) {
+            while (fakeClock.pendingSleepCount < 3) {
+                yield()
+            }
+        }
+        assertEquals(3, fakeClock.pendingSleepCount)
+
+        // Single account rotation cascades teardown across ALL 6 domains with zero abort leaks.
+        accountSession.rotateAccountScope("signed_out")
+        withTimeout(3_000L) {
+            controlCancelled.await()
+            cacheSaveCancelled.await()
+        }
+        accountScope.dispose()
+
+        assertEquals(0, fakeClock.pendingSleepCount)
+        assertEquals(0, syncClearCount.get())
+        assertTrue(deviceScope.isDisposed)
+        assertTrue(conversation.scope.isDisposed)
+        assertTrue(bridgeScope.isDisposed)
+        assertFalse(workspaceSync.isControlWatchActive)
+        assertNull(conversationSync.currentConversation)
+        assertNull(bridgeScope.get(DomainKeys.bridgeTransport))
+        assertEquals(0, deviceScope.abortListenerCountForTest)
+        assertEquals(0, conversation.scope.abortListenerCountForTest)
+        assertEquals(0, bridgeScope.abortListenerCountForTest)
+        assertEquals(0, accountScope.abortListenerCountForTest)
 
         appScope.dispose()
         assertEquals(0, appScope.abortListenerCountForTest)

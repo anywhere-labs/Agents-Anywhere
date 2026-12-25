@@ -96,6 +96,7 @@ import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
+import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.core.sync.DeviceProjectMutationCoordinator
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
@@ -103,6 +104,7 @@ import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
 import dev.agentsanywhere.v3.core.sync.SessionMetaMutationCoordinator
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.data.FileCacheStore
@@ -320,16 +322,11 @@ class AppState(
     @Volatile
     var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore, accountScope)
         private set
-    val deviceTopologyService: DeviceTopologyService = DeviceTopologyService(
-        appScope = appScope,
-        accountSession = accountSessionService,
-        rpcFactory = { deviceId -> tunnelPool.deviceRpc(deviceId) },
-    )
+    val deviceTopologyService = DeviceTopologyService(appScope, accountSessionService) { tunnelPool.deviceRpc(it) }
+    val workspaceSyncService = WorkspaceSyncService(appScope, accountSessionService, deviceTopologyService, peripheralServices.clock)
+    val conversationSyncService = ConversationSyncService(appScope, accountSessionService, peripheralServices.clock)
     val coreDomains = mountCoreDomainServices(
-        appScope = appScope,
-        accountSession = accountSessionService,
-        deviceTopology = deviceTopologyService,
-        deviceTrust = deviceTrustService,
+        appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService,
     )
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         private set
