@@ -26,9 +26,9 @@ import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers
 import { Button } from "@/components/ui/button"
 import { resolveOpenTarget } from "@/lib/file-refs"
 import { dispatchAppRouteToMobileBridge } from "@/lib/nav-links"
+import { shallowEqual, useHostHttp, useHostMirror, useHostTunnelManager } from "@/lib/kernel"
 import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
-import { useWorkbench } from "@/lib/state/workbench-context"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
 import { isSharedDevice } from "@/lib/types/v3"
 import { isOtherUserMessage, resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/workbench/authors"
@@ -97,8 +97,14 @@ function distanceFromBottom(): number {
 export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, theme, chatController: controller } = useMobileEmbed()
-  const { tunnelManager, activeAccount, devices, getFreshAccessToken } = useWorkbench()
-  const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
+  const hostHttp = useHostHttp()
+  const tunnelManager = useHostTunnelManager()
+  const { accountId, devices } = useHostMirror(
+    (s) => ({ accountId: s.accountId, devices: s.devices }),
+    shallowEqual
+  )
+  const [localPrefs] = useLocalPrefs(accountId ?? "mobile::native")
+  const mobileControlServerUrl = accountId ? "/api/control" : null
 
   const deviceId = route.device_id ?? ""
   const sessionId = route.session_id ?? ""
@@ -171,21 +177,20 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
         preview.visibility === "private"
           ? await resolvePreviewOpenUrl({
               preview,
-              serverUrl: activeAccount?.serverUrl,
-              getFreshAccessToken,
+              hostHttp,
               nextPath: merged.nextPath,
             }).catch(() => merged.displayUrl)
           : merged.displayUrl
       bridge.navOpenLink(targetUrl)
     },
-    [activeAccount?.serverUrl, bridge, getFreshAccessToken]
+    [bridge, hostHttp]
   )
 
   const remoteLoopback = useRemoteLoopbackLink({
     deviceName: deviceDisplayName,
     isLocalDevice: false,
     deviceOnline: true,
-    serverUrl: activeAccount?.serverUrl,
+    serverUrl: mobileControlServerUrl,
     tunnelManager,
     tunnelDevice,
     onOpenOriginal: (url) => bridge.navOpenLink(url),
@@ -451,7 +456,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
         <RemoteLoopbackDialog
           target={remoteLoopback.pending}
           deviceName={deviceDisplayName}
-          serverUrl={activeAccount?.serverUrl}
+          serverUrl={mobileControlServerUrl}
           opensInSideBrowser={false}
           onOpenChange={(open) => {
             if (!open) remoteLoopback.setPending(null)

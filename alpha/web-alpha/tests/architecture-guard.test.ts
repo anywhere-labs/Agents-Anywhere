@@ -8,7 +8,7 @@
  * Every file scan explicitly asserts a non-empty target set (no vacuous guards).
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -531,6 +531,10 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const pilotFiles = [
       ...driveFiles,
       path.join(root, "app/(workbench)/drive/page.tsx"),
+      path.join(root, "components/mobile-embed/embed-chat-view.tsx"),
+      path.join(root, "components/mobile-embed/embed-panel-view.tsx"),
+      path.join(root, "components/mobile-embed/embed-device-view.tsx"),
+      path.join(root, "components/mobile-embed/embed-device-settings-view.tsx"),
       path.join(root, "components/mobile-embed/embed-drive-view.tsx"),
       path.join(root, "components/mobile-embed/embed-providers-view.tsx"),
       path.join(root, "components/mobile-embed/account-providers-context-stub.ts"),
@@ -549,7 +553,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       path.join(root, "components/orches/remote-orches-devices.tsx"),
       path.join(root, "components/workbench/device-settings-dialog.tsx"),
     ]
-    expect(pilotFiles.length).toBeGreaterThanOrEqual(26)
+    expect(pilotFiles.length).toBeGreaterThanOrEqual(30)
 
     const migratedDriveBridgeFree = new Set([
       "components/drive/drive-browser.tsx",
@@ -585,6 +589,128 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
         offenders.push(`${rel}: must use createHostDeviceSharesClient(useHostHttp()), never raw @/lib/api/control-http`)
       }
     }
+    expect(offenders).toEqual([])
+  })
+
+  it("Guard 9: Entire mobile-embed transitive import graph (BFS) has zero hard useWorkbench() or WorkbenchContext coupling", () => {
+    const mobileEmbedDir = path.join(root, "components/mobile-embed")
+    const embedViewEntries = readdirSync(mobileEmbedDir)
+      .filter((name) => /^embed-.*\.tsx$/.test(name))
+      .map((name) => path.join(mobileEmbedDir, name))
+    expect(embedViewEntries.length).toBeGreaterThanOrEqual(7)
+
+    const entryPoints = [
+      path.join(root, "app/embed/page.tsx"),
+      path.join(mobileEmbedDir, "mobile-embed-providers.tsx"),
+      ...embedViewEntries,
+    ]
+
+    // Mirrors `next.config.ts` `AA_MOBILE_EMBED=1` `turbopack.resolveAlias` entries.
+    const mobileEmbedAliases: Readonly<Record<string, string>> = {
+      "@/components/web-providers": path.join(mobileEmbedDir, "web-providers-stub.tsx"),
+      "@/lib/state/account-providers-context": path.join(
+        mobileEmbedDir,
+        "account-providers-context-stub.ts",
+      ),
+      "@/lib/storage/idb": path.join(mobileEmbedDir, "vault-stub.ts"),
+      "@/lib/storage/vault": path.join(mobileEmbedDir, "vault-stub.ts"),
+      "meshcall/web": path.join(mobileEmbedDir, "meshcall-web-stub.ts"),
+    }
+
+    const resolveTsFile = (basePath: string): string | null => {
+      const candidates = [
+        basePath,
+        `${basePath}.ts`,
+        `${basePath}.tsx`,
+        path.join(basePath, "index.ts"),
+        path.join(basePath, "index.tsx"),
+      ]
+      for (const candidate of candidates) {
+        if (existsSync(candidate) && statSync(candidate).isFile()) {
+          if (candidate.endsWith(".ts") || candidate.endsWith(".tsx")) {
+            return path.resolve(candidate)
+          }
+          return null
+        }
+      }
+      return null
+    }
+
+    const extractSpecifiers = (code: string): string[] => {
+      const specs: string[] = []
+      // Static runtime imports/re-exports (skip erased `import type` / `export type` statements).
+      const staticRe =
+        /(?:^|\n)\s*(?:import|export)\s+(?!type\b)(?:([\s\S]*?)\s+from\s+)?["']([^"']+)["']/g
+      for (const match of code.matchAll(staticRe)) {
+        const clause = match[1]?.trim() ?? ""
+        const spec = match[2]
+        if (!spec) continue
+        // Skip inline all-type named imports/exports like `import { type Foo, type Bar } from "..."`
+        if (clause.startsWith("{") && clause.endsWith("}")) {
+          const items = clause
+            .slice(1, -1)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+          if (items.length > 0 && items.every((item) => /^type\s+/.test(item))) {
+            continue
+          }
+        }
+        specs.push(spec)
+      }
+      // Dynamic `import("...")` (e.g. `next/dynamic(() => import(...))`)
+      for (const match of code.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+        if (match[1]) specs.push(match[1])
+      }
+      return specs
+    }
+
+    const visited = new Set<string>()
+    const queue: string[] = entryPoints.map((p) => path.resolve(p))
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (visited.has(current)) continue
+      if (!existsSync(current) || !statSync(current).isFile()) continue
+      visited.add(current)
+
+      const src = stripComments(readFileSync(current, "utf8"))
+      for (const spec of extractSpecifiers(src)) {
+        let target: string | null = null
+        if (mobileEmbedAliases[spec]) {
+          target = path.resolve(mobileEmbedAliases[spec]!)
+        } else if (spec.startsWith("@/")) {
+          target = resolveTsFile(path.join(root, spec.slice(2)))
+        } else if (spec.startsWith("./") || spec.startsWith("../")) {
+          target = resolveTsFile(path.resolve(path.dirname(current), spec))
+        }
+        if (target && !visited.has(target)) {
+          queue.push(target)
+        }
+      }
+    }
+
+    expect(visited.size).toBeGreaterThanOrEqual(100)
+
+    const offenders: string[] = []
+    for (const file of visited) {
+      const rel = path.relative(root, file).replace(/\\/g, "/")
+      if (rel === "lib/state/workbench-context.tsx") continue
+      const src = stripComments(readFileSync(file, "utf8"))
+      if (/\buseWorkbench\s*\(/.test(src)) {
+        offenders.push(`${rel}: mobile-embed reachable file must never call hard useWorkbench() (use Host Capability hooks or useOptionalWorkbench())`)
+      }
+      if (/\bWorkbenchContext\b/.test(src)) {
+        offenders.push(`${rel}: mobile-embed reachable file must never reference WorkbenchContext`)
+      }
+    }
+
+    const providersSrc = stripComments(
+      readFileSync(path.join(mobileEmbedDir, "mobile-embed-providers.tsx"), "utf8"),
+    )
+    expect(providersSrc).not.toMatch(/\bWorkbenchContext\b/)
+    expect(providersSrc).not.toMatch(/\buseWorkbench\b/)
+    expect(providersSrc).not.toMatch(/from\s+["']@\/lib\/storage\/idb["']/)
+
     expect(offenders).toEqual([])
   })
 })

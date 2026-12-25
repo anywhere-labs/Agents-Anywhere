@@ -18,9 +18,9 @@ import { fileRefOfUrl, resolveOpenTarget } from "@/lib/file-refs"
 import { useI18n } from "@/components/i18n-provider"
 import { dispatchAppRouteToMobileBridge } from "@/lib/nav-links"
 import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
+import { useHostMirror, useHostTunnelManager } from "@/lib/kernel"
 import { isNativeExternalDocumentPath } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
-import { useWorkbench } from "@/lib/state/workbench-context"
 import type { Control } from "@/lib/types/v3"
 import { DEFAULT_SUBAGENT_DETAIL, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
@@ -61,8 +61,9 @@ function extractLayout(rawSession: unknown): SessionLayout | null {
 function EmbedPanelContent({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, theme } = useMobileEmbed()
-  const { tunnelManager, activeAccount } = useWorkbench()
-  const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
+  const tunnelManager = useHostTunnelManager()
+  const accountId = useHostMirror((s) => s.accountId)
+  const [localPrefs] = useLocalPrefs(accountId ?? "mobile::native")
 
   const deviceId = route.device_id ?? ""
   const sessionId = route.session_id ?? ""

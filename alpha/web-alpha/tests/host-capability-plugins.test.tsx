@@ -42,6 +42,7 @@ import { DriveTransfersProvider, useDriveTransfers } from "@/lib/drive/transfers
 import {
   createDeferredRpcDuplex,
   createWebKernel,
+  shallowEqual,
   useHostCapability,
   useHostMirror,
   useHostTunnelManager,
@@ -60,7 +61,11 @@ import {
   createMobileBridgeHostServices,
   MobileBridgeHostPlugin,
 } from "@/lib/plugins/mobile-bridge-host-plugin"
-import { createMockHostServices, MockHostPlugin } from "@/lib/plugins/mock-host-plugin"
+import {
+  createMockHostServices,
+  MockHostPlugin,
+} from "@/lib/plugins/mock-host-plugin"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type {
   DeviceRecord,
   DeviceSettings,
@@ -2274,3 +2279,249 @@ describe.each(["browser", "mobile-bridge"] as const)(
     })
   },
 )
+
+// ── Suite 6: End-to-end `<MobileEmbedProviders>` integration (zero fake WorkbenchContext.Provider)
+
+describe("MobileEmbedProviders end-to-end without WorkbenchContext.Provider", () => {
+  it("provides null useOptionalWorkbench() while powering all 6 Host Services & reused components over real MobileBridge", async () => {
+    const nowIso = "2026-12-25T10:00:00Z"
+    const expiresIso = "2027-01-25T10:00:00Z"
+    const backend = createFakeControlBackend()
+    let deviceName = "Alpha Studio"
+    const httpPaths: string[] = []
+    const rpcCalls: string[] = []
+    const toasts: Array<{ message: string; tone?: string }> = []
+
+    const bridge = new MobileBridge({
+      window: null,
+      transport: "ios",
+      send: (msg: WebToNativeMessage) => {
+        if (msg.type === "ui.toast") {
+          toasts.push({ message: msg.message, tone: msg.tone })
+          return
+        }
+        if (msg.type === "http.request") {
+          httpPaths.push(`${msg.method} ${msg.path}`)
+          const url = new URL(`https://control.local${msg.path}`)
+          let res: { status: number; json: unknown }
+          if (msg.method === "GET" && url.pathname === "/devices/dev_1/shares") {
+            res = {
+              status: 200,
+              json: {
+                device_id: "dev_1",
+                shares: [
+                  {
+                    share_id: "shr_e2e",
+                    device_id: "dev_1",
+                    guest_user_id: "usr_alice",
+                    guest_email: "alice@example.com",
+                    guest_display_name: "Alice E2E",
+                    role: "collaborator",
+                    status: "active",
+                    created_at: nowIso,
+                    connected: true,
+                  },
+                ],
+                invites: [],
+              },
+            }
+          } else {
+            const bodyText = msg.body_base64 ? base64ToUtf8(msg.body_base64) : undefined
+            res = backend.handle(msg.method, msg.path, bodyText)
+          }
+          queueMicrotask(() => {
+            bridge.receive({
+              v: 3,
+              type: "http.response",
+              req_id: msg.req_id,
+              status: res.status,
+              headers: { "content-type": "application/json" },
+              body_base64: utf8ToBase64(JSON.stringify(res.json)),
+            })
+          })
+          return
+        }
+        if (msg.type === "rpc.unary") {
+          rpcCalls.push(`${msg.service}/${msg.method}`)
+          let data: Record<string, unknown> = {}
+          if (msg.service === "aa.v3.Device" && msg.method === "info") {
+            data = {
+              device_id: "dev_1",
+              device_name: deviceName,
+              device_color: "#3b82f6",
+              platform: "macos",
+              hostname: "alpha.local",
+              arch: "arm64",
+              os_release: "24.0.0",
+              node_version: "22.14.0",
+              connector_version: "3.9.0",
+              uptime_seconds: 120,
+              mode: "encrypted",
+              allow_mcp: true,
+              allow_local_mcp: true,
+              allow_cloud_mcp: false,
+              max_rpc_file_bytes: 10 * 1024 * 1024,
+              settings: {
+                device_color: "#3b82f6",
+                idle_sleep_seconds: null,
+                sort_mode: "recent",
+                default_cwd: "/work",
+                terminal_proxy: { mode: "system", url: null, no_proxy: null },
+              },
+            }
+          } else if (msg.service === "aa.v3.Agents" && msg.method === "list") {
+            data = {
+              agents: [{ agent_id: "codex", name: "Codex", installed: true, enabled: true }],
+            }
+          } else if (msg.service === "aa.v3.Device" && msg.method === "update_settings") {
+            const req = msg.payload ?? {}
+            if (typeof req.device_name === "string") deviceName = req.device_name
+            data = { ok: true }
+          } else if (msg.service === "aa.v3.Device" && msg.method === "get_update_state") {
+            data = { supported: false, available: false }
+          }
+          queueMicrotask(() => {
+            bridge.receive({
+              v: 3,
+              type: "rpc.unary.result",
+              req_id: msg.req_id,
+              ok: true,
+              data,
+            })
+          })
+        }
+      },
+    })
+    setMobileBridgeForTests(bridge)
+
+    function MobileProvidersE2eProbe() {
+      const optionalWorkbench = useOptionalWorkbench()
+      const accountId = useHostMirror((s) => s.accountId)
+      const userId = useHostMirror((s) => s.userId)
+      const hasHttpCancel = useHostCapability("http.cancel")
+      const hasSse = useHostCapability("http.sse")
+      const { device, trust, info, tunnelManager } = useDevice("dev_1")
+
+      return (
+        <div>
+          <span data-testid="e2e-optional-wb">{optionalWorkbench === null ? "null" : "present"}</span>
+          <span data-testid="e2e-account-id">{accountId ?? ""}</span>
+          <span data-testid="e2e-user-id">{userId ?? ""}</span>
+          <span data-testid="e2e-cap-http-cancel">{String(hasHttpCancel)}</span>
+          <span data-testid="e2e-cap-http-sse">{String(hasSse)}</span>
+          <span data-testid="e2e-has-tm">{String(Boolean(tunnelManager))}</span>
+          <span data-testid="e2e-trust-tier">{trust?.trust_tier ?? "none"}</span>
+          <span data-testid="e2e-runtime">{info.status?.runtimes[0]?.id ?? "loading"}</span>
+          <span data-testid="e2e-device-name">{device?.name ?? ""}</span>
+          <DriveBrowser path="/" onNavigate={vi.fn()} onOpenFile={vi.fn()} />
+          <DeviceSharePanel deviceId="dev_1" encrypted={false} />
+          {device && (
+            <DeviceSettingsDialog
+              open
+              inline
+              onOpenChange={() => undefined}
+              section="general"
+              onSection={() => undefined}
+              tunnelManager={tunnelManager}
+              device={device}
+              name={device.name}
+              encrypted={device.mode_hint === "encrypted"}
+              trust={trust ?? null}
+              fingerprint={null}
+              settings={info.settings}
+              details={[{ key: "id", label: "ID", value: device.id }]}
+              onSettings={() => undefined}
+              onPair={() => undefined}
+              onUnpin={async () => undefined}
+            />
+          )}
+        </div>
+      )
+    }
+
+    try {
+      render(
+        <MobileEmbedProviders>
+          <MobileProvidersE2eProbe />
+        </MobileEmbedProviders>,
+      )
+
+      // 1. Fake WorkbenchContext.Provider is completely retired
+      expect(screen.getByTestId("e2e-optional-wb").textContent).toBe("null")
+      expect(screen.getByTestId("e2e-account-id").textContent).toBe("mobile::native")
+      expect(screen.getByTestId("e2e-has-tm").textContent).toBe("true")
+      expect(screen.getByTestId("e2e-cap-http-sse").textContent).toBe("false")
+
+      // 2. Native handshake + route populate capabilities, userId, devices, and pairedDeviceIds
+      act(() => {
+        bridge.receive({
+          v: 3,
+          type: "hello",
+          host: "ios",
+          host_capabilities: ["http.cancel", "rpc.unary.cancel"],
+        })
+        bridge.receive({
+          v: 3,
+          type: "chrome.route",
+          kind: "device",
+          device_id: "dev_1",
+          encrypted: true,
+          paired: true,
+          user_id: "usr_e2e_mobile",
+          paired_device_ids: ["dev_1"],
+          devices: [
+            {
+              id: "dev_1",
+              name: "Alpha Studio",
+              color: "#3b82f6",
+              mode_hint: "encrypted",
+              presence: "online",
+              platform: "macos",
+              connector_version: "3.9.0",
+              last_seen_at: nowIso,
+              created_at: nowIso,
+            },
+          ],
+        })
+      })
+
+      expect(screen.getByTestId("e2e-user-id").textContent).toBe("usr_e2e_mobile")
+      expect(screen.getByTestId("e2e-cap-http-cancel").textContent).toBe("true")
+      expect(screen.getByTestId("e2e-trust-tier").textContent).toBe("verified_app")
+
+      // 3. Reused DriveBrowser, DeviceSharePanel, and useDevice all hydrate over real MobileBridge
+      expect(await screen.findByText("Notes")).toBeTruthy()
+      expect(await screen.findByText("Alice E2E")).toBeTruthy()
+      await waitFor(() => {
+        expect(screen.getByTestId("e2e-runtime").textContent).toBe("codex")
+      })
+
+      // 4. DeviceSettingsDialog inline rename flows through HostWorkspaceService -> Device/update_settings
+      const nameInput = await screen.findByDisplayValue("Alpha Studio")
+      fireEvent.change(nameInput, { target: { value: "Mobile Renamed" } })
+      fireEvent.blur(nameInput)
+      await waitFor(() => {
+        expect(screen.getByTestId("e2e-device-name").textContent).toBe("Mobile Renamed")
+      })
+      expect(rpcCalls).toContain("aa.v3.Device/update_settings")
+      expect(httpPaths.some((p) => p.startsWith("GET /drive/entries"))).toBe(true)
+      expect(httpPaths).toContain("GET /devices/dev_1/shares")
+      expect(expiresIso).toBeTruthy()
+      expect(toasts.length).toBeGreaterThanOrEqual(0)
+    } finally {
+      cleanup()
+      setMobileBridgeForTests(null)
+    }
+  })
+
+  it("shallowEqual accurately detects Set, Map, Date, and prototype changes for ObservableStore slices", () => {
+    expect(shallowEqual(new Set(), new Set(["dev_1"]))).toBe(false)
+    expect(shallowEqual(new Set(["dev_1"]), new Set(["dev_1"]))).toBe(true)
+    expect(shallowEqual(new Set(["dev_1"]), new Set(["dev_2"]))).toBe(false)
+    expect(shallowEqual(new Map([["a", 1]]), new Map([["a", 2]]))).toBe(false)
+    expect(shallowEqual(new Map([["a", 1]]), new Map([["a", 1]]))).toBe(true)
+    expect(shallowEqual(new Date(1000), new Date(2000))).toBe(false)
+    expect(shallowEqual(new Date(1000), new Date(1000))).toBe(true)
+    expect(shallowEqual([] as unknown, {} as unknown)).toBe(false)
+  })
+})
