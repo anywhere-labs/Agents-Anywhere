@@ -17,7 +17,7 @@
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "yarn build && node --no-warnings=ExperimentalWarning --test dist/tests/*.test.js",
+    "test": "yarn build && node --no-warnings=ExperimentalWarning --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ai-failure-reporter.mjs --test-reporter-destination=stdout dist/tests/*.test.js",
     "contracts:generate": "MESHCALL_STRICT=1 yarn build && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs generate && yarn build",
     "contracts:check": "MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs check",
     "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check",
@@ -34,7 +34,8 @@
     "@anywhere-labs/aap-adapter-pi": "file:../../vendor/aap/anywhere-labs-aap-adapter-pi-0.1.0.tgz",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
-    "meshcall": "0.5.2"
+    "cordis": "4.0.0-rc.16",
+    "meshcall": "0.5.4"
   },
   "resolutions": {
     "@anywhere-labs/aap": "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz"

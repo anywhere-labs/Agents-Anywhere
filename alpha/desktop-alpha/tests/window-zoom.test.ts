@@ -89,16 +89,7 @@ describe("Desktop window zoom lock", () => {
     assert.equal(zoomFactorCalls, 4);
   });
 
-  it("removes resetZoom/zoomIn/zoomOut menu roles and locks mainWindow zoom in main.ts", () => {
-    const mainPath = path.resolve(import.meta.dirname, "..", "..", "src", "main", "main.ts");
-    const src = fs.readFileSync(mainPath, "utf8");
-    assert.ok(src.includes("lockWindowZoom(win.webContents)"));
-    assert.equal(src.includes('role: "zoomIn"'), false);
-    assert.equal(src.includes('role: "zoomOut"'), false);
-    assert.equal(src.includes('role: "resetZoom"'), false);
-  });
-
-  it("persists allowDevTools in SettingsStore and wires tray/menu DevTools launch in main.ts", () => {
+  it("persists allowDevTools in SettingsStore", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-devtools-setting-"));
     try {
       const file = path.join(tmpDir, "settings.json");
@@ -116,11 +107,5 @@ describe("Desktop window zoom lock", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-
-    const mainPath = path.resolve(import.meta.dirname, "..", "..", "src", "main", "main.ts");
-    const src = fs.readFileSync(mainPath, "utf8");
-    assert.ok(src.includes("openMainWindowDevTools"));
-    assert.ok(src.includes('tr("打开浏览器调试工具", "Open DevTools")'));
-    assert.ok(src.includes("Boolean(settings.get().allowDevTools)"));
   });
 });

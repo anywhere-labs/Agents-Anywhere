@@ -2667,6 +2667,94 @@
         "title": "AssistantTokensBalanceView",
         "type": "object"
       },
+      "AssistantTokensDevicePollView": {
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantTokensView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "AssistantTokensDevicePollView",
+        "type": "object"
+      },
+      "AssistantTokensDeviceStartView": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "device_code": {
+            "title": "Device Code",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "interval": {
+            "title": "Interval",
+            "type": "integer"
+          },
+          "tokens_url": {
+            "title": "Tokens Url",
+            "type": "string"
+          },
+          "user_code": {
+            "title": "User Code",
+            "type": "string"
+          },
+          "verification_uri": {
+            "title": "Verification Uri",
+            "type": "string"
+          },
+          "verification_uri_complete": {
+            "title": "Verification Uri Complete",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokens_url",
+          "client_id",
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "verification_uri_complete",
+          "expires_in",
+          "interval"
+        ],
+        "title": "AssistantTokensDeviceStartView",
+        "type": "object"
+      },
       "AssistantTokensView": {
         "properties": {
           "available_sites": {
@@ -5886,6 +5974,41 @@
         "title": "OkResponse",
         "type": "object"
       },
+      "PollAssistantTokensDeviceRequest": {
+        "properties": {
+          "device_code": {
+            "maxLength": 512,
+            "minLength": 8,
+            "title": "Device Code",
+            "type": "string"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "maximum": 120.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "tokens_url": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Tokens Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokens_url",
+          "device_code"
+        ],
+        "title": "PollAssistantTokensDeviceRequest",
+        "type": "object"
+      },
       "PresignedHttpTarget": {
         "properties": {
           "expires_at": {
@@ -8013,6 +8136,24 @@
           "expires_at"
         ],
         "title": "ShareInvitePreviewResponse",
+        "type": "object"
+      },
+      "StartAssistantTokensDeviceRequest": {
+        "properties": {
+          "tokens_url": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Url"
+          }
+        },
+        "title": "StartAssistantTokensDeviceRequest",
         "type": "object"
       },
       "TelemetryBatchRequest": {
@@ -11787,6 +11928,124 @@
           }
         },
         "summary": "Get Assistant Tokens Balance",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/assistant/tokens/device/poll": {
+      "post": {
+        "operationId": "poll_assistant_tokens_device_assistant_tokens_device_poll_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollAssistantTokensDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantTokensDevicePollView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll Assistant Tokens Device",
+        "tags": [
+          "assistant"
+        ]
+      }
+    },
+    "/assistant/tokens/device/start": {
+      "post": {
+        "operationId": "start_assistant_tokens_device_assistant_tokens_device_start_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartAssistantTokensDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantTokensDeviceStartView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Assistant Tokens Device",
         "tags": [
           "assistant"
         ]

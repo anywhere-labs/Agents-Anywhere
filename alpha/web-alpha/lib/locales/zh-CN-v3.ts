@@ -357,7 +357,6 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "previews.openViaFrp": "打开预览链接",
   "previews.creatingFrp": "正在创建预览链接…",
   "previews.selectDevice": "选择设备",
-  "previews.localDeviceBadge": "本机",
   "previews.needsCloudForFrp": "登录并开启远程访问后，即可将这些本机端口生成私密或公开的 HTTPS 预览链接。",
   "previews.openInBrowserFailed": "获取私密预览授权失败：{error}",
 
@@ -809,6 +808,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "assistant.tokensDeviceCopied": "已复制验证码",
   "assistant.tokensDeviceExpired": "授权验证码已过期，请重新发起连接。",
   "assistant.tokensDeviceDenied": "已取消 Tokens Anywhere 授权。",
+  "assistant.tokensDeviceServerUpgradeRequired": "当前服务器尚未支持在手机端连接 Tokens Anywhere，请先升级服务器，或在桌面端和网页端连接。",
   "assistant.tokensModelCount": "{count} 个模型",
   "assistant.tokensModelCountEnabled": "{enabled} / {total} 个模型",
   "assistant.tokensModelsFilterPlaceholder": "搜索模型…",
@@ -1429,6 +1429,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
 
   // Device Sharing
   "devices.sharedBy": "由 {owner} 共享",
+  "devices.localBadge": "本机",
   "devices.sharedBadge": "共享设备",
   "devices.sharedOnline": "由 {owner} 共享 · 在线",
   "devices.sharedOffline": "由 {owner} 共享 · 离线",

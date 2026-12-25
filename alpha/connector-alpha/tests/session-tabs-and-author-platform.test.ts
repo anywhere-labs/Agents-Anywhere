@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { flushTurns, waitFor } from "./_helpers/test-helpers.js";
 
 import { LocalRouter, Mesh } from "meshcall";
 import {
@@ -337,20 +338,11 @@ test("MultiAgentAapHub suppresses watchSessions broadcasts on layout-only tab up
     }
   })();
 
-  const waitFor = async (predicate: () => boolean, label: string, timeoutMs = 3000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise((r) => setTimeout(r, 15));
-    }
-    throw new Error(`Timed out waiting for ${label}`);
-  };
-
   try {
     // Wait for both initial snapshots to settle (including initial child start).
-    await waitFor(() => listEvents.some((e) => e.type === "sessions_snapshot"), "watchSessions snapshot");
-    await waitFor(() => detailEvents.some((e) => e.type === "snapshot"), "watchSession snapshot");
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(() => listEvents.some((e) => e.type === "sessions_snapshot"), "watchSessions snapshot", 3000);
+    await waitFor(() => detailEvents.some((e) => e.type === "snapshot"), "watchSession snapshot", 3000);
+    await flushTurns();
 
     const listCountBeforeLayout = listEvents.length;
     const detailCountBeforeLayout = detailEvents.length;

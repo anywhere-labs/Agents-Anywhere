@@ -4,9 +4,17 @@
 
 ## 未发布
 
-### Desktop
+### 升级须知
 
-- 在 Windows 和 Mac 桌面端，运行这个应用的电脑会在侧栏设备列表、新对话的设备选择、设备页、⌘K 搜索和端口预览中带有「本机」标记，一眼就能分清哪台是这台电脑。（[#1313](https://github.com/anywhere-labs/Agents-Anywhere/pull/1313)）
+- 手机端直接连接 Tokens Anywhere（设备授权码登录）需要 Server v3 执行 `v3_16` 数据库迁移（仅在 Tokens 连接表新增可空列，不改写已有数据，兼容旧版客户端与已有连接）。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+
+### iOS
+
+- 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过系统内置浏览器打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+
+### Android
+
+- 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过 Chrome Custom Tabs 打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
 
 ## 3.0.1（2026-12-22）
 

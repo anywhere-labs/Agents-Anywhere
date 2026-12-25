@@ -347,10 +347,8 @@ export function CommandPalette({
         group: gDevices,
         icon: encrypted ? <LockIcon /> : <LaptopIcon />,
         label: d.name,
-        meta: [d.is_local ? t("devices.localBadge") : null, d.presence === "online" ? t("devices.online") : t("devices.offline")]
-          .filter(Boolean)
-          .join(" · "),
-        haystack: `${d.name} ${d.platform} device${d.is_local ? ` ${t("devices.localBadge")}` : ""}`,
+        meta: d.presence === "online" ? t("devices.online") : t("devices.offline"),
+        haystack: `${d.name} ${d.platform} device`,
         run: () => router.push(deviceHref(d.id)),
       })
       // Agents: what the device reported, plus any agent it has conversations with.

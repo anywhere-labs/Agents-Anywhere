@@ -963,7 +963,7 @@ function runWorkflowPathSelector(t, workflowRelPath, changedRelPaths, materializ
   return outputs;
 }
 
-test("CI and Alpha CI path filters select codex-bridge and codex-bridge-alpha Go race jobs accurately", (t) => {
+test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha jobs accurately", (t) => {
   const ciOnlyBridge = runWorkflowPathSelector(t, ".github/workflows/ci.yml", ["codex-bridge/main.go"]);
   assert.equal(ciOnlyBridge.codex_bridge, "true");
   assert.equal(ciOnlyBridge.orches_cli, "false");
@@ -971,8 +971,14 @@ test("CI and Alpha CI path filters select codex-bridge and codex-bridge-alpha Go
   assert.equal(ciOnlyBridge.web_v3, "false");
   assert.equal(ciOnlyBridge.desktop_v3, "false");
   assert.equal(ciOnlyBridge.server_v3, "false");
-  assert.equal(ciOnlyBridge.ios_v3, "false");
+  assert.equal(ciOnlyBridge.android_v3, "false");
   assert.equal(ciOnlyBridge.docs, "false");
+
+  const ciOnlyAndroid = runWorkflowPathSelector(t, ".github/workflows/ci.yml", [
+    "android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/Foo.kt",
+  ]);
+  assert.equal(ciOnlyAndroid.android_v3, "true");
+  assert.equal(ciOnlyAndroid.web_v3, "false");
 
   const ciAlphaBridge = runWorkflowPathSelector(t, ".github/workflows/ci.yml", [
     "alpha/codex-bridge-alpha/main.go",
@@ -984,6 +990,7 @@ test("CI and Alpha CI path filters select codex-bridge and codex-bridge-alpha Go
     "alpha/web-alpha",
     "alpha/desktop-alpha",
     "alpha/server-alpha",
+    "alpha/android-alpha",
     "alpha/orches-cli-alpha",
     "alpha/codex-bridge-alpha",
     "alpha/ios-alpha",
@@ -1000,7 +1007,17 @@ test("CI and Alpha CI path filters select codex-bridge and codex-bridge-alpha Go
   assert.equal(alphaOnlyBridge.web_alpha, "false");
   assert.equal(alphaOnlyBridge.desktop_alpha, "false");
   assert.equal(alphaOnlyBridge.server_alpha, "false");
+  assert.equal(alphaOnlyBridge.android_alpha, "false");
   assert.equal(alphaOnlyBridge.ios_alpha, "false");
+
+  const alphaOnlyAndroid = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["alpha/android-alpha/core/src/test/kotlin/dev/agentsanywhere/v3/core/FooTest.kt"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaOnlyAndroid.android_alpha, "true");
+  assert.equal(alphaOnlyAndroid.web_alpha, "false");
 
   const alphaStableBridge = runWorkflowPathSelector(
     t,

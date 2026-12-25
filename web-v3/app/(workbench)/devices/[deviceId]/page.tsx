@@ -62,7 +62,7 @@ import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
 import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
-import { LocalDeviceBadge, SessionStatusIndicator, useDeviceState } from "@/components/workbench/device-status"
+import { SessionStatusIndicator, useDeviceState } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { FileBrowser } from "@/components/workbench/file-browser"
 import { LocalFolderOpenButton } from "@/components/workbench/local-file-actions"
@@ -1116,7 +1116,6 @@ function DeviceWorkbenchPageInner() {
                 </button>
               </h1>
             )}
-            <LocalDeviceBadge device={device} />
             {isShared && (
               <Badge variant="secondary" className="shrink-0">
                 <UsersIcon className="size-3" />

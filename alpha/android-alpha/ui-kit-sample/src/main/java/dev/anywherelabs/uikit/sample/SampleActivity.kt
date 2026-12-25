@@ -46,10 +46,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.ActionFlowLayout
 import dev.anywherelabs.uikit.AdaptiveSplitShell
+import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassBadgePill
 import dev.anywherelabs.uikit.GlassButton
@@ -57,11 +56,11 @@ import dev.anywherelabs.uikit.GlassCircleButton
 import dev.anywherelabs.uikit.GlassConfig
 import dev.anywherelabs.uikit.GlassConfirmDialog
 import dev.anywherelabs.uikit.GlassMode
-import dev.anywherelabs.uikit.GlassOverlayCount
 import dev.anywherelabs.uikit.GlassProgressBar
 import dev.anywherelabs.uikit.GlassSearchField
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassSlider
+import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GlassTextField
 import dev.anywherelabs.uikit.GlassToastData
 import dev.anywherelabs.uikit.GlassToastHost
@@ -77,37 +76,25 @@ import dev.anywherelabs.uikit.GroupedValueRow
 import dev.anywherelabs.uikit.IOSLiquidGlass
 import dev.anywherelabs.uikit.InMemoryGlassConfigStore
 import dev.anywherelabs.uikit.InsetGroupedList
-import dev.anywherelabs.uikit.LocalGlassFrost
-import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalGlassOverlayCount
-import dev.anywherelabs.uikit.LocalGlassSoftEdge
-import dev.anywherelabs.uikit.LocalModalPortal
-import dev.anywherelabs.uikit.LocalOverlayCount
-import dev.anywherelabs.uikit.LocalSheetPortal
 import dev.anywherelabs.uikit.LocalSidebarSurface
-import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.MenuHost
 import dev.anywherelabs.uikit.MenuItem
 import dev.anywherelabs.uikit.MenuRequest
-import dev.anywherelabs.uikit.ModalPortalHost
-import dev.anywherelabs.uikit.ModalPortalState
 import dev.anywherelabs.uikit.ModalSheet
-import dev.anywherelabs.uikit.OverlayCount
 import dev.anywherelabs.uikit.SheetInlineRootHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
 import dev.anywherelabs.uikit.SheetNavigationStack
-import dev.anywherelabs.uikit.SheetPortalHost
-import dev.anywherelabs.uikit.SheetPortalState
 import dev.anywherelabs.uikit.SheetSubpageHeader
+import dev.anywherelabs.uikit.SoftEdgeConfig
 import dev.anywherelabs.uikit.SymbolResolver
 import dev.anywherelabs.uikit.ToastTone
-import dev.anywherelabs.uikit.TopEdge
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitDarkColors
 import dev.anywherelabs.uikit.UIKitDefaultStrings
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitLightColors
 import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitRoot
 import dev.anywherelabs.uikit.UIKitStrings
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
@@ -227,16 +214,16 @@ class SampleActivity : ComponentActivity() {
                 )
             }
 
-            UIKitTheme(
-                dark = dark,
-                colors = hostColors,
-                fontResolver = hostFonts,
-                symbolResolver = hostSymbols,
-                strings = hostStrings,
-                reducedMotion = reducedMotion,
-                rubberBandOverscroll = glass.overscrollBounce,
-            ) {
-                if (args.benchMode != null) {
+            if (args.benchMode != null) {
+                UIKitTheme(
+                    dark = dark,
+                    colors = hostColors,
+                    fontResolver = hostFonts,
+                    symbolResolver = hostSymbols,
+                    strings = hostStrings,
+                    reducedMotion = reducedMotion,
+                    rubberBandOverscroll = glass.overscrollBounce,
+                ) {
                     GlassBenchScreen(
                         mode = args.benchMode,
                         dark = dark,
@@ -245,18 +232,22 @@ class SampleActivity : ComponentActivity() {
                         animate = args.animate,
                         shiftPx = args.shiftPx,
                     )
-                } else {
-                    SampleShell(
-                        dark = dark,
-                        onDarkChange = { dark = it },
-                        customHostBrand = customHostBrand,
-                        onCustomHostBrandChange = { customHostBrand = it },
-                        reducedMotion = reducedMotion,
-                        onReducedMotionChange = { reducedMotion = it },
-                        glass = glass,
-                        initialOpen = args.open,
-                    )
                 }
+            } else {
+                SampleShell(
+                    dark = dark,
+                    onDarkChange = { dark = it },
+                    customHostBrand = customHostBrand,
+                    onCustomHostBrandChange = { customHostBrand = it },
+                    reducedMotion = reducedMotion,
+                    onReducedMotionChange = { reducedMotion = it },
+                    hostColors = hostColors,
+                    hostFonts = hostFonts,
+                    hostSymbols = hostSymbols,
+                    hostStrings = hostStrings,
+                    glass = glass,
+                    initialOpen = args.open,
+                )
             }
         }
     }
@@ -278,16 +269,13 @@ private fun SampleShell(
     onCustomHostBrandChange: (Boolean) -> Unit,
     reducedMotion: Boolean,
     onReducedMotionChange: (Boolean) -> Unit,
+    hostColors: dev.anywherelabs.uikit.UIKitColors,
+    hostFonts: UiFontFamilyResolver?,
+    hostSymbols: SymbolResolver?,
+    hostStrings: UIKitStrings,
     glass: GlassSettings,
     initialOpen: String?,
 ) {
-    val sheetPortal = remember { SheetPortalState() }
-    val modalPortal = remember { ModalPortalState() }
-    val overlayCount = remember { OverlayCount() }
-    val glassOverlayCount = remember { GlassOverlayCount() }
-    val rootBackdrop = rememberLayerBackdrop()
-    val contentBackdrop = rememberLayerBackdrop()
-
     var drawerOpen by remember { mutableStateOf(false) }
     var splitSidebarOpen by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
@@ -302,93 +290,140 @@ private fun SampleShell(
     var menuAnchor by remember { mutableStateOf(Rect.Zero) }
     var toast by remember { mutableStateOf<GlassToastData?>(null) }
 
-    CompositionLocalProvider(
-        LocalGlassMode provides glass.mode,
-        LocalGlassFrost provides glass.frost,
-        LocalGlassSoftEdge provides glass.softEdge,
-        LocalOverlayCount provides overlayCount,
-        LocalGlassOverlayCount provides glassOverlayCount,
-        LocalSheetPortal provides sheetPortal,
-        LocalModalPortal provides modalPortal,
+    UIKitRoot(
+        dark = dark,
+        glassMode = glass.mode,
+        glassFrost = glass.frost,
+        glassSoftEdge = glass.softEdge,
+        sheetGlass = glass.sheetGlass,
+        colors = hostColors,
+        fontResolver = hostFonts,
+        symbolResolver = hostSymbols,
+        strings = hostStrings,
+        reducedMotion = reducedMotion,
+        rubberBandOverscroll = glass.overscrollBounce,
+        overlays = {
+            MenuHost(request = menuRequest, onDismiss = { menuRequest = null })
+            GlassToastHost(toast = toast, onDismiss = { toast = null })
+        },
     ) {
         val c = UIKit.colors
-        val recordRootBackdrop = glass.mode == GlassMode.Blur && glassOverlayCount.value > 0
-
-        Box(Modifier.fillMaxSize().background(c.background)) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .let { if (recordRootBackdrop) it.layerBackdrop(rootBackdrop) else it },
-            ) {
-                AdaptiveSplitShell(
-                    open = drawerOpen,
-                    splitSidebarOpen = splitSidebarOpen,
-                    onOpenChange = { drawerOpen = it },
-                    onSplitSidebarOpenChange = { splitSidebarOpen = it },
-                    sidebar = {
-                        val surface = LocalSidebarSurface.current
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .background(surface?.background ?: c.background)
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            UIKitText("UIKit Catalog", font = UIKitFonts.title3, weight = 700, color = c.label)
-                            GroupedSection {
-                                GroupedNavigationRow(
-                                    title = "Navigation Sheet",
-                                    value = "3 pages",
-                                    onClick = {
-                                        drawerOpen = false
-                                        sheetVisible = true
-                                    },
-                                )
-                                GroupedDivider(indent = 18.dp)
-                                GroupedActionRow(
-                                    title = "Show Alert Dialog",
-                                    onClick = {
-                                        drawerOpen = false
-                                        confirmVisible = true
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                            GlassButton(
-                                title = "Close Drawer",
-                                modifier = Modifier.fillMaxWidth(),
+        AdaptiveSplitShell(
+            open = drawerOpen,
+            splitSidebarOpen = splitSidebarOpen,
+            onOpenChange = { drawerOpen = it },
+            onSplitSidebarOpenChange = { splitSidebarOpen = it },
+            sidebar = {
+                val surface = LocalSidebarSurface.current
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(surface?.background ?: c.background)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    UIKitText("UIKit Catalog", font = UIKitFonts.title3, weight = 700, color = c.label)
+                    GroupedSection {
+                        GroupedNavigationRow(
+                            title = "Navigation Sheet",
+                            value = "3 pages",
+                            onClick = {
+                                drawerOpen = false
+                                sheetVisible = true
+                            },
+                        )
+                        GroupedDivider(indent = 18.dp)
+                        GroupedActionRow(
+                            title = "Show Alert Dialog",
+                            onClick = {
+                                drawerOpen = false
+                                confirmVisible = true
+                            },
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    GlassButton(
+                        title = "Close Drawer",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            drawerOpen = false
+                            splitSidebarOpen = false
+                        },
+                    )
+                    GroupedSection(
+                        header = "Nested Scroll & Sheet Bounce",
+                        footer = "Pull down at top to dismiss the sheet; scroll to bottom and pull up to test bottom rubber-band bounce.",
+                    ) {
+                        repeat(8) { index ->
+                            if (index > 0) GroupedDivider(indent = 18.dp)
+                            GroupedValueRow("Sample Row ${index + 1}", "Detent safe")
+                        }
+                    }
+                }
+            },
+        ) { isSplit ->
+            val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            GlassStage(
+                backdrop = BackdropPolicy.Live,
+                background = c.background,
+                topEdge = SoftEdgeConfig(safeInset = 44.dp, explicitHeight = 104.dp),
+                topBar = {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (!isSplit || !splitSidebarOpen) {
+                            GlassCircleButton(
+                                symbol = "ChevronRight",
+                                label = "Sidebar",
                                 onClick = {
-                                    drawerOpen = false
-                                    splitSidebarOpen = false
+                                    if (isSplit) splitSidebarOpen = true else drawerOpen = true
                                 },
                             )
-                            GroupedSection(
-                                header = "Nested Scroll & Sheet Bounce",
-                                footer = "Pull down at top to dismiss the sheet; scroll to bottom and pull up to test bottom rubber-band bounce.",
-                            ) {
-                                repeat(8) { index ->
-                                    if (index > 0) GroupedDivider(indent = 18.dp)
-                                    GroupedValueRow("Sample Row ${index + 1}", "Detent safe")
-                                }
-                            }
                         }
-                    },
-                ) { isSplit ->
-                    Box(Modifier.fillMaxSize().background(c.background)) {
-                        val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                        InsetGroupedList(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .let { if (glass.mode == GlassMode.Blur) it.layerBackdrop(contentBackdrop) else it }
-                                .imeAwareBottomPadding(),
-                            contentPadding = PaddingValues(
-                                start = UIKitMetrics.sheetContentPadding,
-                                end = UIKitMetrics.sheetContentPadding,
-                                top = statusTopDp + 68.dp,
-                                bottom = 28.dp,
-                            ),
-                        ) {
+                        UIKitText(
+                            if (customHostBrand) "Custom Host" else "UIKit Sample",
+                            font = UIKitFonts.headline,
+                            color = c.label,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassCircleButton(
+                            symbol = if (customHostBrand) "BrandStar" else "ChevronDown",
+                            label = "Menu",
+                            modifier = Modifier.onGloballyPositioned { menuAnchor = it.boundsInRoot() },
+                            onClick = {
+                                menuRequest = MenuRequest(
+                                    items = listOf(
+                                        MenuItem("Open Sheet", symbol = "ChevronRight") { sheetVisible = true },
+                                        MenuItem("Toggle Dark Mode", symbol = "Check") { onDarkChange(!dark) },
+                                        MenuItem("Show Destructive Alert", symbol = "ShieldAlert", destructive = true, divider = true) {
+                                            confirmVisible = true
+                                        },
+                                    ),
+                                    anchor = menuAnchor,
+                                    alignEnd = true,
+                                )
+                            },
+                        )
+                    }
+                },
+            ) {
+                InsetGroupedList(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imeAwareBottomPadding(),
+                    contentPadding = PaddingValues(
+                        start = UIKitMetrics.sheetContentPadding,
+                        end = UIKitMetrics.sheetContentPadding,
+                        top = statusTopDp + 68.dp,
+                        bottom = 28.dp,
+                    ),
+                ) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -550,69 +585,7 @@ private fun SampleShell(
                                 onValueChange = { notes = it },
                                 placeholder = "Test soft keyboard & IME safe area",
                             )
-                        }
-
-                        CompositionLocalProvider(
-                            LocalWebBackdrop provides if (glass.mode == GlassMode.Blur) contentBackdrop else null,
-                        ) {
-                            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                                TopEdge(start = 104.dp, safeInset = 44.dp)
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .windowInsetsPadding(WindowInsets.statusBars)
-                                        .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    if (!isSplit || !splitSidebarOpen) {
-                                        GlassCircleButton(
-                                            symbol = "ChevronRight",
-                                            label = "Sidebar",
-                                            onClick = {
-                                                if (isSplit) splitSidebarOpen = true else drawerOpen = true
-                                            },
-                                        )
-                                    }
-                                    UIKitText(
-                                        if (customHostBrand) "Custom Host" else "UIKit Sample",
-                                        font = UIKitFonts.headline,
-                                        color = c.label,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    GlassCircleButton(
-                                        symbol = if (customHostBrand) "BrandStar" else "ChevronDown",
-                                        label = "Menu",
-                                        modifier = Modifier.onGloballyPositioned { menuAnchor = it.boundsInRoot() },
-                                        onClick = {
-                                            menuRequest = MenuRequest(
-                                                items = listOf(
-                                                    MenuItem("Open Sheet", symbol = "ChevronRight") { sheetVisible = true },
-                                                    MenuItem("Toggle Dark Mode", symbol = "Check") { onDarkChange(!dark) },
-                                                    MenuItem("Show Destructive Alert", symbol = "ShieldAlert", destructive = true, divider = true) {
-                                                        confirmVisible = true
-                                                    },
-                                                ),
-                                                anchor = menuAnchor,
-                                                alignEnd = true,
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
-            }
-
-            // Modals, sheets, menus & toasts mounted outside root backdrop capture layer
-            CompositionLocalProvider(
-                LocalWebBackdrop provides if (recordRootBackdrop) rootBackdrop else null,
-            ) {
-                SheetPortalHost(sheetPortal)
-                ModalPortalHost(modalPortal)
-                MenuHost(request = menuRequest, onDismiss = { menuRequest = null })
-                GlassToastHost(toast = toast, onDismiss = { toast = null })
             }
         }
 

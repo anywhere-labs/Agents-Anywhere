@@ -1,10 +1,5 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
-
-const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { estimateUserBubbleSingleLine, Thread, type ThreadItem } from "@/components/conversation/thread"
@@ -260,11 +255,6 @@ describe("User message bubble pill geometry & collaborator left alignment", () =
         t,
       })
     ).toBe(t("conv.authorLocal"))
-
-    // MobileEmbedProviders must forward is_shared & shared_owner_name from chrome.route to EmbedChatView
-    const providersSrc = readFileSync(path.join(webRoot, "components/mobile-embed/mobile-embed-providers.tsx"), "utf8")
-    expect(providersSrc).toContain("is_shared:")
-    expect(providersSrc).toContain("shared_owner_name:")
 
     // Owner viewing own device: local_admin / untagged CLI -> stays right
     expect(

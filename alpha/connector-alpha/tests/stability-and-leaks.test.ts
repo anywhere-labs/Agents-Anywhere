@@ -132,6 +132,10 @@ test("fetchDriveFile streams AES-256-GCM decryption across tiny chunk boundaries
 
 test("AgentProcess.stop during in-flight start closes the late-resolving handle without unhandled rejection", async () => {
   let resolveFactory!: (h: AgentHandle) => void;
+  let markFactoryEntered!: () => void;
+  const factoryEntered = new Promise<void>((resolve) => {
+    markFactoryEntered = resolve;
+  });
   let closed = false;
   let aborted = false;
 
@@ -141,6 +145,7 @@ test("AgentProcess.stop during in-flight start closes the late-resolving handle 
     defaultCwd: process.cwd(),
     startupTimeoutMs: 10_000,
     factory: ({ signal }) => {
+      markFactoryEntered();
       signal?.addEventListener("abort", () => {
         aborted = true;
       });
@@ -163,6 +168,7 @@ test("AgentProcess.stop during in-flight start closes the late-resolving handle 
   // Attach rejection handler since stop() cancels start().
   startPromise.catch(() => undefined);
 
+  await factoryEntered;
   await proc.stop();
   assert.equal(aborted, true);
 

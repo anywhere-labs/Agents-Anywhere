@@ -138,6 +138,48 @@ internal data class SidebarBackDecision(
     val showExitHint: Boolean,
 )
 
+internal data class SidebarSurfacePhases(
+    val sidebarPhase: SurfacePhase,
+    val contentPhase: SurfacePhase,
+)
+
+/**
+ * Pure JVM-testable lifecycle transition rules for [AdaptiveSplitShell]'s sidebar and content
+ * [SurfaceState]s across compact slide-over drawer and expanded split-pane layouts.
+ */
+internal object SidebarSurfacePhasePolicy {
+    fun resolveCompactDrawerPhases(
+        open: Boolean,
+        dragging: Boolean,
+        progress: Float,
+    ): SidebarSurfacePhases {
+        val visible = open || dragging || progress > 0.001f
+        val sliding = dragging || (progress > 0.001f && progress < 0.999f)
+        val sidebarPhase = when {
+            !visible -> SurfacePhase.Hidden
+            sliding || progress <= 0.98f -> SurfacePhase.Transitioning
+            else -> SurfacePhase.Active
+        }
+        val contentPhase = if (sliding) SurfacePhase.Transitioning else SurfacePhase.Active
+        return SidebarSurfacePhases(sidebarPhase = sidebarPhase, contentPhase = contentPhase)
+    }
+
+    fun resolveSplitPhases(
+        open: Boolean,
+        progress: Float,
+    ): SidebarSurfacePhases {
+        val visible = open || progress > 0.002f
+        val sliding = progress > 0.002f && progress < 0.998f
+        val sidebarPhase = when {
+            !visible -> SurfacePhase.Hidden
+            sliding || progress <= 0.998f -> SurfacePhase.Transitioning
+            else -> SurfacePhase.Active
+        }
+        val contentPhase = if (sliding) SurfacePhase.Transitioning else SurfacePhase.Active
+        return SidebarSurfacePhases(sidebarPhase = sidebarPhase, contentPhase = contentPhase)
+    }
+}
+
 internal fun isSidebarExitArmed(nowMs: Long, exitArmedUntilMs: Long): Boolean =
     exitArmedUntilMs > 0L && nowMs < exitArmedUntilMs
 
@@ -259,7 +301,7 @@ fun AdaptiveSplitShell(
     val currentIsHorizontalScrollLocked by rememberUpdatedState(isHorizontalScrollLocked)
     val currentGestureAllowed by rememberUpdatedState(gestureAllowed)
     val currentOnExitBackHint by rememberUpdatedState(onExitBackHint)
-    val overlayCount = LocalOverlayCount.current
+    val parentSurface = LocalSurfaceState.current
     var exitArmedUntilMs by remember { mutableLongStateOf(0L) }
     var exitArmed by remember { mutableStateOf(false) }
 
@@ -289,17 +331,16 @@ fun AdaptiveSplitShell(
             exitArmed = false
         }
     }
-    LaunchedEffect(overlayCount) {
-        if (overlayCount == null) return@LaunchedEffect
-        snapshotFlow { overlayCount.value > 0 }.collect { hasOverlay ->
-            if (hasOverlay && exitArmedUntilMs != 0L) {
+    LaunchedEffect(parentSurface) {
+        snapshotFlow { parentSurface.isOccludedOrHidden }.collect { occluded ->
+            if (occluded && exitArmedUntilMs != 0L) {
                 exitArmedUntilMs = 0L
                 exitArmed = false
             }
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
         val density = LocalDensity.current
         val spring = remember {
@@ -361,7 +402,13 @@ fun AdaptiveSplitShell(
                 )
             }
             val splitProgress = remember { Animatable(if (splitSidebarOpen) 1f else 0f) }
-            val splitBackdropFreeze = remember { BackdropFreezeState() }
+            val splitSidebarSurface = remember(parentSurface) {
+                SurfaceState(
+                    initialOwnPhase = if (splitSidebarOpen) SurfacePhase.Active else SurfacePhase.Hidden,
+                    parent = parentSurface,
+                )
+            }
+            val splitContentSurface = remember(parentSurface) { SurfaceState(parent = parentSurface) }
             LaunchedEffect(splitSidebarOpen) {
                 val target = if (splitSidebarOpen) 1f else 0f
                 if (abs(splitProgress.value - target) <= 0.001f) return@LaunchedEffect
@@ -374,23 +421,19 @@ fun AdaptiveSplitShell(
             }
             val sidebarWidth = 312.dp
             val sidebarWidthPx = with(density) { sidebarWidth.toPx() }
+            val currentSplitSidebarOpen by rememberUpdatedState(splitSidebarOpen)
             val showSplitSidebar by remember {
-                derivedStateOf { splitSidebarOpen || splitProgress.value > 0.002f }
+                derivedStateOf { currentSplitSidebarOpen || splitProgress.value > 0.002f }
             }
-            val splitSliding by remember {
-                derivedStateOf { splitProgress.value > 0.002f && splitProgress.value < 0.998f }
-            }
-            LaunchedEffect(overlayCount) {
-                snapshotFlow {
-                    val sliding = splitProgress.value > 0.002f && splitProgress.value < 0.998f
-                    val covering = (overlayCount?.value ?: 0) > 0
-                    sliding || covering
-                }.collect { frozen ->
-                    splitBackdropFreeze.frozen = frozen
+            LaunchedEffect(splitSidebarSurface, splitContentSurface) {
+                snapshotFlow { Pair(currentSplitSidebarOpen, splitProgress.value) }.collect { (isOpen, p) ->
+                    val phases = SidebarSurfacePhasePolicy.resolveSplitPhases(
+                        open = isOpen,
+                        progress = p,
+                    )
+                    splitSidebarSurface.ownPhase = phases.sidebarPhase
+                    splitContentSurface.ownPhase = phases.contentPhase
                 }
-            }
-            LaunchedEffect(showSplitSidebar) {
-                if (showSplitSidebar) splitBackdropFreeze.openEpoch++
             }
 
             val currentSplitEdgeGestureEnabled by rememberUpdatedState(
@@ -400,11 +443,9 @@ fun AdaptiveSplitShell(
             val tabletEdgeWidthPx = with(density) { UIKitMetrics.sidebarEdgeActivationWidth.toPx() }
             val tabletSlop = LocalViewConfiguration.current.touchSlop
 
-            CompositionLocalProvider(LocalBackdropFreeze provides splitBackdropFreeze) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(c.background)
                     .pointerInput(tabletEdgeWidthPx, tabletSlop) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -447,12 +488,9 @@ fun AdaptiveSplitShell(
             ) {
                 Row(Modifier.fillMaxSize()) {
                     if (showSplitSidebar) {
-                        SpinnersActiveScope(
-                            activeProvider = { (overlayCount?.value ?: 0) == 0 && splitProgress.value > 0.98f },
-                        ) {
                         CompositionLocalProvider(
                             LocalSidebarSurface provides tabletSurface,
-                            LocalIsSidebarBackdropScope provides true,
+                            LocalSurfaceState provides splitSidebarSurface,
                         ) {
                             // Measure width dynamically in the layout phase so `splitProgress` NEVER
                             // recomposes `SidebarDrawer`, `sidebar()`, or `content(true)` per frame.
@@ -485,12 +523,9 @@ fun AdaptiveSplitShell(
                                 }
                             }
                         }
-                        }
                     }
-                    Box(Modifier.weight(1f).fillMaxHeight().background(c.background)) {
-                        SpinnersActiveScope(
-                            activeProvider = { !splitSliding && (overlayCount?.value ?: 0) == 0 },
-                        ) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        CompositionLocalProvider(LocalSurfaceState provides splitContentSurface) {
                             content(true)
                         }
                     }
@@ -509,7 +544,6 @@ fun AdaptiveSplitShell(
                     )
                 }
             }
-            }
             return@BoxWithConstraints
         }
 
@@ -518,7 +552,13 @@ fun AdaptiveSplitShell(
         var dragging by remember { mutableStateOf(false) }
         var animJob by remember { mutableStateOf<Job?>(null) }
         var gestureSettlingTarget by remember { mutableStateOf<Boolean?>(null) }
-        val backdropFreeze = remember { BackdropFreezeState() }
+        val sidebarSurfaceState = remember(parentSurface) {
+            SurfaceState(
+                initialOwnPhase = if (open) SurfacePhase.Active else SurfacePhase.Hidden,
+                parent = parentSurface,
+            )
+        }
+        val contentSurfaceState = remember(parentSurface) { SurfaceState(parent = parentSurface) }
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
         val currentOpen by rememberUpdatedState(open)
@@ -536,30 +576,21 @@ fun AdaptiveSplitShell(
         val screenCorners = remember(screenCornerRadii) { screenCornerRadii.toShape() }
         val shadowMaxCornerDp = maxOf(screenCornerRadii.topStart, screenCornerRadii.bottomStart)
 
-        // Discrete visibility states — ZERO per-frame recompositions during drag or spring settle!
+        // Discrete visibility state — ZERO per-frame recompositions during drag or spring settle!
+        // Always read `currentOpen` (from `rememberUpdatedState`) rather than the initial `open` param
+        // so closing a drawer that started open deterministically transitions to `SurfacePhase.Hidden`.
         val drawerVisible by remember {
-            derivedStateOf { open || dragging || progress.value > 0.001f }
+            derivedStateOf { currentOpen || dragging || progress.value > 0.001f }
         }
-        val drawerSliding by remember {
-            derivedStateOf { dragging || (progress.value > 0.001f && progress.value < 0.999f) }
-        }
-        // Pause sidebar spinners while the drawer is mid-slide so the sidebar RenderNode stays
-        // 100% static on GPU (zero per-frame `sidebarBackdrop` invalidation during open/close!).
-        val drawerSettledOpen by remember {
-            derivedStateOf { !dragging && progress.value > 0.98f }
-        }
-        LaunchedEffect(overlayCount) {
-            snapshotFlow {
-                val sliding = dragging || (progress.value > 0.001f && progress.value < 0.999f)
-                val covering = (overlayCount?.value ?: 0) > 0
-                sliding || covering
-            }.collect { frozen ->
-                backdropFreeze.frozen = frozen
-            }
-        }
-        LaunchedEffect(drawerVisible) {
-            if (drawerVisible) {
-                backdropFreeze.openEpoch++
+        LaunchedEffect(sidebarSurfaceState, contentSurfaceState) {
+            snapshotFlow { Triple(currentOpen, dragging, progress.value) }.collect { (isOpen, isDragging, p) ->
+                val phases = SidebarSurfacePhasePolicy.resolveCompactDrawerPhases(
+                    open = isOpen,
+                    dragging = isDragging,
+                    progress = p,
+                )
+                sidebarSurfaceState.ownPhase = phases.sidebarPhase
+                contentSurfaceState.ownPhase = phases.contentPhase
             }
         }
 
@@ -574,20 +605,17 @@ fun AdaptiveSplitShell(
             val needsSlide = abs(progress.value - target) > 0.001f
             val startingFromRest = progress.value <= 0.001f || progress.value >= 0.999f
             if (needsSlide) {
-                backdropFreeze.frozen = true
+                sidebarSurfaceState.ownPhase = SurfacePhase.Transitioning
+                contentSurfaceState.ownPhase = SurfacePhase.Transitioning
             }
             animJob = scope.launch {
-                try {
-                    if (needsSlide && startingFromRest) {
-                        // Let freshly revealed sidebar / destination page switch finish its first layout &
-                        // RenderNode upload before starting the drawer spring clock.
-                        withFrameNanos { }
-                        withFrameNanos { }
-                    }
-                    progress.animateTo(target, spring)
-                } finally {
-                    if (!dragging) backdropFreeze.frozen = false
+                if (needsSlide && startingFromRest) {
+                    // Let freshly revealed sidebar / destination page switch finish its first layout &
+                    // RenderNode upload before starting the drawer spring clock.
+                    withFrameNanos { }
+                    withFrameNanos { }
                 }
+                progress.animateTo(target, spring)
             }
         }
         val phoneSurface = remember(c.background, dark) {
@@ -611,14 +639,14 @@ fun AdaptiveSplitShell(
             }
             gestureSettlingTarget = targetOpen
             currentOnOpenChange(targetOpen)
-            backdropFreeze.frozen = true
+            sidebarSurfaceState.ownPhase = SurfacePhase.Transitioning
+            contentSurfaceState.ownPhase = SurfacePhase.Transitioning
             animJob?.cancel()
             animJob = scope.launch {
                 try {
                     progress.animateTo(target, spring, initialVel)
                 } finally {
                     dragging = false
-                    backdropFreeze.frozen = false
                     if (gestureSettlingTarget == targetOpen) {
                         gestureSettlingTarget = null
                     }
@@ -729,7 +757,8 @@ fun AdaptiveSplitShell(
                             }
                             horizontal = true
                             dragging = true
-                            backdropFreeze.frozen = true
+                            sidebarSurfaceState.ownPhase = SurfacePhase.Transitioning
+                            contentSurfaceState.ownPhase = SurfacePhase.Transitioning
                             gestureSettlingTarget = null
                             animJob?.cancel()
                             animJob = null
@@ -798,15 +827,16 @@ fun AdaptiveSplitShell(
             }
         }
 
-        CompositionLocalProvider(LocalBackdropFreeze provides backdropFreeze) {
-        Box(Modifier.fillMaxSize().then(rootGestureModifier)) {
-            // 1. Sidebar layer underneath — pauses spinners while sliding/closed and reuses frozen VRAM backdrop.
-            SpinnersActiveScope(
-                activeProvider = { drawerSettledOpen && (overlayCount?.value ?: 0) == 0 },
-            ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (drawerVisible) Modifier.background(c.background) else Modifier)
+                .then(rootGestureModifier),
+        ) {
+            // 1. Sidebar layer underneath — `SurfaceState` automatically hides/freezes when closed/sliding.
             CompositionLocalProvider(
                 LocalSidebarSurface provides phoneSurface,
-                LocalIsSidebarBackdropScope provides true,
+                LocalSurfaceState provides sidebarSurfaceState,
             ) {
                 Box(
                     Modifier
@@ -833,7 +863,6 @@ fun AdaptiveSplitShell(
                     )
                 }
             }
-            }
 
             // 2. Zero-allocation C¹-continuous rounded-corner shadow hugging the card's exact
             // `topStart` & `bottomStart` display corner radii (0 FBOs, <0.05ms GPU, zero protruding bars).
@@ -855,6 +884,7 @@ fun AdaptiveSplitShell(
             }
 
             // 3. Sliding page card — pure GPU translationX + hardware-fast RoundedCornerShape clip (zero relayout!).
+            // No redundant `.background()` here: child `GlassStage` owns the sole canvas background fill.
             Box(
                 Modifier
                     .fillMaxSize()
@@ -864,12 +894,9 @@ fun AdaptiveSplitShell(
                         val shifted = p > 0.0005f
                         shape = if (shifted) screenCorners else RectangleShape
                         clip = shifted
-                    }
-                    .background(UIKit.colors.background),
+                    },
             ) {
-                SpinnersActiveScope(
-                    activeProvider = { !drawerSliding && (overlayCount?.value ?: 0) == 0 },
-                ) {
+                CompositionLocalProvider(LocalSurfaceState provides contentSurfaceState) {
                     content(false)
                 }
                 if (drawerVisible) {
@@ -894,7 +921,6 @@ fun AdaptiveSplitShell(
                         .systemGestureExclusion(),
                 )
             }
-        }
         }
     }
 }

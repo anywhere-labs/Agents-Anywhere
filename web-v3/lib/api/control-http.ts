@@ -11,6 +11,8 @@ import type {
   AssistantEncryptionStatusResponse,
   AssistantKeyEnvelopeView,
   AssistantTokensBalanceView,
+  AssistantTokensDevicePollView,
+  AssistantTokensDeviceStartView,
   AssistantTokensView,
   AuthConfigResponse,
   AuthTokenResponse,
@@ -1817,6 +1819,34 @@ export function deleteAssistantTokens(
       token,
     }
   )
+}
+
+export function startAssistantTokensDevice(
+  serverUrl: string,
+  token: string,
+  payload: { tokens_url?: string | null },
+  signal?: AbortSignal
+): Promise<AssistantTokensDeviceStartView> {
+  return requestJson<AssistantTokensDeviceStartView>(serverUrl, "/assistant/tokens/device/start", {
+    method: "POST",
+    token,
+    body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
+  })
+}
+
+export function pollAssistantTokensDevice(
+  serverUrl: string,
+  token: string,
+  payload: { tokens_url: string; device_code: string; interval?: number | null },
+  signal?: AbortSignal
+): Promise<AssistantTokensDevicePollView> {
+  return requestJson<AssistantTokensDevicePollView>(serverUrl, "/assistant/tokens/device/poll", {
+    method: "POST",
+    token,
+    body: JSON.stringify(payload),
+    ...(signal ? { signal } : {}),
+  })
 }
 
 export interface AssistantSseMessage {
