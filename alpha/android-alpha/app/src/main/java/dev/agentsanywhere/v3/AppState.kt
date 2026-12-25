@@ -37,7 +37,6 @@ import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
-import dev.agentsanywhere.v3.core.auth.CreateShareInviteRequest
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
 import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
 import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
@@ -73,11 +72,9 @@ import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.merge.SidebarSections
 import dev.agentsanywhere.v3.core.merge.SidebarTree
-import dev.agentsanywhere.v3.core.lan.LanAntiDetour
 import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
-import dev.agentsanywhere.v3.core.lan.LanEndpointKind
 import dev.agentsanywhere.v3.core.lan.LanEndpointProber
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanHttpClient
@@ -148,10 +145,15 @@ import dev.agentsanywhere.v3.platform.ApkVerificationResult
 import dev.agentsanywhere.v3.platform.AppUpdateManager
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
+import dev.agentsanywhere.v3.security.AppStateDeviceTrustHost
+import dev.agentsanywhere.v3.security.DeviceTrustAndShareController
 import dev.agentsanywhere.v3.session.AppStateConversationActionHost
 import dev.agentsanywhere.v3.session.AppStateConversationRuntimeHost
 import dev.agentsanywhere.v3.session.ConversationActionExecutor
 import dev.agentsanywhere.v3.session.ConversationRuntimeController
+import dev.agentsanywhere.v3.topology.AppStateLanTopologyHost
+import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
+import dev.agentsanywhere.v3.topology.LanTopologyController
 import java.io.File
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
@@ -231,7 +233,7 @@ class AppState(
     val auth = AuthSession(secureStore)
     val liveUpdates = LiveUpdateManager(app)
 
-    private val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
+    internal val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
     val telemetry = AndroidTelemetryHost(
         app = app,
         serverUrlProvider = { if (debugDemoActive) null else auth.serverUrl },
@@ -258,11 +260,15 @@ class AppState(
     private val lanMeshHttpClient = LanHttpClient.defaultDirectMeshOkHttpClient()
     val lanPairingCoordinator = LanPairingCoordinator(lanHttpClient, lanProber, identityStore)
 
-    @Volatile
-    private var lanRouteSnapshot: Map<String, LanDeviceRoute> = emptyMap()
+    private val lanTopology: LanTopologyController = LanTopologyController(AppStateLanTopologyHost(this))
+    private val deviceTopology: DeviceTopologyCoordinator = DeviceTopologyCoordinator(this, ioDispatcher)
+    private val deviceTrust: DeviceTrustAndShareController = DeviceTrustAndShareController(
+        host = AppStateDeviceTrustHost(this),
+        ioDispatcher = ioDispatcher,
+    )
 
     private val lanRouteResolver = object : LanDeviceRouteResolver {
-        override fun resolve(deviceId: String): LanDeviceRoute? = lanRouteSnapshot[deviceId]
+        override fun resolve(deviceId: String): LanDeviceRoute? = lanTopology.resolveRoute(deviceId)
 
         override fun onDirectLanConnected(
             peerDeviceId: String,
@@ -271,14 +277,28 @@ class AppState(
             hello: LanHelloPayload,
             opened: LanOpenedTunnel,
         ) {
-            launchInAccountScope {
-                handleDirectLanConnected(peerDeviceId, winningEndpoint, latencyMs, hello, opened)
+            val targetScope = lanTopology.currentPeerScope(peerDeviceId)?.takeIf { it.isLive } ?: accountScope
+            launchInAccountScope(targetScope) {
+                lanTopology.handleDirectLanConnected(
+                    peerDeviceId = peerDeviceId,
+                    winningEndpoint = winningEndpoint,
+                    latencyMs = latencyMs,
+                    hello = hello,
+                    opened = opened,
+                    expectedScope = targetScope,
+                )
             }
         }
 
         override fun onDirectLanFailed(peerDeviceId: String, err: Throwable, revoked: Boolean) {
-            launchInAccountScope {
-                handleDirectLanFailed(peerDeviceId, err, revoked)
+            val targetScope = lanTopology.currentPeerScope(peerDeviceId)?.takeIf { it.isLive } ?: accountScope
+            launchInAccountScope(targetScope) {
+                lanTopology.handleDirectLanFailed(
+                    peerDeviceId = peerDeviceId,
+                    err = err,
+                    revoked = revoked,
+                    expectedScope = targetScope,
+                )
             }
         }
     }
@@ -333,18 +353,18 @@ class AppState(
     var devices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); internal set
     var devicesLoaded by mutableStateOf(false); internal set
     var devicesError by mutableStateOf<String?>(null); private set
-    var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); private set
-    var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); private set
-    var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); private set
-    var sharedDeviceColors by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); internal set
+    var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); internal set
+    var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); internal set
+    var sharedDeviceColors by mutableStateOf<Map<String, String>>(emptyMap()); internal set
     var subscriptionUsageRevision by mutableIntStateOf(0); private set
     var trustStoreRevision by mutableIntStateOf(0); internal set
-    var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); internal set
     var dismissedNormalFallbackIds by mutableStateOf<Set<String>>(emptySet()); internal set
     var manualNormalFallbackDeviceId by mutableStateOf<String?>(null); internal set
-    var confirmingNormalFallback by mutableStateOf(false); private set
+    var confirmingNormalFallback by mutableStateOf(false); internal set
     var unpairConfirmDeviceId by mutableStateOf<String?>(null); internal set
-    var unpairingDevice by mutableStateOf(false); private set
+    var unpairingDevice by mutableStateOf(false); internal set
     var mergeState by mutableStateOf(SessionMerge.createState()); internal set
     internal val projectsStore = DeviceProjectsStore(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
     private val projectMutations = DeviceProjectMutationCoordinator(
@@ -364,7 +384,7 @@ class AppState(
         onSliceMutated = { devId -> scheduleSlicePersist(devId) },
     )
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); internal set
-    var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
+    var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); internal set
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); internal set
     var drawerOpen by mutableStateOf(false)
     var splitSidebarOpen by mutableStateOf(true)
@@ -550,27 +570,22 @@ class AppState(
     private var controlWatchJob: Job? = null
     private var backgroundIdleCloseJob: Job? = null
     private var keepAliveGraceStopJob: Job? = null
-    private var sasPollJob: Job? = null
     private var mainBridgeDispatcher: BridgeTransportDispatcher? = null
     private var sheetDispatcher: BridgeTransportDispatcher? = null
     private var mainBridgeEffectDispose: Disposable? = null
     private var sheetBridgeEffectDispose: Disposable? = null
-    private val deviceSessionWatchers = ConcurrentHashMap<String, Job>()
-    private val deviceWatchers = ConcurrentHashMap<String, Job>()
-    private val lanConnectJobs = ConcurrentHashMap<String, Job>()
-    private val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
-    private val cloudLanListUnsupported = ConcurrentHashMap.newKeySet<String>()
-    private val slicePersistJobs = ConcurrentHashMap<String, Job>()
-    private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
-    private val revokingDeviceIds = ConcurrentHashMap.newKeySet<String>()
+    internal val deviceSessionWatchers = ConcurrentHashMap<String, Job>()
+    internal val deviceWatchers = ConcurrentHashMap<String, Job>()
+    internal val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
+    internal val slicePersistJobs = ConcurrentHashMap<String, Job>()
+    internal val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
     internal val manualInterrupts = ManualInterruptTracker()
     internal val watchNotificationTracker = SessionWatchNotificationTracker()
     private val liveSessionProgressByKey = ConcurrentHashMap<String, LiveUpdateProgressSnapshot>()
     private val sessionLastOpenedAtByKey = ConcurrentHashMap<String, Double>()
     private var pushPrefSyncedScopeKey: String? = null
-    private var tunnelRevokedEffectDispose: Disposable? = null
     private var backgroundedAtMs: Long? = null
-    private var activeAccountScopeKey: String? = null
+    internal var activeAccountScopeKey: String? = null
     private var lastProfileSyncAccountKey: String? = null
     private var lastProfileSyncAtMs: Long = 0L
     private var probedWebOriginServerUrl: String? = null
@@ -606,26 +621,25 @@ class AppState(
 
     /**
      * Atomically tears down the previous [accountScope] (cascading cancellation to any active
-     * `conversationScope`, watchers, polls, timers, bridge streams, and prior `tunnelPool`) and
-     * forks a fresh live child scope under [appScope].
+     * `conversationScope`, per-peer `lanPeerScope`s, `sasPairingScope`, watchers, timers,
+     * bridge streams, and prior `tunnelPool`) and forks a fresh live child scope under [appScope].
      */
-    private fun resetAccountScope(scopeKey: String): Scope {
+    internal fun resetAccountScope(scopeKey: String): Scope {
         conversationRuntime.stopWatch(clearState = true)
+        lanTopology.disposeAllPeerScopes()
+        deviceTrust.onAccountScopeReset()
         val previous = accountScope
         previous.disposeAsync()
         controlWatchJob = null
-        sasPollJob = null
         cacheHydrationJob = null
         devicesPersistJob = null
         backgroundIdleCloseJob = null
         keepAliveGraceStopJob = null
         subscriptionUsageObserverJob = null
-        tunnelRevokedEffectDispose = null
         mainBridgeEffectDispose = null
         sheetBridgeEffectDispose = null
         deviceSessionWatchers.clear()
         deviceWatchers.clear()
-        lanConnectJobs.clear()
         slicePersistJobs.clear()
         isSendingMessage = false
         isUploadingAttachment = false
@@ -839,7 +853,6 @@ class AppState(
                 manualNormalFallbackDeviceId = null
                 unpairConfirmDeviceId = null
                 activatedEncryptedDevices.clear()
-                revokingDeviceIds.clear()
                 manualInterrupts.clearAll()
                 watchNotificationTracker.clearAll()
                 liveSessionProgressByKey.clear()
@@ -847,7 +860,7 @@ class AppState(
                 notifySharedActivity = false
                 notificationPrefsSaving = false
                 deviceWatchUnsupported.clear()
-                cloudLanListUnsupported.clear()
+                lanTopology.clearCloudLanListUnsupported()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
                 destination = PrimaryDestination.NewSession()
@@ -907,7 +920,6 @@ class AppState(
                 manualNormalFallbackDeviceId = null
                 unpairConfirmDeviceId = null
                 activatedEncryptedDevices.clear()
-                revokingDeviceIds.clear()
                 manualInterrupts.clearAll()
                 watchNotificationTracker.clearAll()
                 liveSessionProgressByKey.clear()
@@ -915,7 +927,7 @@ class AppState(
                 applyLocalNotificationPreferences(NotificationPrefsStore.load(prefs, accountKey))
                 notificationPrefsSaving = false
                 deviceWatchUnsupported.clear()
-                cloudLanListUnsupported.clear()
+                lanTopology.clearCloudLanListUnsupported()
                 trustStoreRevision += 1
                 wireMainBridge()
 
@@ -964,7 +976,7 @@ class AppState(
         }
     }
 
-    private fun activateLanOnlyWorkspaceScope() {
+    internal fun activateLanOnlyWorkspaceScope() {
         val nextAccountScope = resetAccountScope(LAN_ONLY_CACHE_SCOPE)
         activeAccountScopeKey = LAN_ONLY_CACHE_SCOPE
         projectsStore.switchAccount(LAN_ONLY_CACHE_SCOPE)
@@ -1476,22 +1488,18 @@ class AppState(
     }
 
     // ── Control Plane + LAN/VPN Direct & 1-Hop Relay + Per-Device Live `watch_sessions` ──
+    // Delegates cleanly to `LanTopologyController` (owns per-peer `lanPeerScope`s and route table).
 
-    fun isLanDirectDevice(deviceId: String): Boolean =
-        lanDirectPeers.any { it.peerDeviceId == deviceId }
+    fun isLanDirectDevice(deviceId: String): Boolean = lanTopology.isLanDirectDevice(deviceId)
 
-    fun isLanRelayedDevice(deviceId: String): Boolean =
-        lanRelayedPeers.any { it.peerDeviceId == deviceId }
+    fun isLanRelayedDevice(deviceId: String): Boolean = lanTopology.isLanRelayedDevice(deviceId)
 
-    fun isCloudRelayedLanDevice(deviceId: String): Boolean =
-        lanRelayedPeers.any { it.peerDeviceId == deviceId && it.viaCloud }
+    fun isCloudRelayedLanDevice(deviceId: String): Boolean = lanTopology.isCloudRelayedLanDevice(deviceId)
 
-    fun isLanDevice(deviceId: String): Boolean =
-        isLanDirectDevice(deviceId) || isLanRelayedDevice(deviceId)
+    fun isLanDevice(deviceId: String): Boolean = lanTopology.isLanDevice(deviceId)
 
     /** True for direct LAN or local 1-hop LAN relayed devices (never routed through cloud servers). */
-    fun isLocalLanDevice(deviceId: String): Boolean =
-        isLanDirectDevice(deviceId) || (isLanRelayedDevice(deviceId) && !isCloudRelayedLanDevice(deviceId))
+    fun isLocalLanDevice(deviceId: String): Boolean = lanTopology.isLocalLanDevice(deviceId)
 
     /**
      * True only for Cloud E2EE devices requiring zero-plaintext redaction.
@@ -1504,692 +1512,104 @@ class AppState(
             requiresTunnelE2ee = tunnelPool.requiresE2ee(deviceId),
         )
 
-    fun lanDeviceMeta(deviceId: String): LanDeviceMeta? {
-        lanDirectPeers.firstOrNull { it.peerDeviceId == deviceId }?.let { rec ->
-            return LanDeviceMeta.Direct(
-                record = rec,
-                runtime = lanRuntimeById[deviceId] ?: LanPeerRuntimeState(),
-            )
-        }
-        lanRelayedPeers.firstOrNull { it.peerDeviceId == deviceId }?.let { entry ->
-            return LanDeviceMeta.Relayed(entry)
-        }
-        return null
-    }
+    fun lanDeviceMeta(deviceId: String): LanDeviceMeta? = lanTopology.lanDeviceMeta(deviceId)
 
     /** Single primary direct LAN computer in signed-out LAN-only mode (`docs/v3/lan-mode-spec.md`). */
     val primaryLanHost: LanPeerRecord?
-        get() = if (isSignedInCloud) null else lanDirectPeers.firstOrNull()
+        get() = lanTopology.primaryLanHost
 
-    fun openAddLanDeviceSheet(initialUri: String? = null, fromSignIn: Boolean = false) {
-        // Mobile LAN mode is strictly signed-out single-host mode; cloud sign-in uses cloud devices exclusively.
-        if (isSignedInCloud) return
-        activeMenu = null
-        drawerOpen = false
-        pendingLanPairingUri = initialUri?.trim()?.takeIf { it.isNotEmpty() }
-        addLanFromSignIn = fromSignIn
-        addLanDeviceSheetOpen = true
-    }
+    fun openAddLanDeviceSheet(initialUri: String? = null, fromSignIn: Boolean = false) =
+        lanTopology.openAddLanDeviceSheet(initialUri, fromSignIn)
 
-    fun closeAddLanDeviceSheet() {
-        addLanDeviceSheetOpen = false
-        addLanFromSignIn = false
-        pendingLanPairingUri = null
-        debugLanConnectInitialMode = null
-    }
+    fun closeAddLanDeviceSheet() = lanTopology.closeAddLanDeviceSheet()
 
-    fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) {
-        if (isSignedInCloud) return
-        val alreadyEmpty = lanPeerStore.all().isEmpty()
-        if (!lanOnlyMode) {
-            lanOnlyMode = true
-            prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, true).apply()
-            activateLanOnlyWorkspaceScope()
-        }
-        if (openAddIfEmpty && alreadyEmpty) {
-            openAddLanDeviceSheet(fromSignIn = true)
-        }
-    }
+    fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) = lanTopology.enterLanOnlyMode(openAddIfEmpty)
 
     /** Disconnects the active single primary LAN host, clears its local connection/tunnel state, and returns to SignInScreen. */
-    fun disconnectLanAndReturnToSignIn() {
-        if (isSignedInCloud) return
-        val previousHostIds = lanDirectPeers.map { it.peerDeviceId }
-        val previousRelayedIds = lanRelayedPeers.map { it.peerDeviceId }
-        lanOnlyMode = false
-        completeOnboarding()
-        prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, false).apply()
-        settingsOpen = false
-        deviceSettingsRequest = null
-        panelSheet = null
-        complexWebSheet = null
-        drawerOpen = false
-        addLanDeviceSheetOpen = false
-        addLanFromSignIn = false
-        pendingLanPairingUri = null
-        // Disposes LAN conversationScope, device watchers, LAN connect jobs, bridge streams, and closes LAN tunnelPool.
-        activeAccountScopeKey = null
-        resetAccountScope("signed_out")
-        lanPeerStore.clear()
-        lanDirectPeers = emptyList()
-        lanRelayedByHost = emptyMap()
-        lanRelayedPeers = emptyList()
-        lanRuntimeById = emptyMap()
-        lanRouteSnapshot = emptyMap()
-        for (id in previousHostIds + previousRelayedIds) {
-            cleanupRemovedDevice(id)
-        }
-        mergeState = SessionMerge.createState()
-        recomputeUnifiedDevices(notifyWebViews = false)
-        destination = PrimaryDestination.NewSession()
-    }
+    fun disconnectLanAndReturnToSignIn() = lanTopology.disconnectLanAndReturnToSignIn()
 
-    fun exitLanOnlyModeToSignIn() = disconnectLanAndReturnToSignIn()
+    fun exitLanOnlyModeToSignIn() = lanTopology.disconnectLanAndReturnToSignIn()
 
-    /**
-     * Persists a newly paired direct LAN computer (single primary host invariant) and verifies its
-     * encrypted tunnel. When [activateImmediately] is `false` (default), keeps SignInScreen +
-     * `AddLanDeviceSheet` mounted so the user sees the「已连接」result page and explicitly taps
-     *「进入工作台」(1:1 iOS `AppModel+LAN.swift`).
-     *
-     * @return `null` on success, or an error message if opening the encrypted tunnel failed.
-     */
     suspend fun completeLanPeerPaired(
         record: LanPeerRecord,
         endpoint: LanEndpoint,
         hello: LanHelloPayload,
         activateImmediately: Boolean = false,
-    ): String? {
-        if (isSignedInCloud) return "当前已登录云端账号"
-        // Single primary host invariant: clear any previous direct LAN peer before storing the new host.
-        val previousHosts = lanPeerStore.all().filter { it.peerDeviceId != record.peerDeviceId }
-        if (previousHosts.isNotEmpty()) {
-            cancelAllDeviceWatchers()
-            cancelAllLanConnectJobs()
-            stopConversationWatch(clearState = true)
-            for (old in previousHosts) {
-                lanRelayedByHost[old.peerDeviceId].orEmpty().forEach { cleanupRemovedDevice(it.peerDeviceId) }
-                cleanupRemovedDevice(old.peerDeviceId)
-            }
-            lanPeerStore.clear()
-            lanRelayedByHost = emptyMap()
-            lanRuntimeById = emptyMap()
-        }
-        val saved = lanPeerStore.upsert(record)
-        lanDirectPeers = listOf(saved)
-        lanRuntimeById = mapOf(
-            saved.peerDeviceId to LanPeerRuntimeState(
-                status = LanPeerConnectionStatus.ONLINE,
-                activeEndpoint = endpoint,
-                latencyMs = null,
-                lastError = null,
-            ),
-        )
-        // Populate `lanRouteSnapshot` immediately so `tunnelPool.tunnel(saved.peerDeviceId)` can resolve the route.
-        recomputeUnifiedDevices(notifyWebViews = activateImmediately)
+    ): String? = lanTopology.completeLanPeerPaired(record, endpoint, hello, activateImmediately)
 
-        if (activateImmediately) {
-            if (!lanOnlyMode) {
-                lanOnlyMode = true
-                prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, true).apply()
-                activateLanOnlyWorkspaceScope()
-            }
-            closeAddLanDeviceSheet()
-            showToast("已连接「${saved.name}」", "success")
-            connectLanDirectPeer(saved.peerDeviceId, forceRefresh = true)
-            openDevice(saved.peerDeviceId)
-            return null
-        }
+    fun enterPairedLanWorkspace(deviceId: String? = null) = lanTopology.enterPairedLanWorkspace(deviceId)
 
-        // Verify the encrypted Noise_IK tunnel while keeping the sheet mounted on the result page.
-        return try {
-            tunnelPool.tunnel(saved.peerDeviceId, forceRefresh = true)
-            lanRuntimeById = mapOf(
-                saved.peerDeviceId to (lanRuntimeById[saved.peerDeviceId] ?: LanPeerRuntimeState()).copy(
-                    status = LanPeerConnectionStatus.ONLINE,
-                    activeEndpoint = endpoint,
-                    lastError = null,
-                ),
-            )
-            recomputeUnifiedDevices(notifyWebViews = false)
-            null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (err: Throwable) {
-            val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法建立端到端加密连接"
-            lanRuntimeById = mapOf(
-                saved.peerDeviceId to (lanRuntimeById[saved.peerDeviceId] ?: LanPeerRuntimeState()).copy(
-                    status = LanPeerConnectionStatus.OFFLINE,
-                    lastError = msg,
-                ),
-            )
-            recomputeUnifiedDevices(notifyWebViews = false)
-            msg
-        }
-    }
+    fun reconnectLanPeer(deviceId: String) = lanTopology.reconnectLanPeer(deviceId)
 
-    /**
-     * Enters the LAN-only workspace after the user explicitly taps「进入工作台」on the pairing success page
-     * (1:1 iOS `enterLanWorkbench()`).
-     */
-    fun enterPairedLanWorkspace(deviceId: String? = null) {
-        if (isSignedInCloud) return
-        val targetId = deviceId ?: primaryLanHost?.peerDeviceId
-        val alreadyLanOnly = lanOnlyMode && activeAccountScopeKey == LAN_ONLY_CACHE_SCOPE
-        if (!lanOnlyMode) {
-            lanOnlyMode = true
-            prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, true).apply()
-        }
-        closeAddLanDeviceSheet()
-        if (!alreadyLanOnly) {
-            activateLanOnlyWorkspaceScope()
-        } else {
-            recomputeUnifiedDevices(notifyWebViews = true)
-            if (targetId != null) {
-                connectLanDirectPeer(targetId, forceRefresh = false)
-            }
-        }
-        destination = PrimaryDestination.NewSession(targetId)
-    }
+    fun removeLanPeer(deviceId: String) = lanTopology.removeLanPeer(deviceId)
 
-    fun reconnectLanPeer(deviceId: String) {
-        val relayed = lanRelayedPeers.firstOrNull { it.peerDeviceId == deviceId }
-        if (relayed != null) {
-            if (relayed.viaCloud) {
-                cloudLanListUnsupported.remove(relayed.relayHostDeviceId)
-                scope.launch { refreshCloudRelayedPeers(relayed.relayHostDeviceId) }
-            } else {
-                connectLanDirectPeer(relayed.relayHostDeviceId, forceRefresh = true)
-            }
-            return
-        }
-        if (isLanDirectDevice(deviceId)) {
-            connectLanDirectPeer(deviceId, forceRefresh = true)
-        }
-    }
+    fun connectAllLanDirectPeers(forceRefresh: Boolean = false) = lanTopology.connectAllLanDirectPeers(forceRefresh)
 
-    fun removeLanPeer(deviceId: String) {
-        val removed = lanPeerStore.get(deviceId) ?: return
-        if (!isSignedInCloud && lanOnlyMode) {
-            disconnectLanAndReturnToSignIn()
-            showToast("已断开「${removed.name}」的连接")
-            return
-        }
-        lanPeerStore.remove(deviceId)
-        lanConnectJobs.remove(deviceId)?.cancel()
-        val relayedIds = lanRelayedByHost[deviceId].orEmpty().map { it.peerDeviceId }
-        lanRelayedByHost = lanRelayedByHost - deviceId
-        lanRuntimeById = lanRuntimeById - deviceId
-        lanDirectPeers = lanPeerStore.all().take(1)
-        cleanupRemovedDevice(deviceId)
-        for (rid in relayedIds) {
-            if (!isLanDevice(rid) && cloudDevices.none { it.id == rid }) {
-                cleanupRemovedDevice(rid)
-            }
-        }
-        recomputeUnifiedDevices(notifyWebViews = true)
-        showToast("已移除内网设备「${removed.name}」")
-    }
+    fun connectLanDirectPeer(peerDeviceId: String, forceRefresh: Boolean = false) =
+        lanTopology.connectLanDirectPeer(peerDeviceId, forceRefresh)
 
-    private fun cancelAllLanConnectJobs() {
-        val jobs = lanConnectJobs.values.toList()
-        lanConnectJobs.clear()
-        jobs.forEach { it.cancel() }
-    }
-
-    fun connectAllLanDirectPeers(forceRefresh: Boolean = false) {
-        if (debugDemoActive || !canEnterWorkspace || isSignedInCloud) return
-        val host = primaryLanHost ?: return
-        connectLanDirectPeer(host.peerDeviceId, forceRefresh = forceRefresh)
-    }
-
-    fun connectLanDirectPeer(peerDeviceId: String, forceRefresh: Boolean = false) {
-        if (debugDemoActive || !canEnterWorkspace || isSignedInCloud) return
-        if (!isLanDirectDevice(peerDeviceId)) return
-        val peer = lanDirectPeers.firstOrNull { it.peerDeviceId == peerDeviceId } ?: return
-        if (isShadowedByCloudDevice(peer)) return
-
-        lanConnectJobs.remove(peerDeviceId)?.cancel()
-        val prevRuntime = lanRuntimeById[peerDeviceId]
-        lanRuntimeById = lanRuntimeById + (
-            peerDeviceId to (prevRuntime ?: LanPeerRuntimeState()).copy(
-                status = LanPeerConnectionStatus.CONNECTING,
-                lastError = null,
-            )
-        )
-        recomputeUnifiedDevices(notifyWebViews = false)
-
-        launchInAccountScope {
-            try {
-                tunnelPool.tunnel(peerDeviceId, forceRefresh = forceRefresh)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                // `onDirectLanFailed` already updated runtime; ensure we still settle if failure occurred before hook.
-                val cur = lanRuntimeById[peerDeviceId]
-                if (cur == null || cur.status == LanPeerConnectionStatus.CONNECTING) {
-                    val revoked = err is PairingException && err.code == PairingErrorCode.TUNNEL_REVOKED
-                    handleDirectLanFailed(peerDeviceId, err, revoked)
-                }
-            }
-        }?.let { lanConnectJobs[peerDeviceId] = it }
-    }
-
-    private fun handleDirectLanConnected(
+    internal fun handleDirectLanFailedFromTrust(
         peerDeviceId: String,
-        winningEndpoint: LanEndpoint,
-        latencyMs: Long,
-        hello: LanHelloPayload,
-        opened: LanOpenedTunnel,
-    ) {
-        if (!isLanDirectDevice(peerDeviceId)) return
-        lanPeerStore.updateConnectionSuccess(
-            peerDeviceId = peerDeviceId,
-            winningEndpoint = winningEndpoint,
-            remoteEndpoints = opened.response.endpoints.orEmpty().ifEmpty { hello.endpoints },
-            hello = hello,
-        )
-        lanDirectPeers = lanPeerStore.all()
-        val prev = lanRuntimeById[peerDeviceId]
-        lanRuntimeById = lanRuntimeById + (
-            peerDeviceId to LanPeerRuntimeState(
-                status = LanPeerConnectionStatus.ONLINE,
-                activeEndpoint = winningEndpoint,
-                latencyMs = latencyMs,
-                lastError = null,
-                relayEnabled = prev?.relayEnabled ?: false,
-            )
-        )
-        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - peerDeviceId
-        recomputeUnifiedDevices(notifyWebViews = true)
-        syncDeviceWatchers(forceRebuild = false)
-        scope.launch { refreshDeviceProjects(peerDeviceId) }
-        scope.launch { refreshLanJumpPeers(peerDeviceId) }
-        val conv = destination as? PrimaryDestination.Conversation
-        if (conv?.deviceId == peerDeviceId) {
-            reconnectActiveConversation(force = false)
-        }
-    }
+        err: Throwable,
+        revoked: Boolean,
+        expectedScope: Scope?,
+    ) = lanTopology.handleDirectLanFailed(peerDeviceId, err, revoked, expectedScope)
 
-    private fun handleDirectLanFailed(peerDeviceId: String, err: Throwable, revoked: Boolean) {
-        if (debugDemoActive) return
-        if (!isLanDirectDevice(peerDeviceId)) return
-        val prev = lanRuntimeById[peerDeviceId]
-        val nextStatus = if (revoked) LanPeerConnectionStatus.REVOKED else LanPeerConnectionStatus.OFFLINE
-        val msg = err.message?.takeIf { it.isNotBlank() } ?: if (revoked) "这台电脑已移除本机的内网配对权限" else "无法连接到内网设备"
-        lanRuntimeById = lanRuntimeById + (
-            peerDeviceId to (prev ?: LanPeerRuntimeState()).copy(
-                status = nextStatus,
-                lastError = msg,
-            )
-        )
-        // Mark all 1-hop relayed peers served by this jump host as offline immediately.
-        lanRelayedByHost[peerDeviceId]?.let { existingRelayed ->
-            if (existingRelayed.isNotEmpty()) {
-                lanRelayedByHost = lanRelayedByHost + (
-                    peerDeviceId to existingRelayed.map { it.copy(relayHostOnline = false) }
-                )
-            }
-        }
-        recomputeUnifiedDevices(notifyWebViews = true)
-        syncDeviceWatchers(forceRebuild = false)
-        if (revoked) {
-            val name = resolveDeviceName(peerDeviceId)
-            showToast("「$name」已移除本机内网配对权限，请重新配对。", "warning")
-        }
-    }
+    suspend fun refreshLanJumpPeers(hostDeviceId: String) = lanTopology.refreshLanJumpPeers(hostDeviceId)
 
-    /**
-     * Strictly 1-hop jump peer discovery (Spec §1.3 & §6.2):
-     * ONLY called on directly paired LAN hosts (`isLanDirectDevice(hostDeviceId)`), NEVER on relayed peers.
-     */
-    suspend fun refreshLanJumpPeers(hostDeviceId: String) {
-        if (debugDemoActive || !canEnterWorkspace) return
-        if (!isLanDirectDevice(hostDeviceId)) return
-        val hostRuntime = lanRuntimeById[hostDeviceId]
-        if (hostRuntime?.status != LanPeerConnectionStatus.ONLINE) return
-        try {
-            val resp = tunnelPool.withDeviceClient(hostDeviceId) { it.lanListPeers() }
-            val hostName = resolveDeviceName(hostDeviceId)
-            val entries = resp.peers
-                .filter { it.peerDeviceId.isNotBlank() && it.peerDeviceId != hostDeviceId }
-                .map { raw ->
-                    LanRelayedPeerEntry.fromGenerated(
-                        raw = raw,
-                        relayHostDeviceId = hostDeviceId,
-                        relayHostName = hostName,
-                        relayHostOnline = true,
-                    )
-                }
-            lanRelayedByHost = if (entries.isEmpty()) {
-                lanRelayedByHost - hostDeviceId
-            } else {
-                lanRelayedByHost + (hostDeviceId to entries)
-            }
-            recomputeUnifiedDevices(notifyWebViews = true)
-            syncDeviceWatchers(forceRebuild = false)
-            for (relayed in lanRelayedPeers) {
-                if (relayed.relayHostDeviceId == hostDeviceId && relayed.effectiveOnline) {
-                    scope.launch { refreshDeviceProjects(relayed.peerDeviceId) }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (err: Throwable) {
-            if (DeviceSync.isMethodNotFoundError(err) || err is PermissionDeniedException) {
-                // Host Connector does not support or has disabled jump relay; cleanly clear stale entries.
-                if (hostDeviceId in lanRelayedByHost) {
-                    lanRelayedByHost = lanRelayedByHost - hostDeviceId
-                    recomputeUnifiedDevices(notifyWebViews = true)
-                }
-                return
-            }
-            Log.d(TAG, "lan_list_peers($hostDeviceId) skipped: ${err.message}")
-        }
-    }
+    suspend fun refreshCloudRelayedPeers(hostDeviceId: String? = null) =
+        lanTopology.refreshCloudRelayedPeers(hostDeviceId)
 
-    /**
-     * Strictly 1-hop cloud-account relayed peer discovery (`docs/v3/lan-mode-spec.md` §6.2 & §7.4):
-     * - ONLY called when signed into a cloud account on owned, non-shared, online, accessible cloud hosts.
-     * - Collaborator (shared) devices are NEVER queried.
-     * - Older Connectors (`<= beta.8`) returning `unimplemented` / `method_not_found` / `PermissionDeniedException`
-     *   silently degrade to `[]` without error banners.
-     */
-    suspend fun refreshCloudRelayedPeers(hostDeviceId: String? = null) {
-        if (debugDemoActive || !isSignedInCloud || !canEnterWorkspace) return
-        val candidates = if (hostDeviceId != null) {
-            listOfNotNull(cloudDevices.firstOrNull { it.id == hostDeviceId })
-        } else {
-            cloudDevices
-        }
-        for (host in candidates) {
-            if (DeviceSync.isSharedDevice(host)) continue
-            if (host.id in cloudLanListUnsupported) continue
-            if (host.presence != "online" || !isDeviceAccessible(host)) continue
-            refreshCloudRelayedPeersForHost(host.id)
-        }
-    }
+    internal fun recomputeUnifiedDevices(notifyWebViews: Boolean) =
+        lanTopology.recomputeUnifiedDevices(notifyWebViews)
 
-    private suspend fun refreshCloudRelayedPeersForHost(hostDeviceId: String) {
-        if (debugDemoActive || !isSignedInCloud || !canEnterWorkspace) return
-        val host = cloudDevices.firstOrNull { it.id == hostDeviceId } ?: return
-        if (DeviceSync.isSharedDevice(host) || host.presence != "online" || !isDeviceAccessible(host)) return
-        try {
-            val resp = tunnelPool.withDeviceClient(hostDeviceId) { it.lanListPeers() }
-            if (!isSignedInCloud || cloudDevices.none { it.id == hostDeviceId }) return
-            val hostName = resolveDeviceName(hostDeviceId)
-            val entries = resp.peers
-                .filter { it.peerDeviceId.isNotBlank() && it.peerDeviceId != hostDeviceId }
-                .map { raw ->
-                    LanRelayedPeerEntry.fromGenerated(
-                        raw = raw,
-                        relayHostDeviceId = hostDeviceId,
-                        relayHostName = hostName,
-                        relayHostOnline = true,
-                        viaCloud = true,
-                    )
-                }
-            val prevPeerIds = cloudRelayedByHost[hostDeviceId].orEmpty().map { it.peerDeviceId }.toSet()
-            cloudRelayedByHost = if (entries.isEmpty()) {
-                cloudRelayedByHost - hostDeviceId
-            } else {
-                cloudRelayedByHost + (hostDeviceId to entries)
-            }
-            recomputeUnifiedDevices(notifyWebViews = true)
-            val currentIds = devices.map { it.id }.toSet()
-            for (oldPeerId in prevPeerIds) {
-                if (oldPeerId !in currentIds) {
-                    cleanupRemovedDevice(oldPeerId)
-                }
-            }
-            syncDeviceWatchers(forceRebuild = false)
-            for (relayed in lanRelayedPeers) {
-                if (relayed.viaCloud && relayed.relayHostDeviceId == hostDeviceId && relayed.effectiveOnline) {
-                    scope.launch { refreshDeviceProjects(relayed.peerDeviceId) }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (err: Throwable) {
-            if (DeviceSync.isMethodNotFoundError(err) || err is PermissionDeniedException) {
-                cloudLanListUnsupported.add(hostDeviceId)
-                if (hostDeviceId in cloudRelayedByHost) {
-                    val prevPeerIds = cloudRelayedByHost[hostDeviceId].orEmpty().map { it.peerDeviceId }
-                    cloudRelayedByHost = cloudRelayedByHost - hostDeviceId
-                    recomputeUnifiedDevices(notifyWebViews = true)
-                    val currentIds = devices.map { it.id }.toSet()
-                    for (oldPeerId in prevPeerIds) {
-                        if (oldPeerId !in currentIds) cleanupRemovedDevice(oldPeerId)
-                    }
-                }
-                return
-            }
-            Log.d(TAG, "cloud lan_list_peers($hostDeviceId) skipped: ${err.message}")
-        }
-    }
+    internal fun clearCloudLanListUnsupported(deviceId: String? = null) =
+        lanTopology.clearCloudLanListUnsupported(deviceId)
 
-    private fun isShadowedByCloudDevice(peer: LanPeerRecord): Boolean {
-        val cloudIds = cloudDevices.map { it.id }.toSet()
-        if (peer.peerDeviceId in cloudIds) return true
-        val cid = peer.cloudDeviceId?.trim()?.takeIf { it.isNotEmpty() }
-        return cid != null && cid in cloudIds
-    }
+    internal fun notifyConversationDeviceWentOffline(deviceId: String) =
+        conversationRuntime.onDeviceWentOffline(deviceId)
 
-    internal fun recomputeUnifiedDevices(notifyWebViews: Boolean) {
-        // Signed-in cloud mode: owned cloud devices + 1-hop cloud-account relayed peers (`viaCloud = true`).
-        // Signed-out LAN-only mode: single primary direct LAN host + its 1-hop relayed peers (`viaCloud = false`).
-        val visibleDirect = if (isSignedInCloud) emptyList() else lanDirectPeers.take(1).filterNot(::isShadowedByCloudDevice)
-        val filteredRelayed = if (isSignedInCloud) {
-            val cloudById = cloudDevices.associateBy { it.id }
-            val rawCloudRelayed = cloudRelayedByHost.flatMap { (hostId, list) ->
-                val host = cloudById[hostId] ?: return@flatMap emptyList()
-                if (DeviceSync.isSharedDevice(host)) return@flatMap emptyList()
-                val info = deviceInfoById[hostId]
-                val hostName = DeviceSync.resolveDeviceDisplayName(
-                    settingsName = info?.settings?.deviceName,
-                    deviceName = host.name,
-                    statusName = info?.status?.deviceName,
-                    hostname = info?.status?.hostname,
-                    deviceId = hostId,
-                )
-                val hostOnline = host.presence == "online" && isDeviceAccessible(host)
-                list.map { item ->
-                    item.copy(
-                        relayHostName = hostName,
-                        relayHostOnline = hostOnline,
-                        viaCloud = true,
-                    )
-                }
-            }
-            LanAntiDetour.filterRelayedPeers(
-                relayedPeers = rawCloudRelayed,
-                cloudDevices = cloudDevices,
-                directLanPeers = emptyList(),
-            )
-        } else {
-            val activeHostId = visibleDirect.firstOrNull()?.peerDeviceId
-            val rawRelayed = if (activeHostId != null) lanRelayedByHost[activeHostId].orEmpty() else emptyList()
-            LanAntiDetour.filterRelayedPeers(
-                relayedPeers = rawRelayed,
-                cloudDevices = cloudDevices,
-                directLanPeers = visibleDirect,
-            )
-        }
-        lanRelayedPeers = filteredRelayed
+    fun isDevicePaired(deviceId: String): Boolean = deviceTopology.isDevicePaired(deviceId)
 
-        val nextRoutes = LinkedHashMap<String, LanDeviceRoute>(visibleDirect.size + filteredRelayed.size)
-        for (peer in visibleDirect) {
-            nextRoutes[peer.peerDeviceId] = LanDeviceRoute.Direct(peer)
-        }
-        for (relayed in filteredRelayed) {
-            if (relayed.peerDeviceId !in nextRoutes) {
-                nextRoutes[relayed.peerDeviceId] = LanDeviceRoute.Relayed(relayed)
-            }
-        }
-        lanRouteSnapshot = nextRoutes
+    fun isSharedDevice(device: ListDevicesResponseDeviceRecord?): Boolean = deviceTopology.isSharedDevice(device)
 
-        val directRecords = visibleDirect.map { peer ->
-            val runtime = lanRuntimeById[peer.peerDeviceId]
-            val presence = if (runtime?.status == LanPeerConnectionStatus.ONLINE) "online" else "offline"
-            ListDevicesResponseDeviceRecord(
-                id = peer.peerDeviceId,
-                name = peer.name,
-                color = peer.deviceColor,
-                platform = peer.platform.orEmpty(),
-                connectorVersion = "",
-                modeHint = "encrypted",
-                e2ePublicKeyHint = peer.e2ePublicKey,
-                presence = presence,
-                createdAt = peer.addedAt.ifBlank { "1970-01-01T00:00:00Z" },
-                lastSeenAt = peer.lastConnectedAt ?: peer.addedAt.ifBlank { "1970-01-01T00:00:00Z" },
-            )
-        }
-        val relayedRecords = filteredRelayed.map { entry ->
-            ListDevicesResponseDeviceRecord(
-                id = entry.peerDeviceId,
-                name = entry.name,
-                color = entry.deviceColor,
-                platform = entry.platform.orEmpty(),
-                connectorVersion = "",
-                modeHint = "encrypted",
-                e2ePublicKeyHint = entry.e2ePublicKey,
-                presence = if (entry.effectiveOnline) "online" else "offline",
-                createdAt = "1970-01-01T00:00:00Z",
-                lastSeenAt = "1970-01-01T00:00:00Z",
-            )
-        }
-
-        val nextUnified = cloudDevices + directRecords + relayedRecords
-        val changed = nextUnified != devices
-        devices = nextUnified
-        tunnelPool.updateDeviceHints(nextUnified)
-        if (lanOnlyMode && !isSignedInCloud) {
-            devicesLoaded = true
-        }
-        if (notifyWebViews && changed) {
-            pushDevicesToActiveWebViews()
-            publishPushRuntimeSnapshot()
-            refreshLiveUpdatesForDeviceChange()
-        } else if (changed) {
-            publishPushRuntimeSnapshot()
-        }
-    }
-
-    fun isDevicePaired(deviceId: String): Boolean {
-        if (isLanDirectDevice(deviceId)) {
-            return lanRuntimeById[deviceId]?.status != LanPeerConnectionStatus.REVOKED
-        }
-        if (isLanRelayedDevice(deviceId)) {
-            return true
-        }
-        @Suppress("UNUSED_VARIABLE")
-        val rev = trustStoreRevision
-        return trustStore.record(deviceId) != null
-    }
-
-    fun isSharedDevice(device: ListDevicesResponseDeviceRecord?): Boolean =
-        DeviceSync.isSharedDevice(device)
-
-    fun isSharedDevice(deviceId: String): Boolean =
-        DeviceSync.isSharedDevice(devices.firstOrNull { it.id == deviceId })
+    fun isSharedDevice(deviceId: String): Boolean = deviceTopology.isSharedDevice(deviceId)
 
     /** True when the remote device is treated as cloud E2EE-protected in UI (LAN devices have their own Wi-Fi identity). */
     fun isRemoteEncryptedDevice(device: ListDevicesResponseDeviceRecord): Boolean =
-        !isLanDevice(device.id) && DeviceSync.isRemoteEncryptedDevice(device, hasTrust = isDevicePaired(device.id))
+        deviceTopology.isRemoteEncryptedDevice(device)
 
     /** True when the device stays isolated under "Work Devices" (shared OR cloud remote E2EE) and drills into Pane 2. */
     fun isIsolatedSidebarDevice(device: ListDevicesResponseDeviceRecord): Boolean =
-        !isLanDevice(device.id) && DeviceSync.isIsolatedSidebarDevice(device, hasTrust = isDevicePaired(device.id))
+        deviceTopology.isIsolatedSidebarDevice(device)
 
     /**
      * Resolves the effective device color token for rendering:
      * collaborator local preference overrides server color on shared devices.
      */
-    fun resolveDeviceColor(deviceId: String): String? {
-        val dev = devices.firstOrNull { it.id == deviceId }
-        return DeviceSync.resolveEffectiveDeviceColor(
-            deviceId = deviceId,
-            serverColor = dev?.color,
-            isShared = DeviceSync.isSharedDevice(dev),
-            localOverrides = sharedDeviceColors,
-        )
-    }
+    fun resolveDeviceColor(deviceId: String): String? = deviceTopology.resolveDeviceColor(deviceId)
 
-    fun setLocalSharedDeviceColor(deviceId: String, color: String?) {
-        val normalized = DeviceSync.normalizeDeviceColor(color)
-        val next = if (normalized == null) {
-            sharedDeviceColors - deviceId
-        } else {
-            sharedDeviceColors + (deviceId to normalized)
-        }
-        sharedDeviceColors = next
-        persistSharedDeviceColors(activeAccountScopeKey ?: auth.accountScopeKey(), next)
-        pushDevicesToActiveWebViews()
-        refreshLiveUpdatesForDeviceChange()
-    }
+    fun setLocalSharedDeviceColor(deviceId: String, color: String?) =
+        deviceTopology.setLocalSharedDeviceColor(deviceId, color)
 
-    private fun sharedColorsPrefsKey(scopeKey: String): String = "shared_device_colors_${scopeKey.hashCode()}"
-
-    private fun loadSharedDeviceColors(scopeKey: String): Map<String, String> {
-        val raw = prefs.getString(sharedColorsPrefsKey(scopeKey), null) ?: return emptyMap()
-        return runCatching {
-            val obj = AAJson.parseToJsonElement(raw) as? JsonObject ?: return emptyMap()
-            buildMap<String, String> {
-                for ((k, v) in obj) {
-                    val col = DeviceSync.normalizeDeviceColor((v as? JsonPrimitive)?.content)
-                    if (col != null) put(k, col)
-                }
-            }
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun persistSharedDeviceColors(scopeKey: String, map: Map<String, String>) {
-        val encoded = buildJsonObject {
-            for ((k, v) in map) put(k, v)
-        }.toString()
-        prefs.edit().putString(sharedColorsPrefsKey(scopeKey), encoded).apply()
-    }
+    private fun loadSharedDeviceColors(scopeKey: String): Map<String, String> =
+        deviceTopology.loadSharedDeviceColors(scopeKey)
 
     /** True when a locally pinned E2EE device now reports `mode_hint == "normal"` (Scenario 2 anti-downgrade block). */
-    fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
-        if (isLanDevice(device.id)) return false
-        @Suppress("UNUSED_VARIABLE")
-        val rev = trustStoreRevision
-        val rec = trustStore.record(device.id) ?: return false
-        return rec.requireE2ee && device.modeHint == "normal"
-    }
+    fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean =
+        deviceTopology.isDeviceNormalDowngraded(device)
 
-    fun isDeviceAccessible(device: ListDevicesResponseDeviceRecord): Boolean {
-        if (device.presence != "online") return false
-        if (isDeviceDowngraded(device)) return false
-        return if (device.modeHint == "encrypted") isDevicePaired(device.id) else true
-    }
+    fun isDeviceAccessible(device: ListDevicesResponseDeviceRecord): Boolean =
+        deviceTopology.isDeviceAccessible(device)
 
-    fun isDeviceDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
-        if (isLanDevice(device.id)) return false
-        @Suppress("UNUSED_VARIABLE")
-        val rev = trustStoreRevision
-        val rec = trustStore.record(device.id) ?: return false
-        if (rec.requireE2ee && device.modeHint != "encrypted") return true
-        val hint = device.e2ePublicKeyHint
-        return !hint.isNullOrBlank() && hint != rec.devicePub
-    }
+    fun isDeviceDowngraded(device: ListDevicesResponseDeviceRecord): Boolean =
+        deviceTopology.isDeviceDowngraded(device)
 
     /**
      * Unified device display name fallback order (PR #1046):
      * `settings.device_name` -> control-plane `device.name` -> `status.device_name` -> cleaned `hostname` -> `device_id`.
      */
-    fun resolveDeviceName(deviceId: String): String {
-        val dev = devices.firstOrNull { it.id == deviceId }
-        val info = deviceInfoById[deviceId]
-        return DeviceSync.resolveDeviceDisplayName(
-            settingsName = info?.settings?.deviceName,
-            deviceName = dev?.name,
-            statusName = info?.status?.deviceName,
-            hostname = info?.status?.hostname,
-            deviceId = deviceId,
-        )
-    }
+    fun resolveDeviceName(deviceId: String): String = deviceTopology.resolveDeviceName(deviceId)
 
     fun pairedClientsRevision(deviceId: String): Int =
         deviceInfoById[deviceId]?.pairedClientsRevision ?: 0
@@ -2271,328 +1691,19 @@ class AppState(
         launchInAccountScope { refreshAllSessions() }
     }
 
-    private fun applyDeviceEvent(ev: WatchDevicesEvent) {
-        when (ev.type) {
-            "snapshot" -> applyDevicesSnapshot(ev.devices.orEmpty())
-            "upsert" -> {
-                val nextDev = ev.device ?: return
-                applyDeviceUpsert(nextDev)
-            }
-            "remove" -> {
-                val id = ev.deviceId ?: return
-                applyDeviceRemoved(id)
-            }
-            else -> return
-        }
-    }
+    private fun applyDeviceEvent(ev: WatchDevicesEvent) = deviceTopology.applyDeviceEvent(ev)
 
-    private fun applyDevicesSnapshot(nextList: List<ListDevicesResponseDeviceRecord>) {
-        val prevById = cloudDevices.associateBy { it.id }
-        val nextCloudIds = nextList.map { it.id }.toSet()
+    private fun applyDevicesSnapshot(nextList: List<ListDevicesResponseDeviceRecord>) =
+        deviceTopology.applyDevicesSnapshot(nextList)
 
-        // Clean up any cloud device that disappeared from the authoritative snapshot (never touch LAN peers).
-        for (oldId in prevById.keys) {
-            if (oldId !in nextCloudIds && !isLanDevice(oldId)) {
-                cleanupRemovedDevice(oldId)
-            }
-        }
-        val staleRelayedHosts = cloudRelayedByHost.keys.filter { it !in nextCloudIds }
-        if (staleRelayedHosts.isNotEmpty()) {
-            val stalePeerIds = staleRelayedHosts.flatMap { cloudRelayedByHost[it].orEmpty().map { p -> p.peerDeviceId } }
-            cloudRelayedByHost = cloudRelayedByHost.filterKeys { it in nextCloudIds }
-            staleRelayedHosts.forEach { cloudLanListUnsupported.remove(it) }
-            stalePeerIds.forEach { pid ->
-                if (pid !in nextCloudIds && !isLanDirectDevice(pid)) {
-                    cleanupRemovedDevice(pid)
-                }
-            }
-        }
+    internal fun applyDeviceUpsert(nextDev: ListDevicesResponseDeviceRecord) =
+        deviceTopology.applyDeviceUpsert(nextDev)
 
-        cloudDevices = nextList
-        recomputeUnifiedDevices(notifyWebViews = false)
-        scheduleDevicesPersist(nextList)
-        syncTrustHintsAndAppearance(nextList)
+    internal fun applyDeviceRemoved(deviceId: String) = deviceTopology.applyDeviceRemoved(deviceId)
 
-        if (prevById.isNotEmpty()) {
-            for (dev in nextList) {
-                applyDeviceTransition(prevById[dev.id], dev, skipNormalRefresh = true)
-            }
-        }
-        val retainedIds = devices.map { it.id }.toSet()
-        // Record blocked downgrade state on cold snapshot so inline error banners stay aligned with modal dialog.
-        var nextErrMap = encryptedConnectionErrorByDevice.filterKeys { it in retainedIds }
-        for (dev in nextList) {
-            if (isDeviceNormalDowngraded(dev)) {
-                nextErrMap = nextErrMap + (dev.id to NORMAL_DOWNGRADE_BLOCKED_MSG)
-            }
-        }
+    internal fun cleanupRemovedDevice(deviceId: String) = deviceTopology.cleanupRemovedDevice(deviceId)
 
-        mergeState = SessionMerge.retainDevices(mergeState, retainedIds)
-        projectsStore.retainDevices(currentProjectAccountScope(), retainedIds)
-        projectsByDevice = projectsStore.snapshotMap()
-        sessionMetaMutations.retainDevices(retainedIds)
-        deviceInfoById = deviceInfoById.filterKeys { it in retainedIds }
-        sortModeByDevice = sortModeByDevice.filterKeys { it in retainedIds }
-        encryptedConnectionErrorByDevice = nextErrMap
-
-        syncDeviceWatchers(forceRebuild = false)
-        refreshAllDeviceProjects()
-        scope.launch { refreshCloudRelayedPeers() }
-        pushDevicesToActiveWebViews()
-        refreshLiveUpdatesForDeviceChange()
-    }
-
-    private fun applyDeviceUpsert(nextDev: ListDevicesResponseDeviceRecord) {
-        val prevDev = cloudDevices.firstOrNull { it.id == nextDev.id }
-        val nextList = if (prevDev != null) {
-            cloudDevices.map { if (it.id == nextDev.id) nextDev else it }
-        } else {
-            cloudDevices + nextDev
-        }
-        cloudDevices = nextList
-        recomputeUnifiedDevices(notifyWebViews = false)
-        scheduleDevicesPersist(nextList)
-        syncTrustHintsAndAppearance(listOf(nextDev))
-
-        val transition = applyDeviceTransition(prevDev, nextDev, skipNormalRefresh = false)
-        if (!DeviceSync.isSharedDevice(nextDev) && nextDev.presence == "online" && isDeviceAccessible(nextDev)) {
-            if (prevDev == null || prevDev.presence != "online" || transition.shouldAutoReconnectEncrypted || transition.shouldRefreshNormalOnline) {
-                cloudLanListUnsupported.remove(nextDev.id)
-                scope.launch { refreshCloudRelayedPeers(nextDev.id) }
-            }
-        }
-        syncDeviceWatchers(forceRebuild = false)
-        if (transition.appearanceChanged ||
-            prevDev == null ||
-            prevDev.presence != nextDev.presence ||
-            prevDev.modeHint != nextDev.modeHint ||
-            prevDev.ownership != nextDev.ownership ||
-            prevDev.ownerDisplayName != nextDev.ownerDisplayName
-        ) {
-            pushDevicesToActiveWebViews()
-            refreshLiveUpdatesForDeviceChange()
-        }
-    }
-
-    private fun applyDeviceRemoved(deviceId: String) {
-        val orphanedRelayedIds = cloudRelayedByHost[deviceId].orEmpty().map { it.peerDeviceId }
-        cloudRelayedByHost = cloudRelayedByHost - deviceId
-        cloudLanListUnsupported.remove(deviceId)
-        cleanupRemovedDevice(deviceId)
-        cloudDevices = cloudDevices.filterNot { it.id == deviceId }
-        recomputeUnifiedDevices(notifyWebViews = false)
-        scheduleDevicesPersist(cloudDevices)
-        val remainingIds = devices.map { it.id }.toSet()
-        for (pid in orphanedRelayedIds) {
-            if (pid !in remainingIds) {
-                cleanupRemovedDevice(pid)
-            }
-        }
-        pushDevicesToActiveWebViews()
-        refreshLiveUpdatesForDeviceChange()
-    }
-
-    private fun cleanupRemovedDevice(deviceId: String) {
-        deviceSessionWatchers.remove(deviceId)?.cancel()
-        deviceWatchers.remove(deviceId)?.cancel()
-        deviceWatchUnsupported.remove(deviceId)
-        slicePersistJobs.remove(deviceId)?.cancel()
-        tunnelPool.removeDeviceHints(deviceId)
-        scope.launch { tunnelPool.invalidate(deviceId) }
-        if (trustStore.record(deviceId) != null) {
-            val targetTrust = trustStore
-            scope.launch {
-                withContext(Dispatchers.IO) { targetTrust.remove(deviceId) }
-                if (trustStore === targetTrust) trustStoreRevision += 1
-            }
-        }
-        if (deviceId in sharedDeviceColors) {
-            val nextColors = sharedDeviceColors - deviceId
-            sharedDeviceColors = nextColors
-            persistSharedDeviceColors(activeAccountScopeKey ?: auth.accountScopeKey(), nextColors)
-        }
-        deviceInfoById = deviceInfoById - deviceId
-        deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
-        deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
-        projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
-        projectsByDevice = projectsStore.snapshotMap()
-        sessionMetaMutations.onDeviceRemoved(deviceId)
-        sortModeByDevice = sortModeByDevice - deviceId
-        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
-        activatedEncryptedDevices.remove(deviceId)
-        subscriptionUsageStore.invalidateDevice(deviceId)
-        mergeState = SessionMerge.removeDevice(mergeState, deviceId)
-        removeSessionSliceAsync(deviceId)
-        if (deviceSettingsRequest?.deviceId == deviceId) {
-            closeDeviceSettingsSheet()
-        }
-        val conv = destination as? PrimaryDestination.Conversation
-        if (conv?.deviceId == deviceId) {
-            stopConversationWatch(clearState = true)
-            destination = PrimaryDestination.NewSession()
-        } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId ||
-            (destination as? PrimaryDestination.NewSession)?.deviceId == deviceId
-        ) {
-            destination = PrimaryDestination.NewSession()
-        }
-    }
-
-    private fun syncTrustHintsAndAppearance(list: List<ListDevicesResponseDeviceRecord>) {
-        var nextInfoMap = deviceInfoById
-        for (dev in list) {
-            updateTrustNameHintAsync(dev.id, dev.name)
-            val currentInfo = nextInfoMap[dev.id]
-            if (currentInfo != null) {
-                val patched = currentInfo.patchAppearance(
-                    name = dev.name,
-                    hasColorPatch = true,
-                    color = dev.color,
-                )
-                if (patched !== currentInfo) {
-                    nextInfoMap = nextInfoMap + (dev.id to patched)
-                }
-            }
-        }
-        if (nextInfoMap !== deviceInfoById) {
-            deviceInfoById = nextInfoMap
-        }
-    }
-
-    private fun applyDeviceTransition(
-        prevDev: ListDevicesResponseDeviceRecord?,
-        nextDev: ListDevicesResponseDeviceRecord,
-        skipNormalRefresh: Boolean,
-    ): dev.agentsanywhere.v3.core.sync.DeviceUpsertTransition {
-        val id = nextDev.id
-        val hasTrust = isDevicePaired(id)
-        val isActivatedEncrypted = hasTrust && (id in activatedEncryptedDevices)
-        val transition = DeviceSync.classifyDeviceUpsertTransition(
-            prev = prevDev,
-            next = nextDev,
-            hasTrust = hasTrust,
-            isActivatedEncrypted = isActivatedEncrypted,
-        )
-
-        if (transition.wentOffline) {
-            deviceSessionWatchers.remove(id)?.cancel()
-            deviceWatchers.remove(id)?.cancel()
-            scope.launch { tunnelPool.invalidate(id) }
-            sessionMetaMutations.onDeviceDisconnected(id)
-            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
-            deviceInfoById[id]?.let { existing ->
-                deviceInfoById = deviceInfoById + (id to existing.clearError())
-            }
-            // Preserve cached sessions read-only while marking slice offline & stale.
-            mergeState = SessionMerge.markDeviceOffline(mergeState, id)
-            conversationRuntime.onDeviceWentOffline(id)
-        }
-
-        if (transition.switchedToEncryptedUnpaired) {
-            // E2EE zero-plaintext-residue redline: close tunnel and purge all cached plaintext data.
-            deviceSessionWatchers.remove(id)?.cancel()
-            deviceWatchers.remove(id)?.cancel()
-            slicePersistJobs.remove(id)?.cancel()
-            scope.launch { tunnelPool.invalidate(id) }
-            deviceInfoById = deviceInfoById - id
-            deviceUsageSupportedAgents = deviceUsageSupportedAgents - id
-            deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - id
-            projectsStore.removeDevice(currentProjectAccountScope(), id)
-            projectsByDevice = projectsStore.snapshotMap()
-            sessionMetaMutations.onDeviceRemoved(id)
-            sortModeByDevice = sortModeByDevice - id
-            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
-            mergeState = SessionMerge.removeDevice(mergeState, id)
-            removeSessionSliceAsync(id)
-            val conv = destination as? PrimaryDestination.Conversation
-            if (conv?.deviceId == id) {
-                stopConversationWatch(clearState = true)
-                sasPairingSheet = SasPairingUiState.Ready(id, resolveDeviceName(id))
-            }
-            val openDev = destination as? PrimaryDestination.Device
-            if (openDev?.deviceId == id) {
-                replayCurrentRouteToMain()
-            }
-        }
-
-        if (transition.switchedToNormal) {
-            deviceSessionWatchers.remove(id)?.cancel()
-            deviceWatchers.remove(id)?.cancel()
-            scope.launch { tunnelPool.invalidate(id) }
-            sessionMetaMutations.onDeviceDisconnected(id)
-            if (hasTrust) {
-                // Anti-downgrade invariant: NEVER silently downgrade a pinned E2EE device to plaintext!
-                dismissedNormalFallbackIds = dismissedNormalFallbackIds - id
-                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to NORMAL_DOWNGRADE_BLOCKED_MSG)
-                val existingInfo = deviceInfoById[id] ?: CachedDeviceInfoState()
-                deviceInfoById = deviceInfoById + (id to existingInfo.withError(PairingErrorCode.E2E_REQUIRED_LOCALLY.wire, NORMAL_DOWNGRADE_BLOCKED_MSG))
-                val conv = destination as? PrimaryDestination.Conversation
-                if (conv?.deviceId == id) {
-                    stopConversationWatch(clearState = false)
-                    activeConversationErrorBanner = NORMAL_DOWNGRADE_BLOCKED_MSG
-                }
-                val openDev = destination as? PrimaryDestination.Device
-                if (openDev?.deviceId == id) {
-                    replayCurrentRouteToMain()
-                }
-            } else {
-                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
-                deviceInfoById[id]?.let { existing ->
-                    deviceInfoById = deviceInfoById + (id to existing.clearError())
-                }
-            }
-        }
-
-        if (transition.shouldAutoReconnectEncrypted) {
-            deviceWatchUnsupported.remove(id)
-            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
-            deviceInfoById[id]?.let { existing ->
-                deviceInfoById = deviceInfoById + (id to existing.clearError())
-            }
-            scope.launch {
-                val ok = try {
-                    tunnelPool.tunnel(id, forceRefresh = true)
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (err: PairingException) {
-                    if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
-                        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to err.message)
-                    }
-                    false
-                } catch (err: Throwable) {
-                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (id to (err.message ?: "重连加密设备失败"))
-                    false
-                }
-                if (ok) {
-                    refreshDeviceProjects(id)
-                    restartWatchersForDevice(id)
-                    val conv = destination as? PrimaryDestination.Conversation
-                    if (conv?.deviceId == id) {
-                        reconnectActiveConversation(force = false)
-                    }
-                }
-            }
-        }
-
-        if (transition.shouldRefreshNormalOnline && !skipNormalRefresh) {
-            deviceWatchUnsupported.remove(id)
-            deviceInfoById[id]?.let { existing ->
-                deviceInfoById = deviceInfoById + (id to existing.clearError())
-            }
-            scope.launch {
-                refreshDeviceProjects(id)
-                restartWatchersForDevice(id)
-                val conv = destination as? PrimaryDestination.Conversation
-                if (conv?.deviceId == id) {
-                    reconnectActiveConversation(force = false)
-                }
-            }
-        }
-
-        return transition
-    }
-
-    private fun cancelAllDeviceWatchers() {
+    internal fun cancelAllDeviceWatchers() {
         val sessionJobs = deviceSessionWatchers.values.toList()
         deviceSessionWatchers.clear()
         sessionJobs.forEach { it.cancel() }
@@ -2602,7 +1713,7 @@ class AppState(
         devJobs.forEach { it.cancel() }
     }
 
-    private fun restartWatchersForDevice(deviceId: String) {
+    internal fun restartWatchersForDevice(deviceId: String) {
         if (debugDemoActive || !shouldKeepSessionWatchersAlive) return
         val dev = devices.firstOrNull { it.id == deviceId } ?: return
         if (!isDeviceAccessible(dev)) return
@@ -2620,7 +1731,7 @@ class AppState(
         }
     }
 
-    private fun syncDeviceWatchers(forceRebuild: Boolean) {
+    internal fun syncDeviceWatchers(forceRebuild: Boolean) {
         if (debugDemoActive || !shouldKeepSessionWatchersAlive) return
         val desired = devices.filter(::isDeviceAccessible).map { it.id }.toSet()
         for (existingId in deviceSessionWatchers.keys.toList()) {
@@ -3056,7 +2167,7 @@ class AppState(
         }
     }
 
-    private fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
+    internal fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
         val targetCache = cache
         devicesPersistJob?.cancel()
         devicesPersistJob = launchInAccountScope {
@@ -3065,12 +2176,12 @@ class AppState(
         }
     }
 
-    private fun removeSessionSliceAsync(deviceId: String) {
+    internal fun removeSessionSliceAsync(deviceId: String) {
         val targetCache = cache
         ioScope.launch { targetCache.removeSessionSlice(deviceId) }
     }
 
-    private fun updateTrustNameHintAsync(deviceId: String, name: String?) {
+    internal fun updateTrustNameHintAsync(deviceId: String, name: String?) {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val targetTrust = trustStore
         val existing = targetTrust.record(deviceId) ?: return
@@ -3102,7 +2213,7 @@ class AppState(
         if (debugDemoActive) return
         scope.launch {
             if (isSignedInCloud) {
-                cloudLanListUnsupported.clear()
+                lanTopology.clearCloudLanListUnsupported()
                 runCatching {
                     val list = control.listDevices()
                     devicesLoaded = true
@@ -3172,7 +2283,7 @@ class AppState(
         syncLiveUpdateFromMerged()
     }
 
-    private fun refreshAllDeviceProjects() {
+    internal fun refreshAllDeviceProjects() {
         for (dev in devices) {
             if (isDeviceAccessible(dev)) {
                 scope.launch { refreshDeviceProjects(dev.id) }
@@ -3180,7 +2291,7 @@ class AppState(
         }
     }
 
-    private fun currentProjectAccountScope(): String =
+    internal fun currentProjectAccountScope(): String =
         activeAccountScopeKey
             ?: if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE else DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
 
@@ -3721,7 +2832,7 @@ class AppState(
     private fun pairedDeviceIdsForBridge(): List<String> =
         devices.filter { isDevicePaired(it.id) }.map { it.id }
 
-    private fun pushDevicesToActiveWebViews() {
+    internal fun pushDevicesToActiveWebViews() {
         val dest = destination
         if (!webPool.main.isReady) return
         when (dest) {
@@ -3787,7 +2898,7 @@ class AppState(
         }
     }
 
-    private fun refreshLiveUpdatesForDeviceChange() {
+    internal fun refreshLiveUpdatesForDeviceChange() {
         val activeConv = destination as? PrimaryDestination.Conversation
         if (activeConv != null && activeSession != null) {
             syncLiveUpdateFromActive(activeConv.deviceId, activeConv.sessionId)
@@ -4011,7 +3122,7 @@ class AppState(
     // ── Active Conversation AAP Streaming, 3-Stage Sync Lifecycle (`8c18f8eca`), Todo Slot Watch & Actions ──
     // Delegates cleanly to `ConversationRuntimeController` (owns `conversationScope`) & `ConversationActionExecutor`.
 
-    private fun stopConversationWatch(clearState: Boolean) =
+    internal fun stopConversationWatch(clearState: Boolean) =
         conversationRuntime.stopWatch(clearState = clearState)
 
     private fun prepareConversationForForegroundResume(awayDurationMs: Long) =
@@ -4453,419 +3564,81 @@ class AppState(
         evaluateBackgroundKeepAlive()
     }
 
-    // ── Commit-Reveal 8-Digit SAS Pairing ──
+    // ── Commit-Reveal 8-Digit SAS Pairing, Revocation, Trust Cleanup, Sharing & Normal-Mode Fallback ──
+    // Delegates cleanly to `DeviceTrustAndShareController` (owns `sasPairingScope` & revocation subscription).
 
-    fun startSasPairing(deviceId: String, deviceName: String) {
-        sasPollJob?.cancel()
-        sasPairingSheet = SasPairingUiState.WaitingAllow(deviceId, deviceName, pairingId = "")
-        sasPollJob = launchInAccountScope {
-            try {
-                val started = sasCoordinator.start(deviceId, deviceLabel)
-                sasPairingSheet = SasPairingUiState.WaitingAllow(deviceId, deviceName, started.pairingId)
-                while (isActive) {
-                    delay(1_000L)
-                    val poll = sasCoordinator.poll(deviceId, started.pairingId)
-                    val challenge = poll.challenge
-                    if (challenge != null) {
-                        sasPairingSheet = SasPairingUiState.ConfirmCode(
-                            deviceId = deviceId,
-                            deviceName = deviceName,
-                            challenge = challenge,
-                            remoteStatus = poll.status,
-                        )
-                    } else {
-                        val current = sasPairingSheet
-                        if (current is SasPairingUiState.ConfirmCode) {
-                            sasPairingSheet = current.copy(remoteStatus = poll.status)
-                        }
-                    }
-                    if (poll.status == "approved" && sasPairingSheet is SasPairingUiState.ConfirmCode) {
-                        // Host has already confirmed; stop polling and wait for local human confirmation.
-                        return@launchInAccountScope
-                    }
-                    if (poll.status in setOf("rejected", "expired", "invalidated")) {
-                        sasPairingSheet = SasPairingUiState.Failed(
-                            deviceId = deviceId,
-                            deviceName = deviceName,
-                            message = when (poll.status) {
-                                "rejected" -> "对方拒绝了本次配对请求"
-                                "expired" -> "配对已超时，请重新发起"
-                                else -> "配对校验失败，请重新发起"
-                            },
-                        )
-                        return@launchInAccountScope
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                sasPairingSheet = SasPairingUiState.Failed(
-                    deviceId = deviceId,
-                    deviceName = deviceName,
-                    message = err.message ?: "发起配对失败",
-                )
-            }
-        }
-    }
+    fun startSasPairing(deviceId: String, deviceName: String) =
+        deviceTrust.startSasPairing(deviceId, deviceName)
 
-    fun confirmSasCodeMatch() {
-        val current = sasPairingSheet as? SasPairingUiState.ConfirmCode ?: return
-        if (current.confirming) return
-        sasPairingSheet = current.copy(confirming = true)
-        sasPollJob?.cancel()
-        sasPollJob = launchInAccountScope {
-            try {
-                // Wait for the host device to reach `"approved"` BEFORE attempting Noise_IK verification
-                // (mirrors Web `pair-device-dialog.tsx` & iOS `SASPairingView.swift`), so clicking Confirm
-                // on Android before clicking Confirm on the computer never fails prematurely.
-                sasCoordinator.awaitHostApproval(
-                    deviceId = current.deviceId,
-                    pairingId = current.challenge.pairingId,
-                    initialStatus = current.remoteStatus,
-                    pollIntervalMs = 1_000L,
-                    maxAttempts = 120,
-                    onStatus = { status ->
-                        val active = sasPairingSheet
-                        if (active is SasPairingUiState.ConfirmCode && active.deviceId == current.deviceId) {
-                            sasPairingSheet = active.copy(remoteStatus = status)
-                        }
-                    },
-                )
-                sasCoordinator.confirmAndVerify(
-                    deviceId = current.deviceId,
-                    devicePub = current.challenge.devicePub,
-                    deviceNameHint = resolveDeviceName(current.deviceId),
-                ) {
-                    try {
-                        tunnelPool.verifyPairedConnection(current.deviceId)
-                    } catch (firstErr: PairingException) {
-                        if (firstErr.code != PairingErrorCode.E2E_HANDSHAKE_FAILED) throw firstErr
-                        // Brief propagation grace retry right after host writes paired_clients.
-                        delay(400L)
-                        tunnelPool.verifyPairedConnection(current.deviceId)
-                    }
-                }
-                activatedEncryptedDevices.add(current.deviceId)
-                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - current.deviceId
-                trustStoreRevision += 1
-                sasPairingSheet = SasPairingUiState.Paired(current.deviceId, resolveDeviceName(current.deviceId))
-                syncDeviceWatchers(forceRebuild = true)
-                refreshDeviceProjects(current.deviceId)
-                pushDevicesToActiveWebViews()
-                if ((destination as? PrimaryDestination.Device)?.deviceId == current.deviceId) {
-                    replayCurrentRouteToMain()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                sasPairingSheet = SasPairingUiState.Failed(
-                    deviceId = current.deviceId,
-                    deviceName = current.deviceName,
-                    message = err.message ?: "加密握手验证失败",
-                )
-            }
-        }
-    }
+    fun confirmSasCodeMatch() = deviceTrust.confirmSasCodeMatch()
 
-    fun dismissSasPairing() {
-        sasPollJob?.cancel()
-        when (val current = sasPairingSheet) {
-            is SasPairingUiState.WaitingAllow -> if (current.pairingId.isNotEmpty()) sasCoordinator.cancel(current.pairingId)
-            is SasPairingUiState.ConfirmCode -> if (current.challenge.pairingId.isNotEmpty()) sasCoordinator.cancel(current.challenge.pairingId)
-            else -> Unit
-        }
-        sasPairingSheet = null
-    }
+    fun dismissSasPairing() = deviceTrust.dismissSasPairing()
 
-    private fun wireTunnelPoolRevocation() {
-        tunnelRevokedEffectDispose?.invoke()
-        val targetScope = accountScope
-        val unsub = tunnelPool.addClientRevokedListener { revokedDeviceId ->
-            launchInAccountScope(targetScope) { onClientRevokedFromTunnel(revokedDeviceId) }
-        }
-        tunnelRevokedEffectDispose = targetScope.effect { unsub() }
-    }
+    private fun wireTunnelPoolRevocation() = deviceTrust.wireTunnelPoolRevocation()
 
-    /**
-     * Scenario 1 Path 1 — Remote revocation (`client_revoked`, `client_not_paired`, or server
-     * `e2e_handshake_failed` with unchanged `device_pub`).
-     * Strictly guarded against `mode_hint == "normal"` (Scenario 2 downgrade protection).
-     */
-    internal suspend fun onClientRevokedFromTunnel(deviceId: String) {
-        if (!revokingDeviceIds.add(deviceId)) return
-        try {
-            if (isLanDirectDevice(deviceId)) {
-                handleDirectLanFailed(
-                    peerDeviceId = deviceId,
-                    err = PairingException(PairingErrorCode.TUNNEL_REVOKED, "这台电脑已移除本机的内网配对权限，请重新配对。"),
-                    revoked = true,
-                )
-                return
-            }
-            if (isLanRelayedDevice(deviceId)) return
-            if (!isDevicePaired(deviceId)) return
-            val dev = devices.firstOrNull { it.id == deviceId }
-            if (dev != null && dev.modeHint == "normal") return
-            val deviceName = resolveDeviceName(deviceId)
-            removeLocalDeviceTrust(deviceId)
-            val notice = "「$deviceName」已移除本端访问权限，请重新配对后再连接。"
-            showToast(notice, "warning")
-            if (dev == null || dev.presence == "online") {
-                val currentPairing = sasPairingSheet
-                val alreadyShowingForDevice = when (currentPairing) {
-                    is SasPairingUiState.Ready -> currentPairing.deviceId == deviceId
-                    is SasPairingUiState.WaitingAllow -> currentPairing.deviceId == deviceId
-                    is SasPairingUiState.ConfirmCode -> currentPairing.deviceId == deviceId
-                    else -> false
-                }
-                if (!alreadyShowingForDevice) {
-                    sasPairingSheet = SasPairingUiState.Ready(
-                        deviceId = deviceId,
-                        deviceName = deviceName,
-                        notice = notice,
-                    )
-                }
-            }
-        } finally {
-            revokingDeviceIds.remove(deviceId)
-        }
-    }
+    internal suspend fun onClientRevokedFromTunnel(deviceId: String) =
+        deviceTrust.onClientRevokedFromTunnel(deviceId)
 
-    /**
-     * Unified local trust cleanup mirroring Web v3 `removeLocalDeviceTrust(deviceId)`:
-     * closes the device tunnel & background watchers, clears E2EE pin, purges local session/device/project
-     * caches, resets UI error state, and refreshes active WebViews.
-     */
-    suspend fun removeLocalDeviceTrust(deviceId: String) {
-        deviceSessionWatchers.remove(deviceId)?.cancel()
-        deviceWatchers.remove(deviceId)?.cancel()
-        deviceWatchUnsupported.remove(deviceId)
-        slicePersistJobs.remove(deviceId)?.cancel()
-        tunnelPool.invalidate(deviceId)
-        val targetTrust = trustStore
-        withContext(Dispatchers.IO) { targetTrust.remove(deviceId) }
-        trustStoreRevision += 1
-        activatedEncryptedDevices.remove(deviceId)
-        encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
-        deviceInfoById = deviceInfoById - deviceId
-        deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
-        deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
-        projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
-        projectsByDevice = projectsStore.snapshotMap()
-        sessionMetaMutations.onDeviceRemoved(deviceId)
-        sortModeByDevice = sortModeByDevice - deviceId
-        subscriptionUsageStore.invalidateDevice(deviceId)
-        mergeState = SessionMerge.removeDevice(mergeState, deviceId)
-        removeSessionSliceAsync(deviceId)
-        val conv = destination as? PrimaryDestination.Conversation
-        if (conv?.deviceId == deviceId) {
-            stopConversationWatch(clearState = true)
-            activeConversationErrorBanner = null
-        }
-        pushDevicesToActiveWebViews()
-        refreshLiveUpdatesForDeviceChange()
-        if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
-            replayCurrentRouteToMain()
-        }
-    }
+    suspend fun removeLocalDeviceTrust(deviceId: String) =
+        deviceTrust.removeLocalDeviceTrust(deviceId)
 
-    /** Opens the native two-step confirmation dialog before unpairing [deviceId]. */
-    fun requestUnpairDeviceConfirm(deviceId: String) {
-        if (!isDevicePaired(deviceId)) return
-        unpairConfirmDeviceId = deviceId
-    }
+    fun requestUnpairDeviceConfirm(deviceId: String) =
+        deviceTrust.requestUnpairDeviceConfirm(deviceId)
 
-    fun dismissUnpairDeviceConfirm() {
-        if (!unpairingDevice) {
-            unpairConfirmDeviceId = null
-        }
-    }
+    fun dismissUnpairDeviceConfirm() = deviceTrust.dismissUnpairDeviceConfirm()
 
-    /**
-     * Confirms local unpair for [deviceId] after secondary user confirmation.
-     * Optionally attempts best-effort remote `aa.v3.Device/revoke_paired_client` when [revokeRemote] is true.
-     */
-    fun confirmUnpairDevice(deviceId: String, revokeRemote: Boolean = false) {
-        if (unpairingDevice) return
-        unpairingDevice = true
-        scope.launch {
-            try {
-                val deviceName = resolveDeviceName(deviceId)
-                if (revokeRemote) {
-                    val dev = devices.firstOrNull { it.id == deviceId }
-                    if (dev != null && isDeviceAccessible(dev)) {
-                        runCatching {
-                            val myPub = identityStore.publicKey()
-                            tunnelPool.withDeviceClient(deviceId) { it.revokePairedClient(clientPubKey = myPub) }
-                        }
-                    }
-                }
-                removeLocalDeviceTrust(deviceId)
-                unpairConfirmDeviceId = null
-                showToast("已取消与「$deviceName」的配对")
-            } finally {
-                unpairingDevice = false
-            }
-        }
-    }
+    fun confirmUnpairDevice(deviceId: String, revokeRemote: Boolean = false) =
+        deviceTrust.confirmUnpairDevice(deviceId, revokeRemote)
 
-    fun removeDeviceTrust(deviceId: String) {
-        scope.launch {
-            val deviceName = resolveDeviceName(deviceId)
-            removeLocalDeviceTrust(deviceId)
-            showToast("已移除「$deviceName」的加密配对记录")
-        }
-    }
-
-    // ── Device Sharing REST Actions (`server-v3` PR #1063) ──
+    fun removeDeviceTrust(deviceId: String) = deviceTrust.removeDeviceTrust(deviceId)
 
     suspend fun listDeviceShares(deviceId: String): DeviceSharesListResponse =
-        auth.listDeviceShares(deviceId)
+        deviceTrust.listDeviceShares(deviceId)
 
     suspend fun createDeviceShareInvite(
         deviceId: String,
         inviteeEmail: String? = null,
         expiresInHours: Int? = 168,
         maxUses: Int? = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
-    ): CreateShareInviteResponse {
-        if (!debugDemoActive) telemetry.recordFeatureUsed("device_share")
-        return auth.createDeviceShareInvite(
-            deviceId = deviceId,
-            req = CreateShareInviteRequest(
-                inviteeEmail = inviteeEmail?.trim()?.takeIf { it.isNotEmpty() },
-                expiresInHours = expiresInHours,
-                maxUses = maxUses,
-            ),
-        )
-    }
+    ): CreateShareInviteResponse =
+        deviceTrust.createDeviceShareInvite(deviceId, inviteeEmail, expiresInHours, maxUses)
 
     suspend fun disableAllDeviceSharing(
         deviceId: String,
         shares: List<dev.agentsanywhere.v3.core.auth.DeviceShareMemberView>,
         invites: List<dev.agentsanywhere.v3.core.auth.DeviceShareInviteView>,
-    ): DeviceSync.DisableAllDeviceSharingResult = DeviceSync.disableAllDeviceSharing(
-        shares = shares,
-        invites = invites,
-        revokeShare = { shareId -> auth.revokeDeviceShare(deviceId, shareId) },
-        revokeInvite = { inviteId -> auth.revokeDeviceShareInvite(deviceId, inviteId).ok },
-    )
+    ): DeviceSync.DisableAllDeviceSharingResult =
+        deviceTrust.disableAllDeviceSharing(deviceId, shares, invites)
 
     suspend fun revokeDeviceShareInvite(deviceId: String, inviteId: String): Boolean =
-        auth.revokeDeviceShareInvite(deviceId, inviteId).ok
+        deviceTrust.revokeDeviceShareInvite(deviceId, inviteId)
 
     suspend fun revokeDeviceShare(deviceId: String, shareId: String): RevokeShareResponse =
-        auth.revokeDeviceShare(deviceId, shareId)
+        deviceTrust.revokeDeviceShare(deviceId, shareId)
 
     suspend fun previewShareInvite(token: String): ShareInvitePreviewResponse =
-        auth.previewShareInvite(token)
+        deviceTrust.previewShareInvite(token)
 
-    suspend fun acceptShareInvite(token: String): AcceptShareInviteResponse {
-        val resp = auth.acceptShareInvite(token)
-        applyDeviceUpsert(resp.device)
-        return resp
-    }
+    suspend fun acceptShareInvite(token: String): AcceptShareInviteResponse =
+        deviceTrust.acceptShareInvite(token)
 
-    suspend fun leaveSharedDevice(deviceId: String) {
-        val name = resolveDeviceName(deviceId)
-        auth.leaveSharedDevice(deviceId)
-        removeLocalDeviceTrust(deviceId)
-        applyDeviceRemoved(deviceId)
-        deviceSettingsRequest = null
-        showToast("已退出「$name」的共享。", "success")
-    }
+    suspend fun leaveSharedDevice(deviceId: String) =
+        deviceTrust.leaveSharedDevice(deviceId)
 
-    suspend fun deleteDevice(deviceId: String) {
-        if (isLanDirectDevice(deviceId)) {
-            removeLanPeer(deviceId)
-            return
-        }
-        val name = resolveDeviceName(deviceId)
-        val ok = control.deleteDevice(deviceId)
-        if (!ok) {
-            throw IllegalStateException("登出设备失败，请稍后重试")
-        }
-        applyDeviceRemoved(deviceId)
-        closeDeviceSettingsSheet()
-        showToast("已在「$name」上登出。", "success")
-    }
+    suspend fun deleteDevice(deviceId: String) =
+        deviceTrust.deleteDevice(deviceId)
 
-    /** Scenario 2: Re-opens the explicit downgrade confirmation dialog even if previously dismissed this session. */
-    fun requestNormalFallbackConfirm(deviceId: String) {
-        if (normalModeDowngradeDevices.any { it.id == deviceId }) {
-            manualNormalFallbackDeviceId = deviceId
-        }
-    }
+    fun requestNormalFallbackConfirm(deviceId: String) =
+        deviceTrust.requestNormalFallbackConfirm(deviceId)
 
-    fun dismissNormalFallbackConfirm(deviceId: String) {
-        if (confirmingNormalFallback) return
-        if (manualNormalFallbackDeviceId == deviceId) {
-            manualNormalFallbackDeviceId = null
-        }
-        dismissedNormalFallbackIds = dismissedNormalFallbackIds + deviceId
-    }
+    fun dismissNormalFallbackConfirm(deviceId: String) =
+        deviceTrust.dismissNormalFallbackConfirm(deviceId)
 
-    /**
-     * Scenario 2 (`confirmNormalModeFallback`): ONLY called after explicit destructive user confirmation.
-     * Clears the old E2EE pin & encrypted caches, then reconnects in Standard Protection and refreshes
-     * sessions, projects, watchers, and active conversation/device view.
-     */
-    fun confirmNormalModeFallback(deviceId: String) {
-        if (confirmingNormalFallback) return
-        confirmingNormalFallback = true
-        scope.launch {
-            try {
-                val deviceName = resolveDeviceName(deviceId)
-                removeLocalDeviceTrust(deviceId)
-                dismissedNormalFallbackIds = dismissedNormalFallbackIds - deviceId
-                if (manualNormalFallbackDeviceId == deviceId) {
-                    manualNormalFallbackDeviceId = null
-                }
-                syncDeviceWatchers(forceRebuild = true)
-                refreshAllSessions()
-                refreshDeviceProjects(deviceId)
-                val conv = destination as? PrimaryDestination.Conversation
-                if (conv?.deviceId == deviceId) {
-                    activeConversationErrorBanner = null
-                    reconnectActiveConversation(force = true)
-                } else if ((destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
-                    replayCurrentRouteToMain()
-                }
-                showToast("已更新「$deviceName」的信任状态，并以标准保护重新连接。", "success")
-            } finally {
-                confirmingNormalFallback = false
-            }
-        }
-    }
+    fun confirmNormalModeFallback(deviceId: String) =
+        deviceTrust.confirmNormalModeFallback(deviceId)
 
-    /** Retries establishing an E2EE tunnel for a paired encrypted device after a transient handshake/network error. */
-    fun retryEncryptedDevice(deviceId: String) {
-        val dev = devices.firstOrNull { it.id == deviceId } ?: return
-        if (dev.presence != "online" || !isDevicePaired(deviceId)) return
-        if (isDeviceNormalDowngraded(dev)) {
-            requestNormalFallbackConfirm(deviceId)
-            return
-        }
-        scope.launch {
-            encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
-            deviceInfoById[deviceId]?.let { existing ->
-                deviceInfoById = deviceInfoById + (deviceId to existing.clearError())
-            }
-            try {
-                tunnelPool.tunnel(deviceId, forceRefresh = true)
-                activatedEncryptedDevices.add(deviceId)
-                refreshDeviceProjects(deviceId)
-                restartWatchersForDevice(deviceId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: PairingException) {
-                if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
-                    encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to err.message)
-                }
-            } catch (err: Throwable) {
-                encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice + (deviceId to (err.message ?: "重连加密设备失败"))
-            }
-        }
-    }
+    fun retryEncryptedDevice(deviceId: String) =
+        deviceTrust.retryEncryptedDevice(deviceId)
 
     // ── Bridge Message Handling (aa.native/3) ──
 
@@ -5322,7 +4095,7 @@ class AppState(
         publishPushRuntimeSnapshot()
     }
 
-    private fun publishPushRuntimeSnapshot() {
+    internal fun publishPushRuntimeSnapshot() {
         val conv = destination as? PrimaryDestination.Conversation
         val sharedIds = devices.filter(DeviceSync::isSharedDevice).map { it.id }.toSet()
         PushRuntimeBridge.updateSnapshot(
@@ -5809,7 +4582,7 @@ class AppState(
         controlWatchJob = null
         conversationRuntime.stopWatch(clearState = false)
         cancelAllDeviceWatchers()
-        cancelAllLanConnectJobs()
+        lanTopology.disposeAllPeerScopes()
     }
 
     fun applyDebugDemoScreen(screen: String?) =
@@ -5820,8 +4593,8 @@ class AppState(
 
     companion object {
         private const val TAG = "AAv3State"
-        private const val PREF_LAN_ONLY_MODE = "lan_only_mode"
-        private const val LAN_ONLY_CACHE_SCOPE = "__lan__"
+        internal const val PREF_LAN_ONLY_MODE = "lan_only_mode"
+        internal const val LAN_ONLY_CACHE_SCOPE = "__lan__"
         private const val PREF_UPDATE_ALLOW_PRERELEASE = "update_allow_prerelease"
         private const val PREF_UPDATE_AUTO_DOWNLOAD = "update_auto_download"
         private const val PREF_UPDATE_IGNORED_VERSION = "update_ignored_version"
