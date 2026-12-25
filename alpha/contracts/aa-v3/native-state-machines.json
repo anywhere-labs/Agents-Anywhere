@@ -1619,5 +1619,283 @@
         }
       ]
     }
+  ],
+  "device_scope_lifecycle": [
+    {
+      "name": "background_pause_preserves_cache_save_while_disposal_cancels_all",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_scope_count": 0,
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [{ "device_id": "dev-1", "online": true }],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": { "dev-1": "s1" },
+          "expect": {
+            "active_scope_count": 1,
+            "routes": { "dev-1": "cloud_relay" },
+            "scope_live": { "dev-1": true },
+            "rpc_mounted": { "dev-1": true }
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-1",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "session_watch_active": { "dev-1": true },
+            "device_watch_active": { "dev-1": true },
+            "cache_save_active": { "dev-1": true },
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "pause_device_settings",
+          "expect": {
+            "scope_live": { "dev-1": true },
+            "device_watch_active": { "dev-1": false },
+            "session_watch_active": { "dev-1": true },
+            "cache_save_active": { "dev-1": true },
+            "pending_sleeps": 2
+          }
+        },
+        {
+          "event": "pause_all_watch_loops",
+          "expect": {
+            "scope_live": { "dev-1": true },
+            "device_watch_active": { "dev-1": false },
+            "session_watch_active": { "dev-1": false },
+            "cache_save_active": { "dev-1": true },
+            "pending_sleeps": 1
+          }
+        },
+        {
+          "event": "advance_clock",
+          "ms": 600,
+          "expect": {
+            "scope_live": { "dev-1": true },
+            "cache_save_completed": 1,
+            "pending_sleeps": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "cloud_lan_route_switch_recycles_only_switched_device_scope",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_scope_count": 0,
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-stay", "online": true },
+            { "device_id": "dev-switch", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-stay": "stay1",
+            "dev-switch": "switch1"
+          },
+          "expect": {
+            "active_scope_count": 2,
+            "routes": {
+              "dev-stay": "cloud_relay",
+              "dev-switch": "cloud_relay"
+            }
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-stay",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-switch",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 6
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-stay", "online": true },
+            { "device_id": "dev-switch", "online": true }
+          ],
+          "direct_lan": [
+            { "device_id": "dev-switch", "reachable": true }
+          ],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-switch": "switch2"
+          },
+          "expect": {
+            "active_scope_count": 2,
+            "routes": {
+              "dev-stay": "cloud_relay",
+              "dev-switch": "direct_lan"
+            },
+            "ref_live": {
+              "stay1": true,
+              "switch1": false,
+              "switch2": true
+            },
+            "same_scope_as_ref": {
+              "dev-stay": "stay1"
+            },
+            "rpc_mounted": {
+              "dev-stay": true,
+              "dev-switch": true
+            },
+            "session_watch_active": {
+              "dev-stay": true,
+              "dev-switch": false
+            },
+            "cache_save_active": {
+              "dev-stay": true,
+              "dev-switch": false
+            },
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-stay", "online": true },
+            { "device_id": "dev-switch", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-switch": "switch3"
+          },
+          "expect": {
+            "active_scope_count": 2,
+            "routes": {
+              "dev-stay": "cloud_relay",
+              "dev-switch": "cloud_relay"
+            },
+            "ref_live": {
+              "stay1": true,
+              "switch2": false,
+              "switch3": true
+            },
+            "same_scope_as_ref": {
+              "dev-stay": "stay1"
+            },
+            "pending_sleeps": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "device_removal_and_account_rotation_cascade_zero_leaks",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_scope_count": 0,
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-1", "online": true },
+            { "device_id": "dev-2", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-1": "d1",
+            "dev-2": "d2"
+          },
+          "expect": {
+            "active_scope_count": 2
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-1",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-2",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 6
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-2", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "expect": {
+            "active_scope_count": 1,
+            "ref_live": {
+              "d1": false,
+              "d2": true
+            },
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "account_rotate",
+          "label": "cloud:u2",
+          "expect": {
+            "active_scope_count": 0,
+            "ref_live": {
+              "d1": false,
+              "d2": false
+            },
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "advance_clock",
+          "ms": 1000,
+          "expect": {
+            "cache_save_completed": 0,
+            "pending_sleeps": 0
+          }
+        }
+      ]
+    }
   ]
 }

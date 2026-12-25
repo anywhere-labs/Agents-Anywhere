@@ -137,9 +137,13 @@ struct ArchitectureRatchetTests {
         let allowedSyncStateMachineOwners: Set<String> = [
             "Packages/AAClientCore/Sources/AAClientCore/Sync/ConversationSyncService.swift",
         ]
+        let allowedDeviceScopeOwners: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Topology/DeviceTopologyService.swift",
+        ]
 
         var violations: [String] = []
         var observedProcessRoot = false
+        var observedDeviceScopeOwner = false
         for fileURL in swiftFiles.sorted(by: { $0.path < $1.path }) {
             let fullPath = fileURL.standardizedFileURL.path
             let rel = fullPath.hasPrefix(rootPrefix)
@@ -158,8 +162,19 @@ struct ArchitectureRatchetTests {
             if content.contains("ConversationSyncStateMachine()") && !allowedSyncStateMachineOwners.contains(rel) {
                 violations.append("\(rel): forbidden direct ConversationSyncStateMachine() — delegate to ConversationSyncService")
             }
+            if content.range(of: #"(?:fork\(|name\s*:\s*)"device:"#, options: .regularExpression) != nil {
+                if allowedDeviceScopeOwners.contains(rel) {
+                    observedDeviceScopeOwner = true
+                } else {
+                    violations.append("\(rel): forbidden duplicate device:<id> Scope creation — mount on DeviceTopologyService via WorkspaceSyncService.ensureDeviceSlots")
+                }
+            }
         }
         #expect(observedProcessRoot, "Guard must observe process root Scope.root in AppModel.swift (non-vacuous check)")
+        #expect(
+            observedDeviceScopeOwner,
+            "Guard must observe authoritative device:<id> Scope creation in DeviceTopologyService.swift (non-vacuous check)"
+        )
         #expect(violations.isEmpty, "iOS Scope/SSOT boundary guard violated:\n\(violations.joined(separator: "\n"))")
     }
 }

@@ -369,4 +369,78 @@ class WorkspaceSyncServiceTest {
         appScope.dispose()
         assertEquals(0, appScope.abortListenerCountForTest)
     }
+
+    @Test
+    fun `5 background pause preserves cacheSave while route switch and disposal cancel all slots cleanly`() = runBlocking {
+        val appScope = Scope.root("app")
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), fakeClock)
+
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) {
+            WatchFakeRpc { flow { throw UnavailableException("drop") } }
+        }
+        val workspaceSync = WorkspaceSyncService(appScope, accountSession, deviceTopology, fakeClock)
+        accountSession.rotateAccountScope("cloud:user-1")
+        deviceTopology.setCloudDevices(listOf(CloudDeviceInput("dev-1", online = true)))
+
+        val (devScope, slots) = assertNotNull(workspaceSync.ensureDeviceSlots("dev-1"))
+        val sessionCancelled = CompletableDeferred<Unit>()
+        val cacheFlushCount = AtomicInteger(0)
+
+        slots.sessionWatch.replace(devScope, "sessions-watch:dev-1") { s ->
+            try { fakeClock.sleep(60_000L, scope = s) } catch (e: CancellationException) {
+                sessionCancelled.complete(Unit); throw e
+            }
+        }
+        workspaceSync.startDeviceWatch("dev-1", retryPolicy = WatchRetryPolicy(maxJitterMs = 0L), onEvent = {})
+        slots.cacheSave.replace(devScope, "cache-save:dev-1") { s ->
+            fakeClock.sleep(600L, scope = s)
+            if (!s.isDisposed && !devScope.isDisposed) cacheFlushCount.incrementAndGet()
+        }
+        awaitCondition { fakeClock.pendingSleepCount == 3 }
+
+        // Step 1: pauseDeviceSettingsWatchers cancels ONLY deviceWatch.
+        workspaceSync.pauseDeviceSettingsWatchers()
+        awaitCondition { fakeClock.pendingSleepCount == 2 }
+        assertFalse(workspaceSync.isDeviceWatchActive("dev-1"))
+        assertTrue(workspaceSync.isSessionWatchActive("dev-1"))
+        assertTrue(workspaceSync.isCacheSaveActive("dev-1"))
+        assertTrue(devScope.isLive)
+
+        // Step 2: pauseAllWatchLoopsForBackground cancels sessionWatch too, preserving cacheSave.
+        workspaceSync.pauseAllWatchLoopsForBackground()
+        withTimeout(3_000L) { sessionCancelled.await() }
+        awaitCondition { fakeClock.pendingSleepCount == 1 }
+        assertFalse(workspaceSync.isSessionWatchActive("dev-1"))
+        assertTrue(workspaceSync.isCacheSaveActive("dev-1"))
+        assertTrue(devScope.isLive)
+
+        fakeClock.advanceBy(600L)
+        awaitCondition { cacheFlushCount.get() == 1 }
+        assertEquals(0, fakeClock.pendingSleepCount)
+
+        // Step 3: Cloud -> Direct LAN route switch recycles devScope and cancels queued cacheSave.
+        val cacheSaveCancelledOnRouteSwitch = CompletableDeferred<Unit>()
+        slots.cacheSave.replace(devScope, "cache-save:dev-1") { s ->
+            try { fakeClock.sleep(600L, scope = s) } catch (e: CancellationException) {
+                cacheSaveCancelledOnRouteSwitch.complete(Unit); throw e
+            }
+        }
+        awaitCondition { fakeClock.pendingSleepCount == 1 }
+
+        deviceTopology.reconcileTopology(
+            cloud = listOf(CloudDeviceInput("dev-1", online = true)),
+            directLan = listOf(dev.agentsanywhere.v3.core.topology.DirectLanDeviceInput("dev-1", reachable = true)),
+            relayedLan = emptyList(),
+        )
+        withTimeout(3_000L) { cacheSaveCancelledOnRouteSwitch.await() }
+        assertTrue(devScope.isDisposed)
+        assertEquals(0, devScope.abortListenerCountForTest)
+        assertEquals(0, fakeClock.pendingSleepCount)
+        assertTrue(assertNotNull(deviceTopology.deviceScope("dev-1")).isLive)
+
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
 }

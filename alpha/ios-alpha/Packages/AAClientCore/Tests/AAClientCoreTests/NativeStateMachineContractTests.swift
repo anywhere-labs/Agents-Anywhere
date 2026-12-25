@@ -1,6 +1,38 @@
 import Foundation
+import MeshCall
 import Testing
 @testable import AAClientCore
+
+private final class ContractNoopRPC: MeshCallRPC, @unchecked Sendable {
+    func withCallOptions(_ options: CallOptions) -> any MeshCallRPC { self }
+    func unary<Request: Encodable & Sendable, Response: Decodable & Sendable>(
+        _ service: String, _ method: String, _ request: Request, as responseType: Response.Type, options: CallOptions
+    ) async throws -> Response {
+        try JSONValue.object([:]).decode(as: responseType)
+    }
+    func serverStream<Request: Encodable & Sendable, Item: Decodable & Sendable>(
+        _ service: String, _ method: String, _ request: Request, of itemType: Item.Type, options: CallOptions
+    ) async throws -> ServerStream<Item> {
+        throw MeshCallError(.methodNotFound, "unused")
+    }
+    func clientStream<Request: Encodable & Sendable, Items: AsyncSequence & Sendable, Response: Decodable & Sendable>(
+        _ service: String, _ method: String, _ request: Request, items: Items, as responseType: Response.Type, options: CallOptions
+    ) async throws -> Response where Items.Element: Encodable & Sendable {
+        throw MeshCallError(.methodNotFound, "unused")
+    }
+    func duplex<Request: Encodable & Sendable, Input: Encodable & Sendable, Output: Decodable & Sendable>(
+        _ service: String, _ method: String, _ request: Request, input: Input.Type, output: Output.Type, options: DuplexCallOptions
+    ) async throws -> DuplexCall<Input, Output> {
+        throw MeshCallError(.methodNotFound, "unused")
+    }
+}
+
+private final class ContractCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raw = 0
+    func increment() { lock.withLock { raw += 1 } }
+    var value: Int { lock.withLock { raw } }
+}
 
 /// Golden contract tests locking iOS `AAClientCore` Layer 4 state machines 1:1 against
 /// `alpha/contracts/aa-v3/native-state-machines.json` (mirrored by Android `NativeStateMachineContractTest.kt`).
@@ -380,6 +412,170 @@ struct NativeStateMachineContractTests {
                 }
             }
             await appScope.dispose()
+        }
+    }
+
+    @Test("device_scope_lifecycle golden vectors match DeviceTopologyService and WorkspaceSyncService 1:1")
+    func deviceScopeLifecycleVectors() async throws {
+        let root = try Self.loadContractRoot()
+        let scenarios = try #require(root["device_scope_lifecycle"] as? [[String: Any]])
+        #expect(scenarios.count >= 3)
+
+        func awaitCondition(_ predicate: @Sendable () -> Bool) async {
+            for _ in 0..<5_000 {
+                if predicate() { return }
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+
+        for scenario in scenarios {
+            let name = try #require(scenario["name"] as? String)
+            let steps = try #require(scenario["steps"] as? [[String: Any]])
+            #expect(!steps.isEmpty, "Scenario \(name) must have steps")
+
+            let appScope = Scope.root("contract-dev-\(name)")
+            let clock = FakeClockService()
+            try mountPeripheralServices(appScope, http: MockHttpService(), secretStore: InMemorySecretStoreService(), clock: clock)
+            let memSecrets = MemorySecretStore()
+            let accountSession = try AccountSessionService.fromScope(
+                appScope,
+                identity: ClientIdentityStore(store: memSecrets),
+                fallbackStore: memSecrets
+            )
+            let topology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { _ in ContractNoopRPC() }
+            let workspaceSync = WorkspaceSyncService(
+                appScope: appScope,
+                accountSession: accountSession,
+                deviceTopology: topology,
+                clock: clock
+            )
+            var refs: [String: Scope] = [:]
+            let cacheSaveCompleted = ContractCounter()
+
+            for (index, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                let expect = try #require(step["expect"] as? [String: Any])
+                let label = "device_scope_lifecycle[\(name)]#\(index)(\(event))"
+
+                switch event {
+                case "account_rotate":
+                    _ = accountSession.rotateAccountScope(try #require(step["label"] as? String))
+                case "reconcile_topology":
+                    let cloud = try (try #require(step["cloud"] as? [[String: Any]])).map {
+                        CloudDeviceInput(deviceID: try #require($0["device_id"] as? String), online: try #require($0["online"] as? Bool))
+                    }
+                    let directLan = try (try #require(step["direct_lan"] as? [[String: Any]])).map {
+                        DirectLanDeviceInput(deviceID: try #require($0["device_id"] as? String), reachable: try #require($0["reachable"] as? Bool))
+                    }
+                    let relayedLan = try (try #require(step["relayed_lan"] as? [[String: Any]])).map {
+                        RelayedLanPeerInput(
+                            deviceID: try #require($0["device_id"] as? String),
+                            relayHostID: try #require($0["relay_host_id"] as? String),
+                            reachable: try #require($0["reachable"] as? Bool)
+                        )
+                    }
+                    topology.reconcileTopology(cloud: cloud, directLan: directLan, relayedLan: relayedLan)
+                    if let capture = step["capture_ref"] as? [String: String] {
+                        for (devID, refName) in capture {
+                            let scope = try #require(topology.deviceScope(for: devID), "\(label) missing deviceScope(\(devID))")
+                            refs[refName] = scope
+                        }
+                    }
+                case "attach_slots":
+                    let devID = try #require(step["device_id"] as? String)
+                    let (devScope, slots) = try #require(workspaceSync.ensureDeviceSlots(for: devID), "\(label) missing ensureDeviceSlots(\(devID))")
+                    if step["session_watch"] as? Bool == true {
+                        slots.sessionWatch.replace(under: devScope, name: "sessions-watch:\(devID)") { s in
+                            try? await clock.sleep(ms: 60_000, scope: s)
+                        }
+                    }
+                    if step["device_watch"] as? Bool == true {
+                        slots.deviceWatch.replace(under: devScope, name: "device-watch:\(devID)") { s in
+                            try? await clock.sleep(ms: 60_000, scope: s)
+                        }
+                    }
+                    if let delayMs = (step["cache_save_delay_ms"] as? NSNumber)?.int64Value {
+                        slots.cacheSave.replace(under: devScope, name: "cache-save:\(devID)") { s in
+                            do {
+                                try await clock.sleep(ms: delayMs, scope: s)
+                                if !Task.isCancelled && !s.isDisposed && !devScope.isDisposed {
+                                    cacheSaveCompleted.increment()
+                                }
+                            } catch {}
+                        }
+                    }
+                case "pause_device_settings":
+                    workspaceSync.pauseDeviceSettingsWatchers()
+                case "pause_all_watch_loops":
+                    workspaceSync.pauseAllWatchLoopsForBackground()
+                case "advance_clock":
+                    clock.advanceBy(try #require((step["ms"] as? NSNumber)?.int64Value))
+                    await Task.yield()
+                default:
+                    Issue.record("Unknown device_scope_lifecycle event: \(event)")
+                    return
+                }
+
+                if let expectedSleeps = (expect["pending_sleeps"] as? NSNumber)?.intValue {
+                    await awaitCondition { clock.pendingSleepCount == expectedSleeps }
+                    #expect(clock.pendingSleepCount == expectedSleeps, "\(label) pending_sleeps")
+                }
+                if let expectedCount = (expect["active_scope_count"] as? NSNumber)?.intValue {
+                    #expect(topology.activeDeviceScopeCount == expectedCount, "\(label) active_scope_count")
+                }
+                if let expectedRoutes = expect["routes"] as? [String: String] {
+                    for (devID, routeWire) in expectedRoutes {
+                        #expect(topology.effectiveRoute(for: devID).wireValue == routeWire, "\(label) route[\(devID)]")
+                    }
+                }
+                if let expectedLive = expect["scope_live"] as? [String: Bool] {
+                    for (devID, isLive) in expectedLive {
+                        #expect((topology.deviceScope(for: devID)?.isLive == true) == isLive, "\(label) scope_live[\(devID)]")
+                    }
+                }
+                if let expectedRpc = expect["rpc_mounted"] as? [String: Bool] {
+                    for (devID, mounted) in expectedRpc {
+                        #expect((topology.deviceClient(for: devID) != nil) == mounted, "\(label) rpc_mounted[\(devID)]")
+                    }
+                }
+                if let expectedRefLive = expect["ref_live"] as? [String: Bool] {
+                    for (refName, isLive) in expectedRefLive {
+                        let scope = try #require(refs[refName], "\(label) missing ref \(refName)")
+                        #expect(scope.isLive == isLive, "\(label) ref_live[\(refName)]")
+                        if !isLive {
+                            #expect(scope.abortListenerCountForTest == 0, "\(label) ref abort leaks[\(refName)]")
+                        }
+                    }
+                }
+                if let expectedSame = expect["same_scope_as_ref"] as? [String: String] {
+                    for (devID, refName) in expectedSame {
+                        let expectedScope = try #require(refs[refName], "\(label) missing ref \(refName)")
+                        #expect(topology.deviceScope(for: devID) === expectedScope, "\(label) same_scope_as_ref[\(devID)]")
+                    }
+                }
+                if let expectedSess = expect["session_watch_active"] as? [String: Bool] {
+                    for (devID, active) in expectedSess {
+                        #expect(workspaceSync.isSessionWatchActive(for: devID) == active, "\(label) session_watch_active[\(devID)]")
+                    }
+                }
+                if let expectedDev = expect["device_watch_active"] as? [String: Bool] {
+                    for (devID, active) in expectedDev {
+                        #expect(workspaceSync.isDeviceWatchActive(for: devID) == active, "\(label) device_watch_active[\(devID)]")
+                    }
+                }
+                if let expectedCache = expect["cache_save_active"] as? [String: Bool] {
+                    for (devID, active) in expectedCache {
+                        #expect(workspaceSync.isCacheSaveActive(for: devID) == active, "\(label) cache_save_active[\(devID)]")
+                    }
+                }
+                if let expectedCompleted = (expect["cache_save_completed"] as? NSNumber)?.intValue {
+                    await awaitCondition { cacheSaveCompleted.value >= expectedCompleted }
+                    #expect(cacheSaveCompleted.value == expectedCompleted, "\(label) cache_save_completed")
+                }
+            }
+            await appScope.dispose()
+            #expect(appScope.abortListenerCountForTest == 0, "device_scope_lifecycle[\(name)] appScope abort leak")
         }
     }
 }

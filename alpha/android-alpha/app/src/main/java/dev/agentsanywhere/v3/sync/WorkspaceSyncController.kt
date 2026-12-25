@@ -14,12 +14,14 @@ import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.scope.ScopedKeyedRegistry
+import dev.agentsanywhere.v3.core.scope.ScopedTaskSlot
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.services.ClockService
-import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.sync.DeviceWatchSlots
 import dev.agentsanywhere.v3.core.sync.WatchBackoffController
 import dev.agentsanywhere.v3.core.sync.WatchErrorClassifier
 import dev.agentsanywhere.v3.core.sync.WatchErrorKind
@@ -30,7 +32,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
@@ -39,58 +40,56 @@ import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Owns control-plane device watching, per-device live streams (`watch_sessions`, `Device/watch`,
- * `Agents/watch`), debounced device/slice cache persistence, project/session refreshes, and
- * device appearance/telemetry updates.
+ * Orchestrates control-plane device watching, per-device live streams (`watch_sessions`,
+ * `Device/watch`, `Agents/watch`), debounced device/slice cache persistence, project/session
+ * refreshes, and device appearance/telemetry updates.
  *
- * Replaces three separate bare `ConcurrentHashMap<String, Job>` collections (`deviceSessionWatchers`,
- * `deviceWatchers`, `slicePersistJobs`) with a single per-device `deviceScope` map
- * (`accountScope.fork("device:$deviceId")`):
- * - Offline, removed, untrusted, or rebuilt devices tear down all streams + pending slice writes
- *   in one atomic `deviceScope.disposeAsync()`.
- * - Account switch / sign-out cascades automatically through `accountScope.disposeAsync()`.
+ * Single authoritative `device:$deviceId` Scope ownership (1:1 iOS `AppModel+ScopedSync`):
+ * - NEVER forks its own `device:$deviceId` scopes; mounts `sessionWatch`, `deviceWatch`, and
+ *   `cacheSave` directly onto the authoritative per-device [Scope] owned by
+ *   `DeviceTopologyService` via `WorkspaceSyncService.ensureDeviceSlots(deviceId)`.
+ * - Offline, removed, untrusted, route-switched (Cloud <-> LAN), or rebuilt devices tear down
+ *   watchers, pending slice writes, and mounted `CordisRpcPlugins` RPCs atomically in ONE disposal.
+ * - Background pause (`stopDeviceSettingsWatchersOnly` / `stopAllWatchLoopsForBackground`) cancels
+ *   ONLY watch child slots while preserving queued/in-flight `cacheSave` disk writes.
  */
 internal class WorkspaceSyncController(
     private val host: WorkspaceSyncHost,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val nowMs: (() -> Long)? = null,
     private val slicePersistDebounceMs: Long = SLICE_PERSIST_DEBOUNCE_MS,
     private val devicesPersistDebounceMs: Long = DEVICES_PERSIST_DEBOUNCE_MS,
 ) {
-    private class DeviceScopeEntry(
-        val scope: Scope,
-        @Volatile var sessionsWatchJob: Job? = null,
-        @Volatile var deviceWatchJob: Job? = null,
-        @Volatile var slicePersistJob: Job? = null,
-    )
-
-    private val deviceScopes = ConcurrentHashMap<String, DeviceScopeEntry>()
     private val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
-    private var controlWatchJob: Job? = null
-    private var devicesPersistJob: Job? = null
-    private val systemClock = SystemClockService()
-    private val retryClock: ClockService = object : ClockService {
-        override fun nowMs(): Long = this@WorkspaceSyncController.nowMs()
-        override fun monotonicMs(): Long = this@WorkspaceSyncController.nowMs()
-        override suspend fun sleep(ms: Long, scope: Scope?) = systemClock.sleep(ms, scope)
-    }
+    private val devicesPersistSlot = ScopedTaskSlot()
+    private val offlineSlicePersistSlots = ScopedKeyedRegistry<String>()
+
+    private val retryClock: ClockService
+        get() {
+            val baseClock = host.workspaceSyncService.clock
+            val customNow = nowMs ?: return baseClock
+            return object : ClockService {
+                override fun nowMs(): Long = customNow()
+                override fun monotonicMs(): Long = customNow()
+                override suspend fun sleep(ms: Long, scope: Scope?) = baseClock.sleep(ms, scope)
+            }
+        }
 
     val isControlWatchActive: Boolean
-        get() = controlWatchJob?.isActive == true
+        get() = host.workspaceSyncService.isControlWatchActive
 
-    fun currentDeviceScope(deviceId: String): Scope? = deviceScopes[deviceId]?.scope
+    fun currentDeviceScope(deviceId: String): Scope? =
+        host.deviceTopologyService.deviceScope(deviceId)
 
     fun onAccountScopeReset() {
-        stopControlPlaneWatch()
-        devicesPersistJob?.cancel()
-        devicesPersistJob = null
-        disposeAllDeviceScopes()
+        host.workspaceSyncService.stopControlWatch()
+        devicesPersistSlot.clear()
+        offlineSlicePersistSlots.disposeAll()
         deviceWatchUnsupported.clear()
     }
 
     fun stopControlPlaneWatch() {
-        controlWatchJob?.cancel()
-        controlWatchJob = null
+        host.workspaceSyncService.stopControlWatch()
     }
 
     fun clearDeviceWatchUnsupported(deviceId: String? = null) {
@@ -101,50 +100,38 @@ internal class WorkspaceSyncController(
         }
     }
 
-    /** Atomically tears down `watch_sessions`, `Device/watch`, and pending `slicePersist` for [deviceId]. */
-    fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) {
-        deviceScopes.remove(deviceId)?.scope?.disposeAsync()
-        if (clearUnsupported) {
-            deviceWatchUnsupported.remove(deviceId)
-        }
+    fun cancelOfflineSlicePersist(deviceId: String) {
+        offlineSlicePersistSlots.dispose(deviceId)
     }
 
-    /** Atomically disposes all active per-device scopes (streams + pending slice persists). */
-    fun disposeAllDeviceScopes() {
-        val snapshot = deviceScopes.values.toList()
-        deviceScopes.clear()
-        snapshot.forEach { it.scope.disposeAsync() }
+    fun cancelAllOfflineSlicePersists() {
+        offlineSlicePersistSlots.disposeAll()
     }
 
     /** Stops low-priority `Device/watch` loops in background while keeping live session streams & persists active. */
     fun stopDeviceSettingsWatchersOnly() {
-        for (entry in deviceScopes.values) {
-            entry.deviceWatchJob?.cancel()
-            entry.deviceWatchJob = null
-        }
+        host.workspaceSyncService.pauseDeviceSettingsWatchers()
     }
 
     /** Stops both `Device/watch` and `watch_sessions` loops in background without cancelling queued slice persists. */
     fun stopAllWatchLoopsForBackground() {
-        for (entry in deviceScopes.values) {
-            entry.deviceWatchJob?.cancel()
-            entry.deviceWatchJob = null
-            entry.sessionsWatchJob?.cancel()
-            entry.sessionsWatchJob = null
-        }
+        host.workspaceSyncService.pauseAllWatchLoopsForBackground()
     }
 
     // ── Control Plane Watch ──
 
     fun startControlPlaneSync() {
-        controlWatchJob?.cancel()
         val accountScope = host.accountScope()
-        controlWatchJob = launchOn(accountScope) {
+        if (accountScope.isDisposed) return
+        host.workspaceSyncService.controlWatchSlot.replace(
+            parent = accountScope,
+            name = "control-watch",
+        ) { watchScope ->
             val backoff = WatchBackoffController(retryClock, CONTROL_WATCH_RETRY_POLICY)
-            while (isActive && !accountScope.isDisposed && host.isSignedIn) {
+            while (watchScope.coroutineScope.isActive && !watchScope.isDisposed && host.isSignedIn) {
                 try {
                     host.watchControlDevices().collect { ev ->
-                        if (accountScope.isDisposed) return@collect
+                        if (watchScope.isDisposed) return@collect
                         backoff.reset()
                         host.lastError = null
                         host.devicesError = null
@@ -154,11 +141,11 @@ internal class WorkspaceSyncController(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: Throwable) {
-                    if (accountScope.isDisposed) return@launchOn
+                    if (watchScope.isDisposed) return@replace
                     val msg = UiErrorFormatter.formatUserMessage(err, "无法连接到服务器")
                     host.lastError = msg
                     host.devicesError = msg
-                    retryClock.sleep(backoff.nextDelayMs(), scope = accountScope)
+                    retryClock.sleep(backoff.nextDelayMs(), scope = watchScope)
                 }
             }
         }
@@ -171,59 +158,59 @@ internal class WorkspaceSyncController(
         if (host.debugDemoActive || !host.shouldKeepSessionWatchersAlive) return
         val dev = host.devices.firstOrNull { it.id == deviceId } ?: return
         if (!host.isDeviceAccessible(dev)) return
-        disposeDeviceScope(deviceId)
-        val entry = ensureDeviceScope(deviceId) ?: return
-        entry.sessionsWatchJob = launchOn(entry.scope) { runDeviceSessionsWatchLoop(entry.scope, deviceId) }
+        offlineSlicePersistSlots.dispose(deviceId)
+        host.deviceTopologyService.replaceDeviceScope(deviceId) ?: return
+        val (devScope, slots) = host.workspaceSyncService.ensureDeviceSlots(deviceId) ?: return
+        startDeviceSessionWatchSlot(deviceId, devScope, slots)
         if (host.isAppForegrounded && deviceId !in deviceWatchUnsupported) {
-            entry.deviceWatchJob = launchOn(entry.scope) { runDeviceWatchLoop(entry.scope, deviceId) }
+            startDeviceWatchSlot(deviceId, devScope, slots)
         }
     }
 
     fun syncDeviceWatchers(forceRebuild: Boolean) {
         if (host.debugDemoActive || !host.shouldKeepSessionWatchersAlive) return
         val desired = host.devices.filter(host::isDeviceAccessible).map { it.id }.toSet()
-        for (existingId in deviceScopes.keys.toList()) {
-            val entry = deviceScopes[existingId] ?: continue
-            val hasWatch = entry.sessionsWatchJob != null || entry.deviceWatchJob != null
+        for (existingId in host.deviceTopologyService.activeDeviceScopeIds) {
+            val slots = host.workspaceSyncService.deviceSlots(existingId)
+            val hasWatch = slots?.sessionWatch?.isActive == true || slots?.deviceWatch?.isActive == true
             if (forceRebuild || (existingId !in desired && hasWatch)) {
-                disposeDeviceScope(existingId)
-            } else if (existingId in desired && !host.isAppForegrounded && entry.deviceWatchJob != null) {
-                entry.deviceWatchJob?.cancel()
-                entry.deviceWatchJob = null
+                host.deviceTopologyService.disposeDeviceScope(existingId)
+            } else if (existingId in desired && !host.isAppForegrounded) {
+                slots?.deviceWatch?.clear()
             }
         }
         for (deviceId in desired) {
-            val entry = ensureDeviceScope(deviceId) ?: continue
-            if (entry.sessionsWatchJob?.isActive != true) {
-                entry.sessionsWatchJob = launchOn(entry.scope) { runDeviceSessionsWatchLoop(entry.scope, deviceId) }
+            val (devScope, slots) = host.workspaceSyncService.ensureDeviceSlots(deviceId) ?: continue
+            if (!slots.sessionWatch.isActive) {
+                startDeviceSessionWatchSlot(deviceId, devScope, slots)
             }
-            if (host.isAppForegrounded && deviceId !in deviceWatchUnsupported && entry.deviceWatchJob?.isActive != true) {
-                entry.deviceWatchJob = launchOn(entry.scope) { runDeviceWatchLoop(entry.scope, deviceId) }
+            if (host.isAppForegrounded && deviceId !in deviceWatchUnsupported && !slots.deviceWatch.isActive) {
+                startDeviceWatchSlot(deviceId, devScope, slots)
             }
         }
     }
 
-    private fun ensureDeviceScope(deviceId: String): DeviceScopeEntry? {
-        val existing = deviceScopes[deviceId]
-        if (existing != null && existing.scope.isLive) {
-            return existing
+    private fun startDeviceSessionWatchSlot(deviceId: String, devScope: Scope, slots: DeviceWatchSlots) {
+        slots.sessionWatch.replace(parent = devScope, name = "sessions-watch:$deviceId") { watchScope ->
+            runDeviceSessionsWatchLoop(devScope, watchScope, deviceId)
         }
-        val parentAccount = host.accountScope()
-        if (parentAccount.isDisposed) return null
-        val devScope = try {
-            parentAccount.fork("device:$deviceId")
-        } catch (_: ScopeDisposedException) {
-            return null
-        }
-        val created = DeviceScopeEntry(devScope)
-        deviceScopes[deviceId] = created
-        devScope.effect { deviceScopes.remove(deviceId, created) }
-        return created
     }
 
-    private suspend fun runDeviceSessionsWatchLoop(devScope: Scope, deviceId: String) {
+    private fun startDeviceWatchSlot(deviceId: String, devScope: Scope, slots: DeviceWatchSlots) {
+        slots.deviceWatch.replace(parent = devScope, name = "device-watch:$deviceId") { watchScope ->
+            runDeviceWatchLoop(devScope, watchScope, deviceId)
+        }
+    }
+
+    private suspend fun runDeviceSessionsWatchLoop(devScope: Scope, watchScope: Scope, deviceId: String) {
         val backoff = WatchBackoffController(retryClock, SESSIONS_WATCH_RETRY_POLICY)
-        while (devScope.coroutineScope.isActive && !devScope.isDisposed && host.canEnterWorkspace && host.shouldKeepSessionWatchersAlive) {
+        while (
+            watchScope.coroutineScope.isActive &&
+            !watchScope.isDisposed &&
+            !devScope.isDisposed &&
+            host.canEnterWorkspace &&
+            host.shouldKeepSessionWatchersAlive
+        ) {
             val dev = host.devices.firstOrNull { it.id == deviceId }
             if (dev == null || !host.isDeviceAccessible(dev)) return
             backoff.markStreamStarted()
@@ -231,13 +218,13 @@ internal class WorkspaceSyncController(
             try {
                 val (openedTunnelId, flow) = host.openAapSessionsWatchStream(deviceId)
                 tunnelId = openedTunnelId
-                if (devScope.isDisposed) return
+                if (watchScope.isDisposed || devScope.isDisposed) return
                 if (dev.modeHint == "encrypted") {
                     host.markEncryptedDeviceActivated(deviceId)
                     host.encryptedConnectionErrorByDevice = host.encryptedConnectionErrorByDevice - deviceId
                 }
                 flow.collect { ev ->
-                    if (devScope.isDisposed) return@collect
+                    if (watchScope.isDisposed || devScope.isDisposed) return@collect
                     backoff.onEventReceived()
                     host.observeWatchSessionNotification(deviceId, ev)
                     if (host.applySessionsWatchEvent(deviceId, ev)) {
@@ -248,7 +235,7 @@ internal class WorkspaceSyncController(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                if (devScope.isDisposed) return
+                if (watchScope.isDisposed || devScope.isDisposed) return
                 if (err is PairingException) {
                     if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
                         host.encryptedConnectionErrorByDevice = host.encryptedConnectionErrorByDevice + (deviceId to err.message)
@@ -264,8 +251,8 @@ internal class WorkspaceSyncController(
                     withContext(ioDispatcher) { host.invalidateTunnel(deviceId, idToInvalidate) }
                 }
             }
-            if (devScope.isDisposed || !host.canEnterWorkspace || !host.shouldKeepSessionWatchersAlive) return
-            retryClock.sleep(backoff.nextDelayMs(), scope = devScope)
+            if (watchScope.isDisposed || devScope.isDisposed || !host.canEnterWorkspace || !host.shouldKeepSessionWatchersAlive) return
+            retryClock.sleep(backoff.nextDelayMs(), scope = watchScope)
         }
     }
 
@@ -277,9 +264,15 @@ internal class WorkspaceSyncController(
      * - `paired_clients_updated`: bumps `pairedClientsRevision`.
      * - Legacy Connector `method_not_found`: exits gracefully without busy-looping.
      */
-    private suspend fun runDeviceWatchLoop(devScope: Scope, deviceId: String) {
+    private suspend fun runDeviceWatchLoop(devScope: Scope, watchScope: Scope, deviceId: String) {
         val backoff = WatchBackoffController(retryClock, DEVICE_WATCH_RETRY_POLICY)
-        while (devScope.coroutineScope.isActive && !devScope.isDisposed && host.canEnterWorkspace && host.isAppForegrounded) {
+        while (
+            watchScope.coroutineScope.isActive &&
+            !watchScope.isDisposed &&
+            !devScope.isDisposed &&
+            host.canEnterWorkspace &&
+            host.isAppForegrounded
+        ) {
             val dev = host.devices.firstOrNull { it.id == deviceId }
             if (dev == null || !host.isDeviceAccessible(dev)) return
             backoff.markStreamStarted()
@@ -288,13 +281,13 @@ internal class WorkspaceSyncController(
             try {
                 val (openedTunnelId, flow) = host.openDeviceWatchStream(deviceId)
                 tunnelId = openedTunnelId
-                if (devScope.isDisposed) return
+                if (watchScope.isDisposed || devScope.isDisposed) return
                 if (dev.modeHint == "encrypted") {
                     host.markEncryptedDeviceActivated(deviceId)
                     host.encryptedConnectionErrorByDevice = host.encryptedConnectionErrorByDevice - deviceId
                 }
                 flow.collect { ev ->
-                    if (devScope.isDisposed || !host.isProjectsWatchCurrent(watchToken)) return@collect
+                    if (watchScope.isDisposed || devScope.isDisposed || !host.isProjectsWatchCurrent(watchToken)) return@collect
                     backoff.onEventReceived()
                     when (ev.type) {
                         "snapshot", "projects_updated" -> {
@@ -333,7 +326,7 @@ internal class WorkspaceSyncController(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                if (devScope.isDisposed) return
+                if (watchScope.isDisposed || devScope.isDisposed) return
                 if (err is PairingException) {
                     if (err.code != PairingErrorCode.TUNNEL_REVOKED) {
                         val current = host.deviceInfoById[deviceId] ?: CachedDeviceInfoState()
@@ -354,8 +347,8 @@ internal class WorkspaceSyncController(
                 host.logWarn("Device/watch($deviceId) dropped: ${err.message}")
                 withContext(ioDispatcher) { host.invalidateTunnel(deviceId, tunnelId) }
             }
-            if (devScope.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
-            retryClock.sleep(backoff.nextDelayMs(), scope = devScope)
+            if (watchScope.isDisposed || devScope.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
+            retryClock.sleep(backoff.nextDelayMs(), scope = watchScope)
         }
     }
 
@@ -450,10 +443,10 @@ internal class WorkspaceSyncController(
         deviceId: String,
         onAgentsUpdated: (List<AgentsListResponseAgentInfo>) -> Unit,
     ) {
-        val boundAccount = host.accountScope()
+        val boundScope = host.deviceTopologyService.deviceScope(deviceId) ?: host.accountScope()
         val backoff = WatchBackoffController(retryClock, AGENTS_WATCH_RETRY_POLICY)
         val byId = LinkedHashMap<String, AgentsListResponseAgentInfo>()
-        while (!boundAccount.isDisposed && host.canEnterWorkspace && host.isAppForegrounded) {
+        while (!boundScope.isDisposed && host.canEnterWorkspace && host.isAppForegrounded) {
             val dev = host.devices.firstOrNull { it.id == deviceId }
             if (dev == null || !host.isDeviceAccessible(dev)) return
             backoff.markStreamStarted()
@@ -461,9 +454,9 @@ internal class WorkspaceSyncController(
             try {
                 val (openedTunnelId, flow) = host.openAgentsWatchStream(deviceId)
                 tunnelId = openedTunnelId
-                if (boundAccount.isDisposed) return
+                if (boundScope.isDisposed) return
                 flow.collect { ev ->
-                    if (boundAccount.isDisposed) return@collect
+                    if (boundScope.isDisposed) return@collect
                     backoff.onEventReceived()
                     val updated = DeviceSync.applyAgentsWatchEvent(byId, ev)
                     byId.clear()
@@ -481,7 +474,7 @@ internal class WorkspaceSyncController(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                if (boundAccount.isDisposed) return
+                if (boundScope.isDisposed) return
                 if (err is PairingException || WatchErrorClassifier.classify(err) != WatchErrorKind.Retryable) {
                     return
                 }
@@ -489,8 +482,8 @@ internal class WorkspaceSyncController(
                     withContext(ioDispatcher) { host.invalidateTunnel(deviceId, idToInvalidate) }
                 }
             }
-            if (boundAccount.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
-            retryClock.sleep(backoff.nextDelayMs(), scope = boundAccount)
+            if (boundScope.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
+            retryClock.sleep(backoff.nextDelayMs(), scope = boundScope)
         }
     }
 
@@ -621,23 +614,43 @@ internal class WorkspaceSyncController(
     // ── Debounced Persistence & Workspace Refreshes ──
 
     fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
-        devicesPersistJob?.cancel()
         val accountScope = host.accountScope()
-        devicesPersistJob = launchOn(accountScope) {
-            delay(devicesPersistDebounceMs)
-            if (accountScope.isDisposed) return@launchOn
+        if (accountScope.isDisposed) return
+        devicesPersistSlot.replace(parent = accountScope, name = "devices-persist") { persistScope ->
+            retryClock.sleep(devicesPersistDebounceMs, scope = persistScope)
+            if (persistScope.isDisposed || accountScope.isDisposed) return@replace
             withContext(ioDispatcher) { host.saveCachedDevices(snapshot) }
         }
     }
 
     fun scheduleSlicePersist(deviceId: String) {
-        val entry = ensureDeviceScope(deviceId) ?: return
-        entry.slicePersistJob?.cancel()
-        val devScope = entry.scope
-        entry.slicePersistJob = launchOn(devScope) {
-            delay(slicePersistDebounceMs)
-            if (devScope.isDisposed) return@launchOn
-            val slice = host.mergeState.byDevice[deviceId] ?: return@launchOn
+        val activePair = host.workspaceSyncService.ensureDeviceSlots(deviceId)
+        if (activePair != null) {
+            offlineSlicePersistSlots.dispose(deviceId)
+            val (devScope, slots) = activePair
+            slots.cacheSave.replace(parent = devScope, name = "cache-save:$deviceId") { saveScope ->
+                retryClock.sleep(slicePersistDebounceMs, scope = saveScope)
+                if (saveScope.isDisposed || devScope.isDisposed) return@replace
+                val slice = host.mergeState.byDevice[deviceId] ?: return@replace
+                withContext(ioDispatcher) {
+                    host.saveCachedSessionSlice(
+                        deviceId,
+                        DeviceSessionSlicePayload(projects = slice.projects, sessions = slice.sessions),
+                    )
+                }
+            }
+            return
+        }
+        val accountScope = host.accountScope()
+        if (accountScope.isDisposed) return
+        offlineSlicePersistSlots.launch(
+            key = deviceId,
+            parent = accountScope,
+            name = "offline-cache-save:$deviceId",
+        ) { saveScope ->
+            retryClock.sleep(slicePersistDebounceMs, scope = saveScope)
+            if (saveScope.isDisposed || accountScope.isDisposed) return@launch
+            val slice = host.mergeState.byDevice[deviceId] ?: return@launch
             withContext(ioDispatcher) {
                 host.saveCachedSessionSlice(
                     deviceId,

@@ -564,4 +564,93 @@ struct WorkspaceSyncServiceTests {
         await appScope.dispose()
         #expect(appScope.abortListenerCountForTest == 0)
     }
+
+    @Test("5. background pause preserves cacheSave while route switch and disposal cancel all slots cleanly")
+    func backgroundPausePreservesCacheSaveWhileRouteSwitchCancelsAll() async throws {
+        let appScope = Scope.root("app")
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: fakeClock
+        )
+
+        let server = try await WorkspaceSyncLoopbackServer { _ in .fail(code: "unavailable", message: "drop") }
+        let mesh = try Mesh(Router(server.wsURL), options: MeshOptions(pingInterval: nil))
+        defer { server.close() }
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let accountSession = try AccountSessionService.fromScope(appScope, identity: identity, fallbackStore: memSecrets)
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { _ in mesh }
+        let workspaceSync = WorkspaceSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            clock: fakeClock
+        )
+
+        _ = try #require(accountSession.rotateAccountScope("cloud:user-1"))
+        deviceTopology.setCloudDevices([CloudDeviceInput(deviceID: "dev-1", online: true)])
+
+        let (devScope, slots) = try #require(workspaceSync.ensureDeviceSlots(for: "dev-1"))
+        let sessionCancelled = SyncTestSignal()
+        let cacheFlushed = SyncTestSignal()
+
+        slots.sessionWatch.replace(under: devScope, name: "sessions-watch:dev-1") { s in
+            do { try await fakeClock.sleep(ms: 60_000, scope: s) } catch { sessionCancelled.signal() }
+        }
+        _ = workspaceSync.startDeviceWatch(for: "dev-1", retryPolicy: WatchRetryPolicy(maxJitterMs: 0), onEvent: { _ in })
+        slots.cacheSave.replace(under: devScope, name: "cache-save:dev-1") { s in
+            do {
+                try await fakeClock.sleep(ms: 600, scope: s)
+                if !Task.isCancelled && !s.isDisposed && !devScope.isDisposed {
+                    cacheFlushed.signal()
+                }
+            } catch {}
+        }
+        await awaitCondition { fakeClock.pendingSleepCount == 3 }
+
+        // Step 1: pauseDeviceSettingsWatchers cancels ONLY deviceWatch.
+        workspaceSync.pauseDeviceSettingsWatchers()
+        await awaitCondition { fakeClock.pendingSleepCount == 2 }
+        #expect(!workspaceSync.isDeviceWatchActive(for: "dev-1"))
+        #expect(workspaceSync.isSessionWatchActive(for: "dev-1"))
+        #expect(workspaceSync.isCacheSaveActive(for: "dev-1"))
+        #expect(devScope.isLive)
+
+        // Step 2: pauseAllWatchLoopsForBackground cancels sessionWatch too, preserving cacheSave.
+        workspaceSync.pauseAllWatchLoopsForBackground()
+        await sessionCancelled.wait()
+        await awaitCondition { fakeClock.pendingSleepCount == 1 }
+        #expect(!workspaceSync.isSessionWatchActive(for: "dev-1"))
+        #expect(workspaceSync.isCacheSaveActive(for: "dev-1"))
+        #expect(devScope.isLive)
+
+        fakeClock.advanceBy(600)
+        await cacheFlushed.wait()
+        await awaitCondition { fakeClock.pendingSleepCount == 0 }
+
+        // Step 3: Cloud -> Direct LAN route switch recycles devScope and cancels queued cacheSave.
+        let cacheCancelledOnSwitch = SyncTestSignal()
+        slots.cacheSave.replace(under: devScope, name: "cache-save:dev-1") { s in
+            do { try await fakeClock.sleep(ms: 600, scope: s) } catch { cacheCancelledOnSwitch.signal() }
+        }
+        await awaitCondition { fakeClock.pendingSleepCount == 1 }
+
+        deviceTopology.reconcileTopology(
+            cloud: [CloudDeviceInput(deviceID: "dev-1", online: true)],
+            directLan: [DirectLanDeviceInput(deviceID: "dev-1", reachable: true)],
+            relayedLan: []
+        )
+        await cacheCancelledOnSwitch.wait()
+        #expect(devScope.isDisposed)
+        #expect(devScope.abortListenerCountForTest == 0)
+        #expect(fakeClock.pendingSleepCount == 0)
+        #expect(try #require(deviceTopology.deviceScope(for: "dev-1")).isLive)
+
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
 }

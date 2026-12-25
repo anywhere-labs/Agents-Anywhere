@@ -1017,7 +1017,8 @@ final class AppModel {
     func handleDidEnterBackground() {
         isAppInForeground = false
         backgroundedAt = Date()
-        stopAllDeviceSessionWatchers()
+        // Pause live watch loops only; preserve queued/in-flight per-device `cacheSave` writes.
+        workspaceSyncService.pauseAllWatchLoopsForBackground()
         handleTelemetryDidEnterBackground()
     }
 

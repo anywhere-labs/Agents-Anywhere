@@ -280,6 +280,27 @@ public class DeviceTopologyService(
     public val activeDeviceScopeCount: Int
         get() = deviceScopes.count
 
+    public val activeDeviceScopeIds: Set<String>
+        get() = deviceScopes.activeKeys
+
+    /**
+     * Atomically disposes any existing `deviceScope` for [deviceId] and, if [deviceId] is currently
+     * active under a live `accountScope`, forks & mounts a fresh `device:$deviceId` scope with
+     * `CordisRpcPlugins`. Returns `null` when [deviceId] is offline or `accountScope` is disposed.
+     */
+    public fun replaceDeviceScope(deviceId: String): Scope? {
+        if (!effectiveRoute(deviceId).isActive) {
+            deviceScopes.dispose(deviceId)
+            return null
+        }
+        val parentScope = accountSession.currentAccountScope
+        if (parentScope == null || parentScope.isDisposed) {
+            deviceScopes.dispose(deviceId)
+            return null
+        }
+        return replaceAndMountDeviceScope(deviceId, parentScope)
+    }
+
     public fun disposeDeviceScope(deviceId: String) {
         deviceScopes.dispose(deviceId)
     }
@@ -306,31 +327,31 @@ public class DeviceTopologyService(
                 antiDetourBlocked = antiDetourBlocked,
             )
         }
-        reconcileDeviceScopes(transition.activeDeviceIds)
+        reconcileDeviceScopes(transition)
         return transition
     }
 
     public fun setCloudDevices(devices: List<CloudDeviceInput>): TopologyTransition {
         val transition = synchronized(lock) { stateMachine.setCloudDevices(devices) }
-        reconcileDeviceScopes(transition.activeDeviceIds)
+        reconcileDeviceScopes(transition)
         return transition
     }
 
     public fun setDirectLanDevices(devices: List<DirectLanDeviceInput>): TopologyTransition {
         val transition = synchronized(lock) { stateMachine.setDirectLanDevices(devices) }
-        reconcileDeviceScopes(transition.activeDeviceIds)
+        reconcileDeviceScopes(transition)
         return transition
     }
 
     public fun setRelayedLanPeers(peers: List<RelayedLanPeerInput>): TopologyTransition {
         val transition = synchronized(lock) { stateMachine.setRelayedLanPeers(peers) }
-        reconcileDeviceScopes(transition.activeDeviceIds)
+        reconcileDeviceScopes(transition)
         return transition
     }
 
     public fun setAntiDetourBlocked(deviceId: String, blocked: Boolean): TopologyTransition {
         val transition = synchronized(lock) { stateMachine.setAntiDetourBlocked(deviceId, blocked) }
-        reconcileDeviceScopes(transition.activeDeviceIds)
+        reconcileDeviceScopes(transition)
         return transition
     }
 
@@ -347,15 +368,35 @@ public class DeviceTopologyService(
         deviceScopes.disposeAll()
     }
 
-    private fun reconcileDeviceScopes(activeIds: Set<String>) {
+    private fun reconcileDeviceScopes(transition: TopologyTransition) {
         val parentScope = accountSession.currentAccountScope
         if (parentScope == null || parentScope.isDisposed) {
             deviceScopes.disposeAll()
             return
         }
-        deviceScopes.prune(activeIds)
-        for (deviceId in activeIds) {
-            forkAndMountDeviceScope(deviceId, parentScope)
+        deviceScopes.prune(transition.activeDeviceIds)
+        for (deviceId in transition.activeDeviceIds) {
+            if (deviceId in transition.changedDeviceIds && deviceScopes.contains(deviceId)) {
+                // Effective route changed (e.g. cloud_relay <-> direct_lan / relayed_lan):
+                // recycle the entire deviceScope atomically so old-route RPCs & watchers tear down cleanly.
+                replaceAndMountDeviceScope(deviceId, parentScope)
+            } else {
+                forkAndMountDeviceScope(deviceId, parentScope)
+            }
+        }
+    }
+
+    private fun replaceAndMountDeviceScope(deviceId: String, parentScope: Scope): Scope? {
+        val scope = deviceScopes.replace(
+            key = deviceId,
+            parent = parentScope,
+            name = "device:$deviceId",
+        ) ?: return null
+        return try {
+            mountDeviceRpcPlugins(scope, rpcFactory(deviceId), deviceId)
+            scope
+        } catch (_: ScopeDisposedException) {
+            null
         }
     }
 

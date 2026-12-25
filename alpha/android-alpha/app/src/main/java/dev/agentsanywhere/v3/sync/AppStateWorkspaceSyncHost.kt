@@ -24,6 +24,8 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ProjectRefreshToken
 import dev.agentsanywhere.v3.core.sync.ProjectWatchToken
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
+import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -36,6 +38,8 @@ internal class AppStateWorkspaceSyncHost(
     private val ioDispatcher: CoroutineDispatcher,
 ) : WorkspaceSyncHost {
     override fun accountScope(): Scope = state.accountScope
+    override val deviceTopologyService: DeviceTopologyService get() = state.deviceTopologyService
+    override val workspaceSyncService: WorkspaceSyncService get() = state.workspaceSyncService
     override val debugDemoActive: Boolean get() = state.debugDemoActive
     override val isSignedIn: Boolean get() = state.auth.isSignedIn
     override val isSignedInCloud: Boolean get() = state.isSignedInCloud

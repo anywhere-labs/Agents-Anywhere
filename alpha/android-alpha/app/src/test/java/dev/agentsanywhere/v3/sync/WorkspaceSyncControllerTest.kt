@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.sync
 
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
+import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.generated.AgentsEvent
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceInfo
@@ -26,15 +27,29 @@ import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRoute
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
+import dev.agentsanywhere.v3.core.services.MockHttpService
+import dev.agentsanywhere.v3.core.services.SystemClockService
+import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.ProjectRefreshToken
 import dev.agentsanywhere.v3.core.sync.ProjectWatchToken
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
+import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
+import dev.agentsanywhere.v3.core.topology.DeviceEffectiveRoute
+import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
+import dev.agentsanywhere.v3.core.topology.DirectLanDeviceInput
 import dev.agentsanywhere.v3.topology.ScopedLanDeviceRouteResolver
+import io.github.t4wefan.meshcall.CallOptions
+import io.github.t4wefan.meshcall.DuplexCall
+import io.github.t4wefan.meshcall.MeshCallRpc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -45,6 +60,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,21 +70,100 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Deterministic unit tests for [WorkspaceSyncController] (per-device `deviceScope` lifecycle,
- * account-scope cascade teardown, debounced slice persistence cancellation, background loop control)
- * and [ScopedLanDeviceRouteResolver] (`boundAccountScope` guard against late tunnel-pool callbacks).
+ * Deterministic application-entry unit tests for [WorkspaceSyncController] backed by real Layer 4
+ * [AccountSessionService] + [DeviceTopologyService] + [WorkspaceSyncService] (single authoritative
+ * `device:$deviceId` Scope ownership, shared-fate RPC + watcher + cache teardown, Cloud <-> LAN
+ * route switch recycling, background pause preserving queued & in-flight slice writes) and
+ * [ScopedLanDeviceRouteResolver].
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class WorkspaceSyncControllerTest {
 
+    private class FakeDeviceRpc(dispatcher: CoroutineDispatcher) : MeshCallRpc {
+        override val scope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher)
+        var hangUnary: Boolean = false
+        val unaryEntered = CompletableDeferred<Unit>()
+        val unaryCancelled = AtomicBoolean(false)
+
+        override suspend fun unary(
+            service: String,
+            method: String,
+            request: JsonElement,
+            options: CallOptions,
+        ): JsonElement {
+            if (hangUnary) {
+                unaryEntered.complete(Unit)
+                try {
+                    CompletableDeferred<Unit>().await()
+                } catch (e: CancellationException) {
+                    unaryCancelled.set(true)
+                    throw e
+                }
+            }
+            return JsonObject(emptyMap())
+        }
+
+        override fun serverStream(
+            service: String,
+            method: String,
+            request: JsonElement,
+            options: CallOptions,
+        ): Flow<JsonElement> = emptyFlow()
+
+        override suspend fun clientStream(
+            service: String,
+            method: String,
+            request: JsonElement,
+            items: Flow<JsonElement>,
+            options: CallOptions,
+        ): JsonElement = JsonObject(emptyMap())
+
+        override suspend fun duplex(
+            service: String,
+            method: String,
+            request: JsonElement,
+            options: CallOptions,
+        ): DuplexCall<JsonElement, JsonElement> = error("unused")
+
+        override fun withOptions(options: CallOptions): MeshCallRpc = this
+    }
+
     private class FakeWorkspaceSyncHost(dispatcher: CoroutineDispatcher) : WorkspaceSyncHost {
         val rootScope: Scope = Scope.root("app", dispatcher = dispatcher)
-        var currentAccountScope: Scope = rootScope.fork("account:acct-1")
+        val clock = SystemClockService()
+        val accountSessionService: AccountSessionService
+        val deviceRpcs = ConcurrentHashMap<String, FakeDeviceRpc>()
+        override val deviceTopologyService: DeviceTopologyService
+        override val workspaceSyncService: WorkspaceSyncService
         val projectsStore = DeviceProjectsStore("acct-1")
+
+        init {
+            mountPeripheralServices(
+                rootScope,
+                http = MockHttpService(),
+                secretStore = InMemorySecretStoreService(),
+                clock = clock,
+            )
+            accountSessionService = AccountSessionService.fromScope(rootScope)
+            accountSessionService.rotateAccountScope("cloud:acct-1")
+            deviceTopologyService = DeviceTopologyService(rootScope, accountSessionService) { deviceId ->
+                deviceRpcs.computeIfAbsent(deviceId) { FakeDeviceRpc(dispatcher) }
+            }
+            workspaceSyncService = WorkspaceSyncService(
+                appScope = rootScope,
+                accountSession = accountSessionService,
+                deviceTopology = deviceTopologyService,
+                clock = clock,
+            )
+        }
+
+        val currentAccountScope: Scope
+            get() = accountSessionService.currentAccountScope ?: rootScope
 
         override fun accountScope(): Scope = currentAccountScope
         override var debugDemoActive: Boolean = false
@@ -83,6 +178,12 @@ class WorkspaceSyncControllerTest {
         override var devicesLoaded: Boolean = true
         override var cloudDevices: List<ListDevicesResponseDeviceRecord> = emptyList()
         override var devices: List<ListDevicesResponseDeviceRecord> = emptyList()
+            set(value) {
+                field = value
+                deviceTopologyService.setCloudDevices(
+                    value.map { CloudDeviceInput(deviceId = it.id, online = isDeviceAccessible(it)) },
+                )
+            }
         override var lanDirectPeers: List<LanPeerRecord> = emptyList()
         override var lanRuntimeById: Map<String, LanPeerRuntimeState> = emptyMap()
         override var lanRelayedByHost: Map<String, List<LanRelayedPeerEntry>> = emptyMap()
@@ -228,11 +329,14 @@ class WorkspaceSyncControllerTest {
         override suspend fun refreshCloudRelayedPeers(hostDeviceId: String) = Unit
         override suspend fun refreshLanJumpPeers(hostDeviceId: String) = Unit
 
+        var onSaveCachedSessionSlice: (suspend (String, DeviceSessionSlicePayload) -> Unit)? = null
+
         override suspend fun saveCachedDevices(snapshot: List<ListDevicesResponseDeviceRecord>) {
             savedDevicesSnapshots += snapshot
         }
 
         override suspend fun saveCachedSessionSlice(deviceId: String, payload: DeviceSessionSlicePayload) {
+            onSaveCachedSessionSlice?.invoke(deviceId, payload)
             savedSlices += deviceId to payload
         }
     }
@@ -628,15 +732,242 @@ class WorkspaceSyncControllerTest {
         runCurrent()
         assertEquals(false, host.deviceInfoById["dev-1"]?.settings?.telemetryEnabled)
 
-        // Account switches while RPC is in flight -> old accountScope disposes and new account clears state.
-        host.currentAccountScope.disposeAsync()
-        host.currentAccountScope = host.rootScope.fork("account:acct-2")
+        // Account switches while RPC is in flight -> old accountScope rotates and new account clears state.
+        host.accountSessionService.rotateAccountScope("cloud:acct-2")
         host.deviceInfoById = emptyMap()
 
         gate.complete(Unit)
         job.join()
         // Old failure must NOT restore acct-1's previous entry into acct-2's deviceInfoById.
         assertTrue(host.deviceInfoById.isEmpty())
+
+        host.rootScope.disposeAsync()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun rpcWatchersAndCacheSaveShareSingleAuthoritativeDeviceScopeAndDieTogether() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeWorkspaceSyncHost(dispatcher)
+        val controller = WorkspaceSyncController(host, ioDispatcher = dispatcher, slicePersistDebounceMs = 600L)
+        host.devices = listOf(sampleDevice("dev-1", presence = "online"))
+
+        val sessionsCancelled = AtomicBoolean(false)
+        val deviceWatchCancelled = AtomicBoolean(false)
+        host.onOpenSessionsWatch = {
+            "tun-1" to flow {
+                try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                    sessionsCancelled.set(true); throw e
+                }
+            }
+        }
+        host.onOpenDeviceWatch = {
+            "tun-1" to flow {
+                try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                    deviceWatchCancelled.set(true); throw e
+                }
+            }
+        }
+
+        controller.syncDeviceWatchers(forceRebuild = false)
+        val topologyScope = host.deviceTopologyService.deviceScope("dev-1")
+        val controllerScope = controller.currentDeviceScope("dev-1")
+        assertNotNull(topologyScope)
+        assertSame("Controller and DeviceTopologyService must share the exact same deviceScope", topologyScope, controllerScope)
+
+        // Start a hanging RPC on DeviceTopologyService's mounted DeviceClient + a queued slice persist.
+        val rpc = host.deviceRpcs.getValue("dev-1")
+        rpc.hangUnary = true
+        val rpcClient = host.deviceTopologyService.deviceClient("dev-1")!!
+        val rpcCancelledInCaller = AtomicBoolean(false)
+        val rpcJob = launch(dispatcher) {
+            try {
+                rpcClient.listProjects()
+            } catch (_: CancellationException) {
+                rpcCancelledInCaller.set(true)
+            }
+        }
+        host.mergeState = SessionMerge.createState(
+            mapOf("dev-1" to DeviceSessionSlicePayload(emptyList(), emptyList())),
+        )
+        controller.scheduleSlicePersist("dev-1")
+        runCurrent()
+        assertTrue(rpc.unaryEntered.isCompleted)
+        assertTrue(host.workspaceSyncService.isSessionWatchActive("dev-1"))
+        assertTrue(host.workspaceSyncService.isDeviceWatchActive("dev-1"))
+        assertTrue(host.workspaceSyncService.isCacheSaveActive("dev-1"))
+
+        // Single authoritative disposal via DeviceTopologyService cancels RPC + both watchers + cacheSave atomically!
+        host.deviceTopologyService.disposeDeviceScope("dev-1")
+        assertTrue(topologyScope!!.isDisposed)
+        assertNull(controller.currentDeviceScope("dev-1"))
+        runCurrent()
+        rpcJob.join()
+
+        assertTrue("Mounted RPC must cancel on single deviceScope dispose", rpc.unaryCancelled.get())
+        assertTrue(rpcCancelledInCaller.get())
+        assertTrue("watch_sessions must cancel on single deviceScope dispose", sessionsCancelled.get())
+        assertTrue("Device/watch must cancel on single deviceScope dispose", deviceWatchCancelled.get())
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals("Queued slicePersist must cancel on single deviceScope dispose", 0, host.savedSlices.size)
+
+        host.rootScope.disposeAsync()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun cloudToLanRouteSwitchRecyclesOnlySwitchedDeviceScopeAndCancelsOldRouteCoroutines() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeWorkspaceSyncHost(dispatcher)
+        val controller = WorkspaceSyncController(host, ioDispatcher = dispatcher, slicePersistDebounceMs = 600L)
+        host.devices = listOf(
+            sampleDevice("dev-stay", presence = "online"),
+            sampleDevice("dev-switch", presence = "online"),
+        )
+
+        val staySessionsCancelled = AtomicBoolean(false)
+        val switchOldSessionsCancelled = AtomicBoolean(false)
+        val switchNewSessionsStarted = CompletableDeferred<Unit>()
+        val switchOpenCount = AtomicInteger(0)
+
+        host.onOpenSessionsWatch = { id ->
+            when (id) {
+                "dev-stay" -> "tun-stay" to flow {
+                    try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                        staySessionsCancelled.set(true); throw e
+                    }
+                }
+                else -> when (switchOpenCount.incrementAndGet()) {
+                    1 -> "tun-cloud" to flow {
+                        try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                            switchOldSessionsCancelled.set(true); throw e
+                        }
+                    }
+                    else -> "tun-lan" to flow {
+                        switchNewSessionsStarted.complete(Unit)
+                        CompletableDeferred<Unit>().await()
+                    }
+                }
+            }
+        }
+        host.onOpenDeviceWatch = { id -> "tun-$id" to flow { CompletableDeferred<Unit>().await() } }
+
+        controller.syncDeviceWatchers(forceRebuild = false)
+        val stayScope1 = host.deviceTopologyService.deviceScope("dev-stay")!!
+        val switchScope1 = host.deviceTopologyService.deviceScope("dev-switch")!!
+        val switchRpc = host.deviceRpcs.getValue("dev-switch")
+        switchRpc.hangUnary = true
+        val switchRpcJob = launch(dispatcher) {
+            runCatching { host.deviceTopologyService.deviceClient("dev-switch")!!.listProjects() }
+        }
+        host.mergeState = SessionMerge.createState(
+            mapOf("dev-switch" to DeviceSessionSlicePayload(emptyList(), emptyList())),
+        )
+        controller.scheduleSlicePersist("dev-switch")
+        runCurrent()
+        assertTrue(switchRpc.unaryEntered.isCompleted)
+
+        // Switch dev-switch from Cloud -> Direct LAN while dev-stay stays Cloud.
+        val transition = host.deviceTopologyService.reconcileTopology(
+            cloud = listOf(
+                CloudDeviceInput("dev-stay", online = true),
+                CloudDeviceInput("dev-switch", online = true),
+            ),
+            directLan = listOf(DirectLanDeviceInput("dev-switch", reachable = true)),
+            relayedLan = emptyList(),
+        )
+        assertEquals(DeviceEffectiveRoute.CloudRelay, transition.routes["dev-stay"])
+        assertEquals(DeviceEffectiveRoute.DirectLan, transition.routes["dev-switch"])
+        val stayScope2 = host.deviceTopologyService.deviceScope("dev-stay")!!
+        val switchScope2 = host.deviceTopologyService.deviceScope("dev-switch")!!
+
+        assertSame("Unchanged dev-stay must keep exact same scope", stayScope1, stayScope2)
+        assertTrue("Switched dev-switch old scope must dispose", switchScope1.isDisposed)
+        assertNotSame(switchScope1, switchScope2)
+        assertTrue(switchScope2.isLive)
+
+        runCurrent()
+        switchRpcJob.join()
+        assertFalse(staySessionsCancelled.get())
+        assertTrue("Old Cloud watch_sessions must cancel on LAN handoff", switchOldSessionsCancelled.get())
+        assertTrue("Old Cloud RPC must cancel on LAN handoff", switchRpc.unaryCancelled.get())
+
+        // Reconciling watchers attaches fresh streams onto dev-switch's new LAN scope without disturbing dev-stay.
+        controller.syncDeviceWatchers(forceRebuild = false)
+        runCurrent()
+        assertTrue(switchNewSessionsStarted.isCompleted)
+        assertEquals(2, switchOpenCount.get())
+
+        // Old Cloud-route slicePersist was cancelled on route switch; advancing clock causes zero stale writes.
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(0, host.savedSlices.size)
+
+        host.rootScope.disposeAsync()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun backgroundPausePreservesInFlightDiskWriteWhileCancellingWatchLoops() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeWorkspaceSyncHost(dispatcher)
+        val controller = WorkspaceSyncController(host, ioDispatcher = dispatcher, slicePersistDebounceMs = 600L)
+        host.devices = listOf(sampleDevice("dev-1", presence = "online"))
+
+        val sessionsCancelled = AtomicBoolean(false)
+        val deviceWatchCancelled = AtomicBoolean(false)
+        val diskWriteStarted = CompletableDeferred<Unit>()
+        val diskWriteGate = CompletableDeferred<Unit>()
+        val diskWriteCancelled = AtomicBoolean(false)
+
+        host.onOpenSessionsWatch = {
+            "tun-1" to flow {
+                try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                    sessionsCancelled.set(true); throw e
+                }
+            }
+        }
+        host.onOpenDeviceWatch = {
+            "tun-1" to flow {
+                try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                    deviceWatchCancelled.set(true); throw e
+                }
+            }
+        }
+        host.onSaveCachedSessionSlice = { _, _ ->
+            diskWriteStarted.complete(Unit)
+            try {
+                diskWriteGate.await()
+            } catch (e: CancellationException) {
+                diskWriteCancelled.set(true)
+                throw e
+            }
+        }
+
+        controller.syncDeviceWatchers(forceRebuild = false)
+        host.mergeState = SessionMerge.createState(
+            mapOf("dev-1" to DeviceSessionSlicePayload(emptyList(), emptyList())),
+        )
+        controller.scheduleSlicePersist("dev-1")
+        // Advance past debounce so saveCachedSessionSlice is actively in-flight on ioDispatcher!
+        advanceTimeBy(600L)
+        runCurrent()
+        assertTrue(diskWriteStarted.isCompleted)
+
+        // App enters background -> pauses both watch loops, MUST NOT cancel the in-flight disk write!
+        controller.stopAllWatchLoopsForBackground()
+        runCurrent()
+        assertTrue(sessionsCancelled.get())
+        assertTrue(deviceWatchCancelled.get())
+        assertFalse(diskWriteCancelled.get())
+        assertTrue(host.deviceTopologyService.deviceScope("dev-1")!!.isLive)
+
+        // Release disk write -> completes and commits cleanly.
+        diskWriteGate.complete(Unit)
+        runCurrent()
+        assertEquals(1, host.savedSlices.size)
+        assertEquals("dev-1", host.savedSlices.single().first)
 
         host.rootScope.disposeAsync()
         advanceUntilIdle()

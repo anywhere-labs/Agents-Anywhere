@@ -14,7 +14,7 @@ Single-source-of-truth JSON contracts and deterministic test vectors shared acro
 | `nav-links.json` | Canonical `aa://` in-app navigation links & safe route allowlist vectors | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `notifications-and-live-activity.json` | Canonical 7 notification event types, stable `event_id` dedup, channel routing, multi-session Live Activity priority & `alert_focus`, and E2EE/collaborator redaction vectors | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `telemetry.json` | Product Improvement Program (anonymous telemetry & diagnostics) event whitelist, built-in agent/error-code allowlists, bucket boundaries, monthly rotating anon ID rules & env opt-out vectors | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
-| `native-state-machines.json` | Deterministic golden transition & policy vectors for native Layer 4 domains (`conversation_sync`, `conversation_session_scope`, `device_topology_route`, `account_session_lifecycle`, `device_trust_policy`) | `ios-v3`, `android-v3` |
+| `native-state-machines.json` | Deterministic golden transition & policy vectors for native Layer 4 domains (`conversation_sync`, `conversation_session_scope`, `device_topology_route`, `device_scope_lifecycle`, `account_session_lifecycle`, `device_trust_policy`) | `ios-v3`, `android-v3` |
 
 ## Updating a Contract
 
