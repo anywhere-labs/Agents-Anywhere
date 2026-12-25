@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 private val nextServiceKeyId = AtomicLong(1L)
 private val nextBindingGeneration = AtomicLong(1L)
+private val nextAbortListenerId = AtomicLong(1L)
 
 /** Compile-time typed service identity token (unique by identity, never by name). */
 public class ServiceKey<T : Any>(public val name: String) {
@@ -232,6 +233,7 @@ public class Scope private constructor(
     @Volatile
     private var stateValue: ScopeState = ScopeState.ACTIVE
     private val children = ArrayList<Scope>()
+    private val abortListeners = ArrayList<Pair<Long, () -> Unit>>()
     private val effects = ArrayList<EffectRecord>()
     private val activeTasks = ArrayList<CompletableDeferred<Unit>>()
     private val services = HashMap<Long, ServiceBinding>()
@@ -290,6 +292,36 @@ public class Scope private constructor(
             }
         }
         return coroutineScope.launch(context = dispatcher, block = block)
+    }
+
+    /**
+     * Registers a synchronous abort callback invoked immediately when this scope (or any ancestor)
+     * enters [ScopeState.DISPOSING].
+     *
+     * - Zero-leak rule: if the scope is already disposing/disposed, invokes [listener] synchronously
+     *   and returns a no-op [Disposable].
+     * - Calling the returned [Disposable] detaches [listener] without invoking it.
+     * - Listener exceptions are forwarded to `onError` and never abort propagation or teardown.
+     */
+    public fun onAbort(listener: () -> Unit): Disposable {
+        val tokenId = nextAbortListenerId.getAndIncrement()
+        val alreadyDisposed = synchronized(lock) {
+            if (!isLive) {
+                true
+            } else {
+                abortListeners.add(tokenId to listener)
+                false
+            }
+        }
+        if (alreadyDisposed) {
+            invokeAbortListenerSafely(listener, "onAbort(disposed)")
+            return {}
+        }
+        return {
+            synchronized(lock) {
+                abortListeners.removeAll { it.first == tokenId }
+            }
+        }
     }
 
     /**
@@ -435,10 +467,33 @@ public class Scope private constructor(
             }
         }
         if (result.first) {
-            // 1. Immediately cancel this scope's SupervisorJob (and child jobs) synchronously.
+            // 1. Synchronously fire abort listeners down the subtree and cancel SupervisorJob.
+            triggerAbortSubtreeImmediate()
             job.cancel()
         }
         return result
+    }
+
+    private fun triggerAbortSubtreeImmediate() {
+        val (listeners, childSnapshot) = synchronized(lock) {
+            val l = abortListeners.map { it.second }
+            abortListeners.clear()
+            l to children.toList()
+        }
+        for (listener in listeners) {
+            invokeAbortListenerSafely(listener, "onAbort(dispose)")
+        }
+        for (child in childSnapshot) {
+            child.triggerAbortSubtreeImmediate()
+        }
+    }
+
+    private fun invokeAbortListenerSafely(listener: () -> Unit, context: String) {
+        try {
+            listener()
+        } catch (t: Throwable) {
+            reportError(t, context)
+        }
     }
 
     private suspend fun executeDisposal(deferred: CompletableDeferred<Unit>) {
