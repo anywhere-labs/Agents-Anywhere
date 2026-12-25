@@ -1161,14 +1161,68 @@ interface GlobalProxyLease {
   systemProxyResolver: SystemProxyResolver;
 }
 
+type RawRequestFn = (this: unknown, ...args: unknown[]) => http.ClientRequest;
+
+interface ProxyCandidateRequestOptions {
+  agent?: unknown;
+  createConnection?: unknown;
+  host?: unknown;
+  hostname?: unknown;
+  headers?: unknown;
+  socketPath?: unknown;
+}
+
+/**
+ * `ws` always supplies its own `createConnection` (and `meshcall` does not pass
+ * an `agent`), which makes Node bypass `http(s).globalAgent` entirely. Detect
+ * those remote WebSocket upgrade requests so the request hook can attach the
+ * installed proxy-routing agent; loopback, socket/pipe, explicit-agent and
+ * non-WebSocket requests are left untouched.
+ */
+function isRemoteWebSocketUpgradeOptions(options: ProxyCandidateRequestOptions): boolean {
+  if (options.agent !== undefined || typeof options.createConnection !== "function") return false;
+  if (typeof options.socketPath === "string" && options.socketPath.length > 0) return false;
+  const rawHost =
+    typeof options.hostname === "string"
+      ? options.hostname
+      : typeof options.host === "string"
+        ? options.host
+        : "";
+  if (!rawHost || isLoopbackHost(rawHost)) return false;
+
+  const headers = options.headers;
+  if (!headers || typeof headers !== "object") return false;
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() !== "upgrade") continue;
+    const values = Array.isArray(value) ? value : [value];
+    if (values.some((item) => String(item).toLowerCase() === "websocket")) return true;
+  }
+  return false;
+}
+
+function wrapRequestWithProxyAgent(original: RawRequestFn, getAgent: () => http.Agent | null): RawRequestFn {
+  return function proxiedRequest(this: unknown, ...args: unknown[]): http.ClientRequest {
+    const first = args[0];
+    if (first && typeof first === "object" && isRemoteWebSocketUpgradeOptions(first as ProxyCandidateRequestOptions)) {
+      const agent = getAgent();
+      if (agent) {
+        args[0] = { ...(first as Record<string, unknown>), agent };
+      }
+    }
+    return original.apply(this, args);
+  };
+}
+
 const activeGlobalLeases: GlobalProxyLease[] = [];
 let savedHttpGlobalAgent: http.Agent | null = null;
 let savedHttpsGlobalAgent: https.Agent | null = null;
+let savedHttpRequest: RawRequestFn | null = null;
+let savedHttpsRequest: RawRequestFn | null = null;
 let installedHttpAgent: ProxyRoutingHttpAgent | null = null;
 let installedHttpsAgent: ProxyRoutingHttpsAgent | null = null;
 
 /**
- * Installs a reversible process-wide HTTP/HTTPS globalAgent hook so `meshcall`'s `ws`
+ * Installs a reversible process-wide HTTP/HTTPS globalAgent + request hook so `meshcall`'s `ws`
  * cloud tunnels honor Connector's service proxy without mutating `process.env`.
  * Loopback hosts (`127.0.0.1`, `localhost`, `::1`) always bypass the proxy.
  */
@@ -1192,6 +1246,10 @@ export function installGlobalServiceProxyAgents(
     installedHttpsAgent = new ProxyRoutingHttpsAgent(currentConfig, { systemProxyResolver: currentResolver });
     http.globalAgent = installedHttpAgent;
     https.globalAgent = installedHttpsAgent;
+    savedHttpRequest = http.request as unknown as RawRequestFn;
+    savedHttpsRequest = https.request as unknown as RawRequestFn;
+    http.request = wrapRequestWithProxyAgent(savedHttpRequest, () => installedHttpAgent) as unknown as typeof http.request;
+    https.request = wrapRequestWithProxyAgent(savedHttpsRequest, () => installedHttpsAgent) as unknown as typeof https.request;
   }
 
   let released = false;
@@ -1203,12 +1261,16 @@ export function installGlobalServiceProxyAgents(
     if (activeGlobalLeases.length === 0 && savedHttpGlobalAgent && savedHttpsGlobalAgent) {
       http.globalAgent = savedHttpGlobalAgent;
       https.globalAgent = savedHttpsGlobalAgent;
+      if (savedHttpRequest) http.request = savedHttpRequest as unknown as typeof http.request;
+      if (savedHttpsRequest) https.request = savedHttpsRequest as unknown as typeof https.request;
       installedHttpAgent?.destroy();
       installedHttpsAgent?.destroy();
       installedHttpAgent = null;
       installedHttpsAgent = null;
       savedHttpGlobalAgent = null;
       savedHttpsGlobalAgent = null;
+      savedHttpRequest = null;
+      savedHttpsRequest = null;
     }
   };
 }
