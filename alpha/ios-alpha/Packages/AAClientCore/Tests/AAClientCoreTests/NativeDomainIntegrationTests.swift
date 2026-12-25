@@ -994,6 +994,125 @@ struct NativeDomainIntegrationTests {
         await appScope.dispose()
         #expect(appScope.abortListenerCountForTest == 0)
     }
+
+    @Test("6. All 6/6 DomainKeys resolve lexically, collaborate end-to-end, and cascade with zero abort leaks")
+    func allSixDomainKeysResolveLexicallyAndCascadeWithZeroLeaks() async throws {
+        let appScope = Scope.root("app")
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(
+            appScope,
+            http: MockHttpService(),
+            secretStore: InMemorySecretStoreService(),
+            clock: fakeClock
+        )
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let rpcs = LockedDeviceRPCRegistry()
+        let accountSession = try AccountSessionService.fromScope(
+            appScope,
+            identity: identity,
+            fallbackStore: memSecrets
+        )
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { deviceID in
+            rpcs.rpc(for: deviceID)
+        }
+        let deviceTrust = DeviceTrustService(trustStore: TrustStore(store: MemorySecretStore()))
+        let workspaceSync = WorkspaceSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            clock: fakeClock
+        )
+        let conversationSync = ConversationSyncService(
+            appScope: appScope,
+            accountSession: accountSession,
+            clock: fakeClock
+        )
+        let mounted = try mountCoreDomainServices(
+            appScope,
+            accountSession: accountSession,
+            deviceTopology: deviceTopology,
+            deviceTrust: deviceTrust,
+            workspaceSync: workspaceSync,
+            conversationSync: conversationSync
+        )
+        #expect((mounted.workspaceSync as? WorkspaceSyncService) === workspaceSync)
+        #expect((mounted.conversationSync as? ConversationSyncService) === conversationSync)
+
+        let accountScope = accountSession.rotateAccountScope("cloud:u-6")
+        deviceTopology.setCloudDevices([CloudDeviceInput(deviceID: "dev-1", online: true)])
+        let (deviceScope, slots) = try #require(workspaceSync.ensureDeviceSlots(for: "dev-1"))
+        let conversation = try #require(conversationSync.openConversation(deviceID: "dev-1", sessionID: "sess-1"))
+        let bridgeScope = try accountScope.fork("bridge-main")
+        let dispatcher = BridgeTransportDispatcher(
+            bridgeScope: bridgeScope,
+            sendToWeb: { _ in },
+            invokeUnary: { _, _, _, _ in .object([:]) },
+            openStream: { _, _, _, _ in AsyncThrowingStream { $0.finish() } },
+            classifyStreamError: { _, err in err },
+            proxyHTTP: { _, _, _, _ in ProxiedHTTPResponse(status: 200, headers: [:], body: Data()) }
+        )
+        try bridgeScope.provide(DomainKeys.bridgeTransport, dispatcher)
+
+        // All 6/6 DomainKeys resolve lexically across the Scope tree.
+        #expect(try bridgeScope.require(DomainKeys.accountSession) === accountSession)
+        #expect(try bridgeScope.require(DomainKeys.deviceTopology) === deviceTopology)
+        #expect((try bridgeScope.require(DomainKeys.deviceTrust) as? DeviceTrustService) === deviceTrust)
+        #expect((try deviceScope.require(DomainKeys.workspaceSync) as? WorkspaceSyncService) === workspaceSync)
+        #expect((try conversation.scope.require(DomainKeys.conversationSync) as? ConversationSyncService) === conversationSync)
+        #expect((try bridgeScope.require(DomainKeys.bridgeTransport) as? BridgeTransportDispatcher) === dispatcher)
+
+        // Park tasks across workspaceSync & conversationSync via FakeClockService.
+        let controlSignal = IntegrationSignal()
+        let cacheSaveSignal = IntegrationSignal()
+        let syncClearCounter = IntegrationCounter()
+
+        workspaceSync.controlWatchSlot.replace(under: accountScope, name: "control") { scope in
+            do {
+                try await fakeClock.sleep(ms: 30_000, scope: scope)
+            } catch {
+                controlSignal.signal()
+            }
+        }
+        slots.cacheSave.replace(under: deviceScope, name: "cache-save") { scope in
+            do {
+                try await fakeClock.sleep(ms: 600, scope: scope)
+            } catch {
+                cacheSaveSignal.signal()
+            }
+        }
+        conversationSync.scheduleSyncClear(delayMs: 50) { syncClearCounter.increment() }
+
+        for _ in 0..<2_000 {
+            if fakeClock.pendingSleepCount == 3 { break }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(fakeClock.pendingSleepCount == 3)
+
+        // Single account rotation cascades teardown across ALL 6 domains with zero abort leaks.
+        accountSession.rotateAccountScope("signed_out")
+        await controlSignal.wait()
+        await cacheSaveSignal.wait()
+        await accountScope.dispose()
+
+        #expect(fakeClock.pendingSleepCount == 0)
+        #expect(syncClearCounter.value == 0)
+        #expect(deviceScope.isDisposed)
+        #expect(conversation.scope.isDisposed)
+        #expect(bridgeScope.isDisposed)
+        #expect(!workspaceSync.isControlWatchActive)
+        #expect(conversationSync.currentConversation == nil)
+        #expect(bridgeScope.get(DomainKeys.bridgeTransport) == nil)
+        #expect(deviceScope.abortListenerCountForTest == 0)
+        #expect(conversation.scope.abortListenerCountForTest == 0)
+        #expect(bridgeScope.abortListenerCountForTest == 0)
+        #expect(accountScope.abortListenerCountForTest == 0)
+
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
 }
 
 private final class LockedStringList: @unchecked Sendable {

@@ -41,26 +41,38 @@ public data class MountedCoreDomains(
     public val accountSession: AccountSessionService,
     public val deviceTopology: DeviceTopologyService,
     public val deviceTrust: DeviceTrustDomain? = null,
+    public val workspaceSync: WorkspaceSyncDomain? = null,
+    public val conversationSync: ConversationSyncDomain? = null,
 )
 
 /**
- * Provides [DomainKeys.accountSession], [DomainKeys.deviceTopology], and optional
- * [DomainKeys.deviceTrust] on [appScope].
+ * Provides all `appScope`-level Layer 4 domain services (`accountSession`, `deviceTopology`,
+ * and optional `deviceTrust`, `workspaceSync`, `conversationSync`) onto [appScope].
  */
 public fun mountCoreDomainServices(
     appScope: Scope,
     accountSession: AccountSessionService,
     deviceTopology: DeviceTopologyService,
     deviceTrust: DeviceTrustDomain? = null,
+    workspaceSync: WorkspaceSyncDomain? = null,
+    conversationSync: ConversationSyncDomain? = null,
 ): MountedCoreDomains {
     appScope.provide(DomainKeys.accountSession, accountSession)
     appScope.provide(DomainKeys.deviceTopology, deviceTopology)
     if (deviceTrust != null) {
         appScope.provide(DomainKeys.deviceTrust, deviceTrust)
     }
+    if (workspaceSync != null) {
+        appScope.provide(DomainKeys.workspaceSync, workspaceSync)
+    }
+    if (conversationSync != null) {
+        appScope.provide(DomainKeys.conversationSync, conversationSync)
+    }
     return MountedCoreDomains(
         accountSession = accountSession,
         deviceTopology = deviceTopology,
         deviceTrust = deviceTrust,
+        workspaceSync = workspaceSync,
+        conversationSync = conversationSync,
     )
 }

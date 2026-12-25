@@ -1,10 +1,10 @@
 // AppModel extension for structured Cordis-Lite `Scope`-driven Control Plane sync,
 // per-device `watch_sessions` / `Device/watch` streams, and debounced offline slice persistence.
 //
-// Scope tree owned here under `accountScope`:
-// - `devicesWatchSlot`: `ControlPlaneClient.watchDevices()` stream
-// - `sessionsSlot`: `ControlPlaneClient.listSessions()` + encrypted direct catch-up
-// - `deviceTopologyService.deviceScope(for:)` (`device:<id>`): owns generated `CordisRpcPlugins`
+// Scope tree owned here via `workspaceSyncService` under `accountScope`:
+// - `workspaceSyncService.controlWatchSlot`: `ControlPlaneClient.watchDevices()` stream
+// - `workspaceSyncService.sessionsListSlot`: `ControlPlaneClient.listSessions()` + encrypted catch-up
+// - `workspaceSyncService.ensureDeviceSlots(for:)` (`device:<id>`): owns generated `CordisRpcPlugins`
 //   plus per-device `sessionWatch`, `deviceWatch`, and debounced `cacheSave` child slots so
 //   offline/removal/account reset disposes all of them atomically.
 
@@ -39,25 +39,28 @@ final class AccountScopeObserverEntry: @unchecked Sendable {
     }
 }
 
-private final class DeviceScopeSlots: Sendable {
-    let sessionWatch = ScopedTaskSlot()
-    let deviceWatch = ScopedTaskSlot()
-    let cacheSave = ScopedTaskSlot()
-}
+private final class LockedProjectWatchToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: ProjectWatchStreamToken?
 
-private let deviceScopeSlotsKey = ServiceKey<DeviceScopeSlots>("device-slots")
+    func set(_ value: ProjectWatchStreamToken) {
+        lock.withLock { token = value }
+    }
+
+    func get() -> ProjectWatchStreamToken? {
+        lock.withLock { token }
+    }
+}
 
 @MainActor
 extension AppModel {
     // MARK: - Account Scope Rotation & Scoped RPC Resolution
 
     /// Atomically tears down the current `accountScope` via `accountSessionService` (cascading to
-    /// `deviceTopologyService` device scopes, LAN peer scopes, watchers, and attached bridge scopes)
-    /// and forks a fresh `accountScope` under `appScope`.
+    /// `workspaceSyncService`, `conversationSyncService`, `deviceTopologyService`, LAN peer scopes,
+    /// watchers, and attached bridge scopes) and forks a fresh `accountScope` under `appScope`.
     @discardableResult
     func resetAccountScope(_ label: String) -> Scope {
-        devicesWatchSlot.clear()
-        sessionsSlot.clear()
         lanPeerScopes.disposeAll()
         authSessionEpoch &+= 1
         return accountSessionService.rotateAccountScope(label)
@@ -126,21 +129,6 @@ extension AppModel {
         )
     }
 
-    private func ensureDeviceScope(_ deviceID: String, under account: Scope) -> (scope: Scope, slots: DeviceScopeSlots)? {
-        guard !account.isDisposed,
-              let scope = deviceTopologyService.ensureDeviceScope(for: deviceID),
-              scope.isLive
-        else {
-            return nil
-        }
-        if let existing = scope.get(deviceScopeSlotsKey) {
-            return (scope, existing)
-        }
-        let slots = DeviceScopeSlots()
-        _ = try? scope.provide(deviceScopeSlotsKey, slots)
-        return (scope, slots)
-    }
-
     // MARK: - Live Streams & Offline Hydration
 
     func startConnectedSession(boundAccount: Scope? = nil) async {
@@ -193,15 +181,16 @@ extension AppModel {
     }
 
     func startWatchingDevices() {
-        devicesWatchSlot.replace(under: accountScope, name: "devices-watch") { @MainActor [weak self] watchScope in
-            var backoffSeconds: Double = 1.0
+        let clock = workspaceSyncService.clock
+        workspaceSyncService.controlWatchSlot.replace(under: accountScope, name: "devices-watch") { @MainActor [weak self] watchScope in
+            let backoff = WatchBackoffController(clock: clock, policy: .default)
             while !Task.isCancelled && !watchScope.isDisposed {
                 guard let self, self.isSignedIn, !watchScope.isDisposed else { return }
                 do {
                     let stream = try await self.control.watchDevices()
                     for try await event in stream {
                         guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                        backoffSeconds = 1.0
+                        backoff.reset()
                         await self.applyDeviceWatchEvent(event, boundScope: watchScope)
                     }
                     // Stream ended cleanly (e.g. server restart / proxy idle close): reconnect with backoff.
@@ -214,9 +203,7 @@ extension AppModel {
                     }
                     await self.control.close()
                 }
-                let jitter = Double.random(in: 0...0.35)
-                try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
-                backoffSeconds = min(15.0, backoffSeconds * 2.0)
+                try? await clock.sleep(ms: backoff.nextDelayMs(), scope: watchScope)
             }
         }
     }
@@ -499,7 +486,7 @@ extension AppModel {
     }
 
     func refreshSessionLists() {
-        sessionsSlot.replace(under: accountScope, name: "sessions-list") { @MainActor [weak self] listScope in
+        workspaceSyncService.sessionsListSlot.replace(under: accountScope, name: "sessions-list") { @MainActor [weak self] listScope in
             guard let self, !listScope.isDisposed else { return }
             merger.localE2EEDevices = trust.pinnedDeviceIDs()
             if isSignedIn {
@@ -509,10 +496,8 @@ extension AppModel {
                         guard !Task.isCancelled, !listScope.isDisposed else { return }
                         // Preserve richer live `watch_sessions` slices (with `sort_key` and real-time status)
                         // once a device's direct session stream is already active.
-                        let hasActiveSessionWatch = deviceTopologyService.deviceScope(for: result.deviceID)?
-                            .get(deviceScopeSlotsKey)?.sessionWatch.isActive == true
                         if result.status == "ok",
-                           hasActiveSessionWatch,
+                           workspaceSyncService.isSessionWatchActive(for: result.deviceID),
                            merger.hasLiveTunnelSlice(for: result.deviceID)
                         {
                             continue
@@ -574,79 +559,56 @@ extension AppModel {
             stopAllDeviceSessionWatchers()
         }
 
-        let boundAccount = accountScope
         for deviceID in targetIDs {
-            guard let (deviceScope, slots) = ensureDeviceScope(deviceID, under: boundAccount) else { continue }
+            guard let (deviceScope, slots) = workspaceSyncService.ensureDeviceSlots(for: deviceID) else { continue }
             if !slots.sessionWatch.isActive {
                 startDeviceSessionWatcher(deviceID: deviceID, deviceScope: deviceScope, slot: slots.sessionWatch)
             }
             if !slots.deviceWatch.isActive {
-                startDeviceWatcher(deviceID: deviceID, deviceScope: deviceScope, slot: slots.deviceWatch)
+                startDeviceWatcher(deviceID: deviceID)
             }
         }
     }
 
     func stopDeviceSessionWatcher(deviceID: String) {
-        deviceTopologyService.disposeDeviceScope(for: deviceID)
+        workspaceSyncService.stopDeviceWatchers(for: deviceID)
     }
 
     func stopAllDeviceSessionWatchers() {
-        deviceTopologyService.disposeAllDeviceScopes()
+        workspaceSyncService.stopAllDeviceWatchers()
     }
 
-    private func startDeviceWatcher(deviceID: String, deviceScope: Scope, slot: ScopedTaskSlot) {
-        slot.replace(under: deviceScope, name: "device-watch:\(deviceID)") { @MainActor [weak self] watchScope in
-            var backoffSeconds: Double = 1.0
-            let scopedClient = (try? scopeDeviceRpcPlugins(watchScope, deviceID: deviceID).device)
-                ?? deviceScope.get(RpcKeys.device)
-            while !Task.isCancelled && !watchScope.isDisposed {
-                guard let self, self.hasActiveWorkspace, self.isAppInForeground, !watchScope.isDisposed else { return }
-                guard let dev = self.devices.first(where: { $0.id == deviceID }),
-                      self.isDeviceAccessible(dev)
-                else {
-                    return
+    private func startDeviceWatcher(deviceID: String) {
+        let tokenBox = LockedProjectWatchToken()
+        workspaceSyncService.startDeviceWatch(
+            for: deviceID,
+            retryPolicy: .deviceWatch,
+            shouldContinue: { @MainActor [weak self] in
+                guard let self, self.hasActiveWorkspace, self.isAppInForeground else { return false }
+                guard let dev = self.devices.first(where: { $0.id == deviceID }) else { return false }
+                return self.isDeviceAccessible(dev)
+            },
+            onAttemptStart: { @MainActor [weak self] in
+                guard let self else { return }
+                tokenBox.set(self.projectsStore.beginWatchStream(deviceID: deviceID))
+            },
+            classifyError: { [weak self] error in
+                guard let self else { return error }
+                return await self.tunnels.classifyStreamError(deviceID: deviceID, error: error)
+            },
+            onEvent: { @MainActor [weak self] event in
+                guard let self, let watchToken = tokenBox.get() else { return }
+                self.applyDeviceStreamEvent(deviceID: deviceID, event: event, watchToken: watchToken)
+            },
+            onRetryableError: { [weak self] classified in
+                guard let self else { return }
+                if let mc = classified as? MeshCallError,
+                   mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
+                {
+                    await self.tunnels.invalidate(deviceID: deviceID)
                 }
-
-                let streamStartedAt = Date()
-                let watchToken = self.projectsStore.beginWatchStream(deviceID: deviceID)
-                do {
-                    let deviceClient = scopedClient ?? self.scopedDeviceClient(for: deviceID)
-                    let stream = try await deviceClient.watch()
-                    for try await event in stream {
-                        guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                        if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
-                            backoffSeconds = 1.0
-                        }
-                        self.applyDeviceStreamEvent(deviceID: deviceID, event: event, watchToken: watchToken)
-                    }
-                } catch {
-                    guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    let classified = await self.tunnels.classifyStreamError(
-                        deviceID: deviceID,
-                        error: error
-                    )
-                    guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    if Self.isTerminalSessionWatchError(classified) {
-                        // Older Connector without `aa.v3.Device/watch` (`method_not_found`) or revoked/unpaired/downgraded E2EE:
-                        // stop cleanly without retry storms.
-                        return
-                    }
-                    if let mc = classified as? MeshCallError,
-                       mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
-                    {
-                        await self.tunnels.invalidate(deviceID: deviceID)
-                    }
-                }
-
-                guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
-                    backoffSeconds = 1.0
-                }
-                let jitter = Double.random(in: 0...0.35)
-                try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
-                backoffSeconds = min(30.0, backoffSeconds * 2.0)
             }
-        }
+        )
     }
 
     private func applyDeviceStreamEvent(
@@ -720,8 +682,9 @@ extension AppModel {
     }
 
     private func startDeviceSessionWatcher(deviceID: String, deviceScope: Scope, slot: ScopedTaskSlot) {
+        let clock = workspaceSyncService.clock
         slot.replace(under: deviceScope, name: "sessions-watch:\(deviceID)") { @MainActor [weak self] watchScope in
-            var backoffSeconds: Double = 1.0
+            let backoff = WatchBackoffController(clock: clock, policy: .deviceWatch)
             while !Task.isCancelled && !watchScope.isDisposed {
                 guard let self, self.hasActiveWorkspace, self.isAppInForeground, !watchScope.isDisposed else { return }
                 guard let dev = self.devices.first(where: { $0.id == deviceID }),
@@ -730,7 +693,7 @@ extension AppModel {
                     return
                 }
 
-                let streamStartedAt = Date()
+                backoff.markStreamStarted()
                 var activeTunnel: DeviceTunnelPool.PooledTunnel?
                 do {
                     let (pooled, stream) = try await self.tunnels.openSessionsWatchStream(
@@ -740,9 +703,7 @@ extension AppModel {
                     activeTunnel = pooled
                     for try await event in stream {
                         guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                        if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
-                            backoffSeconds = 1.0
-                        }
+                        backoff.onEventReceived()
                         self.applySessionWatchEvent(deviceID: deviceID, event: event)
                     }
                 } catch {
@@ -755,7 +716,7 @@ extension AppModel {
                         pinnedPub: activeTunnel?.pinnedPub
                     )
                     guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    if Self.isTerminalSessionWatchError(classified) {
+                    if WatchErrorClassifier.classify(classified) != .retryable {
                         return
                     }
                     if let failedTunnelID = activeTunnel?.id,
@@ -767,24 +728,9 @@ extension AppModel {
                 }
 
                 guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                if Date().timeIntervalSince(streamStartedAt) >= 10.0 {
-                    backoffSeconds = 1.0
-                }
-                let jitter = Double.random(in: 0...0.35)
-                try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
-                backoffSeconds = min(30.0, backoffSeconds * 2.0)
+                try? await clock.sleep(ms: backoff.nextDelayMs(), scope: watchScope)
             }
         }
-    }
-
-    private static func isTerminalSessionWatchError(_ error: Error) -> Bool {
-        if let mc = error as? MeshCallError, mc.code == .methodNotFound {
-            return true
-        }
-        if let pairing = error as? PairingError {
-            return pairing.code.isTerminalWatchError
-        }
-        return false
     }
 
     private func applySessionWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) {
@@ -826,9 +772,10 @@ extension AppModel {
 
     func scheduleSessionSliceCacheSave(deviceID: String) {
         let boundAccount = accountScope
-        if let (deviceScope, slots) = ensureDeviceScope(deviceID, under: boundAccount) {
+        let clock = workspaceSyncService.clock
+        if let (deviceScope, slots) = workspaceSyncService.ensureDeviceSlots(for: deviceID) {
             slots.cacheSave.replace(under: deviceScope, name: "cache-save:\(deviceID)") { @MainActor [weak self] saveScope in
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await clock.sleep(ms: 600, scope: saveScope)
                 guard !Task.isCancelled, !saveScope.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
                 await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
             }
@@ -836,7 +783,7 @@ extension AppModel {
         }
         guard !boundAccount.isDisposed else { return }
         _ = try? boundAccount.launch { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await clock.sleep(ms: 600, scope: boundAccount)
             guard !Task.isCancelled, !boundAccount.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
             await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
         }

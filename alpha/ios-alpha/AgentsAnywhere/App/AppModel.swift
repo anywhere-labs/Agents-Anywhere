@@ -233,10 +233,10 @@ final class AppModel {
     @ObservationIgnored let accountSessionService: AccountSessionService
     @ObservationIgnored let deviceTopologyService: DeviceTopologyService
     @ObservationIgnored let deviceTrustService: DeviceTrustService
+    @ObservationIgnored let workspaceSyncService: WorkspaceSyncService
+    @ObservationIgnored let conversationSyncService: ConversationSyncService
     var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
-    @ObservationIgnored let devicesWatchSlot = ScopedTaskSlot()
-    @ObservationIgnored let sessionsSlot = ScopedTaskSlot()
     @ObservationIgnored let lanPeerScopes = ScopedKeyedRegistry<String>()
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
     @ObservationIgnored private let reconnectDebounceSlot = ScopedTaskSlot()
@@ -645,18 +645,11 @@ final class AppModel {
         let control = ControlPlaneClient(auth: auth)
         let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity)
         let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
-        let deviceTopologyService = DeviceTopologyService(
-            appScope: appScope,
-            accountSession: accountSessionService,
-            rpcFactory: { deviceID in tunnels.deviceRPC(for: deviceID) }
-        )
+        let deviceTopologyService = DeviceTopologyService(appScope: appScope, accountSession: accountSessionService) { tunnels.deviceRPC(for: $0) }
         let deviceTrustService = DeviceTrustService(trustStore: trust)
-        _ = try? mountCoreDomainServices(
-            appScope,
-            accountSession: accountSessionService,
-            deviceTopology: deviceTopologyService,
-            deviceTrust: deviceTrustService
-        )
+        let workspaceSyncService = WorkspaceSyncService(appScope: appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, clock: clock)
+        let conversationSyncService = ConversationSyncService(appScope: appScope, accountSession: accountSessionService, clock: clock)
+        _ = try? mountCoreDomainServices(appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, deviceTrust: deviceTrustService, workspaceSync: workspaceSyncService, conversationSync: conversationSyncService)
         let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
         let push = PushCoordinator(
             registrar: AuthSessionPushRegistrar(auth: auth),
@@ -705,6 +698,8 @@ final class AppModel {
         self.accountSessionService = accountSessionService
         self.deviceTopologyService = deviceTopologyService
         self.deviceTrustService = deviceTrustService
+        self.workspaceSyncService = workspaceSyncService
+        self.conversationSyncService = conversationSyncService
         let weakBox = WeakAppModelBox(self)
         liveActivity.onActivityStarted = {
             Task { @MainActor in
@@ -1254,7 +1249,7 @@ final class AppModel {
         let prunedDevices = await prunedDevicesTask
 
         if isSignedIn {
-            if !controlAlive || !devicesWatchSlot.isActive || devicesError != nil {
+            if !controlAlive || !workspaceSyncService.isControlWatchActive || devicesError != nil {
                 startWatchingDevices()
             }
             if !controlAlive || !prunedDevices.isEmpty {

@@ -33,35 +33,51 @@ public struct MountedCoreDomains: Sendable {
     public let accountSession: AccountSessionService
     public let deviceTopology: DeviceTopologyService
     public let deviceTrust: (any DeviceTrustDomain)?
+    public let workspaceSync: (any WorkspaceSyncDomain)?
+    public let conversationSync: (any ConversationSyncDomain)?
 
     public init(
         accountSession: AccountSessionService,
         deviceTopology: DeviceTopologyService,
-        deviceTrust: (any DeviceTrustDomain)? = nil
+        deviceTrust: (any DeviceTrustDomain)? = nil,
+        workspaceSync: (any WorkspaceSyncDomain)? = nil,
+        conversationSync: (any ConversationSyncDomain)? = nil
     ) {
         self.accountSession = accountSession
         self.deviceTopology = deviceTopology
         self.deviceTrust = deviceTrust
+        self.workspaceSync = workspaceSync
+        self.conversationSync = conversationSync
     }
 }
 
-/// Provides `DomainKeys.accountSession`, `DomainKeys.deviceTopology`, and optional
-/// `DomainKeys.deviceTrust` on `appScope`.
+/// Provides all `appScope`-level Layer 4 domain services (`accountSession`, `deviceTopology`,
+/// and optional `deviceTrust`, `workspaceSync`, `conversationSync`) onto `appScope`.
 @discardableResult
 public func mountCoreDomainServices(
     _ appScope: Scope,
     accountSession: AccountSessionService,
     deviceTopology: DeviceTopologyService,
-    deviceTrust: (any DeviceTrustDomain)? = nil
+    deviceTrust: (any DeviceTrustDomain)? = nil,
+    workspaceSync: (any WorkspaceSyncDomain)? = nil,
+    conversationSync: (any ConversationSyncDomain)? = nil
 ) throws -> MountedCoreDomains {
     try appScope.provide(DomainKeys.accountSession, accountSession)
     try appScope.provide(DomainKeys.deviceTopology, deviceTopology)
     if let deviceTrust {
         try appScope.provide(DomainKeys.deviceTrust, deviceTrust)
     }
+    if let workspaceSync {
+        try appScope.provide(DomainKeys.workspaceSync, workspaceSync)
+    }
+    if let conversationSync {
+        try appScope.provide(DomainKeys.conversationSync, conversationSync)
+    }
     return MountedCoreDomains(
         accountSession: accountSession,
         deviceTopology: deviceTopology,
-        deviceTrust: deviceTrust
+        deviceTrust: deviceTrust,
+        workspaceSync: workspaceSync,
+        conversationSync: conversationSync
     )
 }
