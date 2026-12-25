@@ -5,7 +5,7 @@ import WebKit
 /// Thread-safe, byte-budgeted LRU store backing `aa-app://blob/<token>` and `aa-app://device-file/...`
 /// so large HTTP bodies, chat attachment images, and device media flow directly through WebKit's native
 /// binary URLScheme pipeline with zero Base64 bloat and zero JS-bridge head-of-line blocking.
-final class NativeBlobStore: @unchecked Sendable {
+nonisolated final class NativeBlobStore: @unchecked Sendable {
     struct Entry: Sendable {
         let token: String
         let cacheKey: String?
@@ -139,7 +139,7 @@ final class NativeBlobStore: @unchecked Sendable {
 /// - `aa-app://blob/<token>`: zero-Base64 binary delivery for large `http.response` payloads.
 /// - `aa-app://device-file/<deviceID>?path=<path>&mime=<mime>`: direct binary streaming for chat images & device media.
 final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
-    static let scheme = "aa-app"
+    nonisolated static let scheme = "aa-app"
     /// Canonical Next.js `AA_MOBILE_EMBED=1` static export entry (`out-mobile/index.html`,
     /// per `docs/v3/mobile-bridge-v3.md` §8), also matching `WebFallback/index.html`.
     static let entryURL = URL(string: "aa-app://app/index.html")!

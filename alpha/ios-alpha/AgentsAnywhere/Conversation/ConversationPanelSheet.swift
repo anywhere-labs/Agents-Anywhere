@@ -80,7 +80,29 @@ final class ConversationPanelViewController: UIViewController {
     private var activeTerminalID: String?
     private var extraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var ctrlLatched = false
-    private var activeStreams: [String: Task<Void, Never>] = [:]
+    private let panelBridgeScope = Scope.root("bridge-panel")
+    private lazy var bridgeDispatcher: BridgeTransportDispatcher = BridgeTransportDispatcher(
+        bridgeScope: panelBridgeScope,
+        tunnels: model.tunnels,
+        auth: model.auth,
+        sendToWeb: { [weak auxHost] msg in
+            auxHost?.enqueueTransportMessage(msg)
+        },
+        registerHTTPBlob: { data, mimeType in
+            NativeBlobStore.shared.store(data: data, mimeType: mimeType)
+        },
+        onDisposeTerminals: { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.terminalBridge.detachAll()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.terminalBridge.detachAll()
+                }
+            }
+        }
+    )
     private let inertTopScrollView = UIScrollView(frame: .zero)
     private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private var panelContentMounted = false
@@ -152,9 +174,7 @@ final class ConversationPanelViewController: UIViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        for task in activeStreams.values {
-            task.cancel()
-        }
+        panelBridgeScope.disposeAsync()
     }
 
     override func viewDidLoad() {
@@ -246,9 +266,7 @@ final class ConversationPanelViewController: UIViewController {
             fallbackRevealWorkItem?.cancel()
             fallbackRevealWorkItem = nil
             loadingSpinner.stopAnimating()
-            terminalBridge.detachAll()
-            for task in activeStreams.values { task.cancel() }
-            activeStreams.removeAll()
+            panelBridgeScope.disposeAsync()
             auxHost.onMessage = nil
             auxHost.onReady = nil
             auxHost.onProcessTerminated = nil
@@ -483,6 +501,9 @@ final class ConversationPanelViewController: UIViewController {
 
         auxHost.onMessage = { [weak self] message in
             guard let self else { return }
+            if self.bridgeDispatcher.handle(message) {
+                return
+            }
             switch message {
             case .haptic(let kind):
                 self.overlays.triggerHaptic(kind)
@@ -571,51 +592,6 @@ final class ConversationPanelViewController: UIViewController {
                     dataBase64: dataBase64,
                     deviceID: deviceID ?? self.request.deviceID,
                     path: path
-                )
-
-            case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
-                Task {
-                    do {
-                        let res = try await self.model.tunnels.invokeWhitelistedUnary(
-                            deviceID: deviceID, service: service, method: method, payload: payload
-                        )
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
-                    } catch {
-                        let mapped = BridgeErrorMapper.wireError(for: error)
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
-                    }
-                }
-
-            case .rpcStreamOpen(let streamID, let deviceID, let service, let method, let payload):
-                self.activeStreams.removeValue(forKey: streamID)?.cancel()
-                self.activeStreams[streamID] = Task {
-                    do {
-                        let stream = try await self.model.tunnels.openWhitelistedServerStream(
-                            deviceID: deviceID, service: service, method: method, payload: payload
-                        )
-                        for try await item in stream {
-                            if Task.isCancelled { break }
-                            self.auxHost.send(.rpcStreamFrame(streamID: streamID, item: item))
-                        }
-                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
-                    } catch {
-                        let mapped = BridgeErrorMapper.wireError(for: error)
-                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
-                    }
-                    self.activeStreams.removeValue(forKey: streamID)
-                }
-
-            case .rpcStreamCancel(let streamID):
-                self.activeStreams.removeValue(forKey: streamID)?.cancel()
-
-            case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
-                self.overlays.forwardHTTPRequest(
-                    reqID: reqID,
-                    method: method,
-                    path: path,
-                    headers: headers,
-                    bodyBase64: bodyBase64,
-                    host: self.auxHost
                 )
 
             case .termRaw(let type, let raw):
