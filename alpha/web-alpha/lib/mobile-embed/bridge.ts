@@ -236,6 +236,8 @@ export class MobileBridge {
   private seq = 0
   private readySent = false
   private disposed = false
+  private helloCapabilities: Set<string> | null = null
+  private themeCapabilities: Set<string> | null = null
   private hostCapabilities: Set<string> | null = null
   private lastScrollSent: { atBottom: boolean; distance: number } | null = null
   private chromeModalDepth = 0
@@ -406,16 +408,26 @@ export class MobileBridge {
       this.lastScrollSent = null
     }
 
-    // Track native host capabilities advertised via `hello` or `chrome.theme` so newer Web Embed
-    // bundles can detect older mobile shells and degrade gracefully instead of emitting unknown frames.
+    // Track native host capabilities advertised via `hello` and `chrome.theme` in separate slots
+    // and union them so subsequent `chrome.theme` frames (e.g. dark-mode toggle or keyboard inset
+    // updates) never clobber capabilities negotiated in `hello`, and vice versa.
     if (msg.type === "hello" || msg.type === "chrome.theme") {
-      if (Array.isArray(msg.host_capabilities)) {
-        this.hostCapabilities = new Set(
-          msg.host_capabilities.filter((c): c is string => typeof c === "string")
-        )
-      } else if (this.hostCapabilities === null) {
-        this.hostCapabilities = new Set()
+      const parsed = Array.isArray(msg.host_capabilities)
+        ? new Set(msg.host_capabilities.filter((c): c is string => typeof c === "string"))
+        : new Set<string>()
+      if (msg.type === "hello") {
+        this.helloCapabilities = parsed
+      } else {
+        this.themeCapabilities = parsed
       }
+      const merged = new Set<string>()
+      if (this.helloCapabilities) {
+        for (const cap of this.helloCapabilities) merged.add(cap)
+      }
+      if (this.themeCapabilities) {
+        for (const cap of this.themeCapabilities) merged.add(cap)
+      }
+      this.hostCapabilities = merged
     }
 
     // Correlate Channel 2 responses first.
@@ -829,6 +841,9 @@ export class MobileBridge {
           if (remaining <= 0) {
             if (!this.pendingRpc.delete(reqId)) return
             cleanup()
+            if (this.hasHostCapability("rpc.unary.cancel")) {
+              this.post({ type: "rpc.unary.cancel", id: reqId })
+            }
             reject(new DeadlineExceededError(`Bridge RPC ${service}/${method} timed out`))
             return
           }

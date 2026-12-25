@@ -259,7 +259,13 @@ function MobileBridgeHostPluginMount({
 
   useIsomorphicLayoutEffect(() => {
     const unbindHost = kernel.host.bind(handle.bundle)
-    const unbindBridge = handle.bindBridgeListeners()
+    // Single-writer contract: `chrome.theme` directly owns live `theme` (including keyboard insets)
+    // and `host_capabilities`, while `MobileEmbedProviders` owns merged `devices`/`route`/`userId`/`locale`.
+    const unbindBridge = handle.bindBridgeListeners({
+      mirrorCapabilities: true,
+      mirrorTheme: true,
+      mirrorRouteAndLocale: false,
+    })
     return () => {
       unbindBridge()
       unbindHost()
@@ -273,11 +279,10 @@ function MobileBridgeHostPluginMount({
       userId: activeUserId,
       devices,
       pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
-      theme,
       locale,
       route,
     })
-  }, [activeUserId, deviceTrusts, devices, handle, locale, route, theme])
+  }, [activeUserId, deviceTrusts, devices, handle, locale, route])
 
   return null
 }

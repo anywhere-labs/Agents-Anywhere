@@ -49,6 +49,15 @@ export interface MobileBridgeHostServicesConfig {
   readonly initialMirror?: Partial<HostMirrorSnapshot>
 }
 
+export interface MobileBridgeListenerOptions {
+  /** Sync negotiated `host_capabilities` from `hello` and `chrome.theme` (default: `true`). */
+  readonly mirrorCapabilities?: boolean
+  /** Mirror live `chrome.theme` (including real-time keyboard `insets`) into `mirrorStore` (default: `true`). */
+  readonly mirrorTheme?: boolean
+  /** Mirror `chrome.locale` and raw `chrome.route` snapshots into `mirrorStore` (default: `true`). */
+  readonly mirrorRouteAndLocale?: boolean
+}
+
 export interface MobileBridgeHostServicesHandle {
   readonly bundle: HostCapabilitiesBundle
   readonly mirrorStore: ObservableStore<HostMirrorSnapshot>
@@ -56,7 +65,7 @@ export interface MobileBridgeHostServicesHandle {
   patchMirror(patch: Partial<HostMirrorSnapshot>): void
   syncCapabilitiesFromBridge(): void
   /** Subscribes to bridge `hello` / `chrome.*` events to keep mirror & capability stores live. */
-  bindBridgeListeners(): () => void
+  bindBridgeListeners(options?: MobileBridgeListenerOptions): () => void
 }
 
 function mapHostToneToBridge(tone: HostUiToastTone = "info"): ToastTone {
@@ -218,83 +227,104 @@ export function createMobileBridgeHostServices(
     },
   }
 
-  const bindBridgeListeners = (): (() => void) => {
-    syncCapabilitiesFromBridge()
-    const offHello = bridge.on("hello", () => {
+  const bindBridgeListeners = (options: MobileBridgeListenerOptions = {}): (() => void) => {
+    const mirrorCapabilities = options.mirrorCapabilities !== false
+    const mirrorTheme = options.mirrorTheme !== false
+    const mirrorRouteAndLocale = options.mirrorRouteAndLocale !== false
+    const cleanups: Array<() => void> = []
+
+    if (mirrorCapabilities) {
       syncCapabilitiesFromBridge()
-    })
-    const offTheme = bridge.on("chrome.theme", (msg) => {
-      syncCapabilitiesFromBridge()
-      const theme: BridgeTheme = {
-        scheme: msg.scheme === "light" ? "light" : "dark",
-        insets: {
-          top: Number(msg.insets?.top ?? 0),
-          bottom: Number(msg.insets?.bottom ?? 0),
-          left: Number(msg.insets?.left ?? 0),
-          right: Number(msg.insets?.right ?? 0),
-        },
-        font_scale: Number(msg.font_scale ?? 1),
-        reduce_motion: Boolean(msg.reduce_motion),
-        high_contrast: Boolean(msg.high_contrast),
-      }
-      mirrorStore.patch({ theme })
-    })
-    const offLocale = bridge.on("chrome.locale", (msg) => {
-      const locale = msg.locale.toLowerCase().startsWith("en") ? "en" : "zh-CN"
-      mirrorStore.patch({ locale })
-    })
-    const offRoute = bridge.on("chrome.route", (msg) => {
-      const nextRoute: BridgeRoute = {
-        kind: msg.kind,
-        ...(msg.device_id !== undefined ? { device_id: msg.device_id } : {}),
-        ...(msg.session_id !== undefined ? { session_id: msg.session_id } : {}),
-        ...(msg.tab !== undefined ? { tab: msg.tab } : {}),
-        ...(msg.path !== undefined ? { path: msg.path } : {}),
-        ...(msg.slot_id !== undefined ? { slot_id: msg.slot_id } : {}),
-        ...(msg.terminal_id !== undefined ? { terminal_id: msg.terminal_id } : {}),
-        ...(msg.readonly !== undefined ? { readonly: msg.readonly } : {}),
-        ...(msg.encrypted !== undefined ? { encrypted: msg.encrypted } : {}),
-        ...(msg.paired !== undefined ? { paired: msg.paired } : {}),
-        ...(msg.me !== undefined ? { me: msg.me } : {}),
-        ...(msg.user_id !== undefined ? { user_id: msg.user_id } : {}),
-        ...(msg.is_shared !== undefined ? { is_shared: Boolean(msg.is_shared) } : {}),
-        ...(msg.shared_owner_name !== undefined ? { shared_owner_name: msg.shared_owner_name } : {}),
-        ...(Array.isArray(msg.devices) ? { devices: msg.devices } : {}),
-        ...(Array.isArray(msg.paired_device_ids)
-          ? {
-              paired_device_ids: msg.paired_device_ids.filter(
-                (id): id is string => typeof id === "string" && id.length > 0,
-              ),
+      cleanups.push(
+        bridge.on("hello", () => {
+          syncCapabilitiesFromBridge()
+        }),
+      )
+    }
+
+    if (mirrorCapabilities || mirrorTheme) {
+      cleanups.push(
+        bridge.on("chrome.theme", (msg) => {
+          if (mirrorCapabilities) syncCapabilitiesFromBridge()
+          if (mirrorTheme) {
+            const theme: BridgeTheme = {
+              scheme: msg.scheme === "light" ? "light" : "dark",
+              insets: {
+                top: Number(msg.insets?.top ?? 0),
+                bottom: Number(msg.insets?.bottom ?? 0),
+                left: Number(msg.insets?.left ?? 0),
+                right: Number(msg.insets?.right ?? 0),
+              },
+              font_scale: Number(msg.font_scale ?? 1),
+              reduce_motion: Boolean(msg.reduce_motion),
+              high_contrast: Boolean(msg.high_contrast),
             }
-          : {}),
-      }
-      const userId =
-        typeof nextRoute.user_id === "string" && nextRoute.user_id.trim()
-          ? nextRoute.user_id.trim()
-          : undefined
-      const devices = Array.isArray(nextRoute.devices)
-        ? (nextRoute.devices as readonly DeviceRecord[])
-        : undefined
-      let pairedDeviceIds: ReadonlySet<string> | undefined
-      if (Array.isArray(nextRoute.paired_device_ids) || nextRoute.device_id) {
-        const paired = new Set<string>(nextRoute.paired_device_ids ?? [])
-        if (nextRoute.device_id && nextRoute.encrypted && nextRoute.paired !== false) {
-          paired.add(nextRoute.device_id)
-        }
-        pairedDeviceIds = paired
-      }
-      mirrorStore.patch({
-        route: nextRoute,
-        ...(userId !== undefined ? { userId } : {}),
-        ...(devices !== undefined ? { devices } : {}),
-        ...(pairedDeviceIds !== undefined ? { pairedDeviceIds } : {}),
-      })
-    })
+            mirrorStore.patch({ theme })
+          }
+        }),
+      )
+    }
+
+    if (mirrorRouteAndLocale) {
+      cleanups.push(
+        bridge.on("chrome.locale", (msg) => {
+          const locale = msg.locale.toLowerCase().startsWith("en") ? "en" : "zh-CN"
+          mirrorStore.patch({ locale })
+        }),
+      )
+      cleanups.push(
+        bridge.on("chrome.route", (msg) => {
+          const nextRoute: BridgeRoute = {
+            kind: msg.kind,
+            ...(msg.device_id !== undefined ? { device_id: msg.device_id } : {}),
+            ...(msg.session_id !== undefined ? { session_id: msg.session_id } : {}),
+            ...(msg.tab !== undefined ? { tab: msg.tab } : {}),
+            ...(msg.path !== undefined ? { path: msg.path } : {}),
+            ...(msg.slot_id !== undefined ? { slot_id: msg.slot_id } : {}),
+            ...(msg.terminal_id !== undefined ? { terminal_id: msg.terminal_id } : {}),
+            ...(msg.readonly !== undefined ? { readonly: msg.readonly } : {}),
+            ...(msg.encrypted !== undefined ? { encrypted: msg.encrypted } : {}),
+            ...(msg.paired !== undefined ? { paired: msg.paired } : {}),
+            ...(msg.me !== undefined ? { me: msg.me } : {}),
+            ...(msg.user_id !== undefined ? { user_id: msg.user_id } : {}),
+            ...(msg.is_shared !== undefined ? { is_shared: Boolean(msg.is_shared) } : {}),
+            ...(msg.shared_owner_name !== undefined ? { shared_owner_name: msg.shared_owner_name } : {}),
+            ...(Array.isArray(msg.devices) ? { devices: msg.devices } : {}),
+            ...(Array.isArray(msg.paired_device_ids)
+              ? {
+                  paired_device_ids: msg.paired_device_ids.filter(
+                    (id): id is string => typeof id === "string" && id.length > 0,
+                  ),
+                }
+              : {}),
+          }
+          const userId =
+            typeof nextRoute.user_id === "string" && nextRoute.user_id.trim()
+              ? nextRoute.user_id.trim()
+              : undefined
+          const devices = Array.isArray(nextRoute.devices)
+            ? (nextRoute.devices as readonly DeviceRecord[])
+            : undefined
+          let pairedDeviceIds: ReadonlySet<string> | undefined
+          if (Array.isArray(nextRoute.paired_device_ids) || nextRoute.device_id) {
+            const paired = new Set<string>(nextRoute.paired_device_ids ?? [])
+            if (nextRoute.device_id && nextRoute.encrypted && nextRoute.paired !== false) {
+              paired.add(nextRoute.device_id)
+            }
+            pairedDeviceIds = paired
+          }
+          mirrorStore.patch({
+            route: nextRoute,
+            ...(userId !== undefined ? { userId } : {}),
+            ...(devices !== undefined ? { devices } : {}),
+            ...(pairedDeviceIds !== undefined ? { pairedDeviceIds } : {}),
+          })
+        }),
+      )
+    }
+
     return () => {
-      offHello()
-      offTheme()
-      offLocale()
-      offRoute()
+      for (const unsub of cleanups) unsub()
     }
   }
 

@@ -17,7 +17,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { Profiler } from "react"
-import { CallCancelledError } from "meshcall/web"
+import { CallCancelledError, DeadlineExceededError, type RpcDuplex } from "meshcall/web"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { DriveBrowser } from "@/components/drive/drive-browser"
@@ -25,14 +25,16 @@ import {
   MobileProvidersScope,
   useAccountProviders,
 } from "@/components/mobile-embed/account-providers-context-stub"
+import { MobileEmbedProviders } from "@/components/mobile-embed/mobile-embed-providers"
 import {
+  createDeferredRpcDuplex,
   createWebKernel,
   useHostCapability,
   useHostMirror,
   WebKernelInstanceProvider,
   type WebKernel,
 } from "@/lib/kernel"
-import { MobileBridge } from "@/lib/mobile-embed/bridge"
+import { MobileBridge, setMobileBridgeForTests } from "@/lib/mobile-embed/bridge"
 import { base64ToUtf8, utf8ToBase64 } from "@/lib/mobile-embed/http-adapter"
 import type { WebToNativeMessage } from "@/lib/mobile-embed/protocol"
 import { BrowserHostPlugin } from "@/lib/plugins/browser-host-plugin"
@@ -583,6 +585,200 @@ describe("aa.native/3 capability-gated cancellation (backward compatibility)", (
       await kernel.dispose()
     }
   })
+
+  it("unions hello and chrome.theme host_capabilities in either order without clobbering", async () => {
+    const baseTheme = {
+      v: 3 as const,
+      type: "chrome.theme" as const,
+      scheme: "dark" as const,
+      insets: { top: 0, bottom: 0, left: 0, right: 0 },
+      font_scale: 1,
+      reduce_motion: false,
+      high_contrast: false,
+    }
+
+    // Order A: hello -> chrome.theme -> subsequent chrome.theme (keyboard insets) without host_capabilities
+    const bridgeA = new MobileBridge({ window: null, transport: "ios", send: () => undefined })
+    bridgeA.receive({
+      v: 3,
+      type: "hello",
+      host: "android",
+      host_capabilities: ["rpc.unary.cancel", "http.cancel"],
+    })
+    bridgeA.receive({
+      ...baseTheme,
+      host_capabilities: ["nav.open_route", "nav.export_context"],
+    })
+    for (const cap of ["rpc.unary.cancel", "http.cancel", "nav.open_route", "nav.export_context"]) {
+      expect(bridgeA.hasHostCapability(cap), `Order A missing ${cap}`).toBe(true)
+    }
+    // Subsequent chrome.theme without host_capabilities still preserves hello capabilities
+    bridgeA.receive({
+      ...baseTheme,
+      insets: { top: 0, bottom: 320, left: 0, right: 0 },
+    })
+    expect(bridgeA.hasHostCapability("rpc.unary.cancel")).toBe(true)
+    expect(bridgeA.hasHostCapability("http.cancel")).toBe(true)
+
+    // Order B: chrome.theme -> hello
+    const bridgeB = new MobileBridge({ window: null, transport: "android-webmsg", send: () => undefined })
+    bridgeB.receive({
+      ...baseTheme,
+      host_capabilities: ["nav.open_route", "nav.export_context"],
+    })
+    bridgeB.receive({
+      v: 3,
+      type: "hello",
+      host: "android",
+      host_capabilities: ["rpc.unary.cancel", "http.cancel"],
+    })
+    for (const cap of ["rpc.unary.cancel", "http.cancel", "nav.open_route", "nav.export_context"]) {
+      expect(bridgeB.hasHostCapability(cap), `Order B missing ${cap}`).toBe(true)
+    }
+
+    // Legacy host: chrome.theme without host_capabilities records empty set (graceful downgrade intact)
+    const legacyBridge = new MobileBridge({ window: null, transport: "ios", send: () => undefined })
+    expect(legacyBridge.supportsHostCapability("nav.open_route")).toBe(true)
+    legacyBridge.receive(baseTheme)
+    expect(legacyBridge.supportsHostCapability("nav.open_route")).toBe(false)
+    expect(legacyBridge.hasHostCapability("rpc.unary.cancel")).toBe(false)
+  })
+
+  it("emits rpc.unary.cancel on local timeout only when native host advertises rpc.unary.cancel", async () => {
+    vi.useFakeTimers()
+    try {
+      // Modern host advertises rpc.unary.cancel
+      const modernSent: WebToNativeMessage[] = []
+      const modernBridge = new MobileBridge({
+        window: null,
+        transport: "android-webmsg",
+        send: (msg) => modernSent.push(msg),
+      })
+      modernBridge.receive({
+        v: 3,
+        type: "hello",
+        host: "android",
+        host_capabilities: ["rpc.unary.cancel"],
+      })
+      const modernCall = modernBridge.rpcUnary("dev-1", "aa.v3.Device", "get_info", {}, { timeoutMs: 250 })
+      const modernExpect = expect(modernCall).rejects.toBeInstanceOf(DeadlineExceededError)
+      const modernReq = modernSent.find((m) => m.type === "rpc.unary")
+      expect(modernReq).toBeDefined()
+
+      await vi.advanceTimersByTimeAsync(250)
+      await modernExpect
+      expect(
+        modernSent.some(
+          (m) => m.type === "rpc.unary.cancel" && modernReq?.type === "rpc.unary" && m.id === modernReq.req_id,
+        ),
+      ).toBe(true)
+
+      // Legacy host does NOT advertise rpc.unary.cancel
+      const legacySent: WebToNativeMessage[] = []
+      const legacyBridge = new MobileBridge({
+        window: null,
+        transport: "ios",
+        send: (msg) => legacySent.push(msg),
+      })
+      legacyBridge.receive({
+        v: 3,
+        type: "hello",
+        host: "ios",
+        host_capabilities: ["rpc.unary"],
+      })
+      const legacyCall = legacyBridge.rpcUnary("dev-1", "aa.v3.Device", "get_info", {}, { timeoutMs: 250 })
+      const legacyExpect = expect(legacyCall).rejects.toBeInstanceOf(DeadlineExceededError)
+
+      await vi.advanceTimersByTimeAsync(250)
+      await legacyExpect
+      expect(legacySent.filter((m) => m.type === "rpc.unary.cancel")).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+// ── Suite 2b: Pre-bind stream cancellation & DeferredRpcDuplex rejection safety ────────────────
+
+describe("HostRegistry rpc-proxy pre-bind cancellation and rejection safety", () => {
+  it("cancels pre-bind serverStream before host plugin mounts so underlying stream never opens", async () => {
+    const onRpcServerStream = vi.fn()
+    const kernel = createWebKernel({ mode: "web" })
+
+    try {
+      const streamByCancel = kernel.host.rpc
+        .getDeviceRpc("dev-1")
+        .serverStream("aa.v3.Device", "watch", {})
+      await streamByCancel.cancel("cancelled-before-bind")
+
+      const streamByReturn = kernel.host.rpc
+        .getDeviceRpc("dev-1")
+        .serverStream("aa.v3.Device", "watch", {})
+      expect(await streamByReturn.return?.()).toEqual({ done: true, value: undefined })
+
+      const mounted = await kernel.usePlugin(MockHostPlugin, { onRpcServerStream })
+      await Promise.resolve()
+      expect(onRpcServerStream).toHaveBeenCalledTimes(0)
+      expect(await streamByCancel.next()).toEqual({ done: true, value: undefined })
+      await mounted.dispose()
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
+  it("handles rejected and pre-cancelled createDeferredRpcDuplex without unhandledRejection", async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on("unhandledRejection", onUnhandled)
+
+    try {
+      // 1. Rejected promise never awaited on next() -> zero unhandledRejection
+      const boom = new Error("terminal-unavailable")
+      const unusedDuplex = createDeferredRpcDuplex(Promise.reject(boom))
+      await new Promise((r) => setTimeout(r, 0))
+      expect(unhandled).toEqual([])
+
+      // 2. Rejected promise cancelled -> returns cleanly, zero unhandledRejection
+      await expect(unusedDuplex.cancel("abort")).resolves.toBeUndefined()
+      await new Promise((r) => setTimeout(r, 0))
+      expect(unhandled).toEqual([])
+
+      // 3. Rejected promise awaited via next() -> propagates original error
+      const observedDuplex = createDeferredRpcDuplex(Promise.reject(boom))
+      await expect(observedDuplex.next()).rejects.toBe(boom)
+      await new Promise((r) => setTimeout(r, 0))
+      expect(unhandled).toEqual([])
+
+      // 4. Pre-resolution cancel() forwards inner.cancel() exactly once once resolved
+      let resolveInner!: (d: RpcDuplex<string, string>) => void
+      const innerCancel = vi.fn(async () => undefined)
+      const deferred = createDeferredRpcDuplex<string, string>(
+        new Promise((resolve) => {
+          resolveInner = resolve
+        }),
+      )
+      const cancelTask = deferred.cancel("close-early")
+      const fakeInner: RpcDuplex<string, string> = {
+        trailers: {},
+        send: async () => undefined,
+        closeSend: async () => undefined,
+        cancel: innerCancel,
+        next: async () => ({ done: true, value: undefined }),
+        return: async () => ({ done: true, value: undefined }),
+        [Symbol.asyncIterator]() {
+          return this
+        },
+      }
+      resolveInner(fakeInner)
+      await cancelTask
+      expect(innerCancel).toHaveBeenCalledTimes(1)
+      expect(innerCancel).toHaveBeenCalledWith("close-early")
+    } finally {
+      process.off("unhandledRejection", onUnhandled)
+    }
+  })
 })
 
 // ── Suite 3: Reactive Mirror selector isolation, capability flip & MockHostPlugin ──────────────
@@ -702,6 +898,64 @@ describe("HostMirror selector isolation, reactive capability updates, and MockHo
       await mounted.dispose()
       expect(kernel.host.currentBundle).toBeNull()
       await kernel.dispose()
+    }
+  })
+
+  it("preserves live keyboard insets in MobileEmbedProviders mirrorStore across chrome.route updates", async () => {
+    const bridge = new MobileBridge({
+      window: null,
+      transport: "ios",
+      send: () => undefined,
+    })
+    setMobileBridgeForTests(bridge)
+
+    function InsetsAndRouteProbe() {
+      const bottomInset = useHostMirror((s) => s.theme.insets.bottom)
+      const routeKind = useHostMirror((s) => s.route?.kind ?? "none")
+      return (
+        <div>
+          <span data-testid="bottom-inset">{bottomInset}</span>
+          <span data-testid="route-kind">{routeKind}</span>
+        </div>
+      )
+    }
+
+    try {
+      render(
+        <MobileEmbedProviders>
+          <InsetsAndRouteProbe />
+        </MobileEmbedProviders>,
+      )
+
+      // 1. Soft keyboard opens -> `chrome.theme` updates insets.bottom to 320
+      // (MobileEmbedProviders intentionally skips React setTheme when only insets.bottom changes)
+      act(() => {
+        bridge.receive({
+          v: 3,
+          type: "chrome.theme",
+          scheme: "dark",
+          insets: { top: 0, bottom: 320, left: 0, right: 0 },
+          font_scale: 1,
+          reduce_motion: false,
+          high_contrast: false,
+        })
+      })
+      expect(screen.getByTestId("bottom-inset").textContent).toBe("320")
+
+      // 2. Subsequent `chrome.route` triggers React layout effect patchMirror -> must NOT roll back insets.bottom
+      act(() => {
+        bridge.receive({
+          v: 3,
+          type: "chrome.route",
+          kind: "drive",
+          user_id: "usr_keyboard_test",
+        })
+      })
+      expect(screen.getByTestId("route-kind").textContent).toBe("drive")
+      expect(screen.getByTestId("bottom-inset").textContent).toBe("320")
+    } finally {
+      cleanup()
+      setMobileBridgeForTests(null)
     }
   })
 })

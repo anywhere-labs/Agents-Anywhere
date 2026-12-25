@@ -19,7 +19,7 @@ import type {
   ModelProfileEditorBarState,
 } from "@/components/workbench/model-profile-editor"
 import { SettingsSyncPinSection } from "@/components/workbench/settings-sync-pin"
-import { useHostMirror, useHostUi } from "@/lib/kernel"
+import { useHostUi } from "@/lib/kernel"
 import type { BridgeRoute, NativeBarAction } from "@/lib/mobile-embed/protocol"
 import { MobileProvidersScope } from "@/lib/state/account-providers-context"
 
@@ -27,7 +27,6 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge } = useMobileEmbed()
   const hostUi = useHostUi()
-  const mirrorUserId = useHostMirror((s) => s.userId)
   const editorActionRef = useRef<ModelProfileEditorActionHandle | null>(null)
   const [editorBarState, setEditorBarState] = useState<ModelProfileEditorBarState | null>(null)
 
@@ -78,7 +77,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
       title: t("settings.nav.providers"),
       actions: [],
     })
-  }, [bridge, controlledEditorMode, editorBarState, isSyncPin, mirrorUserId, t])
+  }, [bridge, controlledEditorMode, editorBarState, isSyncPin, t])
 
   // Forward native toolbar button taps (`保存` / `应用`) directly to `ModelProfileEditor`.
   useEffect(() => {

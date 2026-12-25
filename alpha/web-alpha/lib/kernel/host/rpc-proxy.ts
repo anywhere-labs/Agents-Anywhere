@@ -18,15 +18,34 @@ type MeshDuplexOptions = Parameters<NonNullable<MeshCallRpc["duplex"]>>[3]
 /**
  * Wraps a `Promise<RpcDuplex<TReq, TRes>>` into a synchronous `RpcDuplex<TReq, TRes>` handle so
  * Browser/Desktop hosts and Mobile Bridge hosts satisfy the exact same synchronous signature.
+ *
+ * Silences unhandled rejections on the internal pending promise (callers still observe the exact
+ * rejection via `next()`/`send()`/`closeSend()`), and forwards pre-resolution `cancel()` cleanly.
  */
 export function createDeferredRpcDuplex<TReq, TRes>(
   promise: Promise<RpcDuplex<TReq, TRes>>,
 ): RpcDuplex<TReq, TRes> {
   let resolved: RpcDuplex<TReq, TRes> | null = null
+  let cancelled = false
+  let cancelReason: string | undefined
+  let cancelPromise: Promise<void> | null = null
+
+  const forwardCancelOnce = (inner: RpcDuplex<TReq, TRes>, reason?: string): Promise<void> => {
+    if (!cancelPromise) {
+      cancelPromise = inner.cancel(reason)
+    }
+    return cancelPromise
+  }
+
   const pending = promise.then((d) => {
     resolved = d
+    if (cancelled) {
+      void forwardCancelOnce(d, cancelReason).catch(() => undefined)
+    }
     return d
   })
+  pending.catch(() => undefined)
+
   const duplex: RpcDuplex<TReq, TRes> = {
     get trailers() {
       return resolved?.trailers ?? {}
@@ -40,16 +59,34 @@ export function createDeferredRpcDuplex<TReq, TRes>(
       return inner.closeSend()
     },
     async cancel(reason?: string): Promise<void> {
-      const inner = resolved ?? (await pending)
-      return inner.cancel(reason)
+      cancelled = true
+      cancelReason = reason
+      if (resolved) {
+        await forwardCancelOnce(resolved, reason)
+        return
+      }
+      try {
+        const inner = await pending
+        await forwardCancelOnce(inner, reason)
+      } catch {
+        // Underlying duplex failed before opening; nothing left to cancel.
+      }
     },
     async next(): Promise<IteratorResult<TRes>> {
       const inner = resolved ?? (await pending)
       return inner.next()
     },
     async return(): Promise<IteratorResult<TRes>> {
-      const inner = resolved ?? (await pending)
-      return inner.return ? inner.return() : { done: true, value: undefined }
+      cancelled = true
+      if (resolved) {
+        return resolved.return ? resolved.return() : { done: true, value: undefined }
+      }
+      try {
+        const inner = await pending
+        return inner.return ? inner.return() : { done: true, value: undefined }
+      } catch {
+        return { done: true, value: undefined }
+      }
     },
     [Symbol.asyncIterator]() {
       return duplex
@@ -93,26 +130,86 @@ export function createDelegatingDeviceRpc(
           .getDeviceRpc(deviceId)
           .serverStream<Req, Item>(service, method, request, merged)
       }
+
       let inner: RpcStream<Item> | null = null
-      const pending = requireBundle(merged.signal).then((b) => {
+      let cancelled = false
+      let cancelReason: string | undefined
+      const waitAbort = new AbortController()
+      const upstreamSignal = merged.signal
+      const onUpstreamAbort = () => {
+        cancelled = true
+        if (!waitAbort.signal.aborted) {
+          waitAbort.abort(upstreamSignal?.reason)
+        }
+      }
+      if (upstreamSignal) {
+        if (upstreamSignal.aborted) onUpstreamAbort()
+        else upstreamSignal.addEventListener("abort", onUpstreamAbort, { once: true })
+      }
+
+      const pending = requireBundle(waitAbort.signal).then((b) => {
+        upstreamSignal?.removeEventListener("abort", onUpstreamAbort)
+        if (cancelled || waitAbort.signal.aborted) {
+          return null
+        }
         inner = b.rpc
           .getDeviceRpc(deviceId)
           .serverStream<Req, Item>(service, method, request, merged)
         return inner
       })
+      pending.catch(() => {
+        upstreamSignal?.removeEventListener("abort", onUpstreamAbort)
+      })
+
+      const abortWait = (reason?: string) => {
+        cancelled = true
+        cancelReason = reason
+        upstreamSignal?.removeEventListener("abort", onUpstreamAbort)
+        if (!waitAbort.signal.aborted) {
+          waitAbort.abort(reason)
+        }
+      }
+
       const wrapped: RpcStream<Item> = {
         get trailers() {
           return inner?.trailers ?? {}
         },
         async next() {
-          return (inner ?? (await pending)).next()
+          if (inner) return inner.next()
+          if (cancelled && !upstreamSignal?.aborted) {
+            return { done: true, value: undefined }
+          }
+          const resolved = await pending
+          if (!resolved) return { done: true, value: undefined }
+          return resolved.next()
         },
         async return() {
-          const target = inner ?? (await pending)
-          return target.return ? target.return() : { done: true, value: undefined }
+          abortWait()
+          if (inner) {
+            return inner.return ? inner.return() : { done: true, value: undefined }
+          }
+          try {
+            const resolved = await pending
+            if (resolved) {
+              return resolved.return ? resolved.return() : { done: true, value: undefined }
+            }
+          } catch {
+            // Host bundle wait was aborted before the underlying stream opened.
+          }
+          return { done: true, value: undefined }
         },
         async cancel(reason?: string) {
-          if (inner) await inner.cancel(reason)
+          abortWait(reason)
+          if (inner) {
+            await inner.cancel(reason)
+            return
+          }
+          try {
+            const resolved = await pending
+            if (resolved) await resolved.cancel(cancelReason)
+          } catch {
+            // Host bundle wait was aborted before the underlying stream opened.
+          }
         },
         [Symbol.asyncIterator]() {
           return wrapped
