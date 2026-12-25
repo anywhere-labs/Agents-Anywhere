@@ -809,6 +809,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "assistant.tokensDeviceCopied": "已复制验证码",
   "assistant.tokensDeviceExpired": "授权验证码已过期，请重新发起连接。",
   "assistant.tokensDeviceDenied": "已取消 Tokens Anywhere 授权。",
+  "assistant.tokensDeviceServerUpgradeRequired": "当前服务器尚未支持在手机端连接 Tokens Anywhere，请先升级服务器，或在桌面端和网页端连接。",
   "assistant.tokensModelCount": "{count} 个模型",
   "assistant.tokensModelCountEnabled": "{enabled} / {total} 个模型",
   "assistant.tokensModelsFilterPlaceholder": "搜索模型…",

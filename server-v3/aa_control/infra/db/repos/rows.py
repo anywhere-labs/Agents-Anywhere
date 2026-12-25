@@ -362,6 +362,7 @@ class AssistantTokensConnectionRow:
     created_at: str
     updated_at: str
     tokens_url: str | None = None
+    client_id: str | None = None
     model_overrides_json: str | None = None
 
 

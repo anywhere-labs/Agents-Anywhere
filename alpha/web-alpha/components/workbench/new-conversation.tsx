@@ -452,6 +452,7 @@ function NewConversationInner() {
         name: cmdName,
         description: cmd.description ?? "",
         allowAttachments: true,
+        inline: true,
         run: (arg) => start("", { id: cmd.id, name: cmdName, ...(arg ? { args: arg } : {}) }),
       })
     }

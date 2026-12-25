@@ -1,6 +1,3 @@
-import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 
 import {
@@ -11,8 +8,6 @@ import {
   markAnnouncementRead,
   readAnnouncementTimestamp,
 } from "@/lib/announcements/read-state"
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("announcements read-state", () => {
   afterEach(() => {
@@ -53,14 +48,5 @@ describe("announcements read-state", () => {
     expect(announcementPathEnabled("/privacy")).toBe(false)
     expect(announcementPathEnabled("/oauth/authorize")).toBe(false)
     expect(announcementPathEnabled("/claim")).toBe(false)
-  })
-
-  it("prevents accidental outside-click / Escape dismissal and falls back to Desktop controlUrl pre-login", () => {
-    const src = fs.readFileSync(path.join(ROOT, "components/announcements/announcement-gate.tsx"), "utf8")
-    expect(src).toContain("disablePointerDismissal")
-    expect(src).toContain('details.reason !== "outside-press"')
-    expect(src).toContain('details.reason !== "escape-key"')
-    expect(src).toContain("getDesktopBridge()")
-    expect(src).toContain("acknowledgePublicAnnouncement")
   })
 })

@@ -4,13 +4,17 @@
 
 ## 未发布
 
-### Web 与 Desktop 界面
+### 升级须知
 
-- 输入框里在消息中间（空格或换行后）再输入 `/` 也会弹出命令补全，一条消息里可以加入多条 Skill 等命令，与 `@` 提及一样连续使用；`/compact`、`/rename` 等本地操作仍只在消息开头提供。（[#1314](https://github.com/anywhere-labs/Agents-Anywhere/pull/1314)）
+- 手机端直接连接 Tokens Anywhere（设备授权码登录）需要 Server v3 执行 `v3_16` 数据库迁移（仅在 Tokens 连接表新增可空列，不改写已有数据，兼容旧版客户端与已有连接）。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+
+### iOS
+
+- 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过系统内置浏览器打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
 
 ### Android
 
-- 输入框里在消息中间（空格或换行后）再输入 `/` 也会弹出命令补全，一条消息里可以加入多条 Skill 等命令。（[#1314](https://github.com/anywhere-labs/Agents-Anywhere/pull/1314)）
+- 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过 Chrome Custom Tabs 打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
 
 ## 3.0.1（2026-12-22）
 

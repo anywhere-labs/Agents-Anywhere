@@ -79,9 +79,6 @@ import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalWebBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.SheetInlineRootHeader

@@ -8,8 +8,7 @@
 //   - while the agent works, Enter follows `defaultRunningDelivery` (queue or steer) and ⌘/Ctrl+Enter uses the other
 //     (when supported), as the placeholder says; the right action cluster stays strictly circular (Codex style): Stop
 //     alone when empty, or secondary Stop + solid Send side by side once there is text/attachments (zero dropdowns);
-//   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes); "/" opening any later word
-//     completes the commands the agent reads as text (skills), so one message can carry several (Claude Code style);
+//   - "/" at the start opens the command menu (↑ ↓, Tab completes, Enter runs, Esc closes);
 //   - the draft is kept per conversation (localStorage) until it is sent;
 //   - sending waits for attachments to finish uploading and refuses ones that cannot go.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
@@ -38,7 +37,6 @@ import {
 import {
   MentionEditor,
   type ActiveAtTrigger,
-  type ActiveSlashTrigger,
   type MentionEditorHandle,
 } from "@/components/conversation/mention-editor"
 import {
@@ -97,11 +95,6 @@ export interface ComposerCommand {
   description: string
   /** True when the command sends a conversation turn and should keep attached files/images. */
   allowAttachments?: boolean
-  /**
-   * The agent reads it as text (skills, prompt commands), so it can also be completed later in a message, after other
-   * text or another command. Local actions (`/compact`, `/rename`) leave this unset: they only run at the start.
-   */
-  inline?: boolean
   /** Takes the rest of the line as its argument and the active delivery mode. Return false to keep draft text. */
   run: (arg: string, delivery: Delivery) => void | boolean | Promise<void | boolean>
 }
@@ -278,8 +271,6 @@ export const Composer = memo(function Composer({
   const [menuClosed, setMenuClosed] = useState(false)
   // "+ → Commands" opens the "/" menu over whatever is typed (the text then becomes the command's argument).
   const [menuForced, setMenuForced] = useState(false)
-  // The `/command` word at the caret anywhere in the message (the "/" menu completes it in place).
-  const [slashTrigger, setSlashTrigger] = useState<ActiveSlashTrigger | null>(null)
   // `@` resource mention picker state.
   const [atTrigger, setAtTrigger] = useState<ActiveAtTrigger | null>(null)
   const atTriggerRef = useRef<ActiveAtTrigger | null>(null)
@@ -378,26 +369,23 @@ export const Composer = memo(function Composer({
       : placeholder
 
   // The "/" menu: built-in commands and skills — prefix matches first, then substring matches.
-  // A message that is just "/name" (no mention pills) offers every command; a "/" opening a later word offers only the
-  // inline ones (completed in place, sent to the agent as text), so several can go in one message.
+  // Only active when there are no inline mention pills.
   const token = containsMentions ? null : commandToken(plainText)
-  const inlineTrigger = token === null && !menuForced ? slashTrigger : null
-  const typedCommand = token ?? inlineTrigger?.query ?? null
   const matches = useMemo(() => {
-    if (typedCommand === null) return menuForced && !containsMentions ? commands : []
-    const pool = token !== null || (inlineTrigger?.leading && !containsMentions) ? commands : commands.filter((c) => c.inline)
-    const q = typedCommand.toLowerCase()
-    if (!q) return pool
+    if (containsMentions) return []
+    if (token === null) return menuForced ? commands : []
+    const q = token.toLowerCase()
+    if (!q) return commands
     const prefix: ComposerCommand[] = []
     const contains: ComposerCommand[] = []
-    for (const c of pool) {
+    for (const c of commands) {
       const name = c.name.toLowerCase()
       if (name.startsWith(q)) prefix.push(c)
       else if (name.includes(q)) contains.push(c)
     }
     return [...prefix, ...contains]
-  }, [commands, containsMentions, inlineTrigger?.leading, menuForced, token, typedCommand])
-  const menuOpen = !menuClosed && (matches.length > 0 || (commandsLoading && (typedCommand !== null || menuForced)))
+  }, [commands, containsMentions, menuForced, token])
+  const menuOpen = !menuClosed && (matches.length > 0 || (commandsLoading && (token !== null || menuForced)))
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
 
   const mentionOpen = !disabled && !menuOpen && atTrigger !== null && !mentionDismissed && Boolean(workbench)
@@ -458,18 +446,12 @@ export const Composer = memo(function Composer({
 
   const removeMentionLabel = useCallback((label: string) => t("composer.mentionRemove", { name: label }), [t])
 
-  const handleSlashTriggerChange = useCallback((next: ActiveSlashTrigger | null) => {
-    setSlashTrigger(next)
-    setMenuIndex(0)
-  }, [])
-
-  const wantsCommands = typedCommand !== null || menuForced
   useEffect(() => {
     if (!onRequestCommands) return
-    if (wantsCommands) {
+    if (token !== null || menuForced) {
       void onRequestCommands()
     }
-  }, [onRequestCommands, wantsCommands])
+  }, [menuForced, onRequestCommands, token])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -540,12 +522,6 @@ export const Composer = memo(function Composer({
   }
 
   const pickCommand = (c: ComposerCommand) => {
-    // A "/" word later in the message: complete it in place and keep the rest of the text.
-    if (inlineTrigger) {
-      if (editorRef.current?.replaceActiveSlashTrigger(c.name)) setSlashTrigger(null)
-      setMenuIndex(0)
-      return
-    }
     // From "+ → Commands" over typed text: that text becomes the argument (e.g. /rename <title>).
     setPlainText(token === null && plainText.trim() ? `/${c.name} ${plainText.trim()}` : `/${c.name} `)
     setMenuForced(false)
@@ -763,7 +739,6 @@ export const Composer = memo(function Composer({
               setMenuIndex(0)
             }}
             onAtTriggerChange={handleAtTriggerChange}
-            onSlashTriggerChange={handleSlashTriggerChange}
             removeMentionLabel={removeMentionLabel}
             onPasteFiles={(dataTransfer) => {
               if (!drafts) return false
@@ -826,7 +801,7 @@ export const Composer = memo(function Composer({
                   setMenuForced(false)
                   return
                 }
-                if (e.key === "Enter" && !e.shiftKey && (typedCommand === null || matches[active]?.name !== typedCommand)) {
+                if (e.key === "Enter" && !e.shiftKey && (token === null || matches[active]?.name !== token)) {
                   e.preventDefault()
                   pickCommand(matches[active])
                   return

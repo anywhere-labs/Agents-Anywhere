@@ -295,29 +295,6 @@ export function detectAtTrigger(textBeforeCaret: string): AtTriggerMatch | null 
   return null
 }
 
-const SLASH_TRIGGER_QUERY = /^(?:[A-Za-z][\w:.-]*)?$/
-
-/**
- * Detect an active `/command` trigger immediately before the caret within a single text run, anywhere in the message
- * (Claude Code style), so several commands or skills can be completed in one message.
- * - `/` must open a word: at the start of the run or right after whitespace (`a/b`, `https://x` never trigger);
- * - the query is a command-like name (`/comp`, `/git:commit`), never a path (`/Users/foo`) or prose (`/ x`).
- */
-export function detectSlashTrigger(textBeforeCaret: string): AtTriggerMatch | null {
-  if (!textBeforeCaret) return null
-  for (let i = textBeforeCaret.length - 1; i >= 0; i--) {
-    const ch = textBeforeCaret[i]!
-    if (ch === "/") {
-      if (i > 0 && !/\s/.test(textBeforeCaret[i - 1]!)) return null
-      const query = textBeforeCaret.slice(i + 1)
-      if (query.length > 80 || !SLASH_TRIGGER_QUERY.test(query)) return null
-      return { start: i, end: textBeforeCaret.length, query }
-    }
-    if (/\s/.test(ch)) return null
-  }
-  return null
-}
-
 /** Quote a path or identifier for double-quoted shell arguments inside generated `orches` commands. */
 function shellArg(value: string): string {
   if (/^[A-Za-z0-9._:/@-]+$/.test(value)) return value

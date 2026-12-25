@@ -110,7 +110,7 @@ import dev.anywherelabs.uikit.UIKitMotion
 import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
-import dev.anywherelabs.uikit.GlassKind
+import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.MenuItem
@@ -306,25 +306,39 @@ fun Composer(
     val plainTextForSlash = remember(currentSegments, mentions) {
         if (mentions.isNotEmpty()) "" else ComposerMentions.segmentsToPlainText(currentSegments)
     }
+    // A message that is just "/name" (no mention pills) offers every command; a "/" opening a later word offers only
+    // the ones the agent reads as text (skills), completed in place, so one message can carry several (Claude Code).
+    val leadingSlashQuery = remember(plainTextForSlash) { SlashCommandMatcher.activeQuery(plainTextForSlash) }
+    val inlineSlashTrigger = remember(textValue.text, textValue.selection, leadingSlashQuery, slashMenuForced) {
+        if (leadingSlashQuery != null || slashMenuForced || !textValue.selection.collapsed) {
+            null
+        } else {
+            SlashCommandMatcher.activeTrigger(textValue.text, textValue.selection.start)
+        }
+    }
     var lastCommittedSlashCommands by remember(draftKey) { mutableStateOf<List<AapCommand>>(emptyList()) }
     val activeSlashCommands = remember(
         expanded,
         isComposing,
-        plainTextForSlash,
+        leadingSlashQuery,
+        inlineSlashTrigger,
         mentions,
         commands,
         slashMenuForced,
         lastCommittedSlashCommands,
     ) {
-        if (!expanded || commands.isEmpty() || mentions.isNotEmpty()) {
+        if (!expanded || commands.isEmpty()) {
             emptyList()
         } else if (isComposing) {
             lastCommittedSlashCommands
         } else {
-            val q = SlashCommandMatcher.activeQuery(plainTextForSlash)
             when {
-                q != null -> SlashCommandMatcher.filter(commands, q)
-                slashMenuForced -> SlashCommandMatcher.filter(commands, "")
+                leadingSlashQuery != null -> SlashCommandMatcher.filter(commands, leadingSlashQuery)
+                slashMenuForced -> if (mentions.isEmpty()) SlashCommandMatcher.filter(commands, "") else emptyList()
+                inlineSlashTrigger != null -> SlashCommandMatcher.filter(
+                    if (inlineSlashTrigger.leading && mentions.isEmpty()) commands else SlashCommandMatcher.inlineCommands(commands),
+                    inlineSlashTrigger.query,
+                )
                 else -> emptyList()
             }
         }
@@ -558,7 +572,12 @@ fun Composer(
                 onPickCommand = { cmd ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     slashMenuForced = false
-                    if (cmd.execution == "action") {
+                    val inline = inlineSlashTrigger
+                    if (inline != null) {
+                        // A "/" word later in the message: complete it in place and keep the rest of the text.
+                        val done = SlashCommandMatcher.completeInline(textValue.text, inline, cmd.name)
+                        textValue = TextFieldValue(done.text, selection = TextRange(done.caret))
+                    } else if (cmd.execution == "action") {
                         textValue = TextFieldValue("")
                         onExecuteSlashCommand(cmd, null)
                     } else {
@@ -616,7 +635,7 @@ fun Composer(
                             .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
                                 openInsertMenu(standalonePlusAnchor)
                             }
-                            .glass(CircleShape, GlassKind.Regular),
+                            .glass(CircleShape, GlassStyle.Regular),
                         contentAlignment = Alignment.Center,
                     ) {
                         UIKitSymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))

@@ -543,11 +543,74 @@ data class ParsedSlashSubmission(
     val args: String?,
 )
 
+/** A `/command` word right before the caret, anywhere in the message (aligned with Web `detectSlashTrigger`). */
+data class ActiveSlashTrigger(
+    /** Offset of `/` in the token text. */
+    val start: Int,
+    /** Caret offset. */
+    val end: Int,
+    /** Typed after `/`, possibly empty. */
+    val query: String,
+    /** Only whitespace comes before `/`: the message itself starts with this command. */
+    val leading: Boolean,
+)
+
+/** Token text and caret after completing an inline `/command` in place. */
+data class SlashCompletion(
+    val text: String,
+    val caret: Int,
+)
+
 object SlashCommandMatcher {
     private val activeRegex = Regex("""^/([A-Za-z][A-Za-z0-9_:.-]*)?$""")
 
     fun activeQuery(text: String): String? =
         if (text.startsWith("/") && activeRegex.matches(text)) text.drop(1) else null
+
+    private val inlineQueryRegex = Regex("""^(?:[A-Za-z][A-Za-z0-9_:.-]*)?$""")
+    private val nameCharRegex = Regex("""[A-Za-z0-9_:.-]""")
+
+    /**
+     * The `/command` word right before [caret] in an inline-token editor string, anywhere in the message, so several
+     * commands or skills can be completed in one message (Claude Code style; 1:1 with Web `detectSlashTrigger`):
+     * `/` must open a word (start of text, after whitespace or after a mention pill) and be followed by a
+     * command-like name, never a path (`/Users/foo`), URL or `and/or`.
+     */
+    fun activeTrigger(tokenText: String, caret: Int): ActiveSlashTrigger? {
+        val safeCaret = caret.coerceIn(0, tokenText.length)
+        var i = safeCaret - 1
+        while (i >= 0) {
+            val ch = tokenText[i]
+            if (ch == '/') {
+                val prev = if (i > 0) tokenText[i - 1] else null
+                if (prev != null && !prev.isWhitespace() && prev != ComposerMentions.MENTION_TOKEN) return null
+                val query = tokenText.substring(i + 1, safeCaret)
+                if (query.length > 80 || !inlineQueryRegex.matches(query)) return null
+                return ActiveSlashTrigger(
+                    start = i,
+                    end = safeCaret,
+                    query = query,
+                    leading = tokenText.substring(0, i).isBlank(),
+                )
+            }
+            if (ch.isWhitespace() || ch == ComposerMentions.MENTION_TOKEN) return null
+            i -= 1
+        }
+        return null
+    }
+
+    /** Commands the agent reads as text (skills, prompt commands): the ones offered later in a message. */
+    fun inlineCommands(commands: List<AapCommand>): List<AapCommand> = commands.filter { it.execution != "action" }
+
+    /** Replace the trigger word (also name characters after the caret) with `/name ` and put the caret after it. */
+    fun completeInline(tokenText: String, trigger: ActiveSlashTrigger, name: String): SlashCompletion {
+        var wordEnd = trigger.end.coerceIn(0, tokenText.length)
+        while (wordEnd < tokenText.length && nameCharRegex.matches(tokenText[wordEnd].toString())) wordEnd += 1
+        val nextIsSpace = wordEnd < tokenText.length && tokenText[wordEnd].isWhitespace()
+        val inserted = "/$name"
+        val text = tokenText.substring(0, trigger.start) + inserted + (if (nextIsSpace) "" else " ") + tokenText.substring(wordEnd)
+        return SlashCompletion(text = text, caret = trigger.start + inserted.length + 1)
+    }
 
     fun filter(commands: List<AapCommand>, query: String): List<AapCommand> {
         val q = query.trim().lowercase()

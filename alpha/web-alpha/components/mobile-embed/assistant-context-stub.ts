@@ -13,11 +13,15 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useState,
   type ReactNode,
 } from "react"
+import { toast } from "sonner"
 
+import { useI18n } from "@/components/i18n-provider"
+import { runMobileTokensDeviceFlow } from "@/components/mobile-embed/mobile-tokens-device-flow"
 import {
   ControlApiError,
   deleteAssistantEncryption,
@@ -61,7 +65,11 @@ import {
   type ProviderSyncContext,
 } from "@/lib/providers/sync"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { AssistantContextValue } from "@/lib/state/assistant-context"
+import type {
+  AssistantContextValue,
+  TokensDeviceFlowState,
+  TokensErrorState,
+} from "@/lib/state/assistant-context"
 import type { LocalAccountProvider } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
@@ -77,6 +85,7 @@ const MobileAssistantContext = createContext<AssistantContextValue | null>(null)
 
 // In-memory session DEK cache (never written to WebView storage; cleared on lock or app process exit).
 const sessionDekByUser = new Map<string, { dekEpoch: number; dek: Uint8Array<ArrayBuffer> }>()
+const activeDeviceFlows = new Map<string, AbortController>()
 
 const MOBILE_DEVICE_TAG = "mobile-embed"
 
@@ -159,6 +168,7 @@ async function decodeCloudProviders(
 }
 
 export function MobileProvidersScope({ children }: { children: ReactNode }) {
+  const { t } = useI18n()
   const { activeAccount, getFreshAccessToken } = useWorkbench()
   const serverUrl = activeAccount?.serverUrl ?? "/api/control"
   const accountId = activeAccount?.accountId ?? "mobile::native"
@@ -179,6 +189,9 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
   const [tokensCatalog, setTokensCatalog] = useState<TokensCatalogResult | null>(null)
   const [tokensOverrides, setTokensOverrides] = useState<TokensModelOverrides>(EMPTY_TOKENS_OVERRIDES)
   const [tokensLoading, setTokensLoading] = useState(false)
+  const [tokensError, setTokensError] = useState<TokensErrorState | null>(null)
+  const scopeId = useId()
+  const [tokensDeviceFlow, setTokensDeviceFlow] = useState<TokensDeviceFlowState | null>(null)
 
   const loadTokensFromServer = useCallback(async () => {
     setTokensLoading(true)
@@ -388,8 +401,82 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     const token = await getFreshAccessToken()
     await disconnectAccountTokens(serverUrl, token)
     setTokensCatalog(null)
+    setTokensBalance(null)
+    setTokensError(null)
     await loadTokensFromServer()
   }, [getFreshAccessToken, loadTokensFromServer, serverUrl])
+
+  const cancelTokensDeviceConnect = useCallback(() => {
+    activeDeviceFlows.get(scopeId)?.abort()
+    activeDeviceFlows.delete(scopeId)
+    setTokensDeviceFlow(null)
+  }, [scopeId])
+
+  useEffect(() => {
+    return () => {
+      activeDeviceFlows.get(scopeId)?.abort()
+      activeDeviceFlows.delete(scopeId)
+    }
+  }, [accountId, scopeId, userId])
+
+  const startTokensDeviceConnect = useCallback(
+    async (options: { tokensUrl: string; clientId?: string }) => {
+      activeDeviceFlows.get(scopeId)?.abort()
+      const ctrl = new AbortController()
+      activeDeviceFlows.set(scopeId, ctrl)
+
+      setTokensError(null)
+      try {
+        const outcome = await runMobileTokensDeviceFlow({
+          serverUrl,
+          tokensUrl: options.tokensUrl,
+          clientId: options.clientId,
+          signal: ctrl.signal,
+          getFreshAccessToken,
+          onStateChange: setTokensDeviceFlow,
+        })
+        if (ctrl.signal.aborted || outcome.kind === "aborted") return
+        if (outcome.kind === "server_upgrade_required") {
+          toast.error(t("assistant.tokensDeviceServerUpgradeRequired"))
+          return
+        }
+        if (outcome.kind === "denied") {
+          toast.message(t("assistant.tokensDeviceDenied"))
+          return
+        }
+        if (outcome.kind === "expired") {
+          toast.error(t("assistant.tokensDeviceExpired"))
+          return
+        }
+        if (outcome.kind === "error") {
+          toast.error(outcome.message)
+          return
+        }
+
+        const connectedView = outcome.tokens
+        setTokensStatus(connectedView)
+        setTokensOverrides(connectedView.model_overrides ?? EMPTY_TOKENS_OVERRIDES)
+        setTokensError(null)
+        toast.success(t("assistant.tokensConnected"))
+
+        // Best-effort catalog & balance refresh (non-blocking if CSP/offline blocks direct catalog fetch).
+        if (connectedView.connected && connectedView.key && connectedView.tokens_url) {
+          void fetchTokensCatalog(connectedView.tokens_url, connectedView.key)
+            .then((cat) => setTokensCatalog(cat))
+            .catch(() => undefined)
+        }
+        void getFreshAccessToken()
+          .then((freshToken) => loadAccountTokensBalance(serverUrl, freshToken))
+          .then((bal) => setTokensBalance(bal))
+          .catch(() => undefined)
+      } finally {
+        if (activeDeviceFlows.get(scopeId) === ctrl) {
+          activeDeviceFlows.delete(scopeId)
+        }
+      }
+    },
+    [getFreshAccessToken, scopeId, serverUrl, t]
+  )
 
   const enableEncryption = useCallback(
     async (password: string) => {
@@ -601,11 +688,11 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       tokensModelConfigs: {},
       updateTokensModelConfig: async () => undefined,
       tokensLoading,
-      tokensError: null,
-      tokensDeviceFlow: null,
-      canUseDeviceFlow: false,
-      startTokensDeviceConnect: async () => undefined,
-      cancelTokensDeviceConnect: () => undefined,
+      tokensError,
+      tokensDeviceFlow,
+      canUseDeviceFlow: true,
+      startTokensDeviceConnect,
+      cancelTokensDeviceConnect,
       refreshTokens,
       disconnectTokens,
       activeModel: null,
@@ -627,6 +714,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     }),
     [
       accountProviders,
+      cancelTokensDeviceConnect,
       changeEncryptionPassword,
       dekBytes,
       deleteAccountProvider,
@@ -647,10 +735,13 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       resetEncryption,
       saveAccountProvider,
       saveTokensOverrides,
+      startTokensDeviceConnect,
       syncProvidersNow,
       tokensBalance,
       tokensBalanceLoading,
       tokensCatalog,
+      tokensDeviceFlow,
+      tokensError,
       tokensLoading,
       tokensOverrides,
       tokensProfile,

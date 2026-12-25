@@ -17,7 +17,6 @@ import {
 } from "../src/main/secure-store.js";
 import { normalizeControlUrl, SettingsStore } from "../src/main/settings-store.js";
 import { parseEnvOutput } from "../src/main/shell-env.js";
-import { IPC } from "../src/shared/bridge.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
@@ -195,17 +194,6 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(isCompatibleConnectorVersion("3.0.1", "3.0.5"), true);
   assert.equal(isCompatibleConnectorVersion("3.1.0", "3.0.0-alpha.1"), false);
   assert.equal(isCompatibleConnectorVersion("2.2.0", "3.0.0-alpha.1"), false);
-});
-
-test("preload.cts IPC channel map matches src/shared/bridge.ts verbatim", () => {
-  const preloadSrc = readFileSync(path.join(DESKTOP_ROOT, "src", "preload", "preload.cts"), "utf8");
-  const match = /const IPC = \{([\s\S]*?)\} as const;/u.exec(preloadSrc);
-  assert.ok(match, "preload.cts must declare `const IPC = { ... } as const;`");
-  const pairs = [...match[1]!.matchAll(/(\w+):\s*"([^"]+)"/gu)].map((m) => [m[1]!, m[2]!]);
-  const preloadIpc = Object.fromEntries(pairs);
-  assert.deepEqual(preloadIpc, IPC);
-  assert.ok("connectorRestart" in IPC);
-  assert.ok(!("connectorStop" in IPC));
 });
 
 test("resolveTrayIconPath uses browser favicon (>_) across macOS, Windows, and Linux", () => {

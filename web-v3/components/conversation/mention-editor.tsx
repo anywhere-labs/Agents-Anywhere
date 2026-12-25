@@ -21,7 +21,6 @@ import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import {
   detectAtTrigger,
-  detectSlashTrigger,
   hasComposerContent,
   mentionTooltip,
   normalizeSegments,
@@ -37,13 +36,6 @@ export interface ActiveAtTrigger {
   query: string
 }
 
-export interface ActiveSlashTrigger {
-  /** Typed after the `/`, possibly empty. */
-  query: string
-  /** Nothing but whitespace comes before the `/`: the message itself starts with this command. */
-  leading: boolean
-}
-
 export interface MentionEditorHandle {
   focus: () => void
   focusEnd: () => void
@@ -53,8 +45,6 @@ export interface MentionEditorHandle {
   insertAtTrigger: () => void
   /** Snapshot the current `@` trigger or caret before opening a modal dialog (e.g. file browser). */
   saveCaretSnapshot: () => void
-  /** Replace the active `/query` word (also the name characters after the caret) with `/name ` and keep typing. */
-  replaceActiveSlashTrigger: (name: string) => boolean
 }
 
 interface DomAtTrigger {
@@ -382,10 +372,7 @@ function setCaretInNode(node: Node, offset: number) {
  * Inspect the collapsed selection inside `root` to locate an active `@query` run immediately before the caret.
  * Walks across contiguous sibling `Text` nodes within the same line, stopping at any pill or `<br>` / block break.
  */
-function findActiveTriggerInDom(
-  root: HTMLElement,
-  detect: (lineRun: string) => { start: number; query: string } | null = detectAtTrigger
-): DomAtTrigger | null {
+function findActiveTriggerInDom(root: HTMLElement): DomAtTrigger | null {
   const sel = window.getSelection()
   if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return null
   const anchorNode = sel.anchorNode
@@ -446,7 +433,7 @@ function findActiveTriggerInDom(
   const lineRun = lastNewline >= 0 ? fullRun.slice(lastNewline + 1) : fullRun
   const lineStartInRun = lastNewline >= 0 ? lastNewline + 1 : 0
 
-  const match = detect(lineRun)
+  const match = detectAtTrigger(lineRun)
   if (!match) return null
 
   const targetStartInRun = lineStartInRun + match.start
@@ -466,22 +453,6 @@ function findActiveTriggerInDom(
   }
 
   return null
-}
-
-/** Only whitespace (no text, no pill) comes before `node`/`offset` in the editor. */
-function isLeadingPosition(root: HTMLElement, node: Node, offset: number): boolean {
-  const range = document.createRange()
-  range.setStart(root, 0)
-  range.setEnd(node, offset)
-  if (range.toString().trim() !== "") return false
-  return !range.cloneContents().querySelector("[data-mention-uid]")
-}
-
-/** Locate an active `/query` command word right before the caret (see `detectSlashTrigger`). */
-function findActiveSlashTriggerInDom(root: HTMLElement): (DomAtTrigger & { leading: boolean }) | null {
-  const trigger = findActiveTriggerInDom(root, detectSlashTrigger)
-  if (!trigger) return null
-  return { ...trigger, leading: isLeadingPosition(root, trigger.startNode, trigger.startOffset) }
 }
 
 /** Find a mention pill immediately before or after a collapsed caret for atomic Backspace / Delete. */
@@ -546,8 +517,6 @@ export interface MentionEditorProps {
   segments: ComposerSegment[]
   onSegmentsChange: (segments: ComposerSegment[]) => void
   onAtTriggerChange: (trigger: ActiveAtTrigger | null) => void
-  /** The `/command` word at the caret, anywhere in the message (so several commands can be completed). */
-  onSlashTriggerChange?: (trigger: ActiveSlashTrigger | null) => void
   onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void
   onPasteFiles?: (dataTransfer: DataTransfer) => boolean
   removeMentionLabel: (label: string) => string
@@ -567,7 +536,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     segments,
     onSegmentsChange,
     onAtTriggerChange,
-    onSlashTriggerChange,
     onKeyDown,
     onPasteFiles,
     removeMentionLabel,
@@ -589,8 +557,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   const lastDomSegmentsRef = useRef<ComposerSegment[] | null>(null)
   const activeTriggerRef = useRef<DomAtTrigger | null>(null)
   const lastEmittedTriggerQueryRef = useRef<string | null>(null)
-  const activeSlashTriggerRef = useRef<(DomAtTrigger & { leading: boolean }) | null>(null)
-  const lastEmittedSlashKeyRef = useRef<string | null>(null)
   const savedPointRef = useRef<SavedInsertionPoint | null>(null)
   const composingRef = useRef(false)
   const [composing, setComposing] = useState(false)
@@ -642,23 +608,11 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     [onAtTriggerChange]
   )
 
-  const emitSlashTrigger = useCallback(
-    (next: (DomAtTrigger & { leading: boolean }) | null) => {
-      activeSlashTriggerRef.current = next
-      const key = next ? `${next.leading ? "^" : "~"}${next.query}` : null
-      if (lastEmittedSlashKeyRef.current === key) return
-      lastEmittedSlashKeyRef.current = key
-      onSlashTriggerChange?.(next ? { query: next.query, leading: next.leading } : null)
-    },
-    [onSlashTriggerChange]
-  )
-
   const refreshTriggerFromDom = useCallback(() => {
     const root = editorRef.current
     if (!root || composingRef.current) return
     emitAtTrigger(findActiveTriggerInDom(root))
-    emitSlashTrigger(findActiveSlashTriggerInDom(root))
-  }, [emitAtTrigger, emitSlashTrigger])
+  }, [emitAtTrigger])
 
   const emitDomState = useCallback(
     (recomputeTrigger = true) => {
@@ -683,8 +637,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     }
     syncDomFromSegments(normalized)
     emitAtTrigger(null)
-    emitSlashTrigger(null)
-  }, [segments, syncDomFromSegments, emitAtTrigger, emitSlashTrigger])
+  }, [segments, syncDomFromSegments, emitAtTrigger])
 
   useEffect(() => {
     if (!autoFocus || disabled) return
@@ -799,30 +752,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
         savedPointRef.current = { range: null, wasTrigger: false }
       },
-      replaceActiveSlashTrigger: (name: string) => {
-        const root = editorRef.current
-        if (!root || disabled) return false
-        const trigger = activeSlashTriggerRef.current ?? findActiveSlashTriggerInDom(root)
-        if (!trigger || !root.contains(trigger.startNode) || !root.contains(trigger.endNode)) return false
-        // Also take the rest of the name after the caret ("/co|mpact" → the whole word).
-        const after = (trigger.endNode.nodeValue ?? "").slice(trigger.endOffset)
-        const tail = /^[\w:.-]*/.exec(after)?.[0].length ?? 0
-        const nextIsSpace = /^\s/.test(after.slice(tail))
-        const range = document.createRange()
-        range.setStart(trigger.startNode, trigger.startOffset)
-        range.setEnd(trigger.endNode, trigger.endOffset + tail)
-        root.focus()
-        range.deleteContents()
-        const node = document.createTextNode(nextIsSpace ? `/${name}` : `/${name} `)
-        range.insertNode(node)
-        // With a space already after the word, step over it so typing continues after the command.
-        const nextSibling = node.nextSibling
-        if (nextIsSpace && nextSibling?.nodeType === Node.TEXT_NODE) setCaretInNode(nextSibling, 1)
-        else setCaretInNode(node, node.data.length)
-        emitSlashTrigger(null)
-        emitDomState(false)
-        return true
-      },
       replaceActiveTrigger: (mention: ComposerMention) => {
         const root = editorRef.current
         if (!root || disabled) return
@@ -877,7 +806,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         emitDomState(true)
       },
     }),
-    [disabled, emitAtTrigger, emitDomState, emitSlashTrigger, insertPillReplacingRange]
+    [disabled, emitAtTrigger, emitDomState, insertPillReplacingRange]
   )
 
   const insertPlainTextAtSelection = useCallback(

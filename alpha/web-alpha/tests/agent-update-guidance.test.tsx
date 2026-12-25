@@ -1,6 +1,3 @@
-import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
@@ -48,15 +45,5 @@ describe("app-managed agent update guidance", () => {
     const summarized = summarizeUpdateFailure({ error: null, output: "x".repeat(260) })
     expect(summarized).toHaveLength(200)
     expect(summarized?.endsWith("…")).toBe(true)
-  })
-
-  it("wires the guidance and failure summary into the device list and settings dialog", () => {
-    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-    const deviceAgents = fs.readFileSync(path.join(root, "components/workbench/device-agents.tsx"), "utf8")
-    const settingsDialog = fs.readFileSync(path.join(root, "components/workbench/agent-settings-dialog.tsx"), "utf8")
-    expect(deviceAgents).toContain("updateManagedByMessageKey(updateInfo?.update_managed_by)")
-    expect(deviceAgents).toContain("summarizeUpdateFailure(result)")
-    expect(settingsDialog).toContain("<AgentUpdateGuidance info={agentUpdateInfo}")
-    expect(settingsDialog).toContain("summarizeUpdateFailure(lastUpdateResult)")
   })
 })

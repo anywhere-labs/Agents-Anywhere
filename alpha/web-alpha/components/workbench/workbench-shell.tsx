@@ -4,8 +4,8 @@
 //   - Local-First on Desktop (`isDesktopApp()`): works offline with zero account; never forces `/sign-in`.
 //   - Left sidebar (folds away with ⌘B, dragged to resize) with symmetric drill-down between Classic and Orches modes.
 //   - ⌘J navigates to `/orches` (and returns to the previous route when pressed again, spec §6.2).
-//   - Global Desktop SAS pairing approval modal (`<SasApprovalDialog />`) plus command palette, shortcuts, settings,
-//     device registration, and cross-device SAS pairing dialog.
+//   - Host-contributed modals via `<Slot name="shell.overlays" />` (e.g. Desktop SAS approval & enrollment) plus
+//     command palette, shortcuts, settings, device registration, and cross-device SAS pairing dialog.
 
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
@@ -16,9 +16,7 @@ import { toast } from "sonner"
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
-import { DeviceEnrollmentDialog } from "@/components/desktop/device-enrollment-dialog"
 import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provider"
-import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
@@ -33,7 +31,6 @@ import {
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
-import { AddLanDeviceDialog } from "@/components/workbench/add-lan-device-dialog"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { ClientTelemetryMonitor } from "@/components/workbench/client-telemetry-monitor"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
@@ -54,6 +51,7 @@ import { WorkbenchUiContext, type TopbarFullscreenExitAction, type WorkbenchUi }
 import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
+import { Slot } from "@/lib/kernel"
 import { appNavRouteToWebHref, type AppNavRoute } from "@/lib/nav-links"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
@@ -663,16 +661,18 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           }}
         />
 
-        {/* Global Desktop Post-Login Remote Access Enrollment & Lock-Conflict Modals */}
-        {desktopMode && (
-          <DeviceEnrollmentDialog
-            suppressed={onboardingOpen || signInOpen || settingsOpen}
-            skipIdentityRow={onboardingConfiguredIdentity}
-          />
-        )}
-
-        {/* Global Desktop SAS Pairing Approval Modal */}
-        {desktopMode && <SasApprovalDialog />}
+        {/* Host-contributed global modals (e.g. Desktop enrollment, SAS approval, LAN pairing via DesktopHostPlugin) */}
+        <Slot
+          name="shell.overlays"
+          props={{
+            onboardingOpen,
+            signInOpen,
+            settingsOpen,
+            onboardingConfiguredIdentity,
+            addLanDeviceOpen,
+            onAddLanDeviceOpenChange: setAddLanDeviceOpen,
+          }}
+        />
 
         {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
         <Dialog open={orchesAssistantEnabled && Boolean(conflict)} onOpenChange={() => undefined}>
@@ -746,9 +746,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           onOpenChange={setRegisterOpen}
           initialMethod={registerMethod}
         />
-        {desktopMode && (
-          <AddLanDeviceDialog open={addLanDeviceOpen} onOpenChange={setAddLanDeviceOpen} />
-        )}
         <MobileLoginQrDialog open={mobileLoginQrOpen} onOpenChange={setMobileLoginQrOpen} />
         <AnnouncementGate
           serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}

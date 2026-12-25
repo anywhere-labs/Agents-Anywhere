@@ -28,6 +28,7 @@ from aa_control.core.assistant import (
     DEFAULT_MAX_SSE_CONNECTIONS_PER_USER,
     DEFAULT_SSE_HEARTBEAT_SECONDS,
     DEFAULT_TOKENS_CLIENT_ID,
+    DEFAULT_TOKENS_DEVICE_CLIENT_ID,
     DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS,
     DEFAULT_TOKENS_URL,
 )
@@ -283,6 +284,7 @@ class TokensAnywhereConfig:
     base_url: str = DEFAULT_TOKENS_URL
     allowed_urls: tuple[str, ...] = ()
     client_id: str = DEFAULT_TOKENS_CLIENT_ID
+    device_client_id: str = DEFAULT_TOKENS_DEVICE_CLIENT_ID
     client_secret: str | None = field(default=None, repr=False)
     refresh_interval_seconds: int = DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS
     encryption_secret: str | None = field(default=None, repr=False)
@@ -310,6 +312,10 @@ class TokensAnywhereConfig:
         if not cleaned_client:
             raise ValueError("Tokens Anywhere client_id must be non-empty")
         object.__setattr__(self, "client_id", cleaned_client)
+        cleaned_device_client = self.device_client_id.strip()
+        if not cleaned_device_client:
+            raise ValueError("Tokens Anywhere device_client_id must be non-empty")
+        object.__setattr__(self, "device_client_id", cleaned_device_client)
         if self.refresh_interval_seconds < 60:
             raise ValueError("Tokens Anywhere refresh_interval_seconds must be >= 60")
 
@@ -815,6 +821,9 @@ def _parse_assistant_env() -> AssistantConfig:
         base_url=base_url,
         allowed_urls=allowed_urls,
         client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID),
+        device_client_id=os.environ.get(
+            "AA_CONTROL_TOKENS_DEVICE_CLIENT_ID", DEFAULT_TOKENS_DEVICE_CLIENT_ID
+        ),
         client_secret=os.environ.get("AA_CONTROL_TOKENS_CLIENT_SECRET") or None,
         refresh_interval_seconds=max(60, refresh_days * DAY_SECONDS),
         encryption_secret=os.environ.get("AA_CONTROL_TOKENS_ENCRYPTION_SECRET") or None,
