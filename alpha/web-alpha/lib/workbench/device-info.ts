@@ -34,6 +34,7 @@ import { isInstalled } from "@/lib/workbench/agents"
 import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
 export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
+  name?: string
   e2e_public_key_hint?: string | null
   is_lan?: boolean
   lan_via_cloud?: boolean
@@ -396,6 +397,7 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
   // The record is replaced on every presence heartbeat (~20 s); tunnel calls must not restart on that.
   // Normalize optional fields to stable primitives so `undefined` vs `null` / `false` never tears down `watchSession`.
   const deviceKey = device?.id ?? null
+  const deviceName = device?.name || undefined
   const deviceModeHint = device?.mode_hint ?? null
   const devicePresence = device?.presence ?? null
   const deviceE2eKeyHint = device?.e2e_public_key_hint ?? null
@@ -407,6 +409,7 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
       deviceKey && deviceModeHint && devicePresence
         ? {
             id: deviceKey,
+            ...(deviceName ? { name: deviceName } : {}),
             mode_hint: deviceModeHint,
             presence: devicePresence,
             e2e_public_key_hint: deviceE2eKeyHint,
@@ -417,6 +420,7 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
         : null,
     [
       deviceKey,
+      deviceName,
       deviceModeHint,
       devicePresence,
       deviceE2eKeyHint,

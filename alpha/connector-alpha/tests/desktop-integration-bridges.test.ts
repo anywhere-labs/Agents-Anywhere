@@ -8,7 +8,10 @@ import { fileURLToPath } from "node:url";
 
 import { AGENT_CATALOG, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
 import { resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
-import { resolveStandaloneNodeExecutable } from "../src/runtime/agents/agy-native-manager.js";
+import {
+  AGY_SIDECAR_EXPECTED_VERSION,
+  resolveStandaloneNodeExecutable,
+} from "../src/runtime/agents/agy-native-manager.js";
 import {
   CODEX_BRIDGE_BACKUP_KV_KEY,
   CODEX_BRIDGE_EXPECTED_VERSION,
@@ -278,7 +281,8 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
       assert.notEqual(codexOff.spec.fingerprint, codexOn.spec.fingerprint);
     }
 
-    // Standalone Node resolver must reject Electron paths.
+    // Standalone Node resolver must reject Electron paths, and expected Sidecar version tracks 0.1.8.
+    assert.equal(AGY_SIDECAR_EXPECTED_VERSION, "0.1.8");
     const nodePath = resolveStandaloneNodeExecutable({
       AA_NODE_BIN: "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
       PATH: "",

@@ -22,7 +22,7 @@ import { managedRuntimeBinCatalogFolder } from "./managed-npm.js";
 const execFileAsync = promisify(execFile);
 
 export const AGY_SIDECAR_PLUGIN_NAME = "agents-anywhere";
-export const AGY_SIDECAR_EXPECTED_VERSION = "0.1.7";
+export const AGY_SIDECAR_EXPECTED_VERSION = "0.1.8";
 
 export type AgyTransportMode = "acp" | "native";
 

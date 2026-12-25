@@ -2,10 +2,12 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
+import { DetailsMessageCount } from "@/components/conversation/session-workspace-parts"
 import { AgentDesktopIntegrationCard } from "@/components/workbench/agent-desktop-integration-card"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import { messages } from "@/lib/i18n"
 import { mapGeneratedAgentToEntry } from "@/lib/mesh/tunnel/mappers"
+import { TimelineStore } from "@/lib/timeline/store"
 import type { AgentEntry } from "@/lib/types/v3"
 
 const BASE_ENTRY: AgentEntry = {
@@ -124,5 +126,40 @@ describe("AgentDesktopIntegrationCard", () => {
     })
     expect(mappedModern.agy_transport).toBe("native")
     expect(mappedModern.codex_desktop_bridge).toBe(true)
+  })
+
+  it("DetailsMessageCount uses max of sessionCount and distinct loaded turns", () => {
+    const store = new TimelineStore()
+    store.apply({
+      type: "snapshot",
+      session: {
+        id: "antigravity:s1",
+        device: { id: "dev-1", name: "Studio Mac" },
+        agent: "antigravity",
+        title: "Long chat",
+        cwd: "/tmp",
+        created_at: "2026-12-25T10:00:00Z",
+        updated_at: "2026-12-25T10:05:00Z",
+        message_count: 2,
+        config: [],
+      },
+      control: { state: "idle", steer: "native", pending: [], answered: [], queued: [] },
+      messages: [
+        { id: "m1", seq: 1, done: true, role: "user", turn_id: "history_0", created_at: "2026-12-25T10:00:00Z", parts: [{ type: "text", text: "1" }] },
+        { id: "m2", seq: 2, done: true, role: "assistant", turn_id: "history_0", created_at: "2026-12-25T10:00:01Z", parts: [{ type: "text", text: "a" }] },
+        { id: "m3", seq: 3, done: true, role: "user", turn_id: "history_2", created_at: "2026-12-25T10:01:00Z", parts: [{ type: "text", text: "2" }] },
+        { id: "m4", seq: 4, done: true, role: "user", turn_id: "turn_3", created_at: "2026-12-25T10:02:00Z", parts: [{ type: "text", text: "3" }] },
+      ],
+      has_more: true,
+    })
+
+    // Older connector reports 2, but 3 distinct turns are loaded -> renders 3.
+    expect(
+      renderToStaticMarkup(React.createElement(DetailsMessageCount, { store, sessionCount: 2 }))
+    ).toBe("3")
+    // Modern connector reports 68 while only 3 turns are loaded -> renders 68.
+    expect(
+      renderToStaticMarkup(React.createElement(DetailsMessageCount, { store, sessionCount: 68 }))
+    ).toBe("68")
   })
 })
