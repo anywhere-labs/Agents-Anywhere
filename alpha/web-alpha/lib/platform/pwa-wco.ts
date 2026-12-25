@@ -100,11 +100,19 @@ export function applyPwaWcoToDocument(doc: Document, metrics: PwaWcoMetrics): vo
 }
 
 /**
- * Keeps `<meta name="theme-color">` aligned with the active in-app Light/Dark theme so Chromium desktop PWA
+ * Keeps `<meta name="theme-color">` aligned with the active in-app Light/Dark/Paper theme so Chromium desktop PWA
  * titlebars and Window Controls Overlay buttons match even when the user overrides OS `prefers-color-scheme`.
  */
-export function syncPwaThemeColorMeta(doc: Document, isDark: boolean): void {
-  const color = isDark ? "#000000" : "#ffffff"
+export type PwaThemeColorName = "light" | "dark" | "paper"
+
+const PWA_THEME_COLORS: Record<PwaThemeColorName, string> = {
+  light: "#ffffff",
+  dark: "#000000",
+  paper: "#F8F2E4",
+}
+
+export function syncPwaThemeColorMeta(doc: Document, theme: PwaThemeColorName): void {
+  const color = PWA_THEME_COLORS[theme]
   const metas = doc.head.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
   if (metas.length === 0) {
     const meta = doc.createElement("meta")
