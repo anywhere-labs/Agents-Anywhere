@@ -33,7 +33,12 @@ internal class AppStateDeviceTrustHost(
         set(value) { state.sasPairingSheet = value }
     override var trustStoreRevision: Int
         get() = state.trustStoreRevision
-        set(value) { state.trustStoreRevision = value }
+        set(value) {
+            state.trustStoreRevision = value
+            if (state.devices.isNotEmpty()) {
+                state.reconcileDeviceTopologyDomain()
+            }
+        }
     override var encryptedConnectionErrorByDevice: Map<String, String>
         get() = state.encryptedConnectionErrorByDevice
         set(value) { state.encryptedConnectionErrorByDevice = value }

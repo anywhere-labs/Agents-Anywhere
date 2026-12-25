@@ -457,4 +457,118 @@ class NativeDomainIntegrationTest {
         appScope.dispose()
         assertEquals(0, appScope.abortListenerCountForTest)
     }
+
+    @Test
+    fun `3 rotateAccountScope synchronously clears DeviceTopologyService across lan cloud and signed_out transitions`() = runBlocking {
+        val appScope = Scope.root("app")
+        val mockHttp = MockHttpService()
+        val secretStore = InMemorySecretStoreService()
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, mockHttp, secretStore, fakeClock)
+
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) { DeviceFakeRpc(it) }
+        mountCoreDomainServices(appScope, accountSession, deviceTopology)
+
+        val observedScopes = mutableListOf<String>()
+        val detach = accountSession.onAccountScopeChanged { transition ->
+            observedScopes.add(transition.accountScope?.name ?: "null")
+        }
+
+        val lanScope = accountSession.rotateAccountScope("lan")
+        assertEquals("account:lan", lanScope.name)
+        assertSame(lanScope, accountSession.currentAccountScope)
+        assertEquals(1L, accountSession.accountEpoch)
+        assertEquals("lan", accountSession.accountScopeKey)
+
+        deviceTopology.reconcileTopology(
+            cloud = emptyList(),
+            directLan = listOf(DirectLanDeviceInput("lan-host", reachable = true)),
+            relayedLan = listOf(RelayedLanPeerInput("lan-peer", relayHostId = "lan-host", reachable = true)),
+        )
+        val lanHostScope = assertNotNull(deviceTopology.deviceScope("lan-host"))
+        val lanPeerScope = assertNotNull(deviceTopology.deviceScope("lan-peer"))
+        assertTrue(lanHostScope.isLive && lanPeerScope.isLive)
+
+        // Synchronous rotation from LAN workbench to cloud immediately disposes LAN deviceScopes.
+        val cloudScope = accountSession.rotateAccountScope("cloud:user-1")
+        assertEquals("account:cloud:user-1", cloudScope.name)
+        assertTrue(lanScope.isDisposed)
+        assertTrue(lanHostScope.isDisposed)
+        assertTrue(lanPeerScope.isDisposed)
+        assertEquals(0, deviceTopology.activeDeviceScopeCount)
+        assertEquals(2L, accountSession.accountEpoch)
+
+        // Synchronous rotation to signed_out clears accountScopeKey and status.
+        val signedOutScope = accountSession.rotateAccountScope("signed_out")
+        assertEquals("account:signed_out", signedOutScope.name)
+        assertTrue(cloudScope.isDisposed)
+        assertNull(accountSession.accountScopeKey)
+        assertEquals(AccountLifecycleStatus.SignedOut, accountSession.snapshot.status)
+        assertEquals(listOf("account:lan", "account:cloud:user-1", "account:signed_out"), observedScopes)
+
+        detach()
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `4 reconcileTopology atomically switches routes without transient prune and exposes typed RPC helpers`() = runBlocking {
+        val appScope = Scope.root("app")
+        val mockHttp = MockHttpService()
+        val secretStore = InMemorySecretStoreService()
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, mockHttp, secretStore, fakeClock)
+
+        val factoryCalls = ConcurrentHashMap<String, AtomicInteger>()
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val deviceTopology = DeviceTopologyService(appScope, accountSession) { deviceId ->
+            factoryCalls.computeIfAbsent(deviceId) { AtomicInteger(0) }.incrementAndGet()
+            DeviceFakeRpc(deviceId)
+        }
+
+        accountSession.rotateAccountScope("cloud:user-1")
+        deviceTopology.reconcileTopology(
+            cloud = listOf(
+                CloudDeviceInput("dev-1", online = true),
+                CloudDeviceInput("dev-2", online = false),
+            ),
+            directLan = emptyList(),
+            relayedLan = emptyList(),
+        )
+        val dev1ScopeBefore = assertNotNull(deviceTopology.deviceScope("dev-1"))
+        assertNotNull(deviceTopology.deviceClient("dev-1"))
+        assertNotNull(deviceTopology.agentsClient("dev-1"))
+        assertNotNull(deviceTopology.scopedDeviceRpc("dev-1"))
+        assertNull(deviceTopology.deviceClient("dev-2"))
+        assertNull(deviceTopology.deviceClient("unknown"))
+
+        // Atomic handoff: dev-1 moves from cloud_relay -> direct_lan in one call without pruning/reforking dev-1!
+        val transition = deviceTopology.reconcileTopology(
+            cloud = listOf(CloudDeviceInput("dev-1", online = false)),
+            directLan = listOf(DirectLanDeviceInput("dev-1", reachable = true)),
+            relayedLan = listOf(RelayedLanPeerInput("dev-2", relayHostId = "dev-1", reachable = true)),
+        )
+        assertEquals(DeviceEffectiveRoute.DirectLan, transition.routes["dev-1"])
+        assertEquals(DeviceEffectiveRoute.RelayedLan, transition.routes["dev-2"])
+        val dev1ScopeAfter = assertNotNull(deviceTopology.deviceScope("dev-1"))
+        assertSame(dev1ScopeBefore, dev1ScopeAfter)
+        assertEquals(1, factoryCalls.getValue("dev-1").get())
+        assertNotNull(deviceTopology.deviceClient("dev-2"))
+
+        // Background disposeAllDeviceScopes + foreground ensureDeviceScope re-forks and remounts plugins cleanly.
+        deviceTopology.disposeAllDeviceScopes()
+        assertTrue(dev1ScopeAfter.isDisposed)
+        assertEquals(0, deviceTopology.activeDeviceScopeCount)
+        assertNull(deviceTopology.deviceClient("dev-1"))
+
+        val restoredDev1 = assertNotNull(deviceTopology.ensureDeviceScope("dev-1"))
+        assertTrue(restoredDev1.isLive)
+        assertNotSame(dev1ScopeAfter, restoredDev1)
+        assertNotNull(deviceTopology.deviceClient("dev-1"))
+        assertNull(deviceTopology.ensureDeviceScope("offline-unknown"))
+
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
 }

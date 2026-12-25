@@ -290,7 +290,45 @@ extension AppModel {
         }
     }
 
+    /// Atomically reconciles Layer 4 `deviceTopologyService` with the current cloud, direct LAN,
+    /// 1-hop relayed LAN, and E2EE downgrade state so active devices own mounted `CordisRpcPlugins`.
+    func syncDeviceTopologyDomain() {
+        let cloudInputs: [CloudDeviceInput] = isSignedIn
+            ? cloudDevices.map { dev in
+                CloudDeviceInput(
+                    deviceID: dev.id,
+                    online: dev.presence == "online" && isDeviceAccessible(dev)
+                )
+            }
+            : []
+        let directLanInputs: [DirectLanDeviceInput] = isLanOnlyMode
+            ? lanDirectDevices.prefix(1).map { rec in
+                DirectLanDeviceInput(
+                    deviceID: rec.deviceID,
+                    reachable: lanDirectPresence[rec.deviceID] == "online"
+                )
+            }
+            : []
+        let relayedLanInputs: [RelayedLanPeerInput] = lanRelayedPeers.values
+            .filter { $0.allowRelay }
+            .map { meta in
+                RelayedLanPeerInput(
+                    deviceID: meta.peerDeviceID,
+                    relayHostID: meta.relayHostDeviceID,
+                    reachable: meta.status == "online"
+                )
+            }
+        let antiDetourBlocked = Set(cloudDevices.filter { isDeviceDowngraded($0) }.map(\.id))
+        deviceTopologyService.reconcileTopology(
+            cloud: cloudInputs,
+            directLan: directLanInputs,
+            relayedLan: relayedLanInputs,
+            antiDetourBlocked: antiDetourBlocked
+        )
+    }
+
     func rebuildUnifiedDevicesList() {
+        defer { syncDeviceTopologyDomain() }
         if isSignedIn {
             var combined = cloudDevices
             var firstLevelIDs = Set<String>(cloudDevices.map(\.id))

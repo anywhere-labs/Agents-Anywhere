@@ -187,6 +187,22 @@ public struct AccountSessionStateMachine: Equatable, Sendable {
         accessExpiresAtMs = nil
         return AccountLifecycleDecision(action: .rotateToSignedOut, snapshot: snapshot())
     }
+
+    /// Synchronously records a shell-driven account/workspace scope rotation (cloud sign-in,
+    /// OAuth/QR/Device-Flow handoff, no-login LAN workbench `"lan"`, or `"signed_out"`).
+    @discardableResult
+    public mutating func rotateScope(_ label: String) -> AccountLifecycleSnapshot {
+        accountEpoch += 1
+        refreshInFlight = false
+        if label == "signed_out" {
+            status = .signedOut
+            accountScopeKey = nil
+            accessExpiresAtMs = nil
+        } else {
+            accountScopeKey = label
+        }
+        return snapshot()
+    }
 }
 
 public struct AccountScopeTransition: Sendable {
@@ -387,6 +403,22 @@ public final class AccountSessionService: @unchecked Sendable {
         }
     }
 
+    /// Synchronously disposes the previous `accountScope` (cascading cancellation to all child
+    /// `deviceScope`s and subscribers), forks a fresh `account:\(label)` child scope under `appScope`
+    /// (falling back to an independent root scope if `appScope` is already disposed), notifies all
+    /// `onAccountScopeChanged` observers synchronously, and returns the new `Scope`.
+    @discardableResult
+    public func rotateAccountScope(_ label: String) -> Scope {
+        let snap = lock.withLock { stateMachine.rotateScope(label) }
+        let next = accountScopeSlot.replaceScope(
+            under: appScope,
+            name: "account:\(label)",
+            fallbackToRoot: true
+        ) ?? Scope.root("account:\(label)")
+        notifyAccountScopeObservers(AccountScopeTransition(snapshot: snap, accountScope: next))
+        return next
+    }
+
     public func signOut() async {
         let decision = lock.withLock { stateMachine.signOut() }
         await auth.signOut()
@@ -404,13 +436,16 @@ public final class AccountSessionService: @unchecked Sendable {
     ) async {
         let previous = accountScopeSlot.currentScope
         let next = accountScopeSlot.replaceScope(under: appScope, name: scopeName)
-        let transition = AccountScopeTransition(snapshot: snapshot, accountScope: next)
+        notifyAccountScopeObservers(AccountScopeTransition(snapshot: snapshot, accountScope: next))
+        if let previous {
+            await previous.dispose()
+        }
+    }
+
+    private func notifyAccountScopeObservers(_ transition: AccountScopeTransition) {
         let listenerSnapshot = lock.withLock { observers.map { $0.1 } }
         for listener in listenerSnapshot {
             listener(transition)
-        }
-        if let previous {
-            await previous.dispose()
         }
     }
 }

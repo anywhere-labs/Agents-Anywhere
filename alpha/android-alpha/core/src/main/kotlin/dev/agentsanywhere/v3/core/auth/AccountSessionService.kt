@@ -160,9 +160,27 @@ public class AccountSessionStateMachine(
         return AccountLifecycleDecision(AccountLifecycleAction.RotateToSignedOut, snapshot())
     }
 
+    /**
+     * Synchronously records a shell-driven account/workspace scope rotation (cloud sign-in,
+     * OAuth/QR/Device-Flow handoff, no-login LAN workbench `"lan"`, or `"signed_out"`).
+     */
+    public fun rotateScope(label: String): AccountLifecycleSnapshot {
+        accountEpoch += 1L
+        refreshInFlight = false
+        if (label == SIGNED_OUT_LABEL) {
+            status = AccountLifecycleStatus.SignedOut
+            accountScopeKey = null
+            accessExpiresAtMs = null
+        } else {
+            accountScopeKey = label
+        }
+        return snapshot()
+    }
+
     public companion object {
         public const val DEFAULT_FRESH_MARGIN_MS: Long = 60_000L
         public const val MIN_TOKEN_TTL_MS: Long = 30_000L
+        internal const val SIGNED_OUT_LABEL: String = "signed_out"
 
         public fun normalizeAccountScopeKey(serverUrl: String, userId: String): String =
             "${serverUrl.trimEnd('/')}::$userId"
@@ -320,6 +338,23 @@ public class AccountSessionService(
         }
     }
 
+    /**
+     * Synchronously disposes the previous `accountScope` (cascading cancellation to all child
+     * `deviceScope`s and subscribers), forks a fresh `account:$label` child scope under [appScope]
+     * (falling back to an independent root scope if [appScope] is already disposed), notifies all
+     * [onAccountScopeChanged] observers synchronously, and returns the new [Scope].
+     */
+    public fun rotateAccountScope(label: String): Scope {
+        val snap = synchronized(lock) { stateMachine.rotateScope(label) }
+        val next = accountScopeSlot.replaceScope(
+            parent = appScope,
+            name = "account:$label",
+            fallbackToRoot = true,
+        ) ?: Scope.root("account:$label")
+        notifyAccountScopeObservers(AccountScopeTransition(snapshot = snap, accountScope = next))
+        return next
+    }
+
     public suspend fun signOut() {
         val decision = synchronized(lock) { stateMachine.signOut() }
         auth.signOut()
@@ -337,7 +372,11 @@ public class AccountSessionService(
     ) {
         val previous = accountScopeSlot.currentScope
         val next = accountScopeSlot.replaceScope(parent = appScope, name = scopeName)
-        val transition = AccountScopeTransition(snapshot = snapshot, accountScope = next)
+        notifyAccountScopeObservers(AccountScopeTransition(snapshot = snapshot, accountScope = next))
+        previous?.dispose()
+    }
+
+    private fun notifyAccountScopeObservers(transition: AccountScopeTransition) {
         val listenerSnapshot = synchronized(lock) { observers.values.toList() }
         for (listener in listenerSnapshot) {
             try {
@@ -346,7 +385,6 @@ public class AccountSessionService(
                 // Keep account rotation deterministic even if an observer throws.
             }
         }
-        previous?.dispose()
     }
 
     public companion object {

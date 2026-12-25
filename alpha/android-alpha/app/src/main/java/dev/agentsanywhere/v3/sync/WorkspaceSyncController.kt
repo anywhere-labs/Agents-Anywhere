@@ -352,9 +352,7 @@ internal class WorkspaceSyncController(
                     return
                 }
                 host.logWarn("Device/watch($deviceId) dropped: ${err.message}")
-                tunnelId?.let { idToInvalidate ->
-                    withContext(ioDispatcher) { host.invalidateTunnel(deviceId, idToInvalidate) }
-                }
+                withContext(ioDispatcher) { host.invalidateTunnel(deviceId, tunnelId) }
             }
             if (devScope.isDisposed || !host.canEnterWorkspace || !host.isAppForegrounded) return
             if (nowMs() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {

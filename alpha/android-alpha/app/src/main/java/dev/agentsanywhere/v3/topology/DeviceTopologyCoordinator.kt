@@ -4,10 +4,12 @@ import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.AAJson
+import dev.agentsanywhere.v3.core.generated.DeviceClient
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
 import dev.agentsanywhere.v3.core.merge.SessionMerge
+import dev.agentsanywhere.v3.core.mesh.ScopedMeshCallRpc
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
@@ -15,6 +17,9 @@ import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.DeviceUpsertTransition
+import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
+import dev.agentsanywhere.v3.core.topology.DirectLanDeviceInput
+import dev.agentsanywhere.v3.core.topology.RelayedLanPeerInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -140,6 +145,56 @@ internal class DeviceTopologyCoordinator(
             deviceId = deviceId,
         )
     }
+
+    /**
+     * Reconciles Layer 4 [AppState.deviceTopologyService] atomically with the current cloud,
+     * direct LAN, 1-hop relayed LAN, and E2EE downgrade state so active devices own mounted
+     * `CordisRpcPlugins` (`RpcKeys.device`, `RpcKeys.agents`, etc.).
+     */
+    fun reconcileDeviceTopologyDomain() {
+        val cloudInputs = state.cloudDevices.map { dev ->
+            CloudDeviceInput(
+                deviceId = dev.id,
+                online = dev.presence == "online" && isDeviceAccessible(dev),
+            )
+        }
+        val directLanInputs = if (state.isSignedInCloud) {
+            emptyList()
+        } else {
+            state.lanDirectPeers.take(1)
+                .filterNot { state.isShadowedByCloudDevice(it) }
+                .map { peer ->
+                    DirectLanDeviceInput(
+                        deviceId = peer.peerDeviceId,
+                        reachable = state.lanRuntimeById[peer.peerDeviceId]?.status == LanPeerConnectionStatus.ONLINE,
+                    )
+                }
+        }
+        val relayedLanInputs = state.lanRelayedPeers.map { entry ->
+            RelayedLanPeerInput(
+                deviceId = entry.peerDeviceId,
+                relayHostId = entry.relayHostDeviceId,
+                reachable = entry.effectiveOnline,
+            )
+        }
+        val antiDetourBlocked = state.cloudDevices
+            .filter { isDeviceDowngraded(it) }
+            .mapTo(LinkedHashSet()) { it.id }
+        state.deviceTopologyService.reconcileTopology(
+            cloud = cloudInputs,
+            directLan = directLanInputs,
+            relayedLan = relayedLanInputs,
+            antiDetourBlocked = antiDetourBlocked,
+        )
+    }
+
+    /**
+     * Resolves the mounted Cordis-Lite [DeviceClient] from [AppState.deviceTopologyService],
+     * falling back to a [ScopedMeshCallRpc]-wrapped `TunnelDeviceRpc` bound to [AppState.accountScope].
+     */
+    fun scopedDeviceClient(deviceId: String): DeviceClient =
+        state.deviceTopologyService.deviceClient(deviceId)
+            ?: DeviceClient(ScopedMeshCallRpc(state.tunnelPool.deviceRpc(deviceId), state.accountScope), deviceId)
 
     fun applyDeviceEvent(ev: WatchDevicesEvent) {
         when (ev.type) {

@@ -804,4 +804,148 @@ struct NativeDomainIntegrationTests {
         await appScope.dispose()
         #expect(appScope.abortListenerCountForTest == 0)
     }
+
+    @Test("3. rotateAccountScope synchronously clears DeviceTopologyService across lan, cloud, and signed_out")
+    func rotateAccountScopeSynchronouslyClearsTopology() async throws {
+        let appScope = Scope.root("app")
+        let mockHttp = MockHttpService()
+        let secretStore = InMemorySecretStoreService()
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(appScope, http: mockHttp, secretStore: secretStore, clock: fakeClock)
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let rpcs = LockedDeviceRPCRegistry()
+        let accountSession = try AccountSessionService.fromScope(
+            appScope,
+            identity: identity,
+            fallbackStore: memSecrets
+        )
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { deviceID in
+            rpcs.rpc(for: deviceID)
+        }
+        try mountCoreDomainServices(appScope, accountSession: accountSession, deviceTopology: deviceTopology)
+
+        let observed = LockedStringList()
+        let detach = accountSession.onAccountScopeChanged { transition in
+            observed.append(transition.accountScope?.name ?? "nil")
+        }
+
+        let lanScope = accountSession.rotateAccountScope("lan")
+        #expect(lanScope.name == "account:lan")
+        #expect(accountSession.currentAccountScope === lanScope)
+        #expect(accountSession.accountEpoch == 1)
+        #expect(accountSession.accountScopeKey == "lan")
+
+        deviceTopology.reconcileTopology(
+            cloud: [],
+            directLan: [DirectLanDeviceInput(deviceID: "lan-host", reachable: true)],
+            relayedLan: [RelayedLanPeerInput(deviceID: "lan-peer", relayHostID: "lan-host", reachable: true)]
+        )
+        let lanHostScope = try #require(deviceTopology.deviceScope(for: "lan-host"))
+        let lanPeerScope = try #require(deviceTopology.deviceScope(for: "lan-peer"))
+        #expect(lanHostScope.isLive && lanPeerScope.isLive)
+
+        // Synchronous rotation from LAN workbench to cloud immediately disposes LAN deviceScopes.
+        let cloudScope = accountSession.rotateAccountScope("cloud:user-1")
+        #expect(cloudScope.name == "account:cloud:user-1")
+        #expect(lanScope.isDisposed)
+        #expect(lanHostScope.isDisposed)
+        #expect(lanPeerScope.isDisposed)
+        #expect(deviceTopology.activeDeviceScopeCount == 0)
+        #expect(accountSession.accountEpoch == 2)
+
+        // Synchronous rotation to signed_out clears accountScopeKey and status.
+        let signedOutScope = accountSession.rotateAccountScope("signed_out")
+        #expect(signedOutScope.name == "account:signed_out")
+        #expect(cloudScope.isDisposed)
+        #expect(accountSession.accountScopeKey == nil)
+        #expect(accountSession.snapshot.status == .signedOut)
+        #expect(observed.values == ["account:lan", "account:cloud:user-1", "account:signed_out"])
+
+        detach()
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
+
+    @Test("4. reconcileTopology atomically switches routes without transient prune and exposes typed RPC helpers")
+    func reconcileTopologyAtomicHandoffAndTypedRpcHelpers() async throws {
+        let appScope = Scope.root("app")
+        let mockHttp = MockHttpService()
+        let secretStore = InMemorySecretStoreService()
+        let fakeClock = FakeClockService()
+        try mountPeripheralServices(appScope, http: mockHttp, secretStore: secretStore, clock: fakeClock)
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let rpcs = LockedDeviceRPCRegistry()
+        let factoryCounts = LockedPerDeviceCounters()
+        let accountSession = try AccountSessionService.fromScope(
+            appScope,
+            identity: identity,
+            fallbackStore: memSecrets
+        )
+        let deviceTopology = DeviceTopologyService(appScope: appScope, accountSession: accountSession) { deviceID in
+            factoryCounts.increment(deviceID)
+            return rpcs.rpc(for: deviceID)
+        }
+
+        accountSession.rotateAccountScope("cloud:user-1")
+        deviceTopology.reconcileTopology(
+            cloud: [
+                CloudDeviceInput(deviceID: "dev-1", online: true),
+                CloudDeviceInput(deviceID: "dev-2", online: false),
+            ],
+            directLan: [],
+            relayedLan: []
+        )
+        let dev1ScopeBefore = try #require(deviceTopology.deviceScope(for: "dev-1"))
+        #expect(deviceTopology.deviceClient(for: "dev-1") != nil)
+        #expect(deviceTopology.agentsClient(for: "dev-1") != nil)
+        #expect(deviceTopology.scopedDeviceRPC(for: "dev-1") != nil)
+        #expect(deviceTopology.deviceClient(for: "dev-2") == nil)
+        #expect(deviceTopology.deviceClient(for: "unknown") == nil)
+
+        // Atomic handoff: dev-1 moves from cloud_relay -> direct_lan in one call without pruning/reforking dev-1!
+        let transition = deviceTopology.reconcileTopology(
+            cloud: [CloudDeviceInput(deviceID: "dev-1", online: false)],
+            directLan: [DirectLanDeviceInput(deviceID: "dev-1", reachable: true)],
+            relayedLan: [RelayedLanPeerInput(deviceID: "dev-2", relayHostID: "dev-1", reachable: true)]
+        )
+        #expect(transition.routes["dev-1"] == .directLan)
+        #expect(transition.routes["dev-2"] == .relayedLan)
+        let dev1ScopeAfter = try #require(deviceTopology.deviceScope(for: "dev-1"))
+        #expect(dev1ScopeBefore === dev1ScopeAfter)
+        #expect(factoryCounts.count(for: "dev-1") == 1)
+        #expect(deviceTopology.deviceClient(for: "dev-2") != nil)
+
+        // Background disposeAllDeviceScopes + foreground ensureDeviceScope re-forks and remounts plugins cleanly.
+        deviceTopology.disposeAllDeviceScopes()
+        #expect(dev1ScopeAfter.isDisposed)
+        #expect(deviceTopology.activeDeviceScopeCount == 0)
+        #expect(deviceTopology.deviceClient(for: "dev-1") == nil)
+
+        let restoredDev1 = try #require(deviceTopology.ensureDeviceScope(for: "dev-1"))
+        #expect(restoredDev1.isLive)
+        #expect(restoredDev1 !== dev1ScopeAfter)
+        #expect(deviceTopology.deviceClient(for: "dev-1") != nil)
+        #expect(deviceTopology.ensureDeviceScope(for: "offline-unknown") == nil)
+
+        await appScope.dispose()
+        #expect(appScope.abortListenerCountForTest == 0)
+    }
+}
+
+private final class LockedStringList: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ s: String) { lock.withLock { items.append(s) } }
+    var values: [String] { lock.withLock { items } }
+}
+
+private final class LockedPerDeviceCounters: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func increment(_ key: String) { lock.withLock { counts[key, default: 0] += 1 } }
+    func count(for key: String) -> Int { lock.withLock { counts[key] ?? 0 } }
 }

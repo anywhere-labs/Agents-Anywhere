@@ -81,6 +81,7 @@ internal interface LanTopologyHost {
     fun reconnectActiveConversation(force: Boolean)
     fun showToast(message: String, tone: String = "default")
     fun updateTunnelDeviceHints(unifiedDevices: List<ListDevicesResponseDeviceRecord>)
+    fun reconcileDeviceTopologyDomain() {}
     fun pushDevicesToActiveWebViews()
     fun publishPushRuntimeSnapshot()
     fun refreshLiveUpdatesForDeviceChange()

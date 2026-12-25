@@ -72,7 +72,7 @@ internal class DeviceRpcActions(
         maxResults: Long = 50L,
     ): List<FsEntry> =
         runCatching {
-            state.tunnelPool.withDeviceClient(deviceId) { it.fsSearch(cwd = cwd, query = query, maxResults = maxResults) }.entries
+            state.scopedDeviceClient(deviceId).fsSearch(cwd = cwd, query = query, maxResults = maxResults).entries
         }.getOrDefault(emptyList())
 
     suspend fun loadAgentsForDevice(deviceId: String): List<AapAgentDescriptor> =
@@ -94,24 +94,21 @@ internal class DeviceRpcActions(
     }
 
     suspend fun listDeviceDirectory(deviceId: String, dirPath: String): FsListResponse =
-        state.tunnelPool.withDeviceClient(deviceId) { it.fsList(dirPath = dirPath) }
+        state.scopedDeviceClient(deviceId).fsList(dirPath = dirPath)
 
     suspend fun createDeviceDirectory(
         deviceId: String,
         dirPath: String,
         recursive: Boolean = false,
     ): FsMkdirResponse =
-        state.tunnelPool.withDeviceClient(deviceId, preDispatchOnly = true) {
-            it.fsMkdir(dirPath = dirPath, recursive = recursive)
-        }
+        state.scopedDeviceClient(deviceId).fsMkdir(dirPath = dirPath, recursive = recursive)
 
     suspend fun readRemoteDeviceFileBytes(deviceId: String, path: String): ByteArray {
+        val client = state.scopedDeviceClient(deviceId)
         val out = ByteArrayOutputStream()
         var offset = 0L
         for (chunkIdx in 0 until 64) {
-            val chunk = state.tunnelPool.withDeviceClient(deviceId) {
-                it.fsRead(filePath = path, maxBytes = 512L * 1024L, offsetBytes = offset)
-            }
+            val chunk = client.fsRead(filePath = path, maxBytes = 512L * 1024L, offsetBytes = offset)
             val bytes = if (chunk.encoding == "base64") {
                 Base64.decode(chunk.content, Base64.DEFAULT)
             } else {

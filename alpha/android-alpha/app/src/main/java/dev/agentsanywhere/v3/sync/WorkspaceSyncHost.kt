@@ -102,7 +102,7 @@ internal interface WorkspaceSyncHost {
     suspend fun setControlDeviceColor(deviceId: String, color: String?)
 
     suspend fun openAapSessionsWatchStream(deviceId: String): Pair<String, Flow<AapSessionsWatchEvent>>
-    suspend fun openDeviceWatchStream(deviceId: String): Pair<String, Flow<DeviceWatchEvent>>
+    suspend fun openDeviceWatchStream(deviceId: String): Pair<String?, Flow<DeviceWatchEvent>>
     suspend fun openAgentsWatchStream(deviceId: String): Pair<String, Flow<AgentsEvent>>
     suspend fun invalidateTunnel(deviceId: String, ifMatching: String?)
     suspend fun invokeDeviceUpdateSettings(deviceId: String, payload: JsonObject)
