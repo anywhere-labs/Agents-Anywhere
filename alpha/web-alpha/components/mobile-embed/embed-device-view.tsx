@@ -48,10 +48,10 @@ import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/p
 import { SectionLabel } from "@/components/workbench/section-label"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { useHostMirror, useHostWorkspace } from "@/lib/kernel"
 import { nativeMenu } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute, NativeMenuOption } from "@/lib/mobile-embed/protocol"
 import { MobileProvidersScope } from "@/lib/state/account-providers-context"
-import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice, type DeviceRecord, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -166,15 +166,15 @@ function EmbedSessionRow({
 function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, registerDeviceRecord } = useMobileEmbed()
+  const deviceProjectsMap = useHostMirror((s) => s.deviceProjectsMap)
   const {
-    deviceProjectsMap,
     refreshDeviceProjects,
     ensureDeviceProject,
     updateDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
     updateDeviceAppearance,
-  } = useWorkbench()
+  } = useHostWorkspace()
 
   const deviceId = route.device_id ?? ""
   const encrypted = Boolean(route.encrypted)

@@ -1,12 +1,12 @@
 "use client"
 
 // Lightweight root provider tree for `AA_MOBILE_EMBED=1` and `/embed`:
-//   - Zero IndexedDB vault reads, zero real Bearer tokens, zero WebSockets, zero Orches/QuickJS/Pi-Agent.
-//   - Bridges `chrome.theme`, `chrome.locale`, `chrome.route` into document root + React context.
-//   - Bridges `control-http.ts` relative paths via `MobileControlHttpAdapter` (`http.request`).
-//   - Provides a bridge-backed `DeviceTunnelManager` via `WorkbenchContext.Provider` so all reused
-//     `web-v3` components (`SidePanel`, `DeviceAgents`, `DeviceLogsPanel`, `DevicePreviewsPanel`,
-//     `FileBrowser`, `TerminalsPanel`, `DeviceSettingsDialog`, `DriveBrowser`) work out of the box.
+//   - Zero IndexedDB vault reads, zero real Bearer tokens, zero WebSockets, zero WorkbenchContext.
+//   - Bridges `chrome.theme`, `chrome.locale`, `chrome.route` into document root + HostMirror store.
+//   - Exposes the 6 uniform Cordis v4 Host Capability Services via `MobileBridgeHostPlugin`
+//     (`hostHttp`, `hostRpc`, `hostUi`, `hostMirror`, `hostCapabilities`, `hostWorkspace`).
+//   - Keeps `MobileControlHttpAdapter.install()` active for control-plane utility probes
+//     (`help-learn-more-link.tsx`, `remote-loopback.ts`) that route through `control-http.ts`.
 //   - Forwards every `sonner` `toast.*` call to native `ui.toast` with zero web DOM toaster.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -34,6 +34,7 @@ import {
   type HostWorkspaceService,
   type WebKernelPlugin,
 } from "@/lib/kernel"
+import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
 import {
   createMobileBridgeHostServices,
@@ -55,16 +56,6 @@ import {
 } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute, BridgeTheme } from "@/lib/mobile-embed/protocol"
 import { createMobileTunnelAdapter } from "@/lib/mobile-embed/tunnel-adapter"
-import { createSessionMergeState } from "@/lib/mesh/session-merge"
-import {
-  WorkbenchContext,
-  type WorkbenchContextValue,
-} from "@/lib/state/workbench-context"
-import {
-  DEFAULT_PREFERENCES,
-  type StoredAccountSession,
-  type UserPreferences,
-} from "@/lib/storage/idb"
 import type { DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { updateLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
@@ -72,39 +63,14 @@ import { updateLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/loca
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
 const MOBILE_EMBED_PLUGINS: readonly WebKernelPlugin[] = [MobileEmbedHostPlugin]
 
+export const MOBILE_EMBED_ACCOUNT_ID = "mobile::native"
+
 const DEFAULT_THEME: BridgeTheme = {
   scheme: "dark",
   insets: { top: 0, bottom: 0, left: 0, right: 0 },
   font_scale: 1,
   reduce_motion: false,
   high_contrast: false,
-}
-
-const DEFAULT_MOBILE_PREFS: UserPreferences = {
-  ...DEFAULT_PREFERENCES,
-  orchesEnabled: false,
-  orchesAssistantEnabled: false,
-  assistantPrimary: false,
-}
-
-const SYNTHETIC_MOBILE_ACCOUNT: StoredAccountSession = {
-  accountId: "mobile::native",
-  serverUrl: "/api/control",
-  authMode: "local",
-  accessToken: "",
-  refreshToken: null,
-  expiresAt: Number.MAX_SAFE_INTEGER,
-  user: {
-    id: "mobile::native",
-    email: "",
-    display_name: "Mobile",
-    role: "member",
-    created_at: "1970-01-01T00:00:00Z",
-    plan: null,
-    entitlements: {},
-    active_context: null,
-  },
-  lastUsedAt: 0,
 }
 
 export interface MobileEmbedContextValue {
@@ -215,10 +181,6 @@ function NativeToastBridge({ bridge }: { bridge: MobileBridge }) {
   return null
 }
 
-function unsupportedMobileAction(name: string): Promise<never> {
-  return Promise.reject(new Error(`${name} is handled by the native mobile host`))
-}
-
 /**
  * Mounts `MobileBridgeHostPlugin` inside `WebKernelProvider` and synchronizes the mobile bridge
  * mirror state + negotiated capabilities from frame 0.
@@ -231,17 +193,17 @@ function MobileBridgeHostPluginMount({
   activeUserId,
   devices,
   deviceProjectsMap,
-  deviceTrusts,
+  pairedDeviceIds,
   workspace,
 }: {
   bridge: MobileBridge
-  tunnelManager: import("@/lib/mesh/device-tunnel").DeviceTunnelManager
+  tunnelManager: DeviceTunnelManager
   theme: BridgeTheme
   route: BridgeRoute | null
   activeUserId: string
   devices: readonly DeviceRecord[]
   deviceProjectsMap: Record<string, ProjectRecordView[]>
-  deviceTrusts: Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>
+  pairedDeviceIds: ReadonlySet<string>
   workspace: HostWorkspaceService
 }) {
   const kernel = useWebKernel()
@@ -272,12 +234,12 @@ function MobileBridgeHostPluginMount({
       },
       initialMirror: {
         hostMode: "mobile-embed",
-        accountId: SYNTHETIC_MOBILE_ACCOUNT.accountId,
+        accountId: MOBILE_EMBED_ACCOUNT_ID,
         userId: activeUserId,
         localDeviceId: null,
         devices,
         deviceProjectsMap,
-        pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
+        pairedDeviceIds,
         theme,
         locale,
         route,
@@ -306,16 +268,16 @@ function MobileBridgeHostPluginMount({
   useIsomorphicLayoutEffect(() => {
     handle.patchMirror({
       hostMode: "mobile-embed",
-      accountId: SYNTHETIC_MOBILE_ACCOUNT.accountId,
+      accountId: MOBILE_EMBED_ACCOUNT_ID,
       userId: activeUserId,
       localDeviceId: null,
       devices,
       deviceProjectsMap,
-      pairedDeviceIds: new Set(Object.keys(deviceTrusts)),
+      pairedDeviceIds,
       locale,
       route,
     })
-  }, [activeUserId, deviceProjectsMap, deviceTrusts, devices, handle, locale, route])
+  }, [activeUserId, deviceProjectsMap, devices, handle, locale, pairedDeviceIds, route])
 
   return null
 }
@@ -339,11 +301,9 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
   const [tunnelManager] = useState(() => createMobileTunnelAdapter(bridge))
   const [theme, setTheme] = useState<BridgeTheme>(() => readInitialThemeFromDocument())
   const [route, setRoute] = useState<BridgeRoute | null>(null)
-  const [activeUserId, setActiveUserId] = useState<string>(SYNTHETIC_MOBILE_ACCOUNT.user.id)
+  const [activeUserId, setActiveUserId] = useState<string>(MOBILE_EMBED_ACCOUNT_ID)
   const [deviceMap, setDeviceMap] = useState<Record<string, DeviceRecord>>({})
   const [deviceProjectsMap, setDeviceProjectsMap] = useState<Record<string, ProjectRecordView[]>>({})
-  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_MOBILE_PREFS)
-  const [mergeState] = useState(() => createSessionMergeState())
 
   // Mark mobile embed mode active and install `http.request` transport synchronously before child effects run.
   useIsomorphicLayoutEffect(() => {
@@ -459,7 +419,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         patch.notifySharedActivity = Boolean(msg.notify_shared_activity)
       }
       if (Object.keys(patch).length > 0) {
-        updateLocalPrefs(SYNTHETIC_MOBILE_ACCOUNT.accountId, patch)
+        updateLocalPrefs(MOBILE_EMBED_ACCOUNT_ID, patch)
       }
     })
     const offRoute = bridge.on("chrome.route", (msg) => {
@@ -671,38 +631,18 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     [deviceMap, route?.encrypted, tunnelManager]
   )
 
-  const deviceTrusts = useMemo<Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>>(() => {
-    const out: Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord> = {}
-    const addTrust = (id: string) => {
-      out[id] = {
-        device_id: id,
-        device_pub: "native-keychain",
-        require_e2ee: true,
-        trust_tier: "verified_app",
-        paired_at: "1970-01-01T00:00:00Z",
-      }
-    }
+  const pairedDeviceIds = useMemo<ReadonlySet<string>>(() => {
+    const out = new Set<string>()
     if (route?.device_id && route.encrypted && route.paired !== false) {
-      addTrust(route.device_id)
+      out.add(route.device_id)
     }
     if (Array.isArray(route?.paired_device_ids)) {
       for (const id of route.paired_device_ids) {
-        if (id) addTrust(id)
+        if (id) out.add(id)
       }
     }
     return out
   }, [route])
-
-  const mobileAccount = useMemo<StoredAccountSession>(
-    () => ({
-      ...SYNTHETIC_MOBILE_ACCOUNT,
-      user: {
-        ...SYNTHETIC_MOBILE_ACCOUNT.user,
-        id: activeUserId,
-      },
-    }),
-    [activeUserId]
-  )
 
   const mobileWorkspace = useMemo<HostWorkspaceService>(
     () => ({
@@ -774,91 +714,6 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     [deviceMap, refreshDeviceProjects, route?.encrypted, tunnelManager, updateDeviceAppearance],
   )
 
-  const workbenchValue = useMemo<WorkbenchContextValue>(
-    () => ({
-      ready: true,
-      accounts: [mobileAccount],
-      activeAccount: mobileAccount,
-      clientIdentity: null,
-      preferences,
-      desktopState: null,
-      isLocalDevice: () => false,
-      refreshDesktopState: async () => undefined,
-      lanPeers: [],
-      refreshLanPeers: async () => undefined,
-      refreshCloudRelayedPeers: async () => undefined,
-      devices,
-      devicesLoaded: true,
-      deviceTrusts,
-      encryptedMeshStates: {},
-      activateEncryptedDevice: async () => undefined,
-      retryEncryptedDevice: async () => undefined,
-      mergeState,
-      sessions: [],
-      projects: [],
-      deviceProjectsMap,
-      controlClient: null,
-      tunnelManager,
-      meshConnected: true,
-      meshReconnecting: false,
-      meshReconnectAttempt: 0,
-      meshError: null,
-      retryMesh: () => undefined,
-      // WebView never holds real tokens; native host injects Keychain/Keystore Bearer token in `http.request`.
-      getFreshAccessToken: async () => "",
-      refreshAccountProfile: async () => mobileAccount.user,
-      signInLocal: () => unsupportedMobileAction("signInLocal"),
-      registerLocal: () => unsupportedMobileAction("registerLocal"),
-      saveOidcAccount: () => unsupportedMobileAction("saveOidcAccount"),
-      switchAccount: () => unsupportedMobileAction("switchAccount"),
-      signOutAccount: () => unsupportedMobileAction("signOutAccount"),
-      signOutAllAccounts: () => unsupportedMobileAction("signOutAllAccounts"),
-      refreshDevices: async () => undefined,
-      refreshSessions: async () => undefined,
-      prependLocalSession: () => undefined,
-      patchLocalSessionMeta: () => undefined,
-      refreshDeviceProjects: mobileWorkspace.refreshDeviceProjects,
-      ensureDeviceProject: mobileWorkspace.ensureDeviceProject,
-      updateDeviceProject: mobileWorkspace.updateDeviceProject,
-      reorderDeviceProject: mobileWorkspace.reorderDeviceProject,
-      deleteDeviceProject: mobileWorkspace.deleteDeviceProject,
-      reorderDeviceSession: mobileWorkspace.reorderDeviceSession,
-      setDeviceSessionHidden: mobileWorkspace.setDeviceSessionHidden,
-      startSasPairing: () => unsupportedMobileAction("startSasPairing"),
-      pollSasPairingStatus: () => unsupportedMobileAction("pollSasPairingStatus"),
-      completeSasPairing: () => unsupportedMobileAction("completeSasPairing"),
-      removeLocalDeviceTrust: async () => undefined,
-      revokedRepairDevice: null,
-      clearRevokedRepairDevice: () => undefined,
-      remoteLogoutPromptSeq: 0,
-      normalModeDowngradeDevices: [],
-      confirmNormalModeFallback: async () => undefined,
-      setOrchesEnabled: async () => undefined,
-      setOrchesAssistantEnabled: async () => undefined,
-      setAssistantPrimary: async () => undefined,
-      updatePreferences: async (patch) => {
-        let next = preferences
-        setPreferences((prev) => {
-          next = { ...prev, ...patch }
-          return next
-        })
-        return next
-      },
-      updateDeviceAppearance: mobileWorkspace.updateDeviceAppearance,
-      resetBrowserVault: async () => undefined,
-    }),
-    [
-      deviceProjectsMap,
-      deviceTrusts,
-      devices,
-      mergeState,
-      mobileAccount,
-      mobileWorkspace,
-      preferences,
-      tunnelManager,
-    ]
-  )
-
   const embedValue = useMemo<MobileEmbedContextValue>(
     () => ({
       bridge,
@@ -886,19 +741,17 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         activeUserId={activeUserId}
         devices={devices}
         deviceProjectsMap={deviceProjectsMap}
-        deviceTrusts={deviceTrusts}
+        pairedDeviceIds={pairedDeviceIds}
         workspace={mobileWorkspace}
       />
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <MobileEmbedContext.Provider value={embedValue}>
-            <WorkbenchContext.Provider value={workbenchValue}>
-              <StatusCapsuleScope>
-                <HtmlLang />
-                <NativeToastBridge bridge={bridge} />
-                {children}
-              </StatusCapsuleScope>
-            </WorkbenchContext.Provider>
+            <StatusCapsuleScope>
+              <HtmlLang />
+              <NativeToastBridge bridge={bridge} />
+              {children}
+            </StatusCapsuleScope>
           </MobileEmbedContext.Provider>
         </TooltipProvider>
       </QueryClientProvider>
