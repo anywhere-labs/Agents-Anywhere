@@ -80,7 +80,7 @@ Hierarchy comes from a few steps used the same way everywhere, then weight and c
   - Layered feature modules: `lib/drive/*` + `components/drive/*` — pure domain logic cleanly separated from React views.
 - **Anti-patterns (do NOT keep expanding)**:
   - `components/workbench/workbench-sidebar.tsx` (1849L, ratcheted)
-  - `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx` (3252L, ratcheted)
+  - `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx` (2042L, ratcheted — session runtime extracted to per-session Cordis child Fiber `lib/kernel/services/session-runtime.ts`)
   - `lib/state/workbench-provider.tsx` (1750L, ratcheted)
 - **Populated drawer**: `lib/mesh/tunnel/`
   - Now holds transport/LAN relay helpers, SAS pairing glue, pure mappers, and per-domain RPC facades (`sessions-api`, `device-api`, `agents-api`). Add new device-tunnel RPC helpers or protocol mappers inside `lib/mesh/tunnel/<unit>.ts` rather than expanding `lib/mesh/device-tunnel.ts`.
