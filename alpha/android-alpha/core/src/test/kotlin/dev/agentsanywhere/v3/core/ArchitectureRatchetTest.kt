@@ -18,7 +18,7 @@ class ArchitectureRatchetTest {
         private const val NEW_FILE_MAX_LINES = 1000
 
         private val LEGACY_CEILINGS: Map<String, Int> = mapOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 4680,
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 2950,
             "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt" to 2320,
             "app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt" to 2280,
             "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt" to 2120,

@@ -88,10 +88,7 @@ internal class AppStateDeviceTrustHost(
     }
 
     override fun cancelWatchersAndSlicePersistForDevice(deviceId: String) {
-        state.deviceSessionWatchers.remove(deviceId)?.cancel()
-        state.deviceWatchers.remove(deviceId)?.cancel()
-        state.deviceWatchUnsupported.remove(deviceId)
-        state.slicePersistJobs.remove(deviceId)?.cancel()
+        state.disposeDeviceScope(deviceId, clearUnsupported = true)
     }
 
     override fun purgeDeviceLocalStateAfterTrustRemoval(deviceId: String) {

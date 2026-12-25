@@ -263,10 +263,7 @@ internal class DeviceTopologyCoordinator(
     }
 
     fun cleanupRemovedDevice(deviceId: String) {
-        state.deviceSessionWatchers.remove(deviceId)?.cancel()
-        state.deviceWatchers.remove(deviceId)?.cancel()
-        state.deviceWatchUnsupported.remove(deviceId)
-        state.slicePersistJobs.remove(deviceId)?.cancel()
+        state.disposeDeviceScope(deviceId, clearUnsupported = true)
         val targetPool = state.tunnelPool
         targetPool.removeDeviceHints(deviceId)
         invalidateTunnelOnIo(targetPool, deviceId)
@@ -348,8 +345,7 @@ internal class DeviceTopologyCoordinator(
         )
 
         if (transition.wentOffline) {
-            state.deviceSessionWatchers.remove(id)?.cancel()
-            state.deviceWatchers.remove(id)?.cancel()
+            state.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
             state.sessionMetaMutations.onDeviceDisconnected(id)
             state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
@@ -363,9 +359,7 @@ internal class DeviceTopologyCoordinator(
 
         if (transition.switchedToEncryptedUnpaired) {
             // E2EE zero-plaintext-residue redline: close tunnel and purge all cached plaintext data.
-            state.deviceSessionWatchers.remove(id)?.cancel()
-            state.deviceWatchers.remove(id)?.cancel()
-            state.slicePersistJobs.remove(id)?.cancel()
+            state.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
             state.deviceInfoById = state.deviceInfoById - id
             state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents - id
@@ -389,8 +383,7 @@ internal class DeviceTopologyCoordinator(
         }
 
         if (transition.switchedToNormal) {
-            state.deviceSessionWatchers.remove(id)?.cancel()
-            state.deviceWatchers.remove(id)?.cancel()
+            state.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
             state.sessionMetaMutations.onDeviceDisconnected(id)
             if (hasTrust) {
@@ -423,7 +416,7 @@ internal class DeviceTopologyCoordinator(
         }
 
         if (transition.shouldAutoReconnectEncrypted) {
-            state.deviceWatchUnsupported.remove(id)
+            state.clearDeviceWatchUnsupported(id)
             state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
             state.deviceInfoById[id]?.let { existing ->
                 state.deviceInfoById = state.deviceInfoById + (id to existing.clearError())
@@ -459,7 +452,7 @@ internal class DeviceTopologyCoordinator(
         }
 
         if (transition.shouldRefreshNormalOnline && !skipNormalRefresh) {
-            state.deviceWatchUnsupported.remove(id)
+            state.clearDeviceWatchUnsupported(id)
             state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
             state.deviceInfoById[id]?.let { existing ->
                 state.deviceInfoById = state.deviceInfoById + (id to existing.clearError())

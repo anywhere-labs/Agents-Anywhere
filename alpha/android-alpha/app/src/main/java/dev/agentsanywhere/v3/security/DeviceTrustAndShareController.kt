@@ -432,9 +432,12 @@ internal class DeviceTrustAndShareController(
     }
 
     suspend fun leaveSharedDevice(deviceId: String) {
+        val boundScope = host.accountScope()
         val name = host.resolveDeviceName(deviceId)
         host.leaveSharedDevice(deviceId)
-        removeLocalDeviceTrust(deviceId)
+        if (boundScope.isDisposed) return
+        removeLocalDeviceTrust(deviceId, boundScope = boundScope)
+        if (boundScope.isDisposed) return
         host.applyDeviceRemoved(deviceId)
         host.deviceSettingsRequest = null
         host.showToast("已退出「$name」的共享。", "success")

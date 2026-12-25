@@ -13,10 +13,11 @@
 | `core/.../{bridge,push,cache,update}/` | `aa.native/3` 协议（`NativeBridgeProtocol`）、`BridgeTransportDispatcher`、发送跟底控制器、通知与 15s 手动打断抑制策略、`LocalCache` 与版本更新检查。 |
 | `app/.../{App,AppState,AppUiModels,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush，持有 `appScope -> accountScope` 根树）。 |
 | `app/.../session/` | 活跃对话运行时控制器（`ConversationRuntimeController` 持有 `conversationScope`、AAP 流监听/重连与 3 阶段同步胶囊）与会话操作执行器（`ConversationActionExecutor`）。 |
-| `app/.../topology/` | LAN 直连/1-Hop 中继拓扑控制器（`LanTopologyController` 为每个直连 peer 分配 `lanPeerScope` 替代裸 `Job` Map）与云端设备生命周期/元数据协调器（`DeviceTopologyCoordinator`）。 |
+| `app/.../topology/` | LAN 直连/1-Hop 中继拓扑控制器（`LanTopologyController` 为每个直连 peer 分配 `lanPeerScope` 替代裸 `Job` Map、`ScopedLanDeviceRouteResolver` 按 `boundAccountScope` 隔离旧池回调）与云端设备生命周期/元数据协调器（`DeviceTopologyCoordinator`）。 |
+| `app/.../sync/` | Per-Device 后台监听与工作区同步控制器（`WorkspaceSyncController` 为每台设备分配 `deviceScope = accountScope.fork("device:$id")` 替代 3 个裸 `Job` Map）与侧边栏投影/操作控制器（`SidebarProjectionController`）。 |
 | `app/.../security/` | Commit-Reveal 8 位 SAS 配对（`sasPairingScope`）、隧道吊销响应、E2EE 信任清盘/降级确认与设备共享控制器（`DeviceTrustAndShareController`）。 |
 | `app/.../debug/` | Debug 专属可视化演示数据构造与注入器（`DebugDemoSeeder` / `DebugDemoFixtures`，Release 构建严格 no-op）。 |
-| `app/.../bridge/` | `NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
+| `app/.../bridge/` | `AppBridgeCoordinator`（`aa.native/3` 双向消息路由、主/Sheet `BridgeTransportDispatcher` 挂在 `accountScope.effect` 与文件预览/下载）、`NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
 | `ui-kit/` | 零业务依赖的 `:ui-kit` v2 框架（`UIKitRoot` + `SurfaceState`、`GlassStage` + 按需条带金字塔、`Modifier.Node` 单 Pass 玻璃与柔边、`ModalSheet`、`NavigationStack`、`AdaptiveSplitShell` 等）。 |
 | `app/.../{design,ui,platform,push,data}/` | AA 品牌主题注入（`AATheme` / 图标 / Token）、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
 
@@ -34,7 +35,7 @@
     - `app/src/main/java/dev/agentsanywhere/v3/bridge/ScrollStabilityPolicy.kt`（549 行）— 底部安全区计算与防闪烁「到底部」状态机，与 View 解耦可纯单测。
     - `app/src/main/java/dev/agentsanywhere/v3/platform/LanNsdDiscovery.kt`（295 行）& `app/src/main/java/dev/agentsanywhere/v3/platform/AppUpdateManager.kt`（272 行）— 系统能力封装与 `AppState.kt` 解耦。
 - **反例（历史大文件，禁止继续膨胀，已由 `core/.../ArchitectureRatchetTest.kt` 在 CI 强制锁定天花板）**：
-  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（已从 7,480 → 5,900 → 4,680 行上限；后续继续按 `Per-Device Watchers/Bridge -> Push/Update` 逐步拆解并下调棘轮天花板）
+  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（已从 7,480 → 5,900 → 4,680 → 2,950 行上限；后续继续抽离通知/推送与更新协调器收敛至 `≤ 1,800` 行薄门面）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt`（2506 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt`（2230 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt`（2130 行）
