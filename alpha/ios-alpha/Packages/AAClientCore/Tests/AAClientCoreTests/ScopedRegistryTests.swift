@@ -502,4 +502,51 @@ struct ScopedRegistryTests {
 
         await parent.dispose()
     }
+
+    @Test("9. ScopedKeyedRegistry.finish(for:scope:) flips key synchronously without clobbering same-key replacement")
+    func keyedRegistrySynchronousFinishDoesNotClobberReplacement() async {
+        let parent = Scope.root("account")
+        let registry = ScopedKeyedRegistry<String>()
+
+        let firstFinishedSync = RegistrySignal()
+        let allowOldExit = RegistrySignal()
+        let oldExited = RegistrySignal()
+        let secondStarted = RegistrySignal()
+        let secondRelease = RegistrySignal()
+        let secondDone = RegistrySignal()
+
+        let firstScope = registry.launch(for: "dev-1", under: parent, name: "device:dev-1") { slotScope in
+            registry.finish(for: "dev-1", scope: slotScope)
+            #expect(!registry.contains("dev-1"))
+            firstFinishedSync.signal()
+            await allowOldExit.wait()
+            oldExited.signal()
+        }
+
+        await firstFinishedSync.wait()
+        #expect(!registry.contains("dev-1"))
+        #expect(firstScope?.isDisposed == true)
+
+        let secondScope = registry.launch(for: "dev-1", under: parent, name: "device:dev-1") { slotScope in
+            defer { registry.finish(for: "dev-1", scope: slotScope) }
+            secondStarted.signal()
+            await secondRelease.wait()
+            secondDone.signal()
+        }
+        await secondStarted.wait()
+        #expect(registry.scope(for: "dev-1") === secondScope)
+
+        allowOldExit.signal()
+        await oldExited.wait()
+        await firstScope?.dispose()
+
+        #expect(registry.scope(for: "dev-1") === secondScope)
+        #expect(secondScope?.isLive == true)
+
+        secondRelease.signal()
+        await secondDone.wait()
+        #expect(!registry.contains("dev-1"))
+
+        await parent.dispose()
+    }
 }

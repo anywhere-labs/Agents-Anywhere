@@ -263,6 +263,12 @@ public final class ScopedKeyedRegistry<Key: Hashable & Sendable>: @unchecked Sen
         return next
     }
 
+    /// Synchronously marks `scope` finished for `key` if it is still the registered scope
+    /// (removing it and triggering `disposeAsync()`) without affecting any newer replacement scope.
+    public func finish(for key: Key, scope: Scope) {
+        finishIfMatching(key: key, scope: scope)
+    }
+
     /// Disposes and removes the scope registered for `key`, if any.
     public func dispose(for key: Key) {
         let previous = lock.withLock { scopes.removeValue(forKey: key) }

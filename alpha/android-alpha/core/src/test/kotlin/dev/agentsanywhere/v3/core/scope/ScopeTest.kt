@@ -434,4 +434,55 @@ class ScopeTest {
 
         root.dispose()
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `15 onAbort fires synchronously down subtree, supports detach, invokes immediately when disposed, and isolates errors`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val errors = Collections.synchronizedList(mutableListOf<String>())
+        val fired = Collections.synchronizedList(mutableListOf<String>())
+
+        val root = Scope.root("app", dispatcher = dispatcher, onError = { err, ctx ->
+            errors.add("$ctx:${err.message}")
+        })
+        val account = root.fork("account")
+        val child = account.fork("child")
+
+        val detachMe = account.onAbort { fired.add("detached-should-not-run") }
+        account.onAbort {
+            fired.add("account-throws")
+            throw IllegalStateException("abort-boom")
+        }
+        account.onAbort { fired.add("account-after-throw") }
+        child.onAbort { fired.add("child-abort") }
+
+        // Detaching before disposal prevents invocation without calling the listener.
+        detachMe()
+        assertTrue(fired.isEmpty())
+
+        // Synchronous trigger via disposeAsync() fires subtree listeners immediately BEFORE scheduler advances.
+        val job = account.disposeAsync()
+        assertEquals(listOf("account-throws", "account-after-throw", "child-abort"), fired)
+        assertEquals(1, errors.size)
+        assertTrue(errors[0].contains("abort-boom"))
+
+        // Zero-leak rule: registering onAbort on an already-disposing/disposed scope invokes immediately.
+        val lateRuns = AtomicInteger(0)
+        val lateDetach = child.onAbort { lateRuns.incrementAndGet() }
+        assertEquals(1, lateRuns.get())
+        lateDetach()
+        assertEquals(1, lateRuns.get())
+
+        // Awaiting full disposal never double-fires abort listeners.
+        account.dispose()
+        advanceUntilIdle()
+        assertTrue(job.isCompleted)
+        assertEquals(listOf("account-throws", "account-after-throw", "child-abort"), fired)
+
+        // Late onAbort on fully DISPOSED scope also runs synchronously with error isolation.
+        account.onAbort { throw IllegalStateException("late-boom") }
+        assertTrue(errors.any { it.contains("late-boom") })
+
+        root.dispose()
+    }
 }
