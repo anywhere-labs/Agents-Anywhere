@@ -34,9 +34,10 @@ import type { ControlPlaneClient } from "@/lib/mesh/control-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import {
-  applyDeviceSessionsWatchEvent,
+  applyDeviceSessionsWatchEvents,
   applySessionMergeEvent,
 } from "@/lib/mesh/session-merge"
+import { createSessionWatchBatcher } from "@/lib/workbench/session-watch-batcher"
 import { unbindAccountsWebPushOnSignOut } from "@/lib/notifications/web-push-auth"
 import {
   emitNetworkWake,
@@ -888,60 +889,91 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     for (const dev of watched) {
       // 1. AAP session stream (`aap.v1.Sessions/watch`).
       void (async () => {
-        let attempt = 0
-        while (!abort.signal.aborted) {
-          const streamStartedAt = Date.now()
-          try {
-            for await (const ev of tunnelManager.watchDeviceSessions(dev, abort.signal)) {
-              if (abort.signal.aborted) return
-              if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-              if (ev.type === "sessions_snapshot") liveWatchDevices.add(dev.id)
-              const effectiveAccountId =
-                stores.auth.getSnapshot().activeAccount?.accountId ?? OFFLINE_ACCOUNT_ID
-              svcs.projection.setMergeState((prev) => {
-                const next = applyDeviceSessionsWatchEvent(prev, dev.id, ev, (s) =>
-                  mapAapSessionSummary(s, dev.id),
-                )
-                if (next === prev) return prev
-                const slice = next.byDevice[dev.id]
-                if (slice) {
-                  void vault.saveDeviceSessionCache(effectiveAccountId, dev.id, {
-                    projects: slice.projects,
-                    sessions: slice.sessions,
-                  })
-                }
-                return next
+        const isLocal = Boolean(dev.is_local || tunnelManager.isLocalDevice(dev.id))
+        const batcher = createSessionWatchBatcher({
+          isLocal,
+          onFlushEvents: (batch) => {
+            if (abort.signal.aborted) return null
+            const effectiveAccountId =
+              stores.auth.getSnapshot().activeAccount?.accountId ?? OFFLINE_ACCOUNT_ID
+            let cachePayload: { projects: string[]; sessions: SessionSummary[] } | null = null
+            svcs.projection.setMergeState((prev) => {
+              const next = applyDeviceSessionsWatchEvents(prev, dev.id, batch, (s) =>
+                mapAapSessionSummary(s, dev.id),
+              )
+              if (next === prev) return prev
+              const slice = next.byDevice[dev.id]
+              if (slice && !isLocal) {
+                cachePayload = { projects: slice.projects, sessions: slice.sessions }
+              }
+              return next
+            })
+
+            // Deduplicate new-project cwd refreshes across all upserts in this batch.
+            let shouldRefreshProjects = false
+            let knownProjects: ProjectRecordView[] | null = null
+            let explicitCwds: ReadonlySet<string> | null = null
+            let tempCtx: ReturnType<typeof buildTemporarySessionContext> | null = null
+            const nowMs = Date.now()
+            for (const ev of batch) {
+              if (ev.type !== "session_upsert" || !ev.session.cwd) continue
+              if (!knownProjects) {
+                knownProjects = stores.projection.getSnapshot().deviceProjectsMap[dev.id] ?? []
+                explicitCwds = explicitProjectCwdSet(knownProjects)
+                tempCtx = buildTemporarySessionContext([dev.id], tunnelManager)
+              }
+              const resolvedCwd = resolveProjectCwd(ev.session.cwd, {
+                deviceId: dev.id,
+                agent: ev.session.agent?.id,
+                tempContext: tempCtx!,
+                explicitManualCwds: explicitCwds!,
               })
-              if (ev.type === "session_upsert") {
-                const knownProjects = stores.projection.getSnapshot().deviceProjectsMap[dev.id] ?? []
-                const resolvedCwd = resolveProjectCwd(ev.session.cwd, {
-                  deviceId: dev.id,
-                  agent: ev.session.agent?.id,
-                  tempContext: buildTemporarySessionContext([dev.id], tunnelManager),
-                  explicitManualCwds: explicitProjectCwdSet(knownProjects),
-                })
-                if (resolvedCwd && !knownProjects.some((p) => p.cwd === resolvedCwd)) {
-                  const cwdKey = `${dev.id}\0${resolvedCwd}`
-                  const nowMs = Date.now()
-                  const lastAttempt = attemptedProjectCwdsRef.current.get(cwdKey) ?? 0
-                  if (nowMs - lastAttempt >= PROJECT_CWD_REFRESH_COOLDOWN_MS) {
-                    attemptedProjectCwdsRef.current.set(cwdKey, nowMs)
-                    void refreshDeviceProjects(dev.id)
-                  }
+              if (resolvedCwd && !knownProjects.some((p) => p.cwd === resolvedCwd)) {
+                const cwdKey = `${dev.id}\0${resolvedCwd}`
+                const lastAttempt = attemptedProjectCwdsRef.current.get(cwdKey) ?? 0
+                if (nowMs - lastAttempt >= PROJECT_CWD_REFRESH_COOLDOWN_MS) {
+                  attemptedProjectCwdsRef.current.set(cwdKey, nowMs)
+                  shouldRefreshProjects = true
                 }
               }
             }
-          } catch (err) {
+            if (shouldRefreshProjects) void refreshDeviceProjects(dev.id)
+
+            return cachePayload ? { accountId: effectiveAccountId, cachePayload } : null
+          },
+          onPersistCache: (accountId, payload) => {
+            void vault.saveDeviceSessionCache(accountId, dev.id, payload)
+          },
+        })
+        abort.signal.addEventListener("abort", () => batcher.dispose(), { once: true })
+
+        let attempt = 0
+        try {
+          while (!abort.signal.aborted) {
+            const streamStartedAt = Date.now()
+            try {
+              for await (const ev of tunnelManager.watchDeviceSessions(dev, abort.signal)) {
+                if (abort.signal.aborted) return
+                if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
+                if (ev.type === "sessions_snapshot") liveWatchDevices.add(dev.id)
+                batcher.push(ev)
+              }
+              batcher.flushEvents()
+            } catch (err) {
+              batcher.flushEvents()
+              liveSessionWatchDevicesRef.current.delete(dev.id)
+              if (isTerminalWatchError(err)) return
+            }
             liveSessionWatchDevicesRef.current.delete(dev.id)
-            if (isTerminalWatchError(err)) return
+            if (abort.signal.aborted) return
+            if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
+            attempt++
+            const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 30_000), abort.signal)
+            if (outcome === "aborted") return
+            if (outcome === "woken") attempt = 0
           }
-          liveSessionWatchDevicesRef.current.delete(dev.id)
-          if (abort.signal.aborted) return
-          if (Date.now() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) attempt = 0
-          attempt++
-          const outcome = await sleepAbortableWithWake(jitteredBackoffMs(attempt, 1000, 30_000), abort.signal)
-          if (outcome === "aborted") return
-          if (outcome === "woken") attempt = 0
+        } finally {
+          batcher.dispose()
         }
       })()
 

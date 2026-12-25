@@ -6,6 +6,7 @@
  */
 
 import Link from "next/link"
+import { memo } from "react"
 import {
   ArrowLeftIcon,
   BarChart3Icon,
@@ -40,7 +41,7 @@ import {
 } from "@/lib/admin/paths"
 import type { SidebarDrillPaneSlotProps } from "@/lib/plugins/slot-contracts"
 
-export function SidebarAdminDrillPane({
+export const SidebarAdminDrillPane = memo(function SidebarAdminDrillPane({
   pathname,
   closeDrill,
   closeOnMobile,
@@ -109,4 +110,4 @@ export function SidebarAdminDrillPane({
       </SidebarGroup>
     </>
   )
-}
+})

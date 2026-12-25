@@ -7,24 +7,25 @@
  */
 
 import Link from "next/link"
+import { memo } from "react"
 import { CloudIcon, SmartphoneIcon, SquarePenIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
-import { useSidebarContext } from "@/components/workbench/sidebar-context"
+import { useSidebarActions, useSidebarStore } from "@/components/workbench/sidebar-context"
 import { SidebarNewConversationRow } from "@/components/workbench/sidebar-shared"
 import type { SidebarNavTopSlotProps } from "@/lib/plugins/slot-contracts"
 import { useAssistant } from "@/lib/state/assistant-context"
 
-export function SidebarNewChatTopItem({
+export const SidebarNewChatTopItem = memo(function SidebarNewChatTopItem({
   pathname,
   assistantPrimary,
   closeOnMobile,
 }: SidebarNavTopSlotProps) {
   const { t } = useI18n()
-  const { go } = useSidebarContext()
+  const { go } = useSidebarActions()
   const { startNewConversation } = useAssistant()
 
   if (assistantPrimary) {
@@ -49,12 +50,18 @@ export function SidebarNewChatTopItem({
   }
 
   return <SidebarNewConversationRow pathname={pathname} closeOnMobile={closeOnMobile} />
-}
+})
 
-export function SidebarOrchesTopItem({ assistantPrimary }: SidebarNavTopSlotProps) {
+export const SidebarOrchesTopItem = memo(function SidebarOrchesTopItem({
+  assistantPrimary,
+}: SidebarNavTopSlotProps) {
   const { t } = useI18n()
-  const { orchesEnabled, orchesAssistantEnabled, onOrchesRoute, openOrchesDrill } =
-    useSidebarContext()
+  const { openOrchesDrill } = useSidebarActions()
+  const { orchesEnabled, orchesAssistantEnabled, onOrchesRoute } = useSidebarStore((st) => ({
+    orchesEnabled: st.orchesEnabled,
+    orchesAssistantEnabled: st.orchesAssistantEnabled,
+    onOrchesRoute: st.onOrchesRoute,
+  }))
 
   if (assistantPrimary || !orchesEnabled) return null
 
@@ -73,11 +80,17 @@ export function SidebarOrchesTopItem({ assistantPrimary }: SidebarNavTopSlotProp
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
-}
+})
 
-export function SidebarDriveTopItem({ pathname, closeOnMobile }: SidebarNavTopSlotProps) {
+export const SidebarDriveTopItem = memo(function SidebarDriveTopItem({
+  pathname,
+  closeOnMobile,
+}: SidebarNavTopSlotProps) {
   const { t } = useI18n()
-  const { driveEnabled, activeDriveTransfers } = useSidebarContext()
+  const { driveEnabled, activeDriveTransfers } = useSidebarStore((st) => ({
+    driveEnabled: st.driveEnabled,
+    activeDriveTransfers: st.activeDriveTransfers,
+  }))
 
   if (!driveEnabled) return null
 
@@ -97,11 +110,14 @@ export function SidebarDriveTopItem({ pathname, closeOnMobile }: SidebarNavTopSl
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
-}
+})
 
-export function SidebarMobileConnectTopItem({ pathname, closeOnMobile }: SidebarNavTopSlotProps) {
+export const SidebarMobileConnectTopItem = memo(function SidebarMobileConnectTopItem({
+  pathname,
+  closeOnMobile,
+}: SidebarNavTopSlotProps) {
   const { t } = useI18n()
-  const { showMobileConnect } = useSidebarContext()
+  const showMobileConnect = useSidebarStore((st) => st.showMobileConnect)
 
   if (!showMobileConnect) return null
 
@@ -116,4 +132,4 @@ export function SidebarMobileConnectTopItem({ pathname, closeOnMobile }: Sidebar
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
-}
+})

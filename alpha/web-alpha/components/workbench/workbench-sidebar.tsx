@@ -12,7 +12,15 @@
 // Secondary drill-down pane (`sidebar.drill.pane`, open-set keyed with declarative `meta.matchRoute`
 // and `meta.isAvailable`) slides in cleanly without hardcoded pane switches or render callbacks.
 import { usePathname, useRouter } from "next/navigation"
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
 import {
   ArrowLeftIcon,
   BookOpenIcon,
@@ -25,7 +33,6 @@ import {
   LaptopIcon,
   LoaderCircleIcon,
   LogOutIcon,
-  PanelLeftIcon,
   PlusIcon,
   QrCodeIcon,
   SearchIcon,
@@ -36,7 +43,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { SectionSwitcher, type SectionDestination } from "@/components/console/section-switcher"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
@@ -45,13 +51,6 @@ import { rememberHelpReturnPath } from "@/components/help/help-return"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -63,7 +62,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Input } from "@/components/ui/input"
 import {
   Sidebar,
   SidebarContent,
@@ -74,18 +72,22 @@ import {
   SidebarHeader,
   SidebarMenu,
   SidebarMenuItem,
-  useSidebar,
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
 import { ProjectDialog, type ProjectDialogState } from "@/components/workbench/project-dialog"
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
-import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import {
+  SidebarCollapseButton,
+  SidebarMobileCloser,
+  SidebarRenameAndDeleteDialogs,
+  SidebarResizeRail,
+  type SidebarResize,
+} from "@/components/workbench/sidebar-chrome"
+import {
   SidebarContextProvider,
-  type SidebarContextValue,
-  type SidebarDragState,
+  useSidebarStoreBridge,
 } from "@/components/workbench/sidebar-context"
 import { OrchesConversationList } from "@/components/workbench/sidebar-orches-pane"
 import {
@@ -95,16 +97,26 @@ import {
   SidebarRecentGroups,
 } from "@/components/workbench/sidebar-shared"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { useIsMobileWeb } from "@/hooks/use-mobile"
+import { useIsMobile, useIsMobileWeb } from "@/hooks/use-mobile"
 import { ADMIN_HOME } from "@/lib/admin/paths"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
-import { KeyedSlot, Slot, useSlotEntries, useSlotRegistry } from "@/lib/kernel"
+import {
+  KeyedSlot,
+  KeyedSlotList,
+  Slot,
+  SlotErrorBoundary,
+  useKeyedSlotMap,
+  useSlotEntries,
+  useSlotRegistry,
+} from "@/lib/kernel"
 import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
 import { shouldShowMobileConnectNav } from "@/lib/platform/download-url"
 import type {
   SidebarDrillRouteContext,
   SidebarDrillTarget,
+  SidebarItemSlotProps,
 } from "@/lib/plugins/slot-contracts"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -112,7 +124,7 @@ import { isSharedDevice, type DeviceRecord, type SessionSummary } from "@/lib/ty
 import { cn } from "@/lib/utils"
 import { resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
-import { reorderVisibleKeys, type DropTarget } from "@/lib/workbench/drag-reorder"
+import { reorderVisibleKeys } from "@/lib/workbench/drag-reorder"
 import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   DEFAULT_SIDEBAR_FILTER,
@@ -146,18 +158,9 @@ function webAppUrlForServer(serverUrl: string | undefined): string | null {
   }
 }
 
-/** The sidebar's width, owned by the shell (it sets `--sidebar-width` on the sidebar's wrapper). */
-export interface SidebarResize {
-  width: number
-  min: number
-  max: number
-  preview: (width: number) => void
-  commit: (width: number) => void
-  reset: () => void
-  onResizing: (resizing: boolean) => void
-}
+export type { SidebarResize }
 
-export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
+export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const { t } = useI18n()
   const homePaneRef = useRef<HTMLDivElement>(null)
   const detailPaneRef = useRef<HTMLDivElement>(null)
@@ -165,9 +168,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const getDetailPaneRoot = useCallback(() => detailPaneRef.current, [])
   const pathname = usePathname()
   const router = useRouter()
-  const { isMobile, setOpenMobile, state: sidebarState, toggleSidebar } = useSidebar()
+  const isMobile = useIsMobile()
+  const setOpenMobileRef = useRef<(open: boolean) => void>(() => undefined)
   const slotRegistry = useSlotRegistry()
   const drillPaneEntries = useSlotEntries("sidebar.drill.pane")
+  const { entriesByKey: sidebarItemEntries, maxSeq: sidebarItemMaxSeq } =
+    useKeyedSlotMap("sidebar.item")
   const updateIndicatorVisible = useDesktopUpdateIndicatorVisible()
   const {
     openMobileLoginQr,
@@ -236,12 +242,8 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>(DEFAULT_SIDEBAR_FILTER)
   const [filterMenuOpen, setFilterMenuOpen] = useState(false)
-  const [openProjectMenuKey, setOpenProjectMenuKey] = useState<string | null>(null)
-  const [expandedSessionProjects, setExpandedSessionProjects] = useState<Record<string, boolean>>({})
   const [showAllRecent, setShowAllRecent] = useState(false)
   const [showAllProjects, setShowAllProjects] = useState(false)
-  const [dragState, setDragState] = useState<SidebarDragState | null>(null)
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
 
   const { renameConversation, deleteConversation } = useAssistant()
 
@@ -548,10 +550,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
 
   const go = (href: string) => {
     router.push(href)
-    if (isMobile) setOpenMobile(false)
+    if (isMobile) setOpenMobileRef.current(false)
   }
   const closeOnMobile = () => {
-    if (isMobile) setOpenMobile(false)
+    if (isMobile) setOpenMobileRef.current(false)
   }
 
   const setProjectExpanded = (projectKey: string, open: boolean) => {
@@ -858,68 +860,73 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     }
   }
 
-  const sidebarContextValue: SidebarContextValue = {
-    pathname,
-    isMobile,
-    activeSessionKey,
-    routeDeviceId,
-    onOrchesRoute,
-    orchesEnabled,
-    orchesAssistantEnabled,
-    assistantPrimary,
-    driveEnabled,
-    activeDriveTransfers,
-    showMobileConnect,
-    pins,
-    deviceSortModes,
-    expandedProjects,
-    expandedSessionProjects,
-    openProjectMenuKey,
-    duplicateProjectNames,
-    showAllProjects,
-    showAllRecent,
-    pinnedSectionOpen,
-    projectsSectionOpen,
-    recentSectionOpen,
-    dragState,
-    dropTarget,
-    go,
-    closeOnMobile,
-    openDeviceDrill,
-    openOrchesDrill,
-    openCreateProject,
-    openEditProject,
-    openRenameSession: (session) => setRenaming({ session, title: session.title }),
-    openRenameOrches: (conv) => setRenamingOrches(conv),
-    openDeleteOrches: (conv) => setDeletingOrches(conv),
-    openPairDevice: (dev) => setSidebarPairDevice(dev),
-    setPrefs,
-    setProjectExpanded,
-    toggleExpandedSessionProject: (projectKey) =>
-      setExpandedSessionProjects((prev) => ({ ...prev, [projectKey]: !prev[projectKey] })),
-    setOpenProjectMenuKey,
-    setShowAllProjects,
-    setShowAllRecent,
-    setDragState,
-    setDropTarget,
-    togglePin,
-    hideSession,
-    hideProject,
-    moveSession,
-    moveProjectInSection,
-    moveDevice,
-    ensureProjectId,
-    markAllRead,
-    copyText,
-    isPinned,
-    isEncrypted,
-    isRemoteEnc,
-    isShared,
-    isSharedDeviceId,
-    isIsolatedDrill,
-    isUnpairedRemote,
-    deviceName,
-  }
+  const {
+    store: sidebarStore,
+    actions: sidebarActions,
+    stableCloseDrill,
+  } = useSidebarStoreBridge(
+    {
+      pathname,
+      isMobile,
+      activeSessionKey,
+      routeDeviceId,
+      onOrchesRoute,
+      orchesEnabled,
+      orchesAssistantEnabled,
+      assistantPrimary,
+      driveEnabled,
+      activeDriveTransfers,
+      showMobileConnect,
+      pins,
+      deviceSortModes,
+      expandedProjects,
+      duplicateProjectNames,
+      showAllProjects,
+      showAllRecent,
+      pinnedSectionOpen,
+      projectsSectionOpen,
+      recentSectionOpen,
+    },
+    {
+      go,
+      closeOnMobile,
+      openDeviceDrill,
+      openOrchesDrill,
+      openCreateProject,
+      openEditProject,
+      openRenameSession: (session) => setRenaming({ session, title: session.title }),
+      openRenameOrches: (conv) => setRenamingOrches(conv),
+      openDeleteOrches: (conv) => setDeletingOrches(conv),
+      openPairDevice: (dev) => setSidebarPairDevice(dev),
+      setPrefs,
+      setProjectExpanded,
+      setShowAllProjects,
+      setShowAllRecent,
+      togglePin,
+      hideSession,
+      hideProject,
+      moveSession,
+      moveProjectInSection,
+      moveDevice,
+      ensureProjectId,
+      updateDeviceProject,
+      isDesktopLocalProject: (deviceId) =>
+        isDesktopLocalTarget({ deviceId, tunnelManager, isLocalDevice }),
+      markAllRead,
+      copyText,
+      isPinned,
+      isEncrypted,
+      isRemoteEnc,
+      isShared,
+      isSharedDeviceId,
+      isIsolatedDrill,
+      isUnpairedRemote,
+      deviceName,
+      getDevices: () => devices,
+      closeDrill,
+    },
+  )
+  const stableCloseOnMobile = sidebarActions.closeOnMobile
 
   const adminDestinations: readonly SectionDestination[] = isAdmin
     ? onAdminRoute
@@ -959,25 +966,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
             {t("wb.search")} · {isMacPlatform() ? "⌘K" : "Ctrl+K"}
           </TooltipContent>
         </Tooltip>
-        {!isMobile && (
-          <Tooltip hideOnWindowsDesktop>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t("shell.collapseSidebar")}
-                  onClick={toggleSidebar}
-                />
-              }
-            >
-              <PanelLeftIcon className="size-4" />
-            </TooltipTrigger>
-            <TooltipContent>
-              {t("shell.collapseSidebar")} · {isMacPlatform() ? "⌘B" : "Ctrl+B"}
-            </TooltipContent>
-          </Tooltip>
-        )}
+        <SidebarCollapseButton />
       </SectionSwitcher>
     </SidebarHeader>
   )
@@ -1092,16 +1081,15 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                   )}
                 </SidebarMenuItem>
               ) : (
-                devices.map((dev, devIndex) => (
-                  <KeyedSlot
-                    key={dev.id}
-                    name="sidebar.item"
-                    entryKey="device"
-                    props={{
-                      item: { kind: "device", device: dev, index: devIndex, assistantMode },
-                    }}
-                  />
-                ))
+                <KeyedSlotList
+                  name="sidebar.item"
+                  items={devices}
+                  getEntryKey={() => "device"}
+                  getItemKey={(dev) => dev.id}
+                  getProps={(dev, devIndex): SidebarItemSlotProps => ({
+                    item: { kind: "device", device: dev, index: devIndex, assistantMode },
+                  })}
+                />
               )}
             </SidebarMenu>
           </SidebarGroupContent>
@@ -1113,12 +1101,19 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const { pinnedProjects, regularProjects, pinnedSessions, recentSessions, hiddenByFilter } =
     sidebarSections
   const hasPinnedItems = pinnedProjects.length > 0 || pinnedSessions.length > 0
-  const recentCapped = capSidebarSessions(recentSessions, {
-    expanded: showAllRecent,
-    activeKey: activeSessionKey,
-    limit: RECENT_SESSION_PREVIEW,
-  })
-  const recentHasUnread = recentSessions.some((s) => s.unread)
+  const recentCapped = useMemo(
+    () =>
+      capSidebarSessions(recentSessions, {
+        expanded: showAllRecent,
+        activeKey: activeSessionKey,
+        limit: RECENT_SESSION_PREVIEW,
+      }),
+    [activeSessionKey, recentSessions, showAllRecent],
+  )
+  const recentHasUnread = useMemo(
+    () => recentSessions.some((s) => s.unread),
+    [recentSessions],
+  )
   const projectsCapped = useMemo(() => {
     if (showAllProjects || regularProjects.length <= PROJECT_PREVIEW) {
       return { visible: regularProjects, hiddenCount: 0 }
@@ -1133,329 +1128,415 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     return { visible, hiddenCount: regularProjects.length - visible.length }
   }, [activeSessionKey, regularProjects, showAllProjects])
 
-  const homePaneContent = assistantPrimary ? (
-    <>
-      <SidebarGroup className="pt-0 pb-0">
-        <SidebarGroupContent>
-          <SidebarMenu>
-            <Slot name="sidebar.nav.top" props={{ pathname, assistantPrimary, closeOnMobile }} />
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
-      {devicesSection(true)}
-      <SidebarGroup>
-        <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
-        <SidebarGroupContent>
-          <OrchesConversationList />
-        </SidebarGroupContent>
-      </SidebarGroup>
-    </>
-  ) : (
-    <>
-      <SidebarGroup className="pt-0 pb-0">
-        <SidebarGroupContent>
-          <SidebarMenu>
-            <Slot name="sidebar.nav.top" props={{ pathname, assistantPrimary, closeOnMobile }} />
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
+  const getProjectEntryKey = useCallback(() => "project" as const, [])
+  const getProjectItemKey = useCallback((project: CrossDeviceProjectGroup) => project.key, [])
+  const getSessionEntryKey = useCallback(() => "session" as const, [])
+  const getSessionItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
+  const getPinnedProjectProps = useCallback(
+    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
+      item: { kind: "project", project, sectionList: pinnedProjects },
+    }),
+    [pinnedProjects],
+  )
+  const getPinnedSessionProps = useCallback(
+    (s: SessionSummary): SidebarItemSlotProps => ({
+      item: { kind: "session", session: s, showAge: false },
+    }),
+    [],
+  )
+  const getRegularProjectProps = useCallback(
+    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
+      item: { kind: "project", project, sectionList: regularProjects },
+    }),
+    [regularProjects],
+  )
+  const ProjectSlotComponent = sidebarItemEntries.get("project")?.component
+  const renderHomeProjectChunk = useCallback(
+    (chunk: readonly CrossDeviceProjectGroup[]) => {
+      if (!ProjectSlotComponent) return null
+      return chunk.map((project) => (
+        <ProjectSlotComponent key={project.key} {...getRegularProjectProps(project)} />
+      ))
+    },
+    [ProjectSlotComponent, getRegularProjectProps],
+  )
+  const isHomeProjectPinnedInVirtual = useCallback(
+    (project: CrossDeviceProjectGroup) => {
+      const snap = sidebarStore.getSnapshot()
+      return (
+        snap.expandedProjects.has(project.key) ||
+        snap.openProjectMenuKey === project.key ||
+        (snap.dragState?.kind === "project" && snap.dragState.projectKey === project.key)
+      )
+    },
+    [sidebarStore],
+  )
 
-      {devicesSection(false)}
-
-      {hasPinnedItems && (
-        <SidebarGroup>
-          <Collapsible
-            open={pinnedSectionOpen}
-            onOpenChange={(open) => setPrefs({ pinnedSectionOpen: open })}
-          >
-            <SectionHeader label={t("shell.navPinned")} open={pinnedSectionOpen} />
-            <CollapsibleContent className="-mx-1 px-1">
-              <SidebarGroupContent className="py-1">
-                <SidebarMenu>
-                  {pinnedProjects.map((project) => (
-                    <KeyedSlot
-                      key={project.key}
-                      name="sidebar.item"
-                      entryKey="project"
-                      props={{
-                        item: { kind: "project", project, sectionList: pinnedProjects },
-                      }}
-                    />
-                  ))}
-                  {pinnedSessions.map((s) => (
-                    <KeyedSlot
-                      key={sessionKey(s)}
-                      name="sidebar.item"
-                      entryKey="session"
-                      props={{ item: { kind: "session", session: s, showAge: false } }}
-                    />
-                  ))}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </CollapsibleContent>
-          </Collapsible>
-        </SidebarGroup>
-      )}
-
-      <SidebarGroup>
-        <Collapsible
-          open={projectsSectionOpen}
-          onOpenChange={(open) => setPrefs({ projectsSectionOpen: open })}
-        >
-          <SectionHeader
-            label={t("shell.navProjects")}
-            open={projectsSectionOpen}
-            leftExtra={
-              <DropdownMenu open={filterMenuOpen} onOpenChange={setFilterMenuOpen}>
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={t("filters.buttonAria")}
-                      title={t("filters.buttonAria")}
-                      data-slot="sidebar-projects-filter"
-                      className={cn(
-                        "relative flex size-5 items-center justify-center rounded-full transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
-                        filterActive
-                          ? "bg-sidebar-accent text-sidebar-foreground"
-                          : "text-muted-foreground",
-                      )}
-                    />
-                  }
-                >
-                  <EllipsisIcon className="size-3.5" />
-                  {filterActive && (
-                    <span
-                      aria-hidden
-                      className="absolute top-0 right-0 size-1.5 rounded-full bg-foreground ring-[1.5px] ring-sidebar"
-                    />
-                  )}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" side="right" className="w-56">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="text-xs text-muted-foreground">
-                      {t("filters.devices")}
-                    </DropdownMenuLabel>
-                    <DropdownMenuRadioGroup
-                      value={sidebarFilter.deviceId}
-                      onValueChange={(value) =>
-                        setSidebarFilter((prev) => ({ ...prev, deviceId: String(value) }))
-                      }
-                    >
-                      <DropdownMenuRadioItem value="all" closeOnClick>
-                        <span className="truncate">{t("filters.allDevices")}</span>
-                      </DropdownMenuRadioItem>
-                      {devices
-                        .filter((d) => !excludedDeviceIds.has(d.id))
-                        .map((d) => (
-                          <DropdownMenuRadioItem key={d.id} value={d.id} closeOnClick>
-                            <span className="truncate">{d.name}</span>
-                          </DropdownMenuRadioItem>
-                        ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="text-xs text-muted-foreground">
-                      {t("filters.agents")}
-                    </DropdownMenuLabel>
-                    <DropdownMenuRadioGroup
-                      value={sidebarFilter.agent}
-                      onValueChange={(value) =>
-                        setSidebarFilter((prev) => ({ ...prev, agent: String(value) }))
-                      }
-                    >
-                      <DropdownMenuRadioItem value="all" closeOnClick>
-                        <span className="truncate">{t("filters.allAgents")}</span>
-                      </DropdownMenuRadioItem>
-                      {filterAgents.map((agent) => (
-                        <DropdownMenuRadioItem key={agent} value={agent} closeOnClick>
-                          <span className="truncate">{agentLabel(agent)}</span>
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuGroup>
-                  {(unreadSessions.length > 0 || filterActive) && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuGroup>
-                        {unreadSessions.length > 0 && (
-                          <DropdownMenuItem onClick={() => void markAllRead()}>
-                            <CheckCheckIcon />
-                            {t("wb.markAllRead")}
-                          </DropdownMenuItem>
-                        )}
-                        {filterActive && (
-                          <DropdownMenuItem
-                            onClick={() => setSidebarFilter(DEFAULT_SIDEBAR_FILTER)}
-                          >
-                            {t("filters.clear")}
-                          </DropdownMenuItem>
-                        )}
-                      </DropdownMenuGroup>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            }
-            actions={
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={t("projects.createTitle")}
-                      onClick={() => openCreateProject()}
-                      className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
-                    />
-                  }
-                >
-                  <PlusIcon className="size-3.5" />
-                </TooltipTrigger>
-                <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
-              </Tooltip>
-            }
-          />
-          <CollapsibleContent className="-mx-1 px-1">
-            <SidebarGroupContent className="py-1">
+  const homePaneContent = useMemo(
+    () =>
+      assistantPrimary ? (
+        <>
+          <SidebarGroup className="pt-0 pb-0">
+            <SidebarGroupContent>
               <SidebarMenu>
-                {regularProjects.length === 0 ? (
-                  <SidebarMenuItem>
-                    {hiddenByFilter ? (
-                      <div className="px-3 py-1.5 text-xs text-muted-foreground">
-                        <p>{t("projects.emptyFiltered")}</p>
-                        <button
-                          type="button"
-                          onClick={() => setSidebarFilter(DEFAULT_SIDEBAR_FILTER)}
-                          className="mt-1 rounded text-sidebar-foreground/80 underline-offset-2 transition-colors hover:text-sidebar-foreground hover:underline"
-                        >
-                          {t("filters.clear")}
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="space-y-1 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
-                        <p>{t("projects.empty")}</p>
-                        <p>{t("projects.encryptedExcludedHint")}</p>
-                      </div>
-                    )}
-                  </SidebarMenuItem>
-                ) : (
-                  <>
-                    {projectsCapped.visible.length <= 20 ? (
-                      projectsCapped.visible.map((project) => (
-                        <KeyedSlot
-                          key={project.key}
-                          name="sidebar.item"
-                          entryKey="project"
-                          props={{
-                            item: { kind: "project", project, sectionList: regularProjects },
-                          }}
-                        />
-                      ))
-                    ) : (
-                      <li role="presentation">
-                        <VirtualChunkList
-                          items={projectsCapped.visible}
-                          scopeKey="sidebar-projects-home"
-                          chunkSize={10}
-                          threshold={20}
-                          itemEstimatePx={40}
-                          listElement="ul"
-                          className="flex w-full min-w-0 flex-col gap-1"
-                          chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                          isItemPinned={(project) =>
-                            expandedProjects.has(project.key) ||
-                            openProjectMenuKey === project.key ||
-                            (dragState?.kind === "project" && dragState.projectKey === project.key)
-                          }
-                          renderChunk={(chunk) =>
-                            chunk.map((project) => (
-                              <KeyedSlot
-                                key={project.key}
-                                name="sidebar.item"
-                                entryKey="project"
-                                props={{
-                                  item: { kind: "project", project, sectionList: regularProjects },
-                                }}
-                              />
-                            ))
-                          }
-                        />
-                      </li>
-                    )}
-                    {projectsCapped.hiddenCount > 0 && (
-                      <SidebarMenuItem>
-                        <button
-                          type="button"
-                          onClick={() => setShowAllProjects(true)}
-                          className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
-                        >
-                          {t("projects.showMoreProjects", { count: projectsCapped.hiddenCount })}
-                        </button>
-                      </SidebarMenuItem>
-                    )}
-                  </>
-                )}
+                <Slot
+                  name="sidebar.nav.top"
+                  props={{ pathname, assistantPrimary, closeOnMobile: stableCloseOnMobile }}
+                />
               </SidebarMenu>
             </SidebarGroupContent>
-          </CollapsibleContent>
-        </Collapsible>
-      </SidebarGroup>
+          </SidebarGroup>
+          {devicesSection(true)}
+          <SidebarGroup>
+            <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <OrchesConversationList />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </>
+      ) : (
+        <>
+          <SidebarGroup className="pt-0 pb-0">
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <Slot
+                  name="sidebar.nav.top"
+                  props={{ pathname, assistantPrimary, closeOnMobile: stableCloseOnMobile }}
+                />
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
 
-      {recentSessions.length > 0 && (
-        <SidebarGroup>
-          <Collapsible
-            open={recentSectionOpen}
-            onOpenChange={(open) => setPrefs({ recentSectionOpen: open })}
-          >
-            <SectionHeader
-              label={t("shell.navRecent")}
-              open={recentSectionOpen}
-              actions={
-                recentHasUnread ? (
+          {devicesSection(false)}
+
+          {hasPinnedItems && (
+            <SidebarGroup>
+              <Collapsible
+                open={pinnedSectionOpen}
+                onOpenChange={(open) => sidebarActions.setPrefs({ pinnedSectionOpen: open })}
+              >
+                <SectionHeader label={t("shell.navPinned")} open={pinnedSectionOpen} />
+                <CollapsibleContent className="-mx-1 px-1">
+                  <SidebarGroupContent className="py-1">
+                    <SidebarMenu>
+                      <KeyedSlotList
+                        name="sidebar.item"
+                        items={pinnedProjects}
+                        getEntryKey={getProjectEntryKey}
+                        getItemKey={getProjectItemKey}
+                        getProps={getPinnedProjectProps}
+                      />
+                      <KeyedSlotList
+                        name="sidebar.item"
+                        items={pinnedSessions}
+                        getEntryKey={getSessionEntryKey}
+                        getItemKey={getSessionItemKey}
+                        getProps={getPinnedSessionProps}
+                      />
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </CollapsibleContent>
+              </Collapsible>
+            </SidebarGroup>
+          )}
+
+          <SidebarGroup>
+            <Collapsible
+              open={projectsSectionOpen}
+              onOpenChange={(open) => sidebarActions.setPrefs({ projectsSectionOpen: open })}
+            >
+              <SectionHeader
+                label={t("shell.navProjects")}
+                open={projectsSectionOpen}
+                leftExtra={
+                  <DropdownMenu open={filterMenuOpen} onOpenChange={setFilterMenuOpen}>
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={t("filters.buttonAria")}
+                          title={t("filters.buttonAria")}
+                          data-slot="sidebar-projects-filter"
+                          className={cn(
+                            "relative flex size-5 items-center justify-center rounded-full transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
+                            filterActive
+                              ? "bg-sidebar-accent text-sidebar-foreground"
+                              : "text-muted-foreground",
+                          )}
+                        />
+                      }
+                    >
+                      <EllipsisIcon className="size-3.5" />
+                      {filterActive && (
+                        <span
+                          aria-hidden
+                          className="absolute top-0 right-0 size-1.5 rounded-full bg-foreground ring-[1.5px] ring-sidebar"
+                        />
+                      )}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" side="right" className="w-56">
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="text-xs text-muted-foreground">
+                          {t("filters.devices")}
+                        </DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={sidebarFilter.deviceId}
+                          onValueChange={(value) =>
+                            setSidebarFilter((prev) => ({ ...prev, deviceId: String(value) }))
+                          }
+                        >
+                          <DropdownMenuRadioItem value="all" closeOnClick>
+                            <span className="truncate">{t("filters.allDevices")}</span>
+                          </DropdownMenuRadioItem>
+                          {devices
+                            .filter((d) => !excludedDeviceIds.has(d.id))
+                            .map((d) => (
+                              <DropdownMenuRadioItem key={d.id} value={d.id} closeOnClick>
+                                <span className="truncate">{d.name}</span>
+                              </DropdownMenuRadioItem>
+                            ))}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuGroup>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="text-xs text-muted-foreground">
+                          {t("filters.agents")}
+                        </DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={sidebarFilter.agent}
+                          onValueChange={(value) =>
+                            setSidebarFilter((prev) => ({ ...prev, agent: String(value) }))
+                          }
+                        >
+                          <DropdownMenuRadioItem value="all" closeOnClick>
+                            <span className="truncate">{t("filters.allAgents")}</span>
+                          </DropdownMenuRadioItem>
+                          {filterAgents.map((agent) => (
+                            <DropdownMenuRadioItem key={agent} value={agent} closeOnClick>
+                              <span className="truncate">{agentLabel(agent)}</span>
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuGroup>
+                      {(unreadSessions.length > 0 || filterActive) && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuGroup>
+                            {unreadSessions.length > 0 && (
+                              <DropdownMenuItem onClick={() => void sidebarActions.markAllRead()}>
+                                <CheckCheckIcon />
+                                {t("wb.markAllRead")}
+                              </DropdownMenuItem>
+                            )}
+                            {filterActive && (
+                              <DropdownMenuItem
+                                onClick={() => setSidebarFilter(DEFAULT_SIDEBAR_FILTER)}
+                              >
+                                {t("filters.clear")}
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuGroup>
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                }
+                actions={
                   <Tooltip>
                     <TooltipTrigger
                       render={
                         <button
                           type="button"
-                          aria-label={t("wb.markAllRead")}
-                          onClick={() => void markAllRead(recentSessions.filter((s) => s.unread))}
+                          aria-label={t("projects.createTitle")}
+                          onClick={() => sidebarActions.openCreateProject()}
                           className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
                         />
                       }
                     >
-                      <CheckCheckIcon className="size-3.5" />
+                      <PlusIcon className="size-3.5" />
                     </TooltipTrigger>
-                    <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
+                    <TooltipContent side="top">{t("projects.createTitle")}</TooltipContent>
                   </Tooltip>
-                ) : null
-              }
-            />
-            <CollapsibleContent className="-mx-1 px-1">
-              <SidebarGroupContent className="py-1">
-                <SidebarMenu>
-                  <SidebarRecentGroups
-                    visible={recentCapped.visible}
-                    activeSessionKey={activeSessionKey}
-                  />
-                  {recentCapped.hiddenCount > 0 && (
-                    <SidebarMenuItem>
-                      <button
-                        type="button"
-                        onClick={() => setShowAllRecent(true)}
-                        className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
-                      >
-                        {t("projects.showMoreSessions", { count: recentCapped.hiddenCount })}
-                      </button>
-                    </SidebarMenuItem>
-                  )}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </CollapsibleContent>
-          </Collapsible>
-        </SidebarGroup>
-      )}
-    </>
+                }
+              />
+              <CollapsibleContent className="-mx-1 px-1">
+                <SidebarGroupContent className="py-1">
+                  <SidebarMenu>
+                    {regularProjects.length === 0 ? (
+                      <SidebarMenuItem>
+                        {hiddenByFilter ? (
+                          <div className="px-3 py-1.5 text-xs text-muted-foreground">
+                            <p>{t("projects.emptyFiltered")}</p>
+                            <button
+                              type="button"
+                              onClick={() => setSidebarFilter(DEFAULT_SIDEBAR_FILTER)}
+                              className="mt-1 rounded text-sidebar-foreground/80 underline-offset-2 transition-colors hover:text-sidebar-foreground hover:underline"
+                            >
+                              {t("filters.clear")}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-1 px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                            <p>{t("projects.empty")}</p>
+                            <p>{t("projects.encryptedExcludedHint")}</p>
+                          </div>
+                        )}
+                      </SidebarMenuItem>
+                    ) : (
+                      <>
+                        {projectsCapped.visible.length <= 20 ? (
+                          <KeyedSlotList
+                            name="sidebar.item"
+                            items={projectsCapped.visible}
+                            getEntryKey={getProjectEntryKey}
+                            getItemKey={getProjectItemKey}
+                            getProps={getRegularProjectProps}
+                          />
+                        ) : (
+                          <li role="presentation">
+                            <SlotErrorBoundary
+                              slotName="sidebar.item"
+                              entryId="home-projects"
+                              entrySeq={sidebarItemMaxSeq}
+                            >
+                              <VirtualChunkList
+                                items={projectsCapped.visible}
+                                scopeKey="sidebar-projects-home"
+                                chunkSize={10}
+                                threshold={20}
+                                itemEstimatePx={40}
+                                listElement="ul"
+                                className="flex w-full min-w-0 flex-col gap-1"
+                                chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                                isItemPinned={isHomeProjectPinnedInVirtual}
+                                renderChunk={renderHomeProjectChunk}
+                              />
+                            </SlotErrorBoundary>
+                          </li>
+                        )}
+                        {projectsCapped.hiddenCount > 0 && (
+                          <SidebarMenuItem>
+                            <button
+                              type="button"
+                              onClick={() => setShowAllProjects(true)}
+                              className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                            >
+                              {t("projects.showMoreProjects", { count: projectsCapped.hiddenCount })}
+                            </button>
+                          </SidebarMenuItem>
+                        )}
+                      </>
+                    )}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </CollapsibleContent>
+            </Collapsible>
+          </SidebarGroup>
+
+          {recentSessions.length > 0 && (
+            <SidebarGroup>
+              <Collapsible
+                open={recentSectionOpen}
+                onOpenChange={(open) => sidebarActions.setPrefs({ recentSectionOpen: open })}
+              >
+                <SectionHeader
+                  label={t("shell.navRecent")}
+                  open={recentSectionOpen}
+                  actions={
+                    recentHasUnread ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={t("wb.markAllRead")}
+                              onClick={() =>
+                                void sidebarActions.markAllRead(
+                                  recentSessions.filter((s) => s.unread),
+                                )
+                              }
+                              className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                            />
+                          }
+                        >
+                          <CheckCheckIcon className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{t("wb.markAllRead")}</TooltipContent>
+                      </Tooltip>
+                    ) : null
+                  }
+                />
+                <CollapsibleContent className="-mx-1 px-1">
+                  <SidebarGroupContent className="py-1">
+                    <SidebarMenu>
+                      <SidebarRecentGroups
+                        visible={recentCapped.visible}
+                        activeSessionKey={activeSessionKey}
+                      />
+                      {recentCapped.hiddenCount > 0 && (
+                        <SidebarMenuItem>
+                          <button
+                            type="button"
+                            onClick={() => setShowAllRecent(true)}
+                            className="w-full rounded-full px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                          >
+                            {t("projects.showMoreSessions", { count: recentCapped.hiddenCount })}
+                          </button>
+                        </SidebarMenuItem>
+                      )}
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </CollapsibleContent>
+              </Collapsible>
+            </SidebarGroup>
+          )}
+        </>
+      ),
+    // Intentionally excludes `detailOpen` / `drillState` so the 240ms drill-down slide transition
+    // never re-renders the home pane's 70+ project/session rows.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      activeAccount,
+      activeSessionKey,
+      assistantPrimary,
+      desktopMode,
+      devices,
+      devicesLoaded,
+      devicesSectionOpen,
+      excludedDeviceIds,
+      filterActive,
+      filterAgents,
+      filterMenuOpen,
+      getPinnedProjectProps,
+      getPinnedSessionProps,
+      getProjectEntryKey,
+      getProjectItemKey,
+      getRegularProjectProps,
+      getSessionEntryKey,
+      getSessionItemKey,
+      hasPinnedItems,
+      hiddenByFilter,
+      isHomeProjectPinnedInVirtual,
+      meshError,
+      pathname,
+      pinnedProjects,
+      pinnedSectionOpen,
+      pinnedSessions,
+      projectsCapped,
+      projectsSectionOpen,
+      recentCapped,
+      recentHasUnread,
+      recentSectionOpen,
+      recentSessions,
+      regularProjects,
+      renderHomeProjectChunk,
+      sidebarActions,
+      sidebarFilter,
+      sidebarItemMaxSeq,
+      stableCloseOnMobile,
+      t,
+      unreadSessions.length,
+    ],
   )
 
   const detailPaneKey =
@@ -1465,22 +1546,27 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         ? `${renderedTarget.kind}:${assistantPrimary ? "a" : "c"}:${renderedTarget.id}`
         : renderedTarget.kind
 
-  const detailPaneContent: React.ReactNode = renderedTarget ? (
-    <KeyedSlot
-      name="sidebar.drill.pane"
-      entryKey={renderedTarget.kind}
-      props={{
-        target: renderedTarget,
-        pathname,
-        closeDrill,
-        closeOnMobile,
-      }}
-    />
-  ) : null
+  const detailPaneContent: React.ReactNode = useMemo(
+    () =>
+      renderedTarget ? (
+        <KeyedSlot
+          name="sidebar.drill.pane"
+          entryKey={renderedTarget.kind}
+          props={{
+            target: renderedTarget,
+            pathname,
+            closeDrill: stableCloseDrill,
+            closeOnMobile: stableCloseOnMobile,
+          }}
+        />
+      ) : null,
+    [pathname, renderedTarget, stableCloseDrill, stableCloseOnMobile],
+  )
 
   return (
-    <SidebarContextProvider value={sidebarContextValue}>
+    <SidebarContextProvider store={sidebarStore} actions={sidebarActions}>
       <Sidebar collapsible="offcanvas">
+        <SidebarMobileCloser setOpenMobileRef={setOpenMobileRef} />
         {header}
         <SidebarContent className="overflow-hidden p-0!">
           <div
@@ -1806,54 +1892,27 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           </SidebarFooter>
         )}
 
-        {!isMobile && sidebarState === "expanded" && (
-          <ResizeHandle
-            edge="right"
-            width={resize.width}
-            min={resize.min}
-            max={resize.max}
-            label={t("shell.resizeSidebar")}
-            title={t("shell.resizeHint")}
-            onPreview={resize.preview}
-            onCommit={resize.commit}
-            onReset={resize.reset}
-            onResizing={resize.onResizing}
-          />
-        )}
+        <SidebarResizeRail resize={resize} />
       </Sidebar>
 
       {/* Modals live outside <Sidebar> so on mobile they never nest inside Base UI's <Drawer modal>
           portal (avoiding nested-dialog inert/scroll-lock leaks or premature unmount when the drawer closes). */}
-      <Dialog open={Boolean(renaming)} onOpenChange={(open) => !open && setRenaming(null)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t("conv.renameTitle")}</DialogTitle>
-          </DialogHeader>
-          <form
-            id="sidebar-rename"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void submitRename()
-            }}
-          >
-            <Input
-              autoFocus
-              value={renaming?.title ?? ""}
-              placeholder={t("conv.renamePlaceholder")}
-              aria-label={t("conv.renameTitle")}
-              onChange={(e) => setRenaming((r) => (r ? { ...r, title: e.target.value } : r))}
-            />
-          </form>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRenaming(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" form="sidebar-rename">
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SidebarRenameAndDeleteDialogs
+        renaming={renaming}
+        onChangeRenaming={setRenaming}
+        onSubmitRename={() => void submitRename()}
+        renamingOrches={renamingOrches}
+        onChangeRenamingOrches={setRenamingOrches}
+        onSubmitRenameOrches={(target) => renameConversation(target.id, target.title)}
+        deletingOrches={deletingOrches}
+        onCloseDeletingOrches={() => setDeletingOrches(null)}
+        onConfirmDeleteOrches={async (targetId) => {
+          await deleteConversation(targetId)
+          if (pathname === `/orches/${encodeURIComponent(targetId)}`) {
+            router.push("/orches")
+          }
+        }}
+      />
 
       <ProjectDialog
         state={projectDialog}
@@ -1898,66 +1957,6 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         }}
       />
 
-      <Dialog
-        open={Boolean(renamingOrches)}
-        onOpenChange={(open) => {
-          if (!open) setRenamingOrches(null)
-        }}
-      >
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t("conv.rename")}</DialogTitle>
-          </DialogHeader>
-          <form
-            id="sidebar-orches-rename"
-            onSubmit={async (e) => {
-              e.preventDefault()
-              if (!renamingOrches) return
-              const target = renamingOrches
-              setRenamingOrches(null)
-              await renameConversation(target.id, target.title)
-            }}
-          >
-            <Input
-              autoFocus
-              value={renamingOrches?.title ?? ""}
-              placeholder={t("conv.renamePlaceholder")}
-              aria-label={t("conv.renameTitle")}
-              onChange={(e) => setRenamingOrches((r) => (r ? { ...r, title: e.target.value } : r))}
-            />
-          </form>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRenamingOrches(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" form="sidebar-orches-rename">
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <ConfirmDialog
-        open={Boolean(deletingOrches)}
-        onOpenChange={(open) => {
-          if (!open) setDeletingOrches(null)
-        }}
-        title={t("assistant.deleteConfirmTitle")}
-        description={t("assistant.deleteConfirmDesc")}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        onConfirm={async () => {
-          if (!deletingOrches) return
-          const targetId = deletingOrches.id
-          setDeletingOrches(null)
-          await deleteConversation(targetId)
-          if (pathname === `/orches/${encodeURIComponent(targetId)}`) {
-            router.push("/orches")
-          }
-        }}
-      />
-
       <PairDeviceDialog
         open={Boolean(activePairDevice)}
         onOpenChange={(open) => {
@@ -1971,4 +1970,4 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       />
     </SidebarContextProvider>
   )
-}
+})
