@@ -507,7 +507,7 @@ struct AccountSessionServiceTests {
         #expect(svc.status == .signedOut)
 
         // P0 #1 regression: rotateAccountScope("cloud:sample") MUST align status to .signedIn (NOT .signedOut!).
-        let cloudSampleScope = svc.rotateAccountScope("cloud:sample")
+        let cloudSampleScope = try #require(svc.rotateAccountScope("cloud:sample"))
         #expect(svc.status == .signedIn)
         #expect(svc.isSignedIn)
         #expect(svc.accountScopeKey == "cloud:sample")
@@ -528,7 +528,10 @@ struct AccountSessionServiceTests {
         #expect(svc.status == .signedOut)
         #expect(svc.accountScopeKey == nil)
 
+        // P1 #6 regression: once appScope is disposed, rotateAccountScope refuses to mint an orphan Scope.root.
         await appScope.dispose()
         #expect(appScope.abortListenerCountForTest == 0)
+        #expect(svc.rotateAccountScope("cloud:orphan") == nil)
+        #expect(svc.currentAccountScope == nil)
     }
 }

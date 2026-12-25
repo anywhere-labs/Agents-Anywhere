@@ -607,15 +607,15 @@ public final class AccountSessionService: @unchecked Sendable {
     /// Synchronously disposes the previous `accountScope` (cascading cancellation to all child
     /// `deviceScope`s and subscribers), updates `status` consistently with `label`, forks a fresh
     /// `account:\(label)` child scope under `appScope`, notifies all `onAccountScopeChanged`
-    /// observers synchronously, and returns the new `Scope`.
+    /// observers synchronously, and returns the new `Scope` (or `nil` if `appScope` is already
+    /// disposed — never minting an orphan root scope).
     @discardableResult
-    public func rotateAccountScope(_ label: String) -> Scope {
+    public func rotateAccountScope(_ label: String) -> Scope? {
         let decision = lock.withLock { stateMachine.rotateScope(label) }
         let next = accountScopeSlot.replaceScope(
             under: appScope,
-            name: "account:\(label)",
-            fallbackToRoot: true
-        ) ?? Scope.root("account:\(label)")
+            name: "account:\(label)"
+        )
         notifyAccountScopeObservers(
             AccountScopeTransition(
                 snapshot: decision.snapshot,

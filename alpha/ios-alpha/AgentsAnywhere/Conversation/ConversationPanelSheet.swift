@@ -81,7 +81,7 @@ final class ConversationPanelViewController: UIViewController {
     private var extraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var ctrlLatched = false
     private let panelBridgeSlot = ScopedTaskSlot()
-    private var bridgeDispatcher: BridgeTransportDispatcher!
+    private var bridgeDispatcher: BridgeTransportDispatcher?
     private let inertTopScrollView = UIScrollView(frame: .zero)
     private let loadingSpinner = WebSpinnerView(size: 20, color: .secondaryLabel)
     private var panelContentMounted = false
@@ -139,11 +139,14 @@ final class ConversationPanelViewController: UIViewController {
     }
 
     private func rebindBridgeScope(under accountScope: Scope) {
-        let nextScope = panelBridgeSlot.replaceScope(
+        guard let nextScope = panelBridgeSlot.replaceScope(
             under: accountScope,
-            name: "bridge-panel",
-            fallbackToRoot: true
-        ) ?? Scope.root("bridge-panel")
+            name: "bridge-panel"
+        ) else {
+            bridgeDispatcher = nil
+            terminalBridge.rebind(bridgeScope: nil)
+            return
+        }
         terminalBridge.rebind(bridgeScope: nextScope)
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
@@ -519,7 +522,7 @@ final class ConversationPanelViewController: UIViewController {
 
         auxHost.onMessage = { [weak self] message in
             guard let self else { return }
-            if self.bridgeDispatcher.handle(message) {
+            if self.bridgeDispatcher?.handle(message) == true {
                 return
             }
             switch message {

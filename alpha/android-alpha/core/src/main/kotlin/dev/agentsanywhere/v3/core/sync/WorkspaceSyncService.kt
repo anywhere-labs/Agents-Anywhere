@@ -84,6 +84,12 @@ public data class WatchRetryPolicy(
             healthyResetMs = 10_000L,
             maxJitterMs = 350L,
         )
+        public val TodoWatch: WatchRetryPolicy = WatchRetryPolicy(
+            initialBackoffMs = 1_000L,
+            maxBackoffMs = 10_000L,
+            healthyResetMs = 10_000L,
+            maxJitterMs = 300L,
+        )
     }
 }
 

@@ -27,7 +27,7 @@ final class TerminalStreamBridge {
         }
     }
 
-    private var bridgeScope: Scope
+    private var bridgeScope: Scope?
     private nonisolated(unsafe) var bridgeAbortDisposable: Disposable?
     private let terminalScopes = ScopedKeyedRegistry<String>()
     private var sessions: [String: Session] = [:]
@@ -38,9 +38,11 @@ final class TerminalStreamBridge {
         !sessions.isEmpty
     }
 
-    init(bridgeScope: Scope = Scope.root("terminal-bridge")) {
+    init(bridgeScope: Scope? = nil) {
         self.bridgeScope = bridgeScope
-        observeBridgeScopeAbort(bridgeScope)
+        if let bridgeScope {
+            observeBridgeScopeAbort(bridgeScope)
+        }
     }
 
     deinit {
@@ -49,12 +51,16 @@ final class TerminalStreamBridge {
     }
 
     /// Rebinds this bridge to a new host `bridgeScope` (for example after an account switch).
-    /// Detaches any sessions attached under the previous scope first.
-    func rebind(bridgeScope nextScope: Scope) {
+    /// Passing `nil` detaches all sessions and leaves the bridge inert until a live scope binds.
+    func rebind(bridgeScope nextScope: Scope?) {
         guard bridgeScope !== nextScope else { return }
+        bridgeAbortDisposable?()
+        bridgeAbortDisposable = nil
         detachAll()
         bridgeScope = nextScope
-        observeBridgeScopeAbort(nextScope)
+        if let nextScope {
+            observeBridgeScopeAbort(nextScope)
+        }
     }
 
     func handle(
@@ -174,11 +180,12 @@ final class TerminalStreamBridge {
             existing.pendingInputs.removeAll()
             existing.duplex = nil
         }
-        guard let termScope = terminalScopes.replace(
-            for: terminalID,
-            under: bridgeScope,
-            name: "terminal:\(terminalID)"
-        ) else {
+        guard let bridgeScope, !bridgeScope.isDisposed,
+              let termScope = terminalScopes.replace(
+                  for: terminalID,
+                  under: bridgeScope,
+                  name: "terminal:\(terminalID)"
+              ) else {
             if wasActive && sessions.isEmpty {
                 onActiveTerminalsChanged?(false)
             }

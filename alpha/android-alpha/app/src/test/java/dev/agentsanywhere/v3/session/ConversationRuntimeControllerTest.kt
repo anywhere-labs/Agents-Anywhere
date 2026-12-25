@@ -16,6 +16,7 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionOption
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSlotSummary
+import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.composer.ExportContextFilters
 import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
@@ -24,7 +25,13 @@ import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.agentsanywhere.v3.core.mesh.AttachmentUploadInput
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeState
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
+import dev.agentsanywhere.v3.core.services.MockHttpService
+import dev.agentsanywhere.v3.core.services.SystemClockService
+import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
+import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -61,7 +68,24 @@ class ConversationRuntimeControllerTest {
 
     private inner class FakeHost(dispatcher: CoroutineDispatcher) : ConversationRuntimeHost, ConversationActionHost {
         val rootScope: Scope = Scope.root("app", dispatcher = dispatcher)
-        var currentAccountScope: Scope = rootScope.fork("account:u1")
+        val clock: ClockService = SystemClockService()
+        val accountSessionService: AccountSessionService
+        override val conversationSyncService: ConversationSyncService
+
+        init {
+            mountPeripheralServices(
+                rootScope,
+                http = MockHttpService(),
+                secretStore = InMemorySecretStoreService(),
+                clock = clock,
+            )
+            accountSessionService = AccountSessionService.fromScope(rootScope)
+            accountSessionService.rotateAccountScope("cloud:u1")
+            conversationSyncService = ConversationSyncService(rootScope, accountSessionService, clock)
+        }
+
+        val currentAccountScope: Scope
+            get() = accountSessionService.currentAccountScope ?: rootScope
 
         override fun appScope(): Scope = rootScope
         override fun accountScope(): Scope = currentAccountScope
@@ -598,13 +622,12 @@ class ConversationRuntimeControllerTest {
         assertTrue(host.isUploadingAttachment)
         assertTrue(host.isContinuingWithProvider)
 
-        // Switch Account A -> Account B (mirrors AppState.resetAccountScope resetting flags synchronously).
+        // Switch Account A -> Account B (mirrors AppState -> AccountSessionService.rotateAccountScope).
         val accountAScope = host.currentAccountScope
-        accountAScope.disposeAsync()
         host.isSendingMessage = false
         host.isUploadingAttachment = false
         host.isContinuingWithProvider = false
-        host.currentAccountScope = host.rootScope.fork("account:u2")
+        host.accountSessionService.rotateAccountScope("cloud:u2")
 
         // Account B immediately starts its own sendMessage & continueActiveSessionWithProvider BEFORE A drains.
         host.destination = PrimaryDestination.Conversation("dev-b", "sess-B")
@@ -628,6 +651,173 @@ class ConversationRuntimeControllerTest {
         assertFalse(host.isSendingMessage)
         assertFalse(host.isUploadingAttachment)
         assertFalse(host.isContinuingWithProvider)
+
+        host.rootScope.dispose()
+    }
+
+    @Test
+    fun disposedAccountScopeRefusesConversationOpenAndCreatesZeroOrphanScopesOrTasks() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeHost(dispatcher)
+        val controller = ConversationRuntimeController(host, defaultDispatcher = dispatcher, jitterMs = { 0L })
+
+        var watchOpens = 0
+        var todoOpens = 0
+        host.onOpenWatch = { _, _ ->
+            watchOpens += 1
+            "tun-orphan" to flow { CompletableDeferred<Unit>().await() }
+        }
+        host.onOpenSlotWatch = { _, _, _ ->
+            todoOpens += 1
+            flow { CompletableDeferred<Unit>().await() }
+        }
+
+        // Dispose accountScope before opening any conversation -> controller MUST stay inert (zero orphan Scope.root!).
+        host.currentAccountScope.disposeAsync()
+        host.destination = PrimaryDestination.Conversation("dev-1", "sess-orphan")
+        controller.openOrReconnect("dev-1", "sess-orphan")
+        controller.startWatchingTodoSlot("todos")
+        controller.reconnectActiveConversation(force = true)
+        runCurrent()
+
+        assertNull(controller.conversationScope)
+        assertEquals(0, host.conversationSyncService.activeConversationCount)
+        assertFalse(controller.isConversationWatchRunning)
+        assertFalse(controller.isConversationStreamLive)
+        assertEquals(0, watchOpens)
+        assertEquals(0, todoOpens)
+
+        host.rootScope.dispose()
+    }
+
+    @Test
+    fun multiWindowControllersIsolateSwitchesAndCascadeTogetherOnAccountRotation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val hostPrimary = FakeHost(dispatcher)
+        val controllerPrimary = ConversationRuntimeController(
+            host = hostPrimary,
+            defaultDispatcher = dispatcher,
+            jitterMs = { 0L },
+            windowId = ConversationSyncService.DEFAULT_WINDOW_ID,
+        )
+        // Secondary window shares the SAME AccountSessionService + ConversationSyncService under appScope.
+        val controllerAux = ConversationRuntimeController(
+            host = hostPrimary,
+            defaultDispatcher = dispatcher,
+            jitterMs = { 0L },
+            windowId = "window-2",
+        )
+
+        val primaryACancelled = AtomicBoolean(false)
+        val auxBCancelled = AtomicBoolean(false)
+        val primaryAEntered = CompletableDeferred<Unit>()
+        val auxBEntered = CompletableDeferred<Unit>()
+
+        hostPrimary.onOpenWatch = { _, sessionId ->
+            when (sessionId) {
+                "sess-A" -> "tun-A" to flow {
+                    primaryAEntered.complete(Unit)
+                    try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                        primaryACancelled.set(true); throw e
+                    }
+                }
+                "sess-B" -> "tun-B" to flow {
+                    auxBEntered.complete(Unit)
+                    try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                        auxBCancelled.set(true); throw e
+                    }
+                }
+                else -> "tun-C" to flow { CompletableDeferred<Unit>().await() }
+            }
+        }
+
+        controllerPrimary.openOrReconnect("dev-1", "sess-A")
+        controllerAux.openOrReconnect("dev-2", "sess-B")
+        runCurrent()
+        assertTrue(primaryAEntered.isCompleted)
+        assertTrue(auxBEntered.isCompleted)
+        assertEquals(setOf("primary", "window-2"), hostPrimary.conversationSyncService.activeWindowIds)
+
+        val scopeA = controllerPrimary.conversationScope!!
+        val scopeB = controllerAux.conversationScope!!
+
+        // Switching primary A -> C disposes ONLY A; window-2 (B) remains live untouched!
+        controllerPrimary.openOrReconnect("dev-1", "sess-C")
+        runCurrent()
+        assertTrue(scopeA.isDisposed)
+        assertTrue(primaryACancelled.get())
+        assertTrue(scopeB.isLive)
+        assertFalse(auxBCancelled.get())
+        assertTrue(controllerAux.isConversationWatchRunning)
+
+        val scopeC = controllerPrimary.conversationScope!!
+        assertTrue(scopeC.isLive)
+
+        // Account rotation cascades teardown to BOTH primary (C) and window-2 (B) atomically.
+        hostPrimary.accountSessionService.rotateAccountScope("cloud:u2")
+        advanceUntilIdle()
+        assertTrue(scopeC.isDisposed)
+        assertTrue(scopeB.isDisposed)
+        assertTrue(auxBCancelled.get())
+        assertEquals(0, hostPrimary.conversationSyncService.activeConversationCount)
+        assertFalse(controllerPrimary.isConversationWatchRunning)
+        assertFalse(controllerAux.isConversationWatchRunning)
+
+        hostPrimary.rootScope.dispose()
+    }
+
+    @Test
+    fun accountSessionRotationCancelsPendingSyncClearTimerWatchAndTodoSlot() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeHost(dispatcher)
+        var now = 10_000L
+        val controller = ConversationRuntimeController(
+            host = host,
+            defaultDispatcher = dispatcher,
+            nowMs = { now },
+            jitterMs = { 0L },
+            syncSettleDelayMs = 50L,
+        )
+
+        val stream = Channel<AapRawWatchEnvelope>(Channel.UNLIMITED)
+        val todoCancelled = AtomicBoolean(false)
+        host.onOpenWatch = { _, _ -> "tun-1" to stream.receiveAsFlow() }
+        host.onOpenSlotWatch = { _, _, _ ->
+            flow {
+                try { CompletableDeferred<Unit>().await() } catch (e: CancellationException) {
+                    todoCancelled.set(true); throw e
+                }
+            }
+        }
+
+        host.destination = PrimaryDestination.Conversation("dev-1", "sess-1")
+        controller.openOrReconnect("dev-1", "sess-1")
+        stream.send(makeSnapshotEnvelope("sess-1", "Initial"))
+        controller.startWatchingTodoSlot("todos")
+        runCurrent()
+
+        // Enter manual reconnect -> snapshot arrives -> 50ms sync-clear timer is pending.
+        controller.reconnectActiveConversation(force = true)
+        runCurrent()
+        assertEquals(ConversationSyncPhase.Syncing(afterReconnect = true), host.activeConversationSyncPhase)
+        stream.send(makeSnapshotEnvelope("sess-1", "Fresh"))
+        runCurrent()
+        assertEquals(ConversationSyncPhase.Syncing(afterReconnect = true), host.activeConversationSyncPhase)
+
+        // Rotate account before 50ms elapses -> cancels watch, todo, AND pending sync-clear timer cleanly.
+        val convScope = controller.conversationScope!!
+        host.accountSessionService.rotateAccountScope("signed_out")
+        // Sentinel phase proves the cancelled 50ms sync-clear timer NEVER fires late after rotation.
+        host.activeConversationSyncPhase = ConversationSyncPhase.Reconnecting
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        assertTrue(convScope.isDisposed)
+        assertTrue(todoCancelled.get())
+        assertEquals(ScopeState.DISPOSED, convScope.state)
+        assertNull(controller.conversationScope)
+        assertFalse(controller.isConversationWatchRunning)
+        assertEquals(ConversationSyncPhase.Reconnecting, host.activeConversationSyncPhase)
 
         host.rootScope.dispose()
     }

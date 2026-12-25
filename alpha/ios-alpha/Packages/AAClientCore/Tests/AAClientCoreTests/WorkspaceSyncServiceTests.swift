@@ -497,7 +497,7 @@ struct WorkspaceSyncServiceTests {
             clock: fakeClock
         )
 
-        let accountScope = accountSession.rotateAccountScope("cloud:user-1")
+        let accountScope = try #require(accountSession.rotateAccountScope("cloud:user-1"))
         deviceTopology.setCloudDevices([
             CloudDeviceInput(deviceID: "dev-1", online: true),
             CloudDeviceInput(deviceID: "dev-2", online: true),

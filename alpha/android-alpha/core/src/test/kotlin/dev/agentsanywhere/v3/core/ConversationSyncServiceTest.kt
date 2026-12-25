@@ -149,7 +149,7 @@ class ConversationSyncServiceTest {
 
         val accountSession = AccountSessionService.fromScope(appScope)
         val conversationSync = ConversationSyncService(appScope, accountSession, fakeClock)
-        val accountScope = accountSession.rotateAccountScope("cloud:user-1")
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:user-1"))
 
         val handle = assertNotNull(conversationSync.openConversation("dev-1", "s-1"))
         val clearFired = AtomicInteger(0)
@@ -192,6 +192,123 @@ class ConversationSyncServiceTest {
         assertEquals(0, accountScope.abortListenerCountForTest)
 
         appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `4 multi-window concurrency isolates switches protects ifMatching close and cascades all windows on account rotation`() = runBlocking {
+        val appScope = Scope.root("app")
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), fakeClock)
+
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val conversationSync = ConversationSyncService(appScope, accountSession, fakeClock)
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:user-1"))
+
+        val primaryA = assertNotNull(conversationSync.openConversation("dev-1", "s-A", windowId = "primary"))
+        val secondaryB = assertNotNull(conversationSync.openConversation("dev-2", "s-B", windowId = "window-2"))
+        val sheetC = assertNotNull(conversationSync.openConversation("dev-3", "s-C", windowId = "sheet:sub"))
+        assertEquals(setOf("primary", "window-2", "sheet:sub"), conversationSync.activeWindowIds)
+        assertEquals(3, conversationSync.activeConversationCount)
+
+        val primaryACancelled = CompletableDeferred<Unit>()
+        val secondaryBCancelled = CompletableDeferred<Unit>()
+        val sheetCCancelled = CompletableDeferred<Unit>()
+        primaryA.watchSlot.replace(primaryA.scope, "watch") { scope ->
+            try { fakeClock.sleep(60_000L, scope = scope) } catch (e: CancellationException) {
+                primaryACancelled.complete(Unit); throw e
+            }
+        }
+        secondaryB.watchSlot.replace(secondaryB.scope, "watch") { scope ->
+            try { fakeClock.sleep(60_000L, scope = scope) } catch (e: CancellationException) {
+                secondaryBCancelled.complete(Unit); throw e
+            }
+        }
+        sheetC.watchSlot.replace(sheetC.scope, "watch") { scope ->
+            try { fakeClock.sleep(60_000L, scope = scope) } catch (e: CancellationException) {
+                sheetCCancelled.complete(Unit); throw e
+            }
+        }
+        awaitCondition { fakeClock.pendingSleepCount == 3 }
+
+        // Switching primary A -> A2 disposes ONLY primaryA; window-2 & sheet:sub remain live untouched.
+        val primaryA2 = assertNotNull(conversationSync.openConversation("dev-1", "s-A2", windowId = "primary"))
+        withTimeout(3_000L) { primaryACancelled.await() }
+        awaitCondition { fakeClock.pendingSleepCount == 2 }
+        assertTrue(primaryA.scope.isDisposed)
+        assertTrue(primaryA2.isLive)
+        assertTrue(secondaryB.isLive)
+        assertTrue(sheetC.isLive)
+        assertFalse(secondaryBCancelled.isCompleted)
+        assertFalse(sheetCCancelled.isCompleted)
+
+        // Stale closeConversation(ifMatching = primaryA) MUST NOT close primaryA2!
+        conversationSync.closeConversation(windowId = "primary", ifMatching = primaryA)
+        assertSame(primaryA2, conversationSync.conversation("primary"))
+        assertTrue(primaryA2.isLive)
+
+        // Independent phase state per window.
+        assertEquals(ConversationSyncPhase.Reconnecting, primaryA2.beginManualReconnect(hasExistingSnapshot = true))
+        assertEquals(ConversationSyncPhase.Live, secondaryB.currentPhase)
+
+        // Rotating accountScope cascades teardown across ALL open windows with zero abort leaks.
+        accountSession.rotateAccountScope("cloud:user-2")
+        withTimeout(3_000L) {
+            secondaryBCancelled.await()
+            sheetCCancelled.await()
+        }
+        awaitCondition { fakeClock.pendingSleepCount == 0 }
+        assertTrue(primaryA2.scope.isDisposed)
+        assertTrue(secondaryB.scope.isDisposed)
+        assertTrue(sheetC.scope.isDisposed)
+        assertEquals(0, conversationSync.activeConversationCount)
+        assertEquals(0, primaryA2.scope.abortListenerCountForTest)
+        assertEquals(0, secondaryB.scope.abortListenerCountForTest)
+        assertEquals(0, sheetC.scope.abortListenerCountForTest)
+        assertEquals(0, accountScope.abortListenerCountForTest)
+
+        appScope.dispose()
+        assertEquals(0, appScope.abortListenerCountForTest)
+    }
+
+    @Test
+    fun `5 disposed parent refuses openConversation with zero orphans and late handle callbacks are deterministic no-ops`() = runBlocking {
+        val appScope = Scope.root("app")
+        val fakeClock = FakeClockService()
+        mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), fakeClock)
+
+        val accountSession = AccountSessionService.fromScope(appScope)
+        val conversationSync = ConversationSyncService(appScope, accountSession, fakeClock)
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:user-1"))
+
+        val handle = assertNotNull(conversationSync.openConversation("dev-1", "s-1"))
+        handle.beginManualReconnect(hasExistingSnapshot = true)
+        handle.handleStreamOpened(hasExistingSnapshot = true)
+
+        // Dispose accountScope directly -> handle is disposed; late callbacks MUST be strict no-ops.
+        accountScope.dispose()
+        assertTrue(handle.scope.isDisposed)
+        assertFalse(handle.isLive)
+        assertEquals(ConversationSyncPhase.Live, handle.currentPhase)
+        assertFalse(handle.awaitingFreshSnapshot)
+        assertFalse(handle.handleSnapshotReceived(loadState = "ready"))
+        assertFalse(handle.handleLoadStateEvent("ready"))
+        assertEquals(ConversationSyncPhase.Live, handle.beginManualReconnect(hasExistingSnapshot = true))
+        assertEquals(ConversationSyncPhase.Live, handle.handleTransportDropped(deviceOnline = true))
+        val lateClearFired = AtomicInteger(0)
+        assertNull(handle.scheduleSyncClear(delayMs = 50L) { lateClearFired.incrementAndGet() })
+        assertEquals(0, fakeClock.pendingSleepCount)
+        fakeClock.advanceBy(200L)
+        yield()
+        assertEquals(0, lateClearFired.get())
+
+        // Opening a conversation while accountScope is disposed MUST return null (never mint Scope.root!).
+        assertNull(conversationSync.openConversation("dev-1", "s-orphan"))
+        assertEquals(0, conversationSync.activeConversationCount)
+
+        // Disposing appScope also refuses openConversation cleanly.
+        appScope.dispose()
+        assertNull(conversationSync.openConversation("dev-1", "s-orphan-2"))
         assertEquals(0, appScope.abortListenerCountForTest)
     }
 }

@@ -485,7 +485,7 @@ class NativeDomainIntegrationTest {
             observedScopes.add(transition.accountScope?.name ?: "null")
         }
 
-        val lanScope = accountSession.rotateAccountScope("lan")
+        val lanScope = assertNotNull(accountSession.rotateAccountScope("lan"))
         assertEquals("account:lan", lanScope.name)
         assertSame(lanScope, accountSession.currentAccountScope)
         assertEquals(1L, accountSession.accountEpoch)
@@ -501,7 +501,7 @@ class NativeDomainIntegrationTest {
         assertTrue(lanHostScope.isLive && lanPeerScope.isLive)
 
         // Synchronous rotation from LAN workbench to cloud immediately disposes LAN deviceScopes.
-        val cloudScope = accountSession.rotateAccountScope("cloud:user-1")
+        val cloudScope = assertNotNull(accountSession.rotateAccountScope("cloud:user-1"))
         assertEquals("account:cloud:user-1", cloudScope.name)
         assertTrue(lanScope.isDisposed)
         assertTrue(lanHostScope.isDisposed)
@@ -510,7 +510,7 @@ class NativeDomainIntegrationTest {
         assertEquals(2L, accountSession.accountEpoch)
 
         // Synchronous rotation to signed_out clears accountScopeKey and status.
-        val signedOutScope = accountSession.rotateAccountScope("signed_out")
+        val signedOutScope = assertNotNull(accountSession.rotateAccountScope("signed_out"))
         assertEquals("account:signed_out", signedOutScope.name)
         assertTrue(cloudScope.isDisposed)
         assertNull(accountSession.accountScopeKey)
@@ -591,7 +591,7 @@ class NativeDomainIntegrationTest {
         val deviceTrust = DeviceTrustService(TrustStore(InMemorySecureStore(), "acct-1"))
         mountCoreDomainServices(appScope, accountSession, deviceTopology, deviceTrust)
 
-        val accountScope = accountSession.rotateAccountScope("cloud:u-1")
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:u-1"))
         val bridgeScope = accountScope.fork("bridge-main")
         val dispatcher = BridgeTransportDispatcher(
             bridgeScope = bridgeScope,
@@ -637,7 +637,7 @@ class NativeDomainIntegrationTest {
         assertSame(workspaceSync, mounted.workspaceSync)
         assertSame(conversationSync, mounted.conversationSync)
 
-        val accountScope = accountSession.rotateAccountScope("cloud:u-6")
+        val accountScope = assertNotNull(accountSession.rotateAccountScope("cloud:u-6"))
         deviceTopology.setCloudDevices(listOf(CloudDeviceInput("dev-1", online = true)))
         val (deviceScope, slots) = assertNotNull(workspaceSync.ensureDeviceSlots("dev-1"))
         val conversation = assertNotNull(conversationSync.openConversation("dev-1", "sess-1"))

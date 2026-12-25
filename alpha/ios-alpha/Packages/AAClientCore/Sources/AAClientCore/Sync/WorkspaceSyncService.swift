@@ -67,6 +67,12 @@ public struct WatchRetryPolicy: Equatable, Sendable {
         healthyResetMs: 10_000,
         maxJitterMs: 350
     )
+    public static let todoWatch = WatchRetryPolicy(
+        initialBackoffMs: 1_000,
+        maxBackoffMs: 10_000,
+        healthyResetMs: 10_000,
+        maxJitterMs: 300
+    )
 }
 
 /// Deterministic `ClockService`-backed exponential backoff tracker for long-lived watch streams.

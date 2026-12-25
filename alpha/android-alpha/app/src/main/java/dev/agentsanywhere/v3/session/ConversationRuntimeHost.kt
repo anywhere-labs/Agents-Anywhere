@@ -22,6 +22,7 @@ import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.agentsanywhere.v3.core.mesh.AttachmentUploadInput
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
+import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonElement
 
@@ -33,6 +34,7 @@ import kotlinx.serialization.json.JsonElement
 internal interface ConversationRuntimeHost {
     fun appScope(): Scope
     fun accountScope(): Scope
+    val conversationSyncService: ConversationSyncService
     val isDebugBuild: Boolean
     val debugDemoActive: Boolean
     val destination: PrimaryDestination

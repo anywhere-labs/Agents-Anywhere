@@ -402,7 +402,7 @@ class AccountSessionServiceTest {
         assertEquals(AccountLifecycleStatus.SignedOut, svc.status)
 
         // P0 #1 regression: rotateAccountScope("cloud:sample") MUST align status to SignedIn (NOT SignedOut!).
-        val cloudSampleScope = svc.rotateAccountScope("cloud:sample")
+        val cloudSampleScope = assertNotNull(svc.rotateAccountScope("cloud:sample"))
         assertEquals(AccountLifecycleStatus.SignedIn, svc.status)
         assertTrue(svc.isSignedIn)
         assertEquals("cloud:sample", svc.accountScopeKey)
@@ -423,7 +423,10 @@ class AccountSessionServiceTest {
         assertEquals(AccountLifecycleStatus.SignedOut, svc.status)
         assertNull(svc.accountScopeKey)
 
+        // P1 #6 regression: once appScope is disposed, rotateAccountScope refuses to mint an orphan Scope.root.
         appScope.dispose()
         assertEquals(0, appScope.abortListenerCountForTest)
+        assertNull(svc.rotateAccountScope("cloud:orphan"))
+        assertNull(svc.currentAccountScope)
     }
 }
