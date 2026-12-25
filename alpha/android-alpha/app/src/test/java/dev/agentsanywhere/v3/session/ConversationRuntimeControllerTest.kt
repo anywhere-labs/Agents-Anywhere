@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.session
 
+import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PendingRestoredDraft
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.SasPairingUiState
@@ -105,6 +106,11 @@ class ConversationRuntimeControllerTest {
         var onSetSelections: suspend (String, String, Map<String, AapSelectionUpdate>) -> List<AapSelection> =
             { _, _, _ -> emptyList() }
         var onSendAapMessage: suspend (String, String, List<AapContentPart>, String) -> Unit = { _, _, _, _ -> }
+        var onRunAapSessionAction: suspend (String, String, String, String?) -> JsonElement = { _, _, _, _ ->
+            buildJsonObject {}
+        }
+        var onUploadAttachment: suspend (AttachmentUploadInput, String, String?) -> AapContentPart =
+            { input, _, _ -> AapContentPart.fileRef(path = "/tmp/${input.filename}", label = input.filename) }
 
         override fun isDeviceKnownOffline(deviceId: String): Boolean = deviceId in offlineDevices
         override fun isDeviceOnlineOrUnknown(deviceId: String): Boolean = deviceId !in offlineDevices
@@ -165,7 +171,7 @@ class ConversationRuntimeControllerTest {
             sessionId: String?,
             cwd: String?,
             sourceDeviceName: String,
-        ): AapContentPart = AapContentPart.fileRef(path = "/tmp/${input.filename}", label = input.filename)
+        ): AapContentPart = onUploadAttachment(input, deviceId, sessionId)
 
         override suspend fun createAapSession(
             deviceId: String,
@@ -190,7 +196,7 @@ class ConversationRuntimeControllerTest {
             sessionId: String,
             actionId: String,
             input: String?,
-        ): JsonElement = buildJsonObject {}
+        ): JsonElement = onRunAapSessionAction(deviceId, sessionId, actionId, input)
 
         override suspend fun forkAapSession(deviceId: String, sessionId: String): AapSession = makeSession("forked")
         override suspend fun interruptAapSession(deviceId: String, sessionId: String) = Unit
@@ -496,6 +502,132 @@ class ConversationRuntimeControllerTest {
         advanceUntilIdle()
         assertTrue(sendCancelled.get())
         assertFalse(sendCompleted.get())
+
+        host.rootScope.dispose()
+    }
+
+    @Test
+    fun todoSlotWatchDoesNotLeakToAccountScopeWhenConversationNotLiveAndCancelsOnSwitch() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeHost(dispatcher)
+        val controller = ConversationRuntimeController(host, defaultDispatcher = dispatcher, jitterMs = { 0L })
+
+        var slotWatchOpens = 0
+        val slotWatchCancelled = AtomicBoolean(false)
+        val slotWatchStarted = CompletableDeferred<Unit>()
+        host.onOpenWatch = { _, _ -> "tun-1" to flow { CompletableDeferred<Unit>().await() } }
+        host.onOpenSlotWatch = { _, _, _ ->
+            slotWatchOpens += 1
+            flow {
+                slotWatchStarted.complete(Unit)
+                try {
+                    CompletableDeferred<Unit>().await()
+                } catch (e: CancellationException) {
+                    slotWatchCancelled.set(true)
+                    throw e
+                }
+            }
+        }
+
+        // Before conversationScope is live, requesting todo slot watch MUST NOT launch on accountScope.
+        host.destination = PrimaryDestination.Conversation("dev-1", "sess-A")
+        controller.startWatchingTodoSlot("todos")
+        runCurrent()
+        assertEquals(0, slotWatchOpens)
+        assertFalse(host.activeTodoLoading)
+
+        // When warm reconnect creates a live conversationScope (resetState = false), preserved todo slot auto-attaches.
+        controller.startWatch("dev-1", "sess-A", resetState = false)
+        runCurrent()
+        assertEquals(1, slotWatchOpens)
+        assertTrue(slotWatchStarted.isCompleted)
+
+        // Switching to conversation B cancels A's todo watch cleanly without leaking onto accountScope.
+        host.destination = PrimaryDestination.Conversation("dev-1", "sess-B")
+        controller.openOrReconnect("dev-1", "sess-B")
+        runCurrent()
+        assertTrue(slotWatchCancelled.get())
+        assertEquals(1, slotWatchOpens)
+
+        controller.stopWatch(clearState = true)
+        host.rootScope.dispose()
+    }
+
+    @Test
+    fun crossAccountSwitchFinallyDoesNotClobberNewAccountsInFlightSendOrContinueFlags() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val host = FakeHost(dispatcher)
+        val controller = ConversationRuntimeController(host, defaultDispatcher = dispatcher, jitterMs = { 0L })
+        val actions = ConversationActionExecutor(host, controller)
+
+        val accountAUploadGate = CompletableDeferred<AapContentPart>()
+        val accountAUploadEntered = CompletableDeferred<Unit>()
+        val accountAContinueGate = CompletableDeferred<JsonElement>()
+        val accountAContinueEntered = CompletableDeferred<Unit>()
+        val accountBUploadGate = CompletableDeferred<AapContentPart>()
+        val accountBContinueGate = CompletableDeferred<JsonElement>()
+
+        host.onUploadAttachment = { input, _, sessionId ->
+            if (sessionId == "sess-A") {
+                accountAUploadEntered.complete(Unit)
+                accountAUploadGate.await()
+            } else {
+                accountBUploadGate.await()
+            }
+        }
+        host.onRunAapSessionAction = { _, sessionId, _, _ ->
+            if (sessionId == "sess-A") {
+                accountAContinueEntered.complete(Unit)
+                accountAContinueGate.await()
+            } else {
+                accountBContinueGate.await()
+            }
+        }
+
+        // Account A starts both sendMessage (with attachment upload) and continueActiveSessionWithProvider.
+        host.destination = PrimaryDestination.Conversation("dev-a", "sess-A")
+        actions.sendMessage(
+            text = "from A",
+            attachments = listOf(LocalDraftAttachment(filename = "a.txt", bytes = byteArrayOf(1, 2, 3))),
+        )
+        actions.continueActiveSessionWithProvider("prov-a", "Provider A")
+        runCurrent()
+        assertTrue(accountAUploadEntered.isCompleted)
+        assertTrue(accountAContinueEntered.isCompleted)
+        assertTrue(host.isSendingMessage)
+        assertTrue(host.isUploadingAttachment)
+        assertTrue(host.isContinuingWithProvider)
+
+        // Switch Account A -> Account B (mirrors AppState.resetAccountScope resetting flags synchronously).
+        val accountAScope = host.currentAccountScope
+        accountAScope.disposeAsync()
+        host.isSendingMessage = false
+        host.isUploadingAttachment = false
+        host.isContinuingWithProvider = false
+        host.currentAccountScope = host.rootScope.fork("account:u2")
+
+        // Account B immediately starts its own sendMessage & continueActiveSessionWithProvider BEFORE A drains.
+        host.destination = PrimaryDestination.Conversation("dev-b", "sess-B")
+        actions.sendMessage(
+            text = "from B",
+            attachments = listOf(LocalDraftAttachment(filename = "b.txt", bytes = byteArrayOf(4, 5, 6))),
+        )
+        actions.continueActiveSessionWithProvider("prov-b", "Provider B")
+        runCurrent()
+
+        // Account A's cancelled coroutines have now executed `finally` blocks, yet Account B's flags remain intact.
+        assertEquals(ScopeState.DISPOSED, accountAScope.state)
+        assertTrue(host.isSendingMessage)
+        assertTrue(host.isUploadingAttachment)
+        assertTrue(host.isContinuingWithProvider)
+
+        // Complete Account B cleanly -> flags reset to false.
+        accountBUploadGate.complete(AapContentPart.fileRef(path = "/tmp/b.txt", label = "b.txt"))
+        accountBContinueGate.complete(buildJsonObject {})
+        advanceUntilIdle()
+        assertFalse(host.isSendingMessage)
+        assertFalse(host.isUploadingAttachment)
+        assertFalse(host.isContinuingWithProvider)
 
         host.rootScope.dispose()
     }

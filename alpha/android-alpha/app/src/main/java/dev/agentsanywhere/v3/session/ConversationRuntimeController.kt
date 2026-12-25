@@ -94,11 +94,13 @@ internal class ConversationRuntimeController(
     }
 
     fun stopWatch(clearState: Boolean) {
+        syncClearJob?.cancel()
+        syncClearJob = null
+        todoWatchJob?.cancel()
+        todoWatchJob = null
         val previous = conversationScope
         conversationScope = null
         previous?.disposeAsync()
-        syncClearJob = null
-        todoWatchJob = null
         isConversationStreamLive = false
         isConversationWatchRunning = false
         isConversationInRetryBackoff = false
@@ -215,11 +217,13 @@ internal class ConversationRuntimeController(
     }
 
     fun startWatch(deviceId: String, sessionId: String, resetState: Boolean) {
+        syncClearJob?.cancel()
+        syncClearJob = null
+        todoWatchJob?.cancel()
+        todoWatchJob = null
         val previous = conversationScope
         conversationScope = null
         previous?.disposeAsync()
-        syncClearJob = null
-        todoWatchJob = null
 
         val preservedTodoSlotId = if (resetState) null else activeTodoSlotId
         watchedConversationKey = "$deviceId:$sessionId"
@@ -535,12 +539,19 @@ internal class ConversationRuntimeController(
         if (host.debugDemoActive) return
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
         todoWatchJob?.cancel()
+        todoWatchJob = null
         activeTodoSlotId = slotId
+
+        // Strictly bind todo slot streaming to a live conversationScope (never fall back to accountScope,
+        // so switching or exiting a conversation can never leak a slot stream until sign-out).
+        val targetScope = conversationScope?.takeIf { it.isLive }
+        if (targetScope == null) {
+            host.activeTodoLoading = false
+            host.activeTodoError = null
+            return
+        }
         host.activeTodoLoading = true
         host.activeTodoError = null
-
-        val targetScope = conversationScope?.takeIf { it.isLive } ?: host.accountScope()
-        if (targetScope.isDisposed) return
         todoWatchJob = try {
             targetScope.launch {
                 try {
@@ -560,6 +571,7 @@ internal class ConversationRuntimeController(
                 }
             }
         } catch (_: ScopeDisposedException) {
+            host.activeTodoLoading = false
             null
         }
     }

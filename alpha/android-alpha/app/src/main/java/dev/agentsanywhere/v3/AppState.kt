@@ -627,6 +627,9 @@ class AppState(
         deviceWatchers.clear()
         lanConnectJobs.clear()
         slicePersistJobs.clear()
+        isSendingMessage = false
+        isUploadingAttachment = false
+        isContinuingWithProvider = false
         val next = appScope.fork("account:$scopeKey")
         accountScope = next
         return next
@@ -743,7 +746,7 @@ class AppState(
 
     init {
         val initialPool = tunnelPool
-        accountScope.effect { initialPool.closeAll() }
+        accountScope.effect { withContext(ioDispatcher) { initialPool.closeAll() } }
         observeSubscriptionUsageStore()
         wireTunnelPoolRevocation()
         wireDeviceFileReader()
@@ -852,7 +855,7 @@ class AppState(
                 publishPushRuntimeSnapshot()
                 appScope.launch {
                     if (!auth.isSignedIn) {
-                        control.close()
+                        withContext(ioDispatcher) { control.close() }
                     }
                 }
                 if (lanOnlyMode) {
@@ -881,7 +884,7 @@ class AppState(
                 cache = LocalCache(accountCacheStore)
                 val newTunnelPool = createDeviceTunnelPool(trustStore)
                 tunnelPool = newTunnelPool
-                nextAccountScope.effect { newTunnelPool.closeAll() }
+                nextAccountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
                 wireTunnelPoolRevocation()
                 sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
                 attachmentTransfer = AttachmentTransferService(
@@ -972,7 +975,7 @@ class AppState(
         cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
         val newTunnelPool = createDeviceTunnelPool(trustStore)
         tunnelPool = newTunnelPool
-        nextAccountScope.effect { newTunnelPool.closeAll() }
+        nextAccountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
         wireTunnelPoolRevocation()
         sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         attachmentTransfer = AttachmentTransferService(

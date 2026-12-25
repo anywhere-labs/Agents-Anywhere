@@ -87,7 +87,9 @@ internal class ConversationActionExecutor(
                             )
                         }
                     }
-                    host.isUploadingAttachment = false
+                    if (!accountScope.isDisposed) {
+                        host.isUploadingAttachment = false
+                    }
                 }
                 host.sendAapMessage(
                     deviceId = conv.deviceId,
@@ -95,18 +97,24 @@ internal class ConversationActionExecutor(
                     parts = parts,
                     delivery = delivery,
                 )
-                host.extendSendFollowToBottomIfActive()
+                if (!accountScope.isDisposed) {
+                    host.extendSendFollowToBottomIfActive()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.cancelSendFollowToBottom()
-                if (restoreOnFailure != null) {
-                    host.pendingRestoredDraft = restoreOnFailure
+                if (!accountScope.isDisposed) {
+                    host.cancelSendFollowToBottom()
+                    if (restoreOnFailure != null) {
+                        host.pendingRestoredDraft = restoreOnFailure
+                    }
+                    host.showToast(err.message ?: "发送失败", "danger")
                 }
-                host.showToast(err.message ?: "发送失败", "danger")
             } finally {
-                host.isUploadingAttachment = false
-                host.isSendingMessage = false
+                if (!accountScope.isDisposed) {
+                    host.isUploadingAttachment = false
+                    host.isSendingMessage = false
+                }
             }
         }
     }
@@ -171,8 +179,9 @@ internal class ConversationActionExecutor(
     fun continueActiveSessionWithProvider(providerId: String, providerName: String) {
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
         if (host.isContinuingWithProvider) return
-        host.isContinuingWithProvider = true
         val accountScope = host.accountScope()
+        if (accountScope.isDisposed) return
+        host.isContinuingWithProvider = true
         launchOn(accountScope) {
             try {
                 val res = host.runAapSessionAction(
@@ -200,9 +209,13 @@ internal class ConversationActionExecutor(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "创建续聊失败", "danger")
+                if (!accountScope.isDisposed) {
+                    host.showToast(err.message ?: "创建续聊失败", "danger")
+                }
             } finally {
-                host.isContinuingWithProvider = false
+                if (!accountScope.isDisposed) {
+                    host.isContinuingWithProvider = false
+                }
             }
         }
     }
