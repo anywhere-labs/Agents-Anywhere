@@ -61,7 +61,7 @@ import {
   profileToApplyConfigInput,
   recommendModelFromProfileForAgent,
 } from "@/lib/providers/vendor-models"
-import { useOptionalAssistant } from "@/lib/state/assistant-context"
+import { useOptionalAccountProviders } from "@/lib/state/account-providers-context"
 import type {
   AgentEntry,
   DeviceRecord,
@@ -344,7 +344,7 @@ function NativeAgentConfigGroup({
   const { t, locale } = useI18n()
   const isZh = locale.toLowerCase().startsWith("zh")
   const { openSettings } = useWorkbenchUi()
-  const assistant = useOptionalAssistant()
+  const assistant = useOptionalAccountProviders()
 
   const [inspection, setInspection] = useState<AgentConfigInspection | null>(null)
   const [loading, setLoading] = useState(false)
@@ -1057,7 +1057,7 @@ function ProvidersGroup({
 }) {
   const { t } = useI18n()
   const { openSettings } = useWorkbenchUi()
-  const assistant = useOptionalAssistant()
+  const assistant = useOptionalAccountProviders()
   const [list, setList] = useState<ProviderList | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [switchingKey, setSwitchingKey] = useState<string | null>(null)

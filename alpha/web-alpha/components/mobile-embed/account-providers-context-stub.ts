@@ -1,11 +1,11 @@
 "use client"
 
-// Compile-time alias target for `@/lib/state/assistant-context` under `AA_MOBILE_EMBED=1`.
-//   - Outside `<MobileProvidersScope>` (e.g. `AgentModels` on device pages), `useOptionalAssistant()` returns `null`.
+// Compile-time alias target for `@/lib/state/account-providers-context` under `AA_MOBILE_EMBED=1`.
+//   - Outside `<MobileProvidersScope>` (e.g. `AgentModels` on device pages), `useOptionalAccountProviders()` returns `null`.
 //   - Inside `<MobileProvidersScope>` (`chrome.route.kind === "providers"`), provides cloud-synced Model Gateway v2
 //     profiles (`/providers` + `/assistant/tokens` overrides) and account KEK/DEK passphrase encryption
 //     (`/assistant/encryption`) via `control-http.ts` (`http.request` through native Keychain/Keystore auth),
-//     with zero QuickJS-WASM, zero Pi-Agent-Core, and zero IDB vault.
+//     with zero IDB vault dependency.
 
 import {
   createContext,
@@ -39,18 +39,8 @@ import {
   unwrapDekWithPassword,
   wrapDekWithPassword,
   type ProviderPlainPayload,
-} from "@/lib/assistant/crypto"
+} from "@/lib/providers/crypto"
 import {
-  buildTokensProfile,
-  disconnectAccountTokens,
-  fetchTokensCatalog,
-  loadAccountTokens,
-  loadAccountTokensBalance,
-  saveAccountTokensOverrides,
-  type TokensCatalogResult,
-} from "@/lib/assistant/tokens"
-import {
-  deriveOrchesModelsFromProfiles,
   EMPTY_TOKENS_OVERRIDES,
   endpointsToWireConfig,
   localAccountProviderToProfile,
@@ -64,12 +54,21 @@ import {
   type AccountProviderInput,
   type ProviderSyncContext,
 } from "@/lib/providers/sync"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import {
+  buildTokensProfile,
+  disconnectAccountTokens,
+  fetchTokensCatalog,
+  loadAccountTokens,
+  loadAccountTokensBalance,
+  saveAccountTokensOverrides,
+  type TokensCatalogResult,
+} from "@/lib/providers/tokens"
 import type {
-  AssistantContextValue,
+  AccountProvidersContextValue,
   TokensDeviceFlowState,
   TokensErrorState,
-} from "@/lib/state/assistant-context"
+} from "@/lib/state/account-providers-context"
+import { useWorkbench } from "@/lib/state/workbench-context"
 import type { LocalAccountProvider } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
@@ -79,19 +78,13 @@ import type {
   UserProviderRecordView,
 } from "@/lib/types/v3"
 
-export const DRAFT_RUN_ID = "__draft__"
-
-const MobileAssistantContext = createContext<AssistantContextValue | null>(null)
+const MobileAccountProvidersContext = createContext<AccountProvidersContextValue | null>(null)
 
 // In-memory session DEK cache (never written to WebView storage; cleared on lock or app process exit).
 const sessionDekByUser = new Map<string, { dekEpoch: number; dek: Uint8Array<ArrayBuffer> }>()
 const activeDeviceFlows = new Map<string, AbortController>()
 
 const MOBILE_DEVICE_TAG = "mobile-embed"
-
-function unsupportedOrches(): never {
-  throw new Error("Orches runtime is not available inside the mobile embed bundle")
-}
 
 function toProviderPlainPayload(record: LocalAccountProvider): ProviderPlainPayload {
   const isV2 =
@@ -138,7 +131,7 @@ function toProviderPlainPayload(record: LocalAccountProvider): ProviderPlainPayl
 async function decodeCloudProviders(
   remote: readonly UserProviderRecordView[],
   ctx: ProviderSyncContext,
-  hasDek: boolean
+  hasDek: boolean,
 ): Promise<{ providers: LocalAccountProvider[]; lockedCount: number }> {
   const providers: LocalAccountProvider[] = []
   let lockedCount = 0
@@ -222,7 +215,8 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setProvidersSyncing(true)
       try {
         const token = await getFreshAccessToken()
-        let activeDek = overrideDek !== undefined ? overrideDek : (sessionDekByUser.get(userId)?.dek ?? null)
+        let activeDek =
+          overrideDek !== undefined ? overrideDek : (sessionDekByUser.get(userId)?.dek ?? null)
         let activeEnv: AssistantKeyEnvelopeView | null = null
         let activeEncEnabled = false
         try {
@@ -277,7 +271,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         setProvidersSyncing(false)
       }
     },
-    [accountId, getFreshAccessToken, serverUrl, userId]
+    [accountId, getFreshAccessToken, serverUrl, userId],
   )
 
   useEffect(() => {
@@ -292,7 +286,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       record: LocalAccountProvider,
       activeDek: Uint8Array<ArrayBuffer> | null,
       activeEnv: AssistantKeyEnvelopeView | null,
-      isEnc: boolean
+      isEnc: boolean,
     ): Promise<LocalAccountProvider> => {
       const token = await getFreshAccessToken()
       const plain = toProviderPlainPayload(record)
@@ -345,7 +339,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         encrypted: isEnc,
       }
     },
-    [getFreshAccessToken, serverUrl, userId]
+    [getFreshAccessToken, serverUrl, userId],
   )
 
   const saveAccountProvider = useCallback(
@@ -354,12 +348,12 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       const draft = await buildLocalAccountProvider(accountId, input, existing)
       const synced = await pushOneProvider(draft, dekBytes, envelope, encryptionEnabled)
       setAccountProviders((prev) =>
-        [synced, ...prev.filter((p) => p.id !== synced.id)].sort((a, b) => b.updatedAt - a.updatedAt)
+        [synced, ...prev.filter((p) => p.id !== synced.id)].sort((a, b) => b.updatedAt - a.updatedAt),
       )
       setProvidersSyncError(null)
       return synced
     },
-    [accountId, accountProviders, dekBytes, encryptionEnabled, envelope, pushOneProvider]
+    [accountId, accountProviders, dekBytes, encryptionEnabled, envelope, pushOneProvider],
   )
 
   const deleteAccountProvider = useCallback(
@@ -372,7 +366,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setAccountProviders((prev) => prev.filter((p) => p.id !== id))
       setProvidersSyncError(null)
     },
-    [getFreshAccessToken, serverUrl]
+    [getFreshAccessToken, serverUrl],
   )
 
   const syncProvidersNow = useCallback(async () => {
@@ -390,7 +384,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setTokensStatus(saved)
       setTokensOverrides(saved.model_overrides ?? next)
     },
-    [getFreshAccessToken, serverUrl]
+    [getFreshAccessToken, serverUrl],
   )
 
   const refreshTokens = useCallback(async () => {
@@ -459,7 +453,6 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         setTokensError(null)
         toast.success(t("assistant.tokensConnected"))
 
-        // Best-effort catalog & balance refresh (non-blocking if CSP/offline blocks direct catalog fetch).
         if (connectedView.connected && connectedView.key && connectedView.tokens_url) {
           void fetchTokensCatalog(connectedView.tokens_url, connectedView.key)
             .then((cat) => setTokensCatalog(cat))
@@ -475,7 +468,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         }
       }
     },
-    [getFreshAccessToken, scopeId, serverUrl, t]
+    [getFreshAccessToken, scopeId, serverUrl, t],
   )
 
   const enableEncryption = useCallback(
@@ -495,7 +488,9 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         sessionDekByUser.set(userId, { dekEpoch: res.envelope.dek_epoch, dek })
         const resealed: LocalAccountProvider[] = []
         for (const item of accountProviders) {
-          resealed.push(await pushOneProvider({ ...item, updatedAt: Date.now() }, dek, res.envelope, true))
+          resealed.push(
+            await pushOneProvider({ ...item, updatedAt: Date.now() }, dek, res.envelope, true),
+          )
         }
         if (resealed.length > 0) {
           setAccountProviders(resealed.sort((a, b) => b.updatedAt - a.updatedAt))
@@ -503,7 +498,15 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       }
       await loadFromServer(dek)
     },
-    [accountProviders, envelope?.key_version, getFreshAccessToken, loadFromServer, pushOneProvider, serverUrl, userId]
+    [
+      accountProviders,
+      envelope?.key_version,
+      getFreshAccessToken,
+      loadFromServer,
+      pushOneProvider,
+      serverUrl,
+      userId,
+    ],
   )
 
   const unlockEncryption = useCallback(
@@ -514,7 +517,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setDekBytes(dek)
       await loadFromServer(dek)
     },
-    [envelope, loadFromServer, userId]
+    [envelope, loadFromServer, userId],
   )
 
   const lockEncryption = useCallback(async () => {
@@ -538,7 +541,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         sessionDekByUser.set(userId, { dekEpoch: res.envelope.dek_epoch, dek: dekBytes })
       }
     },
-    [dekBytes, envelope, getFreshAccessToken, serverUrl, userId]
+    [dekBytes, envelope, getFreshAccessToken, serverUrl, userId],
   )
 
   const resetEncryption = useCallback(
@@ -571,7 +574,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         wipedProviders: res.wiped_providers ?? 0,
       }
     },
-    [getFreshAccessToken, loadFromServer, serverUrl, userId]
+    [getFreshAccessToken, loadFromServer, serverUrl, userId],
   )
 
   const disableEncryption = useCallback(
@@ -584,7 +587,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setDekBytes(null)
       await loadFromServer(null)
     },
-    [getFreshAccessToken, loadFromServer, serverUrl, userId]
+    [getFreshAccessToken, loadFromServer, serverUrl, userId],
   )
 
   const refreshTokensBalance = useCallback(async () => {
@@ -598,7 +601,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       const res = await loadAccountTokensBalance(serverUrl, token)
       setTokensBalance(res)
     } catch {
-      // Non-fatal on older servers or transient errors
+      // Non-fatal
     } finally {
       setTokensBalanceLoading(false)
     }
@@ -619,40 +622,8 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     return tokensProfile ? [tokensProfile, ...custom] : custom
   }, [accountProviders, tokensProfile])
 
-  const orchesSelectableModels = useMemo(
-    () => deriveOrchesModelsFromProfiles(modelProfiles),
-    [modelProfiles]
-  )
-
-  const value = useMemo<AssistantContextValue>(
+  const value = useMemo<AccountProvidersContextValue>(
     () => ({
-      hydrated: providersHydrated,
-      drawerOpen: false,
-      setDrawerOpen: () => undefined,
-      conversations: [],
-      activeConversationId: null,
-      activeConversation: null,
-      selectConversation: () => undefined,
-      startNewConversation: async () => null,
-      renameConversation: async () => undefined,
-      deleteConversation: async () => undefined,
-      runsById: {},
-      getRunState: () => null,
-      draftError: null,
-      clearDraftError: () => undefined,
-      running: false,
-      sendMessage: async () => unsupportedOrches(),
-      retryLastTurn: async () => unsupportedOrches(),
-      rewindBeforeMessage: async () => unsupportedOrches(),
-      stopRun: () => undefined,
-      connectDeviceSession: async () => undefined,
-      disconnectDeviceSession: async () => undefined,
-      syncing: false,
-      syncError: null,
-      syncNow: async () => undefined,
-      conflict: null,
-      resolveConflictKeepLocal: async () => undefined,
-      resolveConflictUseCloud: async () => undefined,
       encryptionEnabled,
       envelope,
       encryptionUnlocked: Boolean(dekBytes),
@@ -668,7 +639,6 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       tokensCatalog,
       tokensOverrides,
       saveTokensOverrides,
-      orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
       offlineProvidersMergedCount: 0,
@@ -684,9 +654,6 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       tokensBalanceLoading,
       refreshTokensBalance,
       tokensModels: tokensCatalog?.legacyItems ?? [],
-      enabledTokensModels: tokensCatalog?.legacyItems ?? [],
-      tokensModelConfigs: {},
-      updateTokensModelConfig: async () => undefined,
       tokensLoading,
       tokensError,
       tokensDeviceFlow,
@@ -695,22 +662,6 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       cancelTokensDeviceConnect,
       refreshTokens,
       disconnectTokens,
-      activeModel: null,
-      setActiveModel: async () => undefined,
-      byokModels: [],
-      saveByokModel: async () => undefined,
-      deleteByokModel: async () => undefined,
-      approvalMode: "ask",
-      setApprovalMode: async () => undefined,
-      vfsFiles: [],
-      vfsSyncing: false,
-      refreshVfs: async () => undefined,
-      writeVfsFile: async () => unsupportedOrches(),
-      readVfsFile: async () => unsupportedOrches(),
-      deleteVfsFile: async () => undefined,
-      syncVfsWithDrive: async () => ({ uploaded: 0, downloaded: 0, enabled: false }),
-      answerToolConfirm: () => undefined,
-      pendingToolConfirm: null,
     }),
     [
       accountProviders,
@@ -726,7 +677,6 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       lockEncryption,
       lockedCloudProvidersCount,
       modelProfiles,
-      orchesSelectableModels,
       providersHydrated,
       providersSyncError,
       providersSyncing,
@@ -747,20 +697,22 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       tokensProfile,
       tokensStatus,
       unlockEncryption,
-    ]
+    ],
   )
 
-  return createElement(MobileAssistantContext, { value }, children)
+  return createElement(MobileAccountProvidersContext, { value }, children)
 }
 
-export function useOptionalAssistant(): AssistantContextValue | null {
-  return useContext(MobileAssistantContext)
+export function useOptionalAccountProviders(): AccountProvidersContextValue | null {
+  return useContext(MobileAccountProvidersContext)
 }
 
-export function useAssistant(): AssistantContextValue {
-  const ctx = useContext(MobileAssistantContext)
+export function useAccountProviders(): AccountProvidersContextValue {
+  const ctx = useContext(MobileAccountProvidersContext)
   if (!ctx) {
-    throw new Error("useAssistant must be used inside MobileProvidersScope in mobile embed mode")
+    throw new Error(
+      "useAccountProviders must be used inside MobileProvidersScope in mobile embed mode",
+    )
   }
   return ctx
 }

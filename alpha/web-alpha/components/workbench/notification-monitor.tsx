@@ -14,7 +14,6 @@ import { usePathname, useRouter } from "next/navigation"
 import { useI18n } from "@/components/i18n-provider"
 import { fetchPushPreferences, fetchWebPushVapidKey } from "@/lib/api/control-http"
 import {
-  consumeRecentOrchesRunInterrupt,
   deliverClientNotification,
   evaluateClientChannelPolicy,
   isSharedActivitySession,
@@ -29,7 +28,6 @@ import {
   SW_NAVIGATE_MESSAGE_TYPE,
 } from "@/lib/notifications/web-push"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { clientLabel } from "@/lib/terminal/label"
 import { isSharedDevice } from "@/lib/types/v3"
@@ -78,7 +76,6 @@ export function NotificationMonitor() {
     sessions,
     getFreshAccessToken,
   } = useWorkbench()
-  const { conversations, runsById } = useAssistant()
 
   const accountId = activeAccount?.accountId ?? null
   const serverUrl = activeAccount?.serverUrl ?? null
@@ -253,78 +250,7 @@ export function NotificationMonitor() {
     }
   }, [accountId, currentUserId, deviceMetaById, prefs, ready, router, sessions, t])
 
-  // 2) Observe Orches assistant run transitions (pending tool confirm, completion, error).
-  const prevOrchesRunsRef = useRef<
-    Map<string, { running: boolean; confirmId: string | null; error: string | null }>
-  >(new Map())
-
-  useEffect(() => {
-    if (!ready) return
-    const observer = getObserver()
-    const nextMap = new Map<string, { running: boolean; confirmId: string | null; error: string | null }>()
-    const titleById = new Map(conversations.map((c) => [c.id, c.title]))
-    const focused = isWindowActivelyFocused()
-    const currentPath = pathnameRef.current || "/"
-
-    for (const [convId, run] of Object.entries(runsById)) {
-      const confirmId = run.pendingConfirm?.id ?? null
-      const error = run.error ?? null
-      nextMap.set(convId, { running: run.running, confirmId, error })
-
-      const prev = prevOrchesRunsRef.current.get(convId)
-      let kind: NotificationEventKind | null = null
-      if (confirmId && prev?.confirmId !== confirmId) {
-        kind = "approval"
-      } else if (error && prev?.error !== error) {
-        kind = "error"
-      } else if (prev?.running && !run.running && !error) {
-        kind = "complete"
-      }
-      if (!kind) continue
-      if ((kind === "complete" || kind === "error") && consumeRecentOrchesRunInterrupt(convId)) {
-        continue
-      }
-
-      const route = convId === "__draft__" ? "/orches" : `/orches/${encodeURIComponent(convId)}`
-      const isViewingTarget =
-        routesMatch(currentPath, route) || (convId === "__draft__" && currentPath === "/orches")
-
-      const decision = evaluateClientChannelPolicy({
-        prefs,
-        kind,
-        isWindowFocused: focused,
-        isViewingTarget,
-      })
-      if (!decision.showBanner) continue
-
-      const eventId = confirmId ? `orches:${convId}:${confirmId}` : undefined
-      const fallbackKey = `orches:${convId}:${kind}:${confirmId ?? ""}`
-      if (!observer.claimAlert({ eventId, fallbackKey })) continue
-
-      const convTitle = titleById.get(convId)?.trim() || "Orches"
-      const titleKey =
-        kind === "approval"
-          ? "notifications.event.approvalTitle"
-          : kind === "error"
-            ? "notifications.event.errorTitle"
-            : "notifications.event.completeTitle"
-
-      void deliverClientNotification({
-        title: t(titleKey, { title: convTitle }),
-        body: t("notifications.event.orchesBody"),
-        route,
-        kind,
-        playSound: decision.playSound,
-        ...(eventId ? { eventId } : {}),
-        isOrches: true,
-        onNavigate: (dest) => router.push(dest),
-      })
-    }
-
-    prevOrchesRunsRef.current = nextMap
-  }, [conversations, prefs, ready, router, runsById, t])
-
-  // 3) Sync unread & pending-approval badge count (Dock / taskbar / PWA badge / document.title).
+  // 2) Sync unread & pending-approval badge count (Dock / taskbar / PWA badge / document.title).
   const badgeCount = useMemo(() => {
     if (!prefs.enabled) return 0
     let count = 0
@@ -345,11 +271,8 @@ export function NotificationMonitor() {
       }
       count += 1
     }
-    for (const run of Object.values(runsById)) {
-      if (run.pendingConfirm) count += 1
-    }
     return count
-  }, [currentUserId, deviceMetaById, prefs.enabled, prefs.notifySharedActivity, runsById, sessions])
+  }, [currentUserId, deviceMetaById, prefs.enabled, prefs.notifySharedActivity, sessions])
 
   useEffect(() => {
     syncAppBadgeCount(badgeCount)

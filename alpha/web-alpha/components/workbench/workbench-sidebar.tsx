@@ -68,7 +68,6 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuItem,
@@ -81,7 +80,7 @@ import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dia
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import {
   SidebarCollapseButton,
-  SidebarRenameAndDeleteDialogs,
+  SidebarRenameDialog,
   SidebarResizeRail,
   type SidebarResize,
 } from "@/components/workbench/sidebar-chrome"
@@ -90,7 +89,6 @@ import {
   useSidebarStoreBridge,
 } from "@/components/workbench/sidebar-context"
 import { SidebarDeviceRow } from "@/components/workbench/sidebar-device-row"
-import { OrchesConversationList } from "@/components/workbench/sidebar-orches-pane"
 import { SidebarProjectRow } from "@/components/workbench/sidebar-project-row"
 import { SidebarSessionRow } from "@/components/workbench/sidebar-session-row"
 import {
@@ -117,7 +115,6 @@ import type {
   SidebarDrillRouteContext,
   SidebarDrillTarget,
 } from "@/lib/plugins/slot-contracts"
-import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -216,8 +213,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     : null
 
   const [renaming, setRenaming] = useState<{ session: SessionSummary; title: string } | null>(null)
-  const [renamingOrches, setRenamingOrches] = useState<{ id: string; title: string } | null>(null)
-  const [deletingOrches, setDeletingOrches] = useState<{ id: string; title: string } | null>(null)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
@@ -241,8 +236,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [showAllRecent, setShowAllRecent] = useState(false)
   const [showAllProjects, setShowAllProjects] = useState(false)
-
-  const { renameConversation, deleteConversation } = useAssistant()
 
   const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId ?? OFFLINE_PREFS_KEY)
   const onOrchesRoute =
@@ -268,8 +261,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   const isIsolatedDrill = (dev: DeviceRecord) => isRemoteEnc(dev) || isShared(dev)
 
   const orchesEnabled = preferences.orchesEnabled !== false
-  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
-  const assistantPrimary = orchesAssistantEnabled && preferences.assistantPrimary
   const driveQuota = useDriveQuota()
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
@@ -292,8 +283,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     prevTarget,
     isAdmin,
     onAdminRoute: path === "/admin" || path.startsWith("/admin/"),
-    orchesAssistantEnabled,
-    assistantPrimary,
     devices,
     isIsolatedDrill,
   })
@@ -314,27 +303,21 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     target: SidebarDrillTarget | null
     retained: SidebarDrillTarget | null
     syncedPathname: string
-    syncedAssistantEnabled: boolean
   }>(() => {
     const initial = deriveRouteTarget(pathname, null)
     return {
       target: initial,
       retained: initial,
       syncedPathname: pathname,
-      syncedAssistantEnabled: orchesAssistantEnabled,
     }
   })
 
-  if (
-    drillState.syncedPathname !== pathname ||
-    drillState.syncedAssistantEnabled !== orchesAssistantEnabled
-  ) {
+  if (drillState.syncedPathname !== pathname) {
     const nextTarget = deriveRouteTarget(pathname, drillState.target)
     setDrillState({
       target: nextTarget,
       retained: nextTarget ?? drillState.retained,
       syncedPathname: pathname,
-      syncedAssistantEnabled: orchesAssistantEnabled,
     })
   }
 
@@ -356,24 +339,8 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       target: next,
       retained: next,
       syncedPathname: pathname,
-      syncedAssistantEnabled: orchesAssistantEnabled,
     })
     if (nextHref) go(nextHref)
-  }
-
-  const openOrchesDrill = () => {
-    if (!orchesAssistantEnabled) {
-      go("/orches")
-      return
-    }
-    const next: SidebarDrillTarget = { kind: "orches" }
-    setDrillState({
-      target: next,
-      retained: next,
-      syncedPathname: pathname,
-      syncedAssistantEnabled: orchesAssistantEnabled,
-    })
-    go("/orches")
   }
 
   const closeDrill = (shouldGoHome: boolean) => {
@@ -381,7 +348,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       target: null,
       retained: prev.retained,
       syncedPathname: pathname,
-      syncedAssistantEnabled: orchesAssistantEnabled,
     }))
     if (shouldGoHome) go("/")
   }
@@ -865,8 +831,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       routeDeviceId,
       onOrchesRoute,
       orchesEnabled,
-      orchesAssistantEnabled,
-      assistantPrimary,
       driveEnabled,
       activeDriveTransfers,
       showMobileConnect,
@@ -884,12 +848,9 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       go,
       closeOnMobile,
       openDeviceDrill,
-      openOrchesDrill,
       openCreateProject,
       openEditProject,
       openRenameSession: (session) => setRenaming({ session, title: session.title }),
-      openRenameOrches: (conv) => setRenamingOrches(conv),
-      openDeleteOrches: (conv) => setDeletingOrches(conv),
       openPairDevice: (dev) => setSidebarPairDevice(dev),
       setPrefs,
       setProjectExpanded,
@@ -965,7 +926,7 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     </SidebarHeader>
   )
 
-  const devicesSection = (assistantMode: boolean) => (
+  const devicesSection = () => (
     <SidebarGroup>
       <Collapsible
         open={devicesSectionOpen}
@@ -1076,12 +1037,7 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
                 </SidebarMenuItem>
               ) : (
                 devices.map((dev, devIndex) => (
-                  <SidebarDeviceRow
-                    key={dev.id}
-                    device={dev}
-                    index={devIndex}
-                    assistantMode={assistantMode}
-                  />
+                  <SidebarDeviceRow key={dev.id} device={dev} index={devIndex} />
                 ))
               )}
             </SidebarMenu>
@@ -1145,43 +1101,22 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   )
 
   const homePaneContent = useMemo(
-    () =>
-      assistantPrimary ? (
-        <>
-          <SidebarGroup className="pt-0 pb-0">
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <Slot
-                  name="sidebar.nav.top"
-                  props={{ pathname, assistantPrimary, closeOnMobile: stableCloseOnMobile }}
-                />
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-          {devicesSection(true)}
-          <SidebarGroup>
-            <SidebarGroupLabel>{t("assistant.title")}</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <OrchesConversationList />
-            </SidebarGroupContent>
-          </SidebarGroup>
-        </>
-      ) : (
-        <>
-          <SidebarGroup className="pt-0 pb-0">
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <Slot
-                  name="sidebar.nav.top"
-                  props={{ pathname, assistantPrimary, closeOnMobile: stableCloseOnMobile }}
-                />
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
+    () => (
+      <>
+        <SidebarGroup className="pt-0 pb-0">
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <Slot
+                name="sidebar.nav.top"
+                props={{ pathname, closeOnMobile: stableCloseOnMobile }}
+              />
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
 
-          {devicesSection(false)}
+        {devicesSection()}
 
-          {hasPinnedItems && (
+        {hasPinnedItems && (
             <SidebarGroup>
               <Collapsible
                 open={pinnedSectionOpen}
@@ -1460,7 +1395,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     [
       activeAccount,
       activeSessionKey,
-      assistantPrimary,
       desktopMode,
       devices,
       devicesLoaded,
@@ -1497,7 +1431,7 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     renderedTarget === null
       ? "empty"
       : renderedTarget.id
-        ? `${renderedTarget.kind}:${assistantPrimary ? "a" : "c"}:${renderedTarget.id}`
+        ? `${renderedTarget.kind}:${renderedTarget.id}`
         : renderedTarget.kind
 
   const detailPaneContent: React.ReactNode = useMemo(
@@ -1850,21 +1784,10 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
 
       {/* Modals live outside <Sidebar> so on mobile they never nest inside Base UI's <Drawer modal>
           portal (avoiding nested-dialog inert/scroll-lock leaks or premature unmount when the drawer closes). */}
-      <SidebarRenameAndDeleteDialogs
+      <SidebarRenameDialog
         renaming={renaming}
         onChangeRenaming={setRenaming}
         onSubmitRename={() => void submitRename()}
-        renamingOrches={renamingOrches}
-        onChangeRenamingOrches={setRenamingOrches}
-        onSubmitRenameOrches={(target) => renameConversation(target.id, target.title)}
-        deletingOrches={deletingOrches}
-        onCloseDeletingOrches={() => setDeletingOrches(null)}
-        onConfirmDeleteOrches={async (targetId) => {
-          await deleteConversation(targetId)
-          if (pathname === `/orches/${encodeURIComponent(targetId)}`) {
-            router.push("/orches")
-          }
-        }}
       />
 
       <ProjectDialog

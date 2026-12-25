@@ -1704,29 +1704,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const setOrchesEnabled = useCallback(
     async (enabled: boolean) => {
-      await updatePreferences(enabled ? { orchesEnabled: true } : { orchesEnabled: false, assistantPrimary: false })
-    },
-    [updatePreferences],
-  )
-
-  const setOrchesAssistantEnabled = useCallback(
-    async (enabled: boolean) => {
-      await updatePreferences(
-        enabled
-          ? { orchesEnabled: true, orchesAssistantEnabled: true }
-          : { orchesAssistantEnabled: false, assistantPrimary: false },
-      )
-    },
-    [updatePreferences],
-  )
-
-  const setAssistantPrimary = useCallback(
-    async (enabled: boolean) => {
-      await updatePreferences(
-        enabled
-          ? { orchesEnabled: true, orchesAssistantEnabled: true, assistantPrimary: true }
-          : { assistantPrimary: false },
-      )
+      await updatePreferences({ orchesEnabled: enabled })
     },
     [updatePreferences],
   )
@@ -1911,8 +1889,6 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       normalModeDowngradeDevices,
       confirmNormalModeFallback,
       setOrchesEnabled,
-      setOrchesAssistantEnabled,
-      setAssistantPrimary,
       updatePreferences,
       updateDeviceAppearance,
       resetBrowserVault,
@@ -1975,8 +1951,6 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       normalModeDowngradeDevices,
       confirmNormalModeFallback,
       setOrchesEnabled,
-      setOrchesAssistantEnabled,
-      setAssistantPrimary,
       updatePreferences,
       updateDeviceAppearance,
       resetBrowserVault,

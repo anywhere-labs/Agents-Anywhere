@@ -211,14 +211,12 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
 
     // Built-in left sidebar drill panes (with declarative route matching & availability)
     const drillPanes = webKernel.slots.getEntries("sidebar.drill.pane")
-    expect(drillPanes.map((p) => p.key)).toEqual(["admin", "orches", "device"])
+    expect(drillPanes.map((p) => p.key)).toEqual(["admin", "device"])
     const baseRouteCtx = {
       pathname: "/",
       prevTarget: null,
       isAdmin: true,
       onAdminRoute: false,
-      orchesAssistantEnabled: true,
-      assistantPrimary: false,
       devices: [],
       isIsolatedDrill: () => false,
     }
@@ -231,7 +229,6 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
       return null
     }
     expect(matchDrill({ pathname: "/admin/users", onAdminRoute: true })).toEqual({ kind: "admin" })
-    expect(matchDrill({ pathname: "/orches" })).toEqual({ kind: "orches" })
     expect(matchDrill({ pathname: "/sessions/dev-enc/s1" })).toEqual({ kind: "device", id: "dev-enc" })
     expect(matchDrill({ pathname: "/" })).toBeNull()
 

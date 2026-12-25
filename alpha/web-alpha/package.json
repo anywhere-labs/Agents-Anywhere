@@ -31,10 +31,7 @@
   "dependencies": {
     "@anywhere-labs/aap": "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
     "@base-ui/react": "^1.9.0",
-    "@earendil-works/pi-agent-core": "1.5.0",
-    "@earendil-works/pi-ai": "1.5.0",
     "@fontsource/caveat": "^5.2.6",
-    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
     "@luzixu/harmonyos-sans": "0.1.2",
     "@streamdown/cjk": "^1.0.4",
     "@streamdown/code": "^2.0.0",
@@ -51,7 +48,6 @@
     "meshcall": "0.5.4",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
-    "quickjs-emscripten-core": "0.32.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "remark-gfm": "^4.0.1",

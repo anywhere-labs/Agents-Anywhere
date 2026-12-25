@@ -12,8 +12,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Row } from "@/components/workbench/settings-parts"
-import { buildExternalMcpJsonSnippets } from "@/lib/assistant/local-mcp"
-import { resetMcpSessions } from "@/lib/assistant/mcp-client"
+import { buildExternalMcpJsonSnippets } from "@/lib/mcp/local-mcp"
 import type { DesktopBridge, LocalAdminLocalMcpConfig } from "@/lib/platform/desktop"
 import { cn } from "@/lib/utils"
 
@@ -98,7 +97,6 @@ export function LocalMcpRows({
     setToggling(true)
     try {
       await onToggle(next)
-      resetMcpSessions()
       if (!next) {
         setConfig(null)
         setLoadError(null)
@@ -119,7 +117,6 @@ export function LocalMcpRows({
     try {
       const next = await bridge.auth.rotateLocalMcpToken()
       setConfig(next)
-      resetMcpSessions()
       toast.success(t("devices.localMcpRotated"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))

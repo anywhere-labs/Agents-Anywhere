@@ -35,7 +35,7 @@ export interface ShellOverlaysSlotProps {
 
 // ── 2. Left Sidebar ──────────────────────────────────────────────────────────────────────────────────────────────
 
-/** Open-set drill pane identifier (built-ins: `"admin"`, `"orches"`, `"device"`, plus plugins). */
+/** Open-set drill pane identifier (built-ins: `"admin"`, `"device"`, plus plugins). */
 export type SidebarDrillKind = string
 
 export interface SidebarDrillTarget {
@@ -48,8 +48,6 @@ export interface SidebarDrillRouteContext {
   readonly prevTarget: SidebarDrillTarget | null
   readonly isAdmin: boolean
   readonly onAdminRoute: boolean
-  readonly orchesAssistantEnabled: boolean
-  readonly assistantPrimary: boolean
   readonly devices: readonly DeviceRecord[]
   readonly isIsolatedDrill: (dev: DeviceRecord) => boolean
 }
@@ -70,7 +68,6 @@ export interface SidebarDrillPaneSlotProps {
 
 export interface SidebarNavTopSlotProps {
   readonly pathname: string
-  readonly assistantPrimary: boolean
   readonly closeOnMobile: () => void
 }
 

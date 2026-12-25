@@ -21,9 +21,9 @@ import {
   startTokensConnect,
   TOKENS_SITES,
   tokensHostLabel,
-} from "@/lib/assistant/tokens"
+} from "@/lib/providers/tokens"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
-import { useAssistant } from "@/lib/state/assistant-context"
+import { useAccountProviders } from "@/lib/state/account-providers-context"
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000))
@@ -67,7 +67,7 @@ export function TokensConnectDialog({
     canUseDeviceFlow,
     startTokensDeviceConnect,
     cancelTokensDeviceConnect,
-  } = useAssistant()
+  } = useAccountProviders()
 
   const [showCustom, setShowCustom] = useState(false)
   const [customUrl, setCustomUrl] = useState("")

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 
 import { runMobileTokensDeviceFlow } from "@/components/mobile-embed/mobile-tokens-device-flow"
-import { launchTokensAuthorize } from "@/lib/assistant/tokens"
+import { launchTokensAuthorize } from "@/lib/providers/tokens"
 import {
   MobileBridge,
   setMobileBridgeActive,
@@ -17,7 +17,7 @@ import {
   BRIDGE_PROTOCOL_VERSION,
   type WebToNativeMessage,
 } from "@/lib/mobile-embed/protocol"
-import type { TokensDeviceFlowState } from "@/lib/state/assistant-context"
+import type { TokensDeviceFlowState } from "@/lib/state/account-providers-context"
 
 interface MockHttpReply {
   status: number

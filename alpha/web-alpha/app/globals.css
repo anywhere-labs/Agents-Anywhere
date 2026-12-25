@@ -883,13 +883,6 @@ html[data-desktop-platform="win32"] [data-slot="drawer-content"] .desktop-win-ta
 }
 
 /* Keep right-edge floating drawers & sheets below Windows' 56px native titleBarOverlay (— □ ×). */
-html[data-desktop-platform="win32"] [data-orches-sheet][data-swipe-direction="right"] {
-  top: 3.5rem;
-  margin-top: 0.25rem;
-  height: auto;
-  max-height: calc(100dvh - 3.75rem - var(--drawer-inset, 0.75rem));
-}
-
 html[data-desktop-platform="win32"] [data-slot="sheet-content"][data-side="right"] {
   top: 3.5rem;
   height: calc(100% - 3.5rem);
@@ -1091,13 +1084,6 @@ html[data-pwa-wco-right="true"] [data-slot="drawer-content"] .desktop-win-tablis
     color-mix(in oklab, var(--background) 30%, transparent) 50%,
     transparent 100%
   );
-}
-
-html[data-pwa-wco-right="true"] [data-orches-sheet][data-swipe-direction="right"] {
-  top: max(3.5rem, var(--wco-height, 0px));
-  margin-top: 0.25rem;
-  height: auto;
-  max-height: calc(100dvh - max(3.75rem, calc(var(--wco-height, 0px) + 0.25rem)) - var(--drawer-inset, 0.75rem));
 }
 
 html[data-pwa-wco-right="true"] [data-slot="sheet-content"][data-side="right"] {

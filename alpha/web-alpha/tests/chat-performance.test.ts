@@ -27,11 +27,7 @@ function uiValue(headerBlur: boolean): WorkbenchUi {
     openOnboarding: noop,
     requestNormalFallbackConfirm: noop,
     orchesEnabled: true,
-    orchesAssistantEnabled: false,
-    orchesSheetOpen: false,
     headerBlur,
-    toggleOrches: noop,
-    closeOrchesSheet: noop,
     navigateAppRoute: noop,
     setFullscreenExit: noop,
   }

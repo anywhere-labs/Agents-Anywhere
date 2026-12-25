@@ -25,7 +25,8 @@ const nextConfig: NextConfig = mobileEmbed
       turbopack: {
         resolveAlias: {
           "@/components/web-providers": "./components/mobile-embed/web-providers-stub.tsx",
-          "@/lib/state/assistant-context": "./components/mobile-embed/assistant-context-stub.ts",
+          "@/lib/state/account-providers-context":
+            "./components/mobile-embed/account-providers-context-stub.ts",
           "@/lib/storage/idb": "./components/mobile-embed/vault-stub.ts",
           "meshcall/web": "./components/mobile-embed/meshcall-web-stub.ts",
           "@fontsource/caveat/500.css": "./components/mobile-embed/empty-fonts.css",

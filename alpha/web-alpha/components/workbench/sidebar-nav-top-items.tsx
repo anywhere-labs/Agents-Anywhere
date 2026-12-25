@@ -8,75 +8,42 @@
 
 import Link from "next/link"
 import { memo } from "react"
-import { CloudIcon, SmartphoneIcon, SquarePenIcon } from "lucide-react"
+import { CloudIcon, SmartphoneIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
-import { useSidebarActions, useSidebarStore } from "@/components/workbench/sidebar-context"
+import { useSidebarStore } from "@/components/workbench/sidebar-context"
 import { SidebarNewConversationRow } from "@/components/workbench/sidebar-shared"
 import type { SidebarNavTopSlotProps } from "@/lib/plugins/slot-contracts"
-import { useAssistant } from "@/lib/state/assistant-context"
 
 export const SidebarNewChatTopItem = memo(function SidebarNewChatTopItem({
   pathname,
-  assistantPrimary,
   closeOnMobile,
 }: SidebarNavTopSlotProps) {
-  const { t } = useI18n()
-  const { go } = useSidebarActions()
-  const { startNewConversation } = useAssistant()
-
-  if (assistantPrimary) {
-    return (
-      <SidebarMenuItem>
-        <SidebarMenuButton
-          isActive={pathname === "/" || pathname === "/orches"}
-          onClick={async () => {
-            await startNewConversation()
-            go("/orches")
-          }}
-          className="border border-sidebar-border font-medium text-sidebar-foreground shadow-xs hover:bg-sidebar-accent"
-        >
-          <SquarePenIcon />
-          <span className="min-w-0 flex-1 truncate">{t("assistant.newChat")}</span>
-          <kbd className="shrink-0 font-sans text-xs font-normal text-muted-foreground">
-            {isMacPlatform() ? "⌘⇧O" : "Ctrl+Shift+O"}
-          </kbd>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    )
-  }
-
   return <SidebarNewConversationRow pathname={pathname} closeOnMobile={closeOnMobile} />
 })
 
 export const SidebarOrchesTopItem = memo(function SidebarOrchesTopItem({
-  assistantPrimary,
+  closeOnMobile,
 }: SidebarNavTopSlotProps) {
   const { t } = useI18n()
-  const { openOrchesDrill } = useSidebarActions()
-  const { orchesEnabled, orchesAssistantEnabled, onOrchesRoute } = useSidebarStore((st) => ({
+  const { orchesEnabled, onOrchesRoute } = useSidebarStore((st) => ({
     orchesEnabled: st.orchesEnabled,
-    orchesAssistantEnabled: st.orchesAssistantEnabled,
     onOrchesRoute: st.onOrchesRoute,
   }))
 
-  if (assistantPrimary || !orchesEnabled) return null
+  if (!orchesEnabled) return null
 
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={onOrchesRoute} onClick={openOrchesDrill}>
+      <SidebarMenuButton
+        isActive={onOrchesRoute}
+        render={<Link href="/orches" scroll={false} onClick={closeOnMobile} />}
+      >
         <OrchesIcon />
         <span className="min-w-0 flex-1 truncate">{t("shell.navAssistant")}</span>
-        {orchesAssistantEnabled ? (
-          <kbd className="ml-auto font-sans text-xs text-muted-foreground">
-            {isMacPlatform() ? "⌘J" : "Ctrl+J"}
-          </kbd>
-        ) : (
-          <span className="ml-auto font-mono text-xs text-muted-foreground">CLI</span>
-        )}
+        <span className="ml-auto font-mono text-xs text-muted-foreground">CLI</span>
       </SidebarMenuButton>
     </SidebarMenuItem>
   )

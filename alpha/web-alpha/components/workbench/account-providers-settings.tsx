@@ -55,7 +55,7 @@ import {
   resolveAvailableTokensSites,
   startTokensConnect,
   tokensBillingUrl,
-} from "@/lib/assistant/tokens"
+} from "@/lib/providers/tokens"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge } from "@/lib/platform/desktop"
@@ -67,7 +67,7 @@ import {
   TOKENS_PROFILE_ID,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
-import { useAssistant } from "@/lib/state/assistant-context"
+import { useAccountProviders } from "@/lib/state/account-providers-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -116,7 +116,7 @@ export function AccountProvidersSettings({
     syncProvidersNow,
     encryptionEnabled,
     encryptionUnlocked,
-  } = useAssistant()
+  } = useAccountProviders()
 
   const [internalEditorMode, setInternalEditorMode] = useState<ProviderEditorMode>(null)
   const isControlledEditor = controlledEditorMode !== undefined || onEditorModeChange !== undefined

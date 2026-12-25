@@ -267,8 +267,8 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       "lib/plugins/mobile-embed-host-plugin.tsx",
     ]) {
       const src = readFileSync(path.join(root, rel), "utf8")
-      if (/from\s+["']@\/(?:components\/desktop|lib\/storage\/idb|lib\/state\/assistant-context|lib\/plugins\/desktop-host-plugin)/.test(src)) {
-        offenders.push(`${rel}: mobile-embed plugin must not import Desktop, IDB Vault, or Orches modules`)
+      if (/from\s+["']@\/(?:components\/desktop|lib\/storage\/idb|lib\/state\/account-providers-context|lib\/plugins\/desktop-host-plugin)/.test(src)) {
+        offenders.push(`${rel}: mobile-embed plugin must not import Desktop, IDB Vault, or Account Providers modules`)
       }
     }
 
@@ -319,7 +319,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const viewKeys = desktopKernel.slots.getEntries("sidepanel.view").map((e) => e.key).sort()
     expect(viewKeys).toEqual(["blank", "browser", "diff", "file", "files", "subagent", "terminal"])
     const drillEntries = desktopKernel.slots.getEntries("sidebar.drill.pane")
-    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device", "orches"])
+    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device"])
     for (const entry of drillEntries) {
       expect(typeof entry.meta.matchRoute).toBe("function")
       expect(typeof entry.meta.isAvailable).toBe("function")
@@ -357,7 +357,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     // 6a. Refactored shells stay locked at their post-refactor ceilings
     const refactoredShellCaps: ReadonlyArray<readonly [string, number]> = [
       ["components/conversation/side-panel.tsx", 720],
-      ["components/workbench/workbench-shell.tsx", 800],
+      ["components/workbench/workbench-shell.tsx", 660],
       ["components/workbench/settings-dialog.tsx", 1220],
     ]
     const violations: string[] = []
@@ -392,16 +392,14 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     // Pre-existing legacy files > 1,000 lines are frozen below; lower or remove entries as each is refactored!
     const NEW_FILE_MAX_LINES = 1000
     const legacyCeilings = new Map<string, number>([
-      ["components/workbench/workbench-sidebar.tsx", 1950],
+      ["components/workbench/workbench-sidebar.tsx", 1870],
       ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 3300],
-      ["lib/state/assistant-context.tsx", 3250],
       ["lib/state/workbench-provider.tsx", 2000],
       ["lib/api/control-http.ts", 2400],
       ["components/workbench/file-browser.tsx", 2300],
       ["app/(workbench)/devices/[deviceId]/page.tsx", 2300],
       ["components/conversation/side-browser-view.tsx", 2000],
       ["components/workbench/agent-models.tsx", 1900],
-      ["components/orches/orches-workspace.tsx", 1850],
       ["lib/types/v3.ts", 1850],
       ["components/workbench/device-settings-dialog.tsx", 1800],
       ["lib/workbench/tree.ts", 1650],
@@ -423,14 +421,12 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       ["lib/drive/transfers-context.tsx", 1250],
       ["components/workbench/settings-dialog.tsx", 1220],
       ["lib/mobile-embed/bridge.ts", 1200],
-      ["components/orches/orches-side-panel.tsx", 1200],
       ["components/orches/orches-cli-landing.tsx", 1200],
       ["components/conversation/thread.tsx", 1200],
       ["lib/aap/timeline-adapter.ts", 1150],
       ["lib/mesh/tunnel/device-api.ts", 1150],
       ["components/conversation/composer.tsx", 1150],
       ["components/conversation/approval-dock.tsx", 1100],
-      ["lib/assistant/sync.ts", 1100],
       ["lib/workbench/project-list-state.ts", 1100],
       ["app/(workbench)/admin/page.tsx", 1100],
       ["lib/providers/gateway.ts", 1100],

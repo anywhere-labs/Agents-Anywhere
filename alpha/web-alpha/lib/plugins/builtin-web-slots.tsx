@@ -16,7 +16,6 @@ import {
   SidebarNewChatTopItem,
   SidebarOrchesTopItem,
 } from "@/components/workbench/sidebar-nav-top-items"
-import { SidebarOrchesDrillPane } from "@/components/workbench/sidebar-orches-pane"
 import { getDefaultSlotRegistry, type SlotRegistry } from "@/lib/kernel"
 import { registerBuiltinSidePanelSlots } from "./builtin-sidepanel-slots"
 
@@ -40,36 +39,12 @@ export function registerBuiltinWebSlots(registry: SlotRegistry): void {
   registry.register(
     {
       name: "sidebar.drill.pane",
-      key: "orches",
+      key: "device",
       order: 20,
       meta: {
-        matchRoute: ({ pathname, orchesAssistantEnabled, assistantPrimary }) => {
-          const isOrches =
-            pathname === "/orches" || pathname.startsWith("/orches/") || pathname === "/assistant"
-          return orchesAssistantEnabled && !assistantPrimary && isOrches ? { kind: "orches" } : null
-        },
-        isAvailable: (_target, { orchesAssistantEnabled, assistantPrimary }) =>
-          orchesAssistantEnabled && !assistantPrimary,
-      },
-    },
-    SidebarOrchesDrillPane,
-  )
-  registry.register(
-    {
-      name: "sidebar.drill.pane",
-      key: "device",
-      order: 30,
-      meta: {
-        matchRoute: ({ pathname, prevTarget, assistantPrimary, devices, isIsolatedDrill }) => {
+        matchRoute: ({ pathname, prevTarget, devices, isIsolatedDrill }) => {
           const m = /^\/(?:sessions|devices)\/([^/]+)/.exec(pathname)
           const devId = m ? decodeURIComponent(m[1]) : null
-          if (assistantPrimary) {
-            return devId
-              ? { kind: "device", id: devId }
-              : prevTarget?.kind === "device"
-                ? prevTarget
-                : null
-          }
           if (devId) {
             const routeDev = devices.find((d) => d.id === devId)
             return !routeDev || isIsolatedDrill(routeDev) ? { kind: "device", id: devId } : null
@@ -79,11 +54,11 @@ export function registerBuiltinWebSlots(registry: SlotRegistry): void {
           }
           return null
         },
-        isAvailable: (target, { devices, assistantPrimary, isIsolatedDrill }) => {
+        isAvailable: (target, { devices, isIsolatedDrill }) => {
           if (!target.id) return false
           const dev = devices.find((d) => d.id === target.id)
           if (!dev) return false
-          return assistantPrimary || isIsolatedDrill(dev)
+          return isIsolatedDrill(dev)
         },
       },
     },

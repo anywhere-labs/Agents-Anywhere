@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 
 import { AgentModels } from "@/components/workbench/agent-models"
 import { VendorModelFilterPanel, summarizeVisibleVendors } from "@/components/workbench/vendor-model-filter"
-import { formatTokensUsdBalance } from "@/lib/assistant/tokens"
+import { formatTokensUsdBalance } from "@/lib/providers/tokens"
 import { translate } from "@/lib/i18n"
 import type { ModelProviderProfile } from "@/lib/providers/gateway"
 import {

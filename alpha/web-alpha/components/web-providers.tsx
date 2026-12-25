@@ -15,7 +15,7 @@ import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { useHostEnv, useKernelPlugin, WebKernelProvider } from "@/lib/kernel"
 import { registerBuiltinWebSlots } from "@/lib/plugins/builtin-web-slots"
 import { DesktopHostPlugin } from "@/lib/plugins/desktop-host-plugin"
-import { AssistantProvider } from "@/lib/state/assistant-context"
+import { AccountProvidersProvider } from "@/lib/state/account-providers-context"
 import { WorkbenchProvider } from "@/lib/state/workbench-provider"
 
 /** Mounts `DesktopHostPlugin` post-hydration from the kernel's unified `hostEnv` truth source (zero SSR mismatch). */
@@ -58,13 +58,13 @@ export function WebProviders({ children }: { children: ReactNode }) {
           <TooltipProvider>
             <WorkbenchProvider>
               <DriveTransfersProvider>
-                <AssistantProvider>
+                <AccountProvidersProvider>
                   <HtmlLang />
                   <DesktopHostSync />
                   {children}
                   <WebContextMenuHost />
                   <Toaster position="bottom-right" />
-                </AssistantProvider>
+                </AccountProvidersProvider>
               </DriveTransfersProvider>
             </WorkbenchProvider>
           </TooltipProvider>

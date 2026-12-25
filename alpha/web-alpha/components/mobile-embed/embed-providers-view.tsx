@@ -20,7 +20,7 @@ import type {
 } from "@/components/workbench/model-profile-editor"
 import { SettingsSyncPinSection } from "@/components/workbench/settings-sync-pin"
 import type { BridgeRoute, NativeBarAction } from "@/lib/mobile-embed/protocol"
-import { MobileProvidersScope } from "@/lib/state/assistant-context"
+import { MobileProvidersScope } from "@/lib/state/account-providers-context"
 
 export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()

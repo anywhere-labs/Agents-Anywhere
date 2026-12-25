@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { computeConversationHash, generateDek, wrapDekWithPassword } from "@/lib/assistant/crypto"
+import { computeProviderHash, generateDek, wrapDekWithPassword } from "@/lib/providers/crypto"
 import { transferAttachment, type TransferPorts } from "@/lib/attachments/transfer"
 import {
   hasSubtleCrypto,
@@ -41,7 +41,7 @@ describe("insecure-context WebCrypto fallbacks (non-localhost HTTP)", () => {
     expect(seen.size).toBe(32)
   })
 
-  it("computes SHA-256 bytes, base64url (PKCE), SAS codes, fingerprints, and conversation hashes without crypto.subtle", async () => {
+  it("computes SHA-256 bytes, base64url (PKCE), SAS codes, fingerprints, and provider hashes without crypto.subtle", async () => {
     stubInsecureOriginCrypto()
     expect(hasSubtleCrypto()).toBe(false)
 
@@ -76,8 +76,14 @@ describe("insecure-context WebCrypto fallbacks (non-localhost HTTP)", () => {
     const fp = await formatKeyFingerprint(pub)
     expect(fp.split(" ")).toHaveLength(8)
 
-    const convHash = await computeConversationHash("hello", [], null)
-    expect(convHash).toMatch(/^[0-9a-f]{32}$/)
+    const provHash = await computeProviderHash({
+      name: "Shared Gateway",
+      base_url: "https://relay.example.com/v1",
+      api_format: "openai-completions",
+      api_key: "sk-test",
+      models: ["gpt-5"],
+    })
+    expect(provHash).toMatch(/^[0-9a-f]{32}$/)
   })
 
   it("throws actionable WebCryptoUnavailableError for AES-GCM / PBKDF2 operations instead of raw TypeError", async () => {
