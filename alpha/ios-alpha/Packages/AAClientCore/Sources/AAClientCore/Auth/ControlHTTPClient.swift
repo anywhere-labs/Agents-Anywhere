@@ -67,9 +67,9 @@ public enum ControlHTTPError: Error, LocalizedError, Sendable, Hashable {
 /// used by the `aa.native/3` bridge so WebView Drive/Previews calls never see raw Bearer tokens.
 public struct ControlHTTPClient: Sendable {
     public let baseURL: URL
-    private let session: URLSession
+    private let httpService: any HttpService
 
-    public init(baseURL: URL, session: URLSession = .shared) throws {
+    public init(baseURL: URL, httpService: any HttpService) throws {
         guard let scheme = baseURL.scheme?.lowercased(), scheme == "http" || scheme == "https", baseURL.host != nil else {
             throw ControlHTTPError.invalidServerURL(baseURL.absoluteString)
         }
@@ -78,15 +78,31 @@ public struct ControlHTTPClient: Sendable {
             throw ControlHTTPError.invalidServerURL(baseURL.absoluteString)
         }
         self.baseURL = normalized
-        self.session = session
+        self.httpService = httpService
     }
 
-    public init(serverURLString: String, session: URLSession = .shared) throws {
+    public init(baseURL: URL, session: URLSession = .shared) throws {
+        try self.init(baseURL: baseURL, httpService: URLSessionHttpService(session: session))
+    }
+
+    public init(serverURLString: String, httpService: any HttpService) throws {
         let trimmed = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed) else {
             throw ControlHTTPError.invalidServerURL(trimmed)
         }
-        try self.init(baseURL: url, session: session)
+        try self.init(baseURL: url, httpService: httpService)
+    }
+
+    public init(serverURLString: String, session: URLSession = .shared) throws {
+        try self.init(serverURLString: serverURLString, httpService: URLSessionHttpService(session: session))
+    }
+
+    public static func fromScope(_ scope: Scope, baseURL: URL) throws -> ControlHTTPClient {
+        try ControlHTTPClient(baseURL: baseURL, httpService: scope.require(PeripheralKeys.http))
+    }
+
+    public static func fromScope(_ scope: Scope, serverURLString: String) throws -> ControlHTTPClient {
+        try ControlHTTPClient(serverURLString: serverURLString, httpService: scope.require(PeripheralKeys.http))
     }
 
     /// Validates that `relativePath` is strictly relative to `baseURL` (starts with `/`, no scheme,
@@ -122,8 +138,8 @@ public struct ControlHTTPClient: Sendable {
 
     // MARK: - Auth
 
-    public func authConfig() async throws -> AuthConfigResponse {
-        try await requestJSON(method: "GET", path: "/auth/config", as: AuthConfigResponse.self)
+    public func authConfig(scope: Scope? = nil) async throws -> AuthConfigResponse {
+        try await requestJSON(method: "GET", path: "/auth/config", scope: scope, as: AuthConfigResponse.self)
     }
 
     public func login(email: String, password: String, clientID: String, platform: String = "ios") async throws -> AuthTokenResponse {
@@ -254,41 +270,34 @@ public struct ControlHTTPClient: Sendable {
         )
     }
 
-    public func pollDeviceFlow(deviceCode: String) async throws -> DeviceFlowPollOutcome {
+    public func pollDeviceFlow(deviceCode: String, scope: Scope? = nil) async throws -> DeviceFlowPollOutcome {
         struct Body: Encodable { let device_code: String }
         struct PendingBody: Decodable {
             let status: String?
             let interval: Int?
         }
-        let url = try endpointURL("/auth/device/poll")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try JSONEncoder().encode(Body(device_code: deviceCode))
-
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
-            throw ControlHTTPError.network(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ControlHTTPError.network("Invalid HTTP response")
-        }
-        switch http.statusCode {
+        let bodyData = try JSONEncoder().encode(Body(device_code: deviceCode))
+        let resp = try await executeRaw(
+            method: "POST",
+            path: "/auth/device/poll",
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: bodyData,
+            accessToken: nil,
+            scope: scope
+        )
+        switch resp.status {
         case 200:
-            let tokens = try JSONDecoder().decode(AuthTokenResponse.self, from: data)
+            let tokens = try JSONDecoder().decode(AuthTokenResponse.self, from: resp.body)
             return .approved(tokens)
         case 202, 400:
-            let parsed = try? JSONDecoder().decode(PendingBody.self, from: data)
+            let parsed = try? JSONDecoder().decode(PendingBody.self, from: resp.body)
             return .pending(interval: max(1, parsed?.interval ?? 2))
         case 403:
             return .denied
         case 410:
             return .expired
         default:
-            throw parseHTTPError(status: http.statusCode, data: data)
+            throw parseHTTPError(status: resp.status, data: resp.body)
         }
     }
 
@@ -652,17 +661,15 @@ public struct ControlHTTPClient: Sendable {
         relativePath: String,
         headers: [String: String] = [:],
         body: Data? = nil,
-        accessToken: String?
+        accessToken: String?,
+        scope: Scope? = nil
     ) async throws -> ProxiedHTTPResponse {
         let allowedMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
         let upper = method.uppercased()
         guard allowedMethods.contains(upper) else {
             throw ControlHTTPError.invalidRelativePath("Unsupported HTTP method: \(method)")
         }
-        let url = try endpointURL(relativePath)
-        var req = URLRequest(url: url)
-        req.httpMethod = upper
-        req.httpBody = body
+        var sanitizedHeaders: [String: String] = [:]
         for (key, value) in headers {
             let lower = key.lowercased()
             // Never let WebView override auth/host/cookie headers.
@@ -670,27 +677,17 @@ public struct ControlHTTPClient: Sendable {
             if key.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F }) || value.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F }) {
                 continue
             }
-            req.setValue(value, forHTTPHeaderField: key)
+            sanitizedHeaders[key] = value
         }
-        if let accessToken {
-            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        }
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch {
-            throw ControlHTTPError.network(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ControlHTTPError.network("Invalid HTTP response")
-        }
-        var outHeaders: [String: String] = [:]
-        for (k, v) in http.allHeaderFields {
-            if let ks = k as? String, let vs = v as? String {
-                outHeaders[ks.lowercased()] = vs
-            }
-        }
-        return ProxiedHTTPResponse(status: http.statusCode, headers: outHeaders, body: data)
+        let resp = try await executeRaw(
+            method: upper,
+            path: relativePath,
+            headers: sanitizedHeaders,
+            body: body,
+            accessToken: accessToken,
+            scope: scope
+        )
+        return ProxiedHTTPResponse(status: resp.status, headers: resp.headers, body: resp.body)
     }
 
     // MARK: - Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)
@@ -795,16 +792,18 @@ public struct ControlHTTPClient: Sendable {
         method: String,
         path: String,
         accessToken: String? = nil,
+        scope: Scope? = nil,
         as type: Response.Type
     ) async throws -> Response {
-        let url = try endpointURL(path)
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let accessToken {
-            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        }
-        return try await sendAndDecode(req, as: type)
+        let resp = try await executeRaw(
+            method: method,
+            path: path,
+            headers: ["Accept": "application/json"],
+            body: nil,
+            accessToken: accessToken,
+            scope: scope
+        )
+        return try decodeResponse(resp, as: type)
     }
 
     private func requestJSON<Body: Encodable, Response: Decodable>(
@@ -812,37 +811,61 @@ public struct ControlHTTPClient: Sendable {
         path: String,
         accessToken: String? = nil,
         body: Body,
+        scope: Scope? = nil,
         as type: Response.Type
     ) async throws -> Response {
-        let url = try endpointURL(path)
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let accessToken {
-            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        }
-        req.httpBody = try JSONEncoder().encode(body)
-        return try await sendAndDecode(req, as: type)
+        let encodedBody = try JSONEncoder().encode(body)
+        let resp = try await executeRaw(
+            method: method,
+            path: path,
+            headers: ["Content-Type": "application/json", "Accept": "application/json"],
+            body: encodedBody,
+            accessToken: accessToken,
+            scope: scope
+        )
+        return try decodeResponse(resp, as: type)
     }
 
-    private func sendAndDecode<Response: Decodable>(_ request: URLRequest, as type: Response.Type) async throws -> Response {
-        let (data, response): (Data, URLResponse)
+    private func executeRaw(
+        method: String,
+        path: String,
+        headers: [String: String],
+        body: Data?,
+        accessToken: String?,
+        scope: Scope?
+    ) async throws -> HttpResponse {
+        let url = try endpointURL(path)
+        var mergedHeaders = headers
+        if let accessToken {
+            mergedHeaders["Authorization"] = "Bearer \(accessToken)"
+        }
+        let req = HttpRequest(
+            method: method,
+            url: url.absoluteString,
+            headers: mergedHeaders,
+            body: body
+        )
         do {
-            (data, response) = try await session.data(for: request)
+            return try await httpService.request(req, scope: scope)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            throw CancellationError()
+        } catch let err as ControlHTTPError {
+            throw err
         } catch {
             throw ControlHTTPError.network(error.localizedDescription)
         }
-        guard let http = response as? HTTPURLResponse else {
-            throw ControlHTTPError.network("Invalid HTTP response")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw parseHTTPError(status: http.statusCode, data: data)
+    }
+
+    private func decodeResponse<Response: Decodable>(_ resp: HttpResponse, as type: Response.Type) throws -> Response {
+        guard resp.isSuccessful else {
+            throw parseHTTPError(status: resp.status, data: resp.body)
         }
         do {
-            return try JSONDecoder().decode(Response.self, from: data)
+            return try JSONDecoder().decode(Response.self, from: resp.body)
         } catch {
-            throw ControlHTTPError.serverError(status: http.statusCode, code: "decode_error", message: error.localizedDescription)
+            throw ControlHTTPError.serverError(status: resp.status, code: "decode_error", message: error.localizedDescription)
         }
     }
 

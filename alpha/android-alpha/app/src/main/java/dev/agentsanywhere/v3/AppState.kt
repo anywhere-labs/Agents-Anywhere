@@ -82,6 +82,10 @@ import dev.agentsanywhere.v3.core.push.PushSyncState
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.OkHttpService
+import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
+import dev.agentsanywhere.v3.core.services.SystemClockService
+import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
@@ -175,8 +179,14 @@ class AppState(
     private var cacheHydrationJob: Job? = null
 
     val secureStore = KeystoreSecureStore(app)
+    val peripheralServices = mountPeripheralServices(
+        scope = appScope,
+        http = OkHttpService(ioDispatcher = ioDispatcher),
+        secretStore = SecureStoreAdapter(secureStore, ioDispatcher = ioDispatcher),
+        clock = SystemClockService(),
+    )
     val identityStore = ClientIdentityStore(secureStore)
-    val auth = AuthSession(secureStore)
+    val auth = AuthSession.fromScope(appScope, fallbackSecureStore = secureStore)
     val liveUpdates = LiveUpdateManager(app)
 
     internal val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)

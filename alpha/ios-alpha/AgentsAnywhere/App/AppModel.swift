@@ -631,11 +631,19 @@ final class AppModel {
 
     init(secrets: any SecretStore = KeychainStore()) {
         self.secrets = secrets
+        let appScope = Scope.root("app")
+        _ = try? mountPeripheralServices(
+            appScope,
+            http: URLSessionHttpService(),
+            secretStore: LegacySecretStoreAdapter(store: secrets),
+            clock: SystemClockService()
+        )
         let identity = ClientIdentityStore(store: secrets)
         let trust = TrustStore(store: secrets)
         let lanStore = LanDeviceStore(store: secrets)
         let lanPairing = LanPairingCoordinator(identity: identity, trust: trust, lanStore: lanStore)
-        let auth = AuthSession(store: secrets, identity: identity)
+        let auth = (try? AuthSession.fromScope(appScope, identity: identity, fallbackStore: secrets))
+            ?? AuthSession(store: secrets, identity: identity)
         let control = ControlPlaneClient(auth: auth)
         let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity)
         let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
@@ -644,7 +652,6 @@ final class AppModel {
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let appScope = Scope.root("app")
         let notificationDedup = SharedNotificationEventDedup()
         let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
         let telemetry = Self.makeTelemetryReporter(auth: auth)
