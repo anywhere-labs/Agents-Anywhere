@@ -534,6 +534,9 @@ export function DriveTransfersProvider({ children }: { children: ReactNode }) {
           )
         } catch (err) {
           if (disposed || abort.signal.aborted) break
+          if (err instanceof ControlApiError && err.code === "sse_unsupported") {
+            break
+          }
           if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
             remoteUnsupportedRef.current = true
             break

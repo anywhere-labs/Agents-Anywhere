@@ -6,9 +6,9 @@
  * mounts compose safely under React 19 StrictMode without ever dropping an active host binding.
  */
 
-import { CallCancelledError, MeshCallError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
+import { CallCancelledError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
 
-import type { ControlHttpResponse } from "@/lib/api/control-http"
+import { ControlApiError, type ControlHttpResponse } from "@/lib/api/control-http"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type {
   TerminalAttachRequest,
@@ -94,7 +94,7 @@ export class HostRegistry {
         const invoke = (bundle: HostCapabilitiesBundle) => {
           if (!bundle.http.openEventStream) {
             return Promise.reject(
-              new MeshCallError("unimplemented", "openEventStream not supported by active host"),
+              new ControlApiError(405, "sse_unsupported", "openEventStream not supported by active host"),
             )
           }
           return bundle.http.openEventStream(relativePath, init)

@@ -26,7 +26,11 @@ import {
   useAccountProviders,
 } from "@/components/mobile-embed/account-providers-context-stub"
 import { MobileEmbedProviders } from "@/components/mobile-embed/mobile-embed-providers"
-import { createHostDeviceSharesClient } from "@/lib/api/host-http-client"
+import { ControlApiError } from "@/lib/api/control-http"
+import {
+  createHostDeviceSharesClient,
+  createHostDriveTransfersClient,
+} from "@/lib/api/host-http-client"
 import { DriveTransfersProvider, useDriveTransfers } from "@/lib/drive/transfers-context"
 import {
   createDeferredRpcDuplex,
@@ -1831,5 +1835,24 @@ describe("Host HTTP typed helpers (resolvePreviewOpenUrl & createHostDeviceShare
       { method: "DELETE", path: "/devices/dev_9/shares/invites/inv_1" },
       { method: "DELETE", path: "/devices/dev_9/shares/me" },
     ])
+  })
+
+  it("rejects streamDriveTransferEvents with ControlApiError(405, sse_unsupported) when active host lacks openEventStream", async () => {
+    const bridge = new MobileBridge({ window: null, transport: "ios", send: () => undefined })
+    const kernel = createWebKernel({ mode: "mobile-embed" })
+    const mounted = await kernel.usePlugin(MobileBridgeHostPlugin, { bridge })
+    try {
+      const client = createHostDriveTransfersClient(kernel.host.http)
+      const abort = new AbortController()
+      await expect(
+        client.streamDriveTransferEvents(() => undefined, abort.signal),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ControlApiError && err.status === 405 && err.code === "sse_unsupported",
+      )
+    } finally {
+      await mounted.dispose()
+      await kernel.dispose()
+    }
   })
 })
