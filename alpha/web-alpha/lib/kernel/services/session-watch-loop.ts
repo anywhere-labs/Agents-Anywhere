@@ -23,6 +23,7 @@ import type {
 } from "./session-runtime-types"
 
 const DEFAULT_HEALTHY_WATCH_RESET_MS = 10_000
+const DEFAULT_FIRST_EVENT_TIMEOUT_MS = 25_000
 const DEFAULT_SUMMARY_FALLBACK_MS = 600
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -58,6 +59,7 @@ export function createSessionWatchController(opts: {
 }): SessionWatchController {
   const { timeline, store, ports, isDisposed } = opts
   const healthyResetMs = ports.timings?.healthyWatchResetMs ?? DEFAULT_HEALTHY_WATCH_RESET_MS
+  const firstEventTimeoutMs = ports.timings?.firstEventTimeoutMs ?? DEFAULT_FIRST_EVENT_TIMEOUT_MS
   const backoffFn =
     ports.timings?.watchBackoffMs ?? ((n: number) => jitteredBackoffMs(n, 1000, 30_000))
 
@@ -89,15 +91,45 @@ export function createSessionWatchController(opts: {
       let everConnected = false
       while (!abort.signal.aborted && !isDisposed()) {
         const streamStartedAt = Date.now()
+        const attemptAbort = new AbortController()
+        const onOuterAbort = () => attemptAbort.abort()
+        abort.signal.addEventListener("abort", onOuterAbort, { once: true })
+        let timedOutWaitingFirstEvent = false
+        let firstEventTimer: ReturnType<typeof setTimeout> | null = null
+        const clearFirstEventTimer = () => {
+          if (firstEventTimer !== null) {
+            clearTimeout(firstEventTimer)
+            firstEventTimer = null
+          }
+        }
+        if (Number.isFinite(firstEventTimeoutMs) && firstEventTimeoutMs > 0) {
+          const deadline = Date.now() + firstEventTimeoutMs
+          const arm = (delayMs: number) => {
+            firstEventTimer = setTimeout(() => {
+              const remaining = deadline - Date.now()
+              if (remaining > 0) {
+                arm(remaining)
+                return
+              }
+              firstEventTimer = null
+              if (!attemptAbort.signal.aborted && !abort.signal.aborted && !isDisposed()) {
+                timedOutWaitingFirstEvent = true
+                attemptAbort.abort()
+              }
+            }, delayMs)
+          }
+          arm(firstEventTimeoutMs)
+        }
         try {
           if (attempt > 0 || everConnected) store.patch({ reconnecting: true })
           let connected = false
-          for await (const ev of ports.watchSession(abort.signal)) {
+          for await (const ev of ports.watchSession(attemptAbort.signal)) {
             if (abort.signal.aborted || isDisposed()) break
             everConnected = true
             if (Date.now() - streamStartedAt >= healthyResetMs) attempt = 0
             if (!connected) {
               connected = true
+              clearFirstEventTimer()
               store.patch({
                 connecting: false,
                 reconnecting: false,
@@ -107,21 +139,47 @@ export function createSessionWatchController(opts: {
             }
             timeline.applyBatched(ev)
           }
+          clearFirstEventTimer()
           timeline.flush()
-        } catch (err) {
-          timeline.flush()
-          if (abort.signal.aborted || isDisposed()) return
-          const classified = classifySessionWatchError(err)
-          if (classified.terminal) {
+          if (timedOutWaitingFirstEvent && !abort.signal.aborted && !isDisposed()) {
             store.patch({
               connecting: false,
-              reconnecting: false,
-              reconnectAttempt: 0,
-              connectError: classified,
+              connectError: {
+                code: "watch_timeout",
+                message: `Timed out waiting for session snapshot after ${firstEventTimeoutMs}ms`,
+                terminal: false,
+              },
             })
-            return
           }
-          store.patch({ connecting: false, connectError: classified })
+        } catch (err) {
+          clearFirstEventTimer()
+          timeline.flush()
+          if (abort.signal.aborted || isDisposed()) return
+          if (timedOutWaitingFirstEvent) {
+            store.patch({
+              connecting: false,
+              connectError: {
+                code: "watch_timeout",
+                message: `Timed out waiting for session snapshot after ${firstEventTimeoutMs}ms`,
+                terminal: false,
+              },
+            })
+          } else {
+            const classified = classifySessionWatchError(err)
+            if (classified.terminal) {
+              store.patch({
+                connecting: false,
+                reconnecting: false,
+                reconnectAttempt: 0,
+                connectError: classified,
+              })
+              return
+            }
+            store.patch({ connecting: false, connectError: classified })
+          }
+        } finally {
+          clearFirstEventTimer()
+          abort.signal.removeEventListener("abort", onOuterAbort)
         }
         if (abort.signal.aborted || isDisposed()) return
         if (Date.now() - streamStartedAt >= healthyResetMs) attempt = 0

@@ -8,6 +8,10 @@
 
 - 手机端直接连接 Tokens Anywhere（设备授权码登录）需要 Server v3 执行 `v3_16` 数据库迁移（仅在 Tokens 连接表新增可空列，不改写已有数据，兼容旧版客户端与已有连接）。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
 
+### Codex 与 Claude
+
+- 修复 Codex 桌面端远程控制桥接容易断连、断连后打开对话长时间转圈卡死及对面新开对话无法实时同步的问题：升级本地 `codex-bridge` 至 `0.2.1`（持久化绑定并在失效时自动触发重注册、重连秒替半开旧连接、非阻塞转发避免误杀心跳、支持多端并存不互踢），桌面桥接假死或超时时自动摘除并降级至本机服务秒开历史且补齐首帧超时保护，同时在对话列表订阅期间主动重连桥接并监听本地变更，实现 Codex Desktop / CLI 与 Agents Anywhere 间新开、改名与归档对话的双向实时同步。（[#1398](https://github.com/anywhere-labs/Agents-Anywhere/pull/1398)）
+
 ### iOS
 
 - 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过系统内置浏览器打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）

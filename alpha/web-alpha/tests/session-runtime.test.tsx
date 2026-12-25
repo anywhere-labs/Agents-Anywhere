@@ -631,4 +631,66 @@ describe("Per-session Cordis child Fiber runtime", () => {
       await flushTicks(30)
     })
   })
+
+  it("aborts a stalled watchSession after firstEventTimeoutMs, exposes watch_timeout, and retries cleanly", async () => {
+    const kernel = createWebKernel({ mode: "web" })
+    await kernel.ready
+
+    let attempts = 0
+    let firstAborted = false
+    const seenErrors: Array<{ code: string; message: string }> = []
+
+    const fake = createFakePorts({
+      async *watchSession(signal) {
+        attempts += 1
+        if (attempts === 1) {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                firstAborted = true
+                resolve()
+              },
+              { once: true },
+            )
+          })
+          return
+        }
+        yield makeSnapshotEvent(makeSession("sess-timeout-recover", "Loaded After Retry"))
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+      },
+      timings: {
+        firstEventTimeoutMs: 40,
+        watchBackoffMs: () => 15,
+      },
+    })
+
+    const rt = mountSessionRuntime(kernel.ctx, {
+      deviceId: "dev-1",
+      sessionId: "sess-timeout-recover",
+      initialRemoteLayout: null,
+      ports: fake.ports,
+    })
+    const unsub = rt.store.subscribe(() => {
+      const err = rt.store.getSnapshot().connectError
+      if (err) seenErrors.push({ code: err.code, message: err.message })
+    })
+
+    rt.syncWatch({ transportReady: true, offline: false, paired: true, deviceKey: "dev-1" })
+    await flushTicks(120)
+    unsub()
+
+    expect(firstAborted).toBe(true)
+    expect(attempts).toBe(2)
+    expect(seenErrors.some((e) => e.code === "watch_timeout")).toBe(true)
+    expect(rt.store.getSnapshot().connecting).toBe(false)
+    expect(rt.store.getSnapshot().reconnecting).toBe(false)
+    expect(rt.store.getSnapshot().connectError).toBeNull()
+    expect(rt.timeline.get().session?.title).toBe("Loaded After Retry")
+
+    await rt.dispose()
+    await kernel.dispose()
+  })
 })
