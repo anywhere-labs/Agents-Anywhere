@@ -538,8 +538,12 @@ extension AppModel {
     /// against the current set of online accessible devices. Streams stay active while the workspace
     /// is active (signed-in cloud or LAN-only mode) and in the foreground.
     func syncDeviceSessionWatchers(forceRestart: Bool = false) {
-        guard hasActiveWorkspace, isAppInForeground else {
+        guard hasActiveWorkspace else {
             stopAllDeviceSessionWatchers()
+            return
+        }
+        guard isAppInForeground else {
+            workspaceSyncService.pauseAllWatchLoopsForBackground()
             return
         }
         syncDeviceTopologyDomain()

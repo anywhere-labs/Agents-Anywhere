@@ -109,10 +109,15 @@ class ArchitectureRatchetTest {
         val allowedSyncStateMachineOwners = setOf(
             "core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/ConversationSyncService.kt",
         )
+        val allowedDeviceScopeOwners = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/topology/DeviceTopologyService.kt",
+        )
         val fallbackTrueRegex = Regex("""fallbackToRoot\s*=\s*true""")
+        val deviceScopeForkRegex = Regex("""(?:fork\(|name\s*=\s*)"device:""")
 
         val violations = mutableListOf<String>()
         var observedProcessRoot = false
+        var observedDeviceScopeOwner = false
         for (file in ktFiles.sortedBy { it.invariantSeparatorsPath }) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val content = file.readText()
@@ -128,8 +133,24 @@ class ArchitectureRatchetTest {
             if (content.contains("ConversationSyncStateMachine()") && rel !in allowedSyncStateMachineOwners) {
                 violations += "$rel: forbidden direct ConversationSyncStateMachine() — delegate to ConversationSyncService"
             }
+            if (deviceScopeForkRegex.containsMatchIn(content)) {
+                if (rel in allowedDeviceScopeOwners) {
+                    observedDeviceScopeOwner = true
+                } else {
+                    violations += "$rel: forbidden duplicate device:<id> Scope creation — mount on DeviceTopologyService via WorkspaceSyncService.ensureDeviceSlots"
+                }
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/sync/WorkspaceSyncController.kt" &&
+                content.contains("private val deviceScopes")
+            ) {
+                violations += "$rel: forbidden local deviceScopes map — DeviceTopologyService is the sole owner of device:<id> scopes"
+            }
         }
         assertTrue(observedProcessRoot, "Guard must observe process root Scope.root in AppState.kt (non-vacuous check)")
+        assertTrue(
+            observedDeviceScopeOwner,
+            "Guard must observe authoritative device:<id> Scope creation in DeviceTopologyService.kt (non-vacuous check)",
+        )
         assertTrue(
             violations.isEmpty(),
             "Android Scope/SSOT boundary guard violated:\n${violations.joinToString("\n")}",

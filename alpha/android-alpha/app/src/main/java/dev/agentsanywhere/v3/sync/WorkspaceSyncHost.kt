@@ -22,16 +22,21 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ProjectRefreshToken
 import dev.agentsanywhere.v3.core.sync.ProjectWatchToken
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
+import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonObject
 
 /**
  * Host contract between [WorkspaceSyncController] and `AppState`.
- * Decouples per-device `deviceScope` watchers, control-plane sync, and debounced persistence from
- * Android Framework so deterministic JVM unit tests can run with `StandardTestDispatcher`.
+ * Decouples per-device watcher orchestration, control-plane sync, and debounced persistence from
+ * Android Framework while delegating authoritative `device:$deviceId` scope ownership to Layer 4
+ * [DeviceTopologyService] & [WorkspaceSyncService].
  */
 internal interface WorkspaceSyncHost {
     fun accountScope(): Scope
+    val deviceTopologyService: DeviceTopologyService
+    val workspaceSyncService: WorkspaceSyncService
     val debugDemoActive: Boolean
     val isSignedIn: Boolean
     val isSignedInCloud: Boolean

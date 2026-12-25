@@ -15,11 +15,26 @@ import dev.agentsanywhere.v3.core.sync.ActiveConversationHandle
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
+import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyStateMachine
 import dev.agentsanywhere.v3.core.topology.DirectLanDeviceInput
 import dev.agentsanywhere.v3.core.topology.RelayedLanPeerInput
+import io.github.t4wefan.meshcall.CallOptions
+import io.github.t4wefan.meshcall.DuplexCall
+import io.github.t4wefan.meshcall.MeshCallRpc
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -29,8 +44,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -459,6 +476,178 @@ class NativeStateMachineContractTest {
                 }
             } finally {
                 appScope.disposeAsync()
+            }
+        }
+    }
+
+    @Test
+    fun `device_scope_lifecycle golden vectors match DeviceTopologyService and WorkspaceSyncService 1 to 1`() = runBlocking {
+        val root = loadContractRoot()
+        val scenarios = root.getValue("device_scope_lifecycle").jsonArray
+        assertTrue(scenarios.size >= 3, "Expected >= 3 device_scope_lifecycle scenarios, got ${scenarios.size}")
+
+        class ContractNoopRpc : MeshCallRpc {
+            override val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            override suspend fun unary(service: String, method: String, request: JsonElement, options: CallOptions): JsonElement =
+                JsonObject(emptyMap())
+            override fun serverStream(service: String, method: String, request: JsonElement, options: CallOptions): Flow<JsonElement> =
+                emptyFlow()
+            override suspend fun clientStream(
+                service: String,
+                method: String,
+                request: JsonElement,
+                items: Flow<JsonElement>,
+                options: CallOptions,
+            ): JsonElement = JsonObject(emptyMap())
+            override suspend fun duplex(
+                service: String,
+                method: String,
+                request: JsonElement,
+                options: CallOptions,
+            ): DuplexCall<JsonElement, JsonElement> = error("unused")
+            override fun withOptions(options: CallOptions): MeshCallRpc = this
+        }
+
+        suspend fun awaitPendingSleeps(clock: FakeClockService, expected: Int) {
+            withTimeout(3_000L) {
+                while (clock.pendingSleepCount != expected) {
+                    yield()
+                }
+            }
+        }
+
+        for (scenarioEl in scenarios) {
+            val scenario = scenarioEl.jsonObject
+            val name = scenario.getValue("name").jsonPrimitive.content
+            val steps = scenario.getValue("steps").jsonArray
+            assertTrue(steps.isNotEmpty(), "Scenario $name must have steps")
+
+            val appScope = Scope.root("contract-dev-$name")
+            val clock = FakeClockService()
+            mountPeripheralServices(appScope, MockHttpService(), InMemorySecretStoreService(), clock)
+            val accountSession = AccountSessionService.fromScope(appScope)
+            val topology = DeviceTopologyService(appScope, accountSession) { ContractNoopRpc() }
+            val workspaceSync = WorkspaceSyncService(appScope, accountSession, topology, clock)
+            val refs = HashMap<String, Scope>()
+            val cacheSaveCompleted = AtomicInteger(0)
+
+            try {
+                for ((index, stepEl) in steps.withIndex()) {
+                    val step = stepEl.jsonObject
+                    val event = step.getValue("event").jsonPrimitive.content
+                    val expect = step.getValue("expect").jsonObject
+                    val label = "device_scope_lifecycle[$name]#$index($event)"
+
+                    when (event) {
+                        "account_rotate" -> {
+                            accountSession.rotateAccountScope(step.getValue("label").jsonPrimitive.content)
+                        }
+                        "reconcile_topology" -> {
+                            val cloud = step.getValue("cloud").jsonArray.map {
+                                val obj = it.jsonObject
+                                CloudDeviceInput(obj.getValue("device_id").jsonPrimitive.content, obj.getValue("online").jsonPrimitive.boolean)
+                            }
+                            val directLan = step.getValue("direct_lan").jsonArray.map {
+                                val obj = it.jsonObject
+                                DirectLanDeviceInput(obj.getValue("device_id").jsonPrimitive.content, obj.getValue("reachable").jsonPrimitive.boolean)
+                            }
+                            val relayedLan = step.getValue("relayed_lan").jsonArray.map {
+                                val obj = it.jsonObject
+                                RelayedLanPeerInput(
+                                    deviceId = obj.getValue("device_id").jsonPrimitive.content,
+                                    relayHostId = obj.getValue("relay_host_id").jsonPrimitive.content,
+                                    reachable = obj.getValue("reachable").jsonPrimitive.boolean,
+                                )
+                            }
+                            topology.reconcileTopology(cloud, directLan, relayedLan)
+                            step["capture_ref"]?.jsonObject?.forEach { (devId, refEl) ->
+                                val scope = requireNotNull(topology.deviceScope(devId)) { "$label missing deviceScope($devId)" }
+                                refs[refEl.jsonPrimitive.content] = scope
+                            }
+                        }
+                        "attach_slots" -> {
+                            val devId = step.getValue("device_id").jsonPrimitive.content
+                            val (devScope, slots) = requireNotNull(workspaceSync.ensureDeviceSlots(devId)) {
+                                "$label missing ensureDeviceSlots($devId)"
+                            }
+                            if (step["session_watch"]?.jsonPrimitive?.boolean == true) {
+                                slots.sessionWatch.replace(devScope, "sessions-watch:$devId") { s ->
+                                    try { clock.sleep(60_000L, scope = s) } catch (_: CancellationException) {}
+                                }
+                            }
+                            if (step["device_watch"]?.jsonPrimitive?.boolean == true) {
+                                slots.deviceWatch.replace(devScope, "device-watch:$devId") { s ->
+                                    try { clock.sleep(60_000L, scope = s) } catch (_: CancellationException) {}
+                                }
+                            }
+                            step["cache_save_delay_ms"]?.jsonPrimitive?.long?.let { delayMs ->
+                                slots.cacheSave.replace(devScope, "cache-save:$devId") { s ->
+                                    try {
+                                        clock.sleep(delayMs, scope = s)
+                                        if (!s.isDisposed && !devScope.isDisposed) {
+                                            cacheSaveCompleted.incrementAndGet()
+                                        }
+                                    } catch (_: CancellationException) {}
+                                }
+                            }
+                        }
+                        "pause_device_settings" -> workspaceSync.pauseDeviceSettingsWatchers()
+                        "pause_all_watch_loops" -> workspaceSync.pauseAllWatchLoopsForBackground()
+                        "advance_clock" -> {
+                            clock.advanceBy(step.getValue("ms").jsonPrimitive.long)
+                            yield()
+                        }
+                        else -> error("Unknown device_scope_lifecycle event: $event")
+                    }
+
+                    expect["pending_sleeps"]?.jsonPrimitive?.int?.let { expectedSleeps ->
+                        awaitPendingSleeps(clock, expectedSleeps)
+                        assertEquals(expectedSleeps, clock.pendingSleepCount, "$label pending_sleeps")
+                    }
+                    expect["active_scope_count"]?.jsonPrimitive?.int?.let {
+                        assertEquals(it, topology.activeDeviceScopeCount, "$label active_scope_count")
+                    }
+                    expect["routes"]?.jsonObject?.forEach { (devId, routeEl) ->
+                        assertEquals(routeEl.jsonPrimitive.content, topology.effectiveRoute(devId).wireValue, "$label route[$devId]")
+                    }
+                    expect["scope_live"]?.jsonObject?.forEach { (devId, liveEl) ->
+                        assertEquals(liveEl.jsonPrimitive.boolean, topology.deviceScope(devId)?.isLive == true, "$label scope_live[$devId]")
+                    }
+                    expect["rpc_mounted"]?.jsonObject?.forEach { (devId, mountedEl) ->
+                        assertEquals(mountedEl.jsonPrimitive.boolean, topology.deviceClient(devId) != null, "$label rpc_mounted[$devId]")
+                    }
+                    expect["ref_live"]?.jsonObject?.forEach { (ref, liveEl) ->
+                        val scope = requireNotNull(refs[ref]) { "$label missing ref $ref" }
+                        assertEquals(liveEl.jsonPrimitive.boolean, scope.isLive, "$label ref_live[$ref]")
+                        if (!liveEl.jsonPrimitive.boolean) {
+                            assertEquals(0, scope.abortListenerCountForTest, "$label ref abort leaks[$ref]")
+                        }
+                    }
+                    expect["same_scope_as_ref"]?.jsonObject?.forEach { (devId, refEl) ->
+                        val expectedScope = requireNotNull(refs[refEl.jsonPrimitive.content]) { "$label missing ref" }
+                        assertSame(expectedScope, topology.deviceScope(devId), "$label same_scope_as_ref[$devId]")
+                    }
+                    expect["session_watch_active"]?.jsonObject?.forEach { (devId, activeEl) ->
+                        assertEquals(activeEl.jsonPrimitive.boolean, workspaceSync.isSessionWatchActive(devId), "$label session_watch_active[$devId]")
+                    }
+                    expect["device_watch_active"]?.jsonObject?.forEach { (devId, activeEl) ->
+                        assertEquals(activeEl.jsonPrimitive.boolean, workspaceSync.isDeviceWatchActive(devId), "$label device_watch_active[$devId]")
+                    }
+                    expect["cache_save_active"]?.jsonObject?.forEach { (devId, activeEl) ->
+                        assertEquals(activeEl.jsonPrimitive.boolean, workspaceSync.isCacheSaveActive(devId), "$label cache_save_active[$devId]")
+                    }
+                    expect["cache_save_completed"]?.jsonPrimitive?.int?.let { expectedCompleted ->
+                        withTimeout(3_000L) {
+                            while (cacheSaveCompleted.get() < expectedCompleted) {
+                                yield()
+                            }
+                        }
+                        assertEquals(expectedCompleted, cacheSaveCompleted.get(), "$label cache_save_completed")
+                    }
+                }
+            } finally {
+                appScope.dispose()
+                assertEquals(0, appScope.abortListenerCountForTest, "device_scope_lifecycle[$name] appScope abort leak")
             }
         }
     }

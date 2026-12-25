@@ -875,7 +875,7 @@ struct NativeDomainIntegrationTests {
         #expect(appScope.abortListenerCountForTest == 0)
     }
 
-    @Test("4. reconcileTopology atomically switches routes without transient prune and exposes typed RPC helpers")
+    @Test("4. reconcileTopology preserves unchanged routes, recycles switched cloud-LAN routes, and exposes typed RPC helpers")
     func reconcileTopologyAtomicHandoffAndTypedRpcHelpers() async throws {
         let appScope = Scope.root("app")
         let mockHttp = MockHttpService()
@@ -900,12 +900,14 @@ struct NativeDomainIntegrationTests {
         accountSession.rotateAccountScope("cloud:user-1")
         deviceTopology.reconcileTopology(
             cloud: [
+                CloudDeviceInput(deviceID: "dev-stay", online: true),
                 CloudDeviceInput(deviceID: "dev-1", online: true),
                 CloudDeviceInput(deviceID: "dev-2", online: false),
             ],
             directLan: [],
             relayedLan: []
         )
+        let stayScopeBefore = try #require(deviceTopology.deviceScope(for: "dev-stay"))
         let dev1ScopeBefore = try #require(deviceTopology.deviceScope(for: "dev-1"))
         #expect(deviceTopology.deviceClient(for: "dev-1") != nil)
         #expect(deviceTopology.agentsClient(for: "dev-1") != nil)
@@ -913,17 +915,30 @@ struct NativeDomainIntegrationTests {
         #expect(deviceTopology.deviceClient(for: "dev-2") == nil)
         #expect(deviceTopology.deviceClient(for: "unknown") == nil)
 
-        // Atomic handoff: dev-1 moves from cloud_relay -> direct_lan in one call without pruning/reforking dev-1!
+        // Route switch: dev-1 moves from cloud_relay -> direct_lan (recycles dev-1 scope cleanly so
+        // old-route streams/RPCs tear down with 0 leaks), while unchanged dev-stay keeps the exact same scope!
         let transition = deviceTopology.reconcileTopology(
-            cloud: [CloudDeviceInput(deviceID: "dev-1", online: false)],
+            cloud: [
+                CloudDeviceInput(deviceID: "dev-stay", online: true),
+                CloudDeviceInput(deviceID: "dev-1", online: false),
+            ],
             directLan: [DirectLanDeviceInput(deviceID: "dev-1", reachable: true)],
             relayedLan: [RelayedLanPeerInput(deviceID: "dev-2", relayHostID: "dev-1", reachable: true)]
         )
+        #expect(transition.routes["dev-stay"] == .cloudRelay)
         #expect(transition.routes["dev-1"] == .directLan)
         #expect(transition.routes["dev-2"] == .relayedLan)
+        let stayScopeAfter = try #require(deviceTopology.deviceScope(for: "dev-stay"))
+        #expect(stayScopeBefore === stayScopeAfter)
+        #expect(factoryCounts.count(for: "dev-stay") == 1)
+
         let dev1ScopeAfter = try #require(deviceTopology.deviceScope(for: "dev-1"))
-        #expect(dev1ScopeBefore === dev1ScopeAfter)
-        #expect(factoryCounts.count(for: "dev-1") == 1)
+        #expect(dev1ScopeBefore.isDisposed)
+        #expect(dev1ScopeBefore.abortListenerCountForTest == 0)
+        #expect(dev1ScopeBefore !== dev1ScopeAfter)
+        #expect(dev1ScopeAfter.isLive)
+        #expect(factoryCounts.count(for: "dev-1") == 2)
+        #expect(deviceTopology.deviceClient(for: "dev-1") != nil)
         #expect(deviceTopology.deviceClient(for: "dev-2") != nil)
 
         // Background disposeAllDeviceScopes + foreground ensureDeviceScope re-forks and remounts plugins cleanly.

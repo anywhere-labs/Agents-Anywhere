@@ -315,6 +315,25 @@ public final class DeviceTopologyService: @unchecked Sendable {
         deviceScopes.count
     }
 
+    public var activeDeviceScopeIDs: Set<String> {
+        deviceScopes.activeKeys
+    }
+
+    /// Atomically disposes any existing `deviceScope` for `deviceID` and, if `deviceID` is currently
+    /// active under a live `accountScope`, forks & mounts a fresh `device:<id>` scope with
+    /// `CordisRpcPlugins`. Returns `nil` when `deviceID` is offline or `accountScope` is disposed.
+    @discardableResult
+    public func replaceDeviceScope(for deviceID: String) -> Scope? {
+        guard effectiveRoute(for: deviceID).isActive,
+              let parentScope = accountSession.currentAccountScope,
+              !parentScope.isDisposed
+        else {
+            deviceScopes.dispose(for: deviceID)
+            return nil
+        }
+        return replaceAndMountDeviceScope(deviceID: deviceID, parentScope: parentScope)
+    }
+
     public func disposeDeviceScope(for deviceID: String) {
         deviceScopes.dispose(for: deviceID)
     }
@@ -340,35 +359,35 @@ public final class DeviceTopologyService: @unchecked Sendable {
                 antiDetourBlocked: antiDetourBlocked
             )
         }
-        reconcileDeviceScopes(activeIDs: Set(transition.activeDeviceIDs))
+        reconcileDeviceScopes(transition: transition)
         return transition
     }
 
     @discardableResult
     public func setCloudDevices(_ devices: [CloudDeviceInput]) -> TopologyTransition {
         let transition = lock.withLock { stateMachine.setCloudDevices(devices) }
-        reconcileDeviceScopes(activeIDs: Set(transition.activeDeviceIDs))
+        reconcileDeviceScopes(transition: transition)
         return transition
     }
 
     @discardableResult
     public func setDirectLanDevices(_ devices: [DirectLanDeviceInput]) -> TopologyTransition {
         let transition = lock.withLock { stateMachine.setDirectLanDevices(devices) }
-        reconcileDeviceScopes(activeIDs: Set(transition.activeDeviceIDs))
+        reconcileDeviceScopes(transition: transition)
         return transition
     }
 
     @discardableResult
     public func setRelayedLanPeers(_ peers: [RelayedLanPeerInput]) -> TopologyTransition {
         let transition = lock.withLock { stateMachine.setRelayedLanPeers(peers) }
-        reconcileDeviceScopes(activeIDs: Set(transition.activeDeviceIDs))
+        reconcileDeviceScopes(transition: transition)
         return transition
     }
 
     @discardableResult
     public func setAntiDetourBlocked(deviceID: String, blocked: Bool) -> TopologyTransition {
         let transition = lock.withLock { stateMachine.setAntiDetourBlocked(deviceID: deviceID, blocked: blocked) }
-        reconcileDeviceScopes(activeIDs: Set(transition.activeDeviceIDs))
+        reconcileDeviceScopes(transition: transition)
         return transition
     }
 
@@ -386,14 +405,38 @@ public final class DeviceTopologyService: @unchecked Sendable {
         deviceScopes.disposeAll()
     }
 
-    private func reconcileDeviceScopes(activeIDs: Set<String>) {
+    private func reconcileDeviceScopes(transition: TopologyTransition) {
         guard let parentScope = accountSession.currentAccountScope, !parentScope.isDisposed else {
             deviceScopes.disposeAll()
             return
         }
+        let activeIDs = Set(transition.activeDeviceIDs)
+        let changedIDs = Set(transition.changedDeviceIDs)
         deviceScopes.prune(keeping: activeIDs)
-        for deviceID in activeIDs.sorted() {
-            _ = forkAndMountDeviceScope(deviceID: deviceID, parentScope: parentScope)
+        for deviceID in transition.activeDeviceIDs {
+            if changedIDs.contains(deviceID) && deviceScopes.contains(deviceID) {
+                // Effective route changed (e.g. cloud_relay <-> direct_lan / relayed_lan):
+                // recycle the entire deviceScope atomically so old-route RPCs & watchers tear down cleanly.
+                _ = replaceAndMountDeviceScope(deviceID: deviceID, parentScope: parentScope)
+            } else {
+                _ = forkAndMountDeviceScope(deviceID: deviceID, parentScope: parentScope)
+            }
+        }
+    }
+
+    private func replaceAndMountDeviceScope(deviceID: String, parentScope: Scope) -> Scope? {
+        guard let scope = deviceScopes.replace(
+            for: deviceID,
+            under: parentScope,
+            name: "device:\(deviceID)"
+        ) else {
+            return nil
+        }
+        do {
+            try mountDeviceRpcPlugins(scope, rpc: rpcFactory(deviceID), deviceID: deviceID)
+            return scope
+        } catch {
+            return nil
         }
     }
 

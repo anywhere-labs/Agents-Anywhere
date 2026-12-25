@@ -231,6 +231,33 @@ public class WorkspaceSyncService(
     public fun isSessionWatchActive(deviceId: String): Boolean =
         deviceSlots(deviceId)?.sessionWatch?.isActive == true
 
+    public fun isCacheSaveActive(deviceId: String): Boolean =
+        deviceSlots(deviceId)?.cacheSave?.isActive == true
+
+    /**
+     * Pauses low-priority `Device/watch` loops across all active device scopes in background while
+     * keeping `sessionWatch`, `cacheSave`, and the authoritative `deviceScope` (with RPC plugins) live.
+     */
+    public fun pauseDeviceSettingsWatchers() {
+        for (deviceId in deviceTopology.activeDeviceScopeIds) {
+            deviceSlots(deviceId)?.deviceWatch?.clear()
+        }
+    }
+
+    /**
+     * Pauses BOTH `Device/watch` and `watch_sessions` loops across all active device scopes for
+     * backgrounding while strictly preserving queued/in-flight `cacheSave` writes and the
+     * authoritative `deviceScope`.
+     */
+    public fun pauseAllWatchLoopsForBackground() {
+        for (deviceId in deviceTopology.activeDeviceScopeIds) {
+            deviceSlots(deviceId)?.let { slots ->
+                slots.deviceWatch.clear()
+                slots.sessionWatch.clear()
+            }
+        }
+    }
+
     public fun stopDeviceWatchers(deviceId: String) {
         deviceTopology.disposeDeviceScope(deviceId)
     }

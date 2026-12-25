@@ -1156,7 +1156,10 @@ class AppState(
     internal fun cleanupRemovedDevice(deviceId: String) = deviceTopology.cleanupRemovedDevice(deviceId)
 
     internal fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) {
-        workspaceSync.disposeDeviceScope(deviceId, clearUnsupported = clearUnsupported)
+        if (clearUnsupported) {
+            workspaceSync.clearDeviceWatchUnsupported(deviceId)
+        }
+        workspaceSync.cancelOfflineSlicePersist(deviceId)
         deviceTopologyService.disposeDeviceScope(deviceId)
     }
 
@@ -1164,7 +1167,7 @@ class AppState(
         workspaceSync.clearDeviceWatchUnsupported(deviceId)
 
     internal fun cancelAllDeviceWatchers() {
-        workspaceSync.disposeAllDeviceScopes()
+        workspaceSync.cancelAllOfflineSlicePersists()
         deviceTopologyService.disposeAllDeviceScopes()
     }
 
@@ -1805,7 +1808,7 @@ class AppState(
     internal fun stopBackgroundTasksForDebugDemo() {
         workspaceSync.stopControlPlaneWatch()
         conversationRuntime.stopWatch(clearState = false)
-        workspaceSync.disposeAllDeviceScopes()
+        cancelAllDeviceWatchers()
         lanTopology.disposeAllPeerScopes()
     }
 

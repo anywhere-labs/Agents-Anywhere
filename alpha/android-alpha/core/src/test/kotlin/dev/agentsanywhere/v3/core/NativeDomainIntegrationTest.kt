@@ -523,7 +523,7 @@ class NativeDomainIntegrationTest {
     }
 
     @Test
-    fun `4 reconcileTopology atomically switches routes without transient prune and exposes typed RPC helpers`() = runBlocking {
+    fun `4 reconcileTopology preserves unchanged routes recycles switched cloud-LAN routes and exposes typed RPC helpers`() = runBlocking {
         val appScope = Scope.root("app")
         val mockHttp = MockHttpService()
         val secretStore = InMemorySecretStoreService()
@@ -540,12 +540,14 @@ class NativeDomainIntegrationTest {
         accountSession.rotateAccountScope("cloud:user-1")
         deviceTopology.reconcileTopology(
             cloud = listOf(
+                CloudDeviceInput("dev-stay", online = true),
                 CloudDeviceInput("dev-1", online = true),
                 CloudDeviceInput("dev-2", online = false),
             ),
             directLan = emptyList(),
             relayedLan = emptyList(),
         )
+        val stayScopeBefore = assertNotNull(deviceTopology.deviceScope("dev-stay"))
         val dev1ScopeBefore = assertNotNull(deviceTopology.deviceScope("dev-1"))
         assertNotNull(deviceTopology.deviceClient("dev-1"))
         assertNotNull(deviceTopology.agentsClient("dev-1"))
@@ -553,17 +555,30 @@ class NativeDomainIntegrationTest {
         assertNull(deviceTopology.deviceClient("dev-2"))
         assertNull(deviceTopology.deviceClient("unknown"))
 
-        // Atomic handoff: dev-1 moves from cloud_relay -> direct_lan in one call without pruning/reforking dev-1!
+        // Route switch: dev-1 moves from cloud_relay -> direct_lan (recycles dev-1 scope cleanly so
+        // old-route streams/RPCs tear down with 0 leaks), while unchanged dev-stay keeps the exact same scope!
         val transition = deviceTopology.reconcileTopology(
-            cloud = listOf(CloudDeviceInput("dev-1", online = false)),
+            cloud = listOf(
+                CloudDeviceInput("dev-stay", online = true),
+                CloudDeviceInput("dev-1", online = false),
+            ),
             directLan = listOf(DirectLanDeviceInput("dev-1", reachable = true)),
             relayedLan = listOf(RelayedLanPeerInput("dev-2", relayHostId = "dev-1", reachable = true)),
         )
+        assertEquals(DeviceEffectiveRoute.CloudRelay, transition.routes["dev-stay"])
         assertEquals(DeviceEffectiveRoute.DirectLan, transition.routes["dev-1"])
         assertEquals(DeviceEffectiveRoute.RelayedLan, transition.routes["dev-2"])
+        val stayScopeAfter = assertNotNull(deviceTopology.deviceScope("dev-stay"))
+        assertSame(stayScopeBefore, stayScopeAfter)
+        assertEquals(1, factoryCalls.getValue("dev-stay").get())
+
         val dev1ScopeAfter = assertNotNull(deviceTopology.deviceScope("dev-1"))
-        assertSame(dev1ScopeBefore, dev1ScopeAfter)
-        assertEquals(1, factoryCalls.getValue("dev-1").get())
+        assertTrue(dev1ScopeBefore.isDisposed)
+        assertEquals(0, dev1ScopeBefore.abortListenerCountForTest)
+        assertNotSame(dev1ScopeBefore, dev1ScopeAfter)
+        assertTrue(dev1ScopeAfter.isLive)
+        assertEquals(2, factoryCalls.getValue("dev-1").get())
+        assertNotNull(deviceTopology.deviceClient("dev-1"))
         assertNotNull(deviceTopology.deviceClient("dev-2"))
 
         // Background disposeAllDeviceScopes + foreground ensureDeviceScope re-forks and remounts plugins cleanly.

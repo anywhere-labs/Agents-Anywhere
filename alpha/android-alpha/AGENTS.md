@@ -14,7 +14,7 @@
 | `app/.../{App,AppState,AppUiModels,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush，持有 `appScope -> accountScope` 根树）。 |
 | `app/.../session/` | 活跃对话运行时控制器（`ConversationRuntimeController` 持有 `conversationScope`、AAP 流监听/重连与 3 阶段同步胶囊）与会话操作执行器（`ConversationActionExecutor`）。 |
 | `app/.../topology/` | LAN 直连/1-Hop 中继拓扑控制器（`LanTopologyController` 为每个直连 peer 分配 `lanPeerScope` 替代裸 `Job` Map、`ScopedLanDeviceRouteResolver` 按 `boundAccountScope` 隔离旧池回调）与云端设备生命周期/元数据协调器（`DeviceTopologyCoordinator`）。 |
-| `app/.../sync/` | Per-Device 后台监听与工作区同步控制器（`WorkspaceSyncController` 为每台设备分配 `deviceScope = accountScope.fork("device:$id")` 替代 3 个裸 `Job` Map）、侧边栏投影/操作控制器（`SidebarProjectionController`）与无状态设备/云盘 RPC 辅助（`DeviceRpcActions`）。 |
+| `app/.../sync/` | Per-Device 后台监听与工作区同步控制器（`WorkspaceSyncController` 直接挂载至 `DeviceTopologyService` 唯一权威 `device:$id` Scope 的 `WorkspaceSyncService` 槽位）、侧边栏投影/操作控制器（`SidebarProjectionController`）与无状态设备/云盘 RPC 辅助（`DeviceRpcActions`）。 |
 | `app/.../push/` | 通知偏好、JPush 延迟隐私合规注册与多任务 Live Updates 协调器（`NotificationAndLiveUpdateCoordinator`）、按需后台 FGS 保活协调器（`BackgroundKeepAliveCoordinator`）、`LiveKeepAliveService` / `LiveUpdateManager` / `JPushAdapter`。 |
 | `app/.../settings/` | 本地外观/字体/排序/Composer 偏好、云盘配额/MCP 授权与 Agent 订阅用量协调器（`SettingsPreferencesCoordinator`）。 |
 | `app/.../security/` | Commit-Reveal 8 位 SAS 配对（`sasPairingScope`）、隧道吊销响应、E2EE 信任清盘/降级确认与设备共享控制器（`DeviceTrustAndShareController`）。 |
