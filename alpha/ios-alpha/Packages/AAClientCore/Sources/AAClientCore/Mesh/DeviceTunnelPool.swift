@@ -518,7 +518,7 @@ public actor DeviceTunnelPool {
         return false
     }
 
-    private static func isRefreshableTunnelError(_ error: Error, pooled: PooledTunnel) -> Bool {
+    internal static func isRefreshableTunnelError(_ error: Error, pooled: PooledTunnel) -> Bool {
         guard let mc = error as? MeshCallError else { return false }
         // Never refresh/retry an explicit client revocation; let revocation handling clear local trust cleanly.
         if mc.reason == "client_revoked" || mc.reason == "client_not_paired" {
@@ -934,6 +934,13 @@ public actor DeviceTunnelPool {
     }
 
     // MARK: - Typed Business Service Accessors
+
+    /// Returns a standard `MeshCallRPC` bound to `deviceID` backed by this tunnel pool
+    /// (with transparent stale-tunnel refresh, single-flight caller cancellation isolation,
+    /// anti-downgrade protection, and remote revocation eviction).
+    public nonisolated func deviceRPC(for deviceID: String) -> any MeshCallRPC {
+        TunnelDeviceRPC(pool: self, deviceID: deviceID)
+    }
 
     public func aapAgents(for deviceID: String) async throws -> AAPAgentsClient {
         let rpc = try await tunnel(for: deviceID).rpc
