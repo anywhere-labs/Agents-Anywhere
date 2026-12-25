@@ -477,63 +477,6 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         }
     }
 
-    // MARK: - HTTP Proxy (`http.request` -> `http.response`, with `aa-app://blob/` bypass >= 64 KiB)
-
-    private static let httpBlobBypassThresholdBytes = 64 * 1024
-
-    func forwardHTTPRequest(
-        reqID: String,
-        method: String,
-        path: String,
-        headers: [String: String],
-        bodyBase64: String?,
-        host: NativeWebViewHost
-    ) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let body = bodyBase64.flatMap { Data(base64Encoded: $0) }
-                let resp = try await self.model.auth.authenticatedProxyRequest(
-                    method: method,
-                    relativePath: path,
-                    headers: headers,
-                    body: body
-                )
-                if resp.body.count >= Self.httpBlobBypassThresholdBytes {
-                    let contentType = resp.headers.first { $0.key.lowercased() == "content-type" }?.value
-                        ?? "application/octet-stream"
-                    let blobURL = NativeBlobStore.shared.store(data: resp.body, mimeType: contentType)
-                    host.send(.httpResponse(
-                        reqID: reqID,
-                        status: resp.status,
-                        headers: resp.headers,
-                        bodyBase64: "",
-                        bodyBlobURL: blobURL,
-                        error: nil
-                    ))
-                } else {
-                    host.send(.httpResponse(
-                        reqID: reqID,
-                        status: resp.status,
-                        headers: resp.headers,
-                        bodyBase64: resp.body.base64EncodedString(),
-                        bodyBlobURL: nil,
-                        error: nil
-                    ))
-                }
-            } catch {
-                host.send(.httpResponse(
-                    reqID: reqID,
-                    status: 0,
-                    headers: [:],
-                    bodyBase64: "",
-                    bodyBlobURL: nil,
-                    error: error.localizedDescription
-                ))
-            }
-        }
-    }
-
     private func configurePopover(
         for alert: UIAlertController,
         anchor: BridgeAnchorRect? = nil,

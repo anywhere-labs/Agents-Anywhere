@@ -28,7 +28,44 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var dynamicActions: [NativeBarAction] = []
     private var isChromeModalOpen = false
     private var lastSyncedSafeTop: Int = -1
-    private var activeStreams: [String: Task<Void, Never>] = [:]
+    private let bridgeMainScope = Scope.root("bridge-main")
+    private lazy var bridgeDispatcher: BridgeTransportDispatcher = BridgeTransportDispatcher(
+        bridgeScope: bridgeMainScope,
+        tunnels: model.tunnels,
+        auth: model.auth,
+        sendToWeb: { [weak webHost] msg in
+            webHost?.enqueueTransportMessage(msg)
+        },
+        registerHTTPBlob: { data, mimeType in
+            NativeBlobStore.shared.store(data: data, mimeType: mimeType)
+        },
+        onUnarySuccess: { [weak self] deviceID, service, method, payload, result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncSubscriptionUsageStoreFromBridgeRPC(
+                    deviceID: deviceID,
+                    service: service,
+                    method: method,
+                    payload: payload,
+                    result: result
+                )
+                if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
+                    await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                }
+            }
+        },
+        onDisposeTerminals: { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.terminalBridge.detachAll()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.terminalBridge.detachAll()
+                }
+            }
+        }
+    )
     private let terminalBridge = TerminalStreamBridge()
     private var deviceExtraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var deviceCtrlLatched = false
@@ -297,6 +334,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        bridgeMainScope.disposeAsync()
         for observer in lifecycleObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -650,9 +688,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.dynamicActions = []
             self.isChromeModalOpen = false
             self.webHost.resetHorizontalGestureLock()
-            self.terminalBridge.detachAll()
-            for task in activeStreams.values { task.cancel() }
-            activeStreams.removeAll()
+            self.bridgeDispatcher.resetRouteScope()
         }
 
         switch destination {
@@ -2266,6 +2302,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func handleWebMessage(_ message: WebToNativeMessage) {
+        if bridgeDispatcher.handle(message) {
+            return
+        }
         switch message {
         case .ready:
             break
@@ -2460,24 +2499,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 path: resolvedPath
             )
 
-        case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
-            handleRPCUnary(reqID: reqID, deviceID: deviceID, service: service, method: method, payload: payload)
-
-        case .rpcStreamOpen(let streamID, let deviceID, let service, let method, let payload):
-            handleRPCStreamOpen(streamID: streamID, deviceID: deviceID, service: service, method: method, payload: payload)
-
-        case .rpcStreamCancel(let streamID):
-            activeStreams.removeValue(forKey: streamID)?.cancel()
-
-        case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
-            overlays.forwardHTTPRequest(
-                reqID: reqID,
-                method: method,
-                path: path,
-                headers: headers,
-                bodyBase64: bodyBase64,
-                host: webHost
-            )
+        case .rpcUnary, .rpcUnaryCancel, .rpcStreamOpen, .rpcStreamCancel, .httpRequest, .httpCancel:
+            break
 
         case .termRaw(let type, let raw):
             terminalBridge.handle(
@@ -2498,38 +2521,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         case .conversation(let d, _), .device(let d): return d
         case .newSession(let d, _, _): return d
         case .drive, .orches: return nil
-        }
-    }
-
-    // MARK: - Whitelisted Transport Proxy (`rpc.*`)
-
-    private func handleRPCUnary(reqID: String, deviceID: String, service: String, method: String, payload: JSONValue) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let result = try await model.tunnels.invokeWhitelistedUnary(
-                    deviceID: deviceID,
-                    service: service,
-                    method: method,
-                    payload: payload
-                )
-                syncSubscriptionUsageStoreFromBridgeRPC(
-                    deviceID: deviceID,
-                    service: service,
-                    method: method,
-                    payload: payload,
-                    result: result
-                )
-                if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
-                    Task { @MainActor in
-                        await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
-                    }
-                }
-                webHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: result, errorCode: nil, errorMessage: nil))
-            } catch {
-                let mapped = BridgeErrorMapper.wireError(for: error)
-                webHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
-            }
         }
     }
 
@@ -2567,31 +2558,6 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         } else if (method == "switch_provider" || method == "apply_agent_config" || method == "restore_agent_config" || method == "sign_out"),
                   let agentID = payload["agent_id"]?.stringValue {
             model.subscriptionUsageStore.invalidate(deviceID: deviceID, agentID: agentID)
-        }
-    }
-
-    private func handleRPCStreamOpen(streamID: String, deviceID: String, service: String, method: String, payload: JSONValue) {
-        activeStreams.removeValue(forKey: streamID)?.cancel()
-        activeStreams[streamID] = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let stream = try await model.tunnels.openWhitelistedServerStream(
-                    deviceID: deviceID,
-                    service: service,
-                    method: method,
-                    payload: payload
-                )
-                for try await item in stream {
-                    if Task.isCancelled { break }
-                    webHost.send(.rpcStreamFrame(streamID: streamID, item: item))
-                }
-                webHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
-            } catch {
-                let classified = await model.tunnels.classifyStreamError(deviceID: deviceID, error: error)
-                let mapped = BridgeErrorMapper.wireError(for: classified)
-                webHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
-            }
-            activeStreams.removeValue(forKey: streamID)
         }
     }
 }

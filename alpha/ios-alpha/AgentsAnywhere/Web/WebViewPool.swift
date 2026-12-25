@@ -336,7 +336,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func send(_ message: NativeToWebMessage) {
         switch message {
-        case .chromeTheme(let theme):
+        case .chromeTheme(let theme, _):
             if hasSentTheme && lastTheme == theme {
                 return
             }
@@ -392,6 +392,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         }
         outboundQueue.enqueue(message)
         schedulePump()
+    }
+
+    /// Thread-safe fast path for Channel-2 transport responses (`rpc.*`, `http.response`, `hello`):
+    /// enqueues synchronously onto `outboundQueue` (preserving strict FIFO order between
+    /// `rpc.stream.frame` and `rpc.stream.close`) and schedules the `@MainActor` pump.
+    nonisolated func enqueueTransportMessage(_ message: NativeToWebMessage) {
+        outboundQueue.enqueue(message)
+        Task { @MainActor [weak self] in
+            self?.schedulePump()
+        }
     }
 
     private func schedulePump() {
@@ -1040,6 +1050,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             if dynamicBottomInset > 0 {
                 syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
             }
+            outboundQueue.enqueue(.hello())
             if let envelope = outboundQueue.markReady() {
                 dispatch(envelope)
             }
@@ -1569,7 +1580,24 @@ final class PrewarmedSettingsWebHost {
     @ObservationIgnored private var overlays: NativeOverlayCoordinator?
     @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
     @ObservationIgnored private weak var parkingContainer: UIView?
-    @ObservationIgnored private var activeStreams: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let settingsBridgeScope = Scope.root("bridge-settings")
+    @ObservationIgnored private lazy var bridgeDispatcher: BridgeTransportDispatcher = BridgeTransportDispatcher(
+        bridgeScope: settingsBridgeScope,
+        tunnels: model.tunnels,
+        auth: model.auth,
+        sendToWeb: { [weak auxHost] msg in
+            auxHost?.enqueueTransportMessage(msg)
+        },
+        registerHTTPBlob: { data, mimeType in
+            NativeBlobStore.shared.store(data: data, mimeType: mimeType)
+        },
+        onUnarySuccess: { [weak self] deviceID, service, method, _, _ in
+            guard service == "aa.v3.Device", method == "lan_set_peer_relay" else { return }
+            Task { @MainActor [weak self] in
+                await self?.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+            }
+        }
+    )
     @ObservationIgnored private var lastRoute: BridgeRoute?
     @ObservationIgnored private var onDismissSheet: (() -> Void)?
     @ObservationIgnored private var onNavigateTab: ((_ tab: String, _ path: String?, _ slotID: String?) -> Void)?
@@ -1587,6 +1615,10 @@ final class PrewarmedSettingsWebHost {
     init(model: AppModel) {
         self.model = model
         bindBridge()
+    }
+
+    deinit {
+        settingsBridgeScope.disposeAsync()
     }
 
     var webView: WKWebView? { auxHost.webView }
@@ -1647,6 +1679,9 @@ final class PrewarmedSettingsWebHost {
         }
 
         let routeChanged = (lastRoute != route)
+        if routeChanged {
+            bridgeDispatcher.resetRouteScope()
+        }
         presenterVC = vc
         overlays = NativeOverlayCoordinator(presenter: vc, model: model)
         lastRoute = route
@@ -1730,6 +1765,7 @@ final class PrewarmedSettingsWebHost {
     func syncRoute(_ route: BridgeRoute) {
         guard lastRoute != route else { return }
         lastRoute = route
+        bridgeDispatcher.resetRouteScope()
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.activeRoute != route { self.activeRoute = route }
@@ -1742,8 +1778,7 @@ final class PrewarmedSettingsWebHost {
     }
 
     func teardown() {
-        for task in activeStreams.values { task.cancel() }
-        activeStreams.removeAll()
+        settingsBridgeScope.disposeAsync()
         onMountCallbacks.removeAll()
         presenterVC = nil
         overlays = nil
@@ -1825,6 +1860,9 @@ final class PrewarmedSettingsWebHost {
 
         auxHost.onMessage = { [weak self] msg in
             guard let self else { return }
+            if self.bridgeDispatcher.handle(msg) {
+                return
+            }
             switch msg {
             case .chromeActions(let title, let subtitle, let actions):
                 self.markMounted()
@@ -1962,87 +2000,6 @@ final class PrewarmedSettingsWebHost {
 
             case .uiToast(let message, let tone):
                 self.overlays?.presentToast(message: message, tone: tone)
-
-            case .rpcUnary(let reqID, let deviceID, let service, let method, let payload):
-                Task {
-                    do {
-                        let res = try await self.model.tunnels.invokeWhitelistedUnary(
-                            deviceID: deviceID, service: service, method: method, payload: payload
-                        )
-                        if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
-                            Task { @MainActor in
-                                await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
-                            }
-                        }
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: true, data: res, errorCode: nil, errorMessage: nil))
-                    } catch {
-                        let mapped = BridgeErrorMapper.wireError(for: error)
-                        self.auxHost.send(.rpcUnaryResult(reqID: reqID, ok: false, data: nil, errorCode: mapped.code, errorMessage: mapped.message))
-                    }
-                }
-
-            case .rpcStreamOpen(let streamID, let deviceID, let service, let method, let payload):
-                self.activeStreams.removeValue(forKey: streamID)?.cancel()
-                self.activeStreams[streamID] = Task {
-                    do {
-                        let stream = try await self.model.tunnels.openWhitelistedServerStream(
-                            deviceID: deviceID, service: service, method: method, payload: payload
-                        )
-                        for try await item in stream {
-                            if Task.isCancelled { break }
-                            self.auxHost.send(.rpcStreamFrame(streamID: streamID, item: item))
-                        }
-                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: nil, errorMessage: nil))
-                    } catch {
-                        let mapped = BridgeErrorMapper.wireError(for: error)
-                        self.auxHost.send(.rpcStreamClose(streamID: streamID, errorCode: mapped.code, errorMessage: mapped.message))
-                    }
-                    self.activeStreams.removeValue(forKey: streamID)
-                }
-
-            case .rpcStreamCancel(let streamID):
-                self.activeStreams.removeValue(forKey: streamID)?.cancel()
-
-            case .httpRequest(let reqID, let method, let path, let headers, let bodyBase64):
-                if let overlays = self.overlays {
-                    overlays.forwardHTTPRequest(
-                        reqID: reqID,
-                        method: method,
-                        path: path,
-                        headers: headers,
-                        bodyBase64: bodyBase64,
-                        host: self.auxHost
-                    )
-                } else {
-                    // Prewarm phase before any Level-1 VC is pushed: forward HTTP directly through AuthSession.
-                    Task {
-                        do {
-                            let bodyData = bodyBase64.flatMap { Data(base64Encoded: $0) }
-                            let res = try await self.model.auth.authenticatedProxyRequest(
-                                method: method,
-                                relativePath: path,
-                                headers: headers,
-                                body: bodyData
-                            )
-                            self.auxHost.send(.httpResponse(
-                                reqID: reqID,
-                                status: res.status,
-                                headers: res.headers,
-                                bodyBase64: res.body.base64EncodedString(),
-                                error: nil
-                            ))
-                        } catch {
-                            let mapped = BridgeErrorMapper.wireError(for: error)
-                            self.auxHost.send(.httpResponse(
-                                reqID: reqID,
-                                status: 0,
-                                headers: [:],
-                                bodyBase64: "",
-                                error: mapped.message
-                            ))
-                        }
-                    }
-                }
 
             default:
                 break
