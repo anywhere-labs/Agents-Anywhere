@@ -1,6 +1,13 @@
 // Bridges `aa.native/3` `term.*` messages to real MeshCall `aa.v3.Terminals/attach` bidirectional streams.
 // Shared by both `ConversationPanelViewController` (Sheet terminal tab) and `EmbeddedWebPageViewController`
 // (Device detail Terminals tab). Zero WebSockets inside WebView; all PTY frames flow over the pooled tunnel.
+//
+// Lifecycle is driven strictly by Cordis-Lite `Scope`:
+// - Bound to the host's `bridgeScope` (and rebound whenever `accountScope` rotates).
+// - Each active `terminalID` owns a child `terminalScope` via `ScopedKeyedRegistry<String>`:
+//   the PTY read loop runs in `terminalScope.launch`, and duplex teardown (`closeSend()` + `cancel()`)
+//   is registered as a `terminalScope.effect` so replacement, `detach`, `detachAll`, `bridgeScope`
+//   disposal, or parent `accountScope` disposal deterministically closes every duplex with zero leaks.
 
 import AAClientCore
 import Foundation
@@ -8,66 +15,46 @@ import MeshCall
 
 @MainActor
 final class TerminalStreamBridge {
-    private nonisolated final class CleanupToken: @unchecked Sendable {
-        private let lock = NSLock()
-        private var task: Task<Void, Never>?
-        private var duplex: DuplexCall<TerminalInputFrame, TerminalOutputFrame>?
-
-        func setTask(_ task: Task<Void, Never>) {
-            lock.withLock { self.task = task }
-        }
-
-        func setDuplex(_ duplex: DuplexCall<TerminalInputFrame, TerminalOutputFrame>?) {
-            lock.withLock { self.duplex = duplex }
-        }
-
-        func cancel() {
-            let (t, d) = lock.withLock { () -> (Task<Void, Never>?, DuplexCall<TerminalInputFrame, TerminalOutputFrame>?) in
-                defer {
-                    self.task = nil
-                    self.duplex = nil
-                }
-                return (self.task, self.duplex)
-            }
-            t?.cancel()
-            if let d {
-                Task.detached {
-                    try? await d.closeSend()
-                    await d.cancel()
-                }
-            }
-        }
-
-        deinit {
-            cancel()
-        }
-    }
-
     private final class Session {
         let terminalID: String
-        let cleanup = CleanupToken()
-        var duplex: DuplexCall<TerminalInputFrame, TerminalOutputFrame>? {
-            didSet { cleanup.setDuplex(duplex) }
-        }
+        let scope: Scope
+        var duplex: DuplexCall<TerminalInputFrame, TerminalOutputFrame>?
         var pendingInputs: [JSONValue] = []
-        var task: Task<Void, Never>? {
-            didSet {
-                if let task { cleanup.setTask(task) }
-            }
-        }
-        var detachedLocally = false
 
-        init(terminalID: String) {
+        init(terminalID: String, scope: Scope) {
             self.terminalID = terminalID
+            self.scope = scope
         }
     }
 
+    private var bridgeScope: Scope
+    private nonisolated(unsafe) var bridgeAbortDisposable: Disposable?
+    private let terminalScopes = ScopedKeyedRegistry<String>()
     private var sessions: [String: Session] = [:]
     var onActiveTerminalsChanged: ((Bool) -> Void)?
     var onTerminalAttached: (() -> Void)?
 
     var hasActiveTerminals: Bool {
         !sessions.isEmpty
+    }
+
+    init(bridgeScope: Scope = Scope.root("terminal-bridge")) {
+        self.bridgeScope = bridgeScope
+        observeBridgeScopeAbort(bridgeScope)
+    }
+
+    deinit {
+        bridgeAbortDisposable?()
+        terminalScopes.disposeAll()
+    }
+
+    /// Rebinds this bridge to a new host `bridgeScope` (for example after an account switch).
+    /// Detaches any sessions attached under the previous scope first.
+    func rebind(bridgeScope nextScope: Scope) {
+        guard bridgeScope !== nextScope else { return }
+        detachAll()
+        bridgeScope = nextScope
+        observeBridgeScopeAbort(nextScope)
     }
 
     func handle(
@@ -128,28 +115,47 @@ final class TerminalStreamBridge {
 
     func detach(terminalID: String) {
         let wasActive = !sessions.isEmpty
-        guard let session = sessions.removeValue(forKey: terminalID) else { return }
-        session.detachedLocally = true
-        session.pendingInputs.removeAll()
-        session.task?.cancel()
-        let duplex = session.duplex
-        session.duplex = nil
-        if let duplex {
-            Task {
-                try? await duplex.closeSend()
-                await duplex.cancel()
-            }
+        if let session = sessions.removeValue(forKey: terminalID) {
+            session.pendingInputs.removeAll()
+            session.duplex = nil
         }
+        terminalScopes.dispose(for: terminalID)
         if wasActive && sessions.isEmpty {
             onActiveTerminalsChanged?(false)
         }
     }
 
     func detachAll() {
-        let ids = Array(sessions.keys)
-        for id in ids {
-            detach(terminalID: id)
+        let wasActive = !sessions.isEmpty
+        for session in sessions.values {
+            session.pendingInputs.removeAll()
+            session.duplex = nil
         }
+        sessions.removeAll()
+        terminalScopes.disposeAll()
+        if wasActive {
+            onActiveTerminalsChanged?(false)
+        }
+    }
+
+    private func observeBridgeScopeAbort(_ scope: Scope) {
+        bridgeAbortDisposable?()
+        bridgeAbortDisposable = scope.onAbort { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleBridgeScopeAborted(scope)
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleBridgeScopeAborted(scope)
+                }
+            }
+        }
+    }
+
+    private func handleBridgeScopeAborted(_ disposedScope: Scope) {
+        guard bridgeScope === disposedScope else { return }
+        detachAll()
     }
 
     private func attach(
@@ -165,25 +171,27 @@ final class TerminalStreamBridge {
     ) {
         let wasActive = !sessions.isEmpty
         if let existing = sessions.removeValue(forKey: terminalID) {
-            existing.detachedLocally = true
             existing.pendingInputs.removeAll()
-            existing.task?.cancel()
-            let duplex = existing.duplex
             existing.duplex = nil
-            if let duplex {
-                Task {
-                    try? await duplex.closeSend()
-                    await duplex.cancel()
-                }
-            }
         }
-        let session = Session(terminalID: terminalID)
+        guard let termScope = terminalScopes.replace(
+            for: terminalID,
+            under: bridgeScope,
+            name: "terminal:\(terminalID)"
+        ) else {
+            if wasActive && sessions.isEmpty {
+                onActiveTerminalsChanged?(false)
+            }
+            return
+        }
+
+        let session = Session(terminalID: terminalID, scope: termScope)
         sessions[terminalID] = session
         if !wasActive {
             onActiveTerminalsChanged?(true)
         }
 
-        session.task = Task { [weak self] in
+        _ = try? termScope.launch { @MainActor [weak self] in
             var activeTunnel: DeviceTunnelPool.PooledTunnel?
             do {
                 let call: DuplexCall<TerminalInputFrame, TerminalOutputFrame>
@@ -200,6 +208,7 @@ final class TerminalStreamBridge {
                         label: label
                     )
                 } catch {
+                    guard !Task.isCancelled, !termScope.isDisposed else { return }
                     let classified = await tunnels.classifyStreamError(
                         deviceID: deviceID,
                         error: error,
@@ -227,34 +236,42 @@ final class TerminalStreamBridge {
                         throw classified
                     }
                 }
-                guard !Task.isCancelled, !session.detachedLocally else {
+
+                guard !Task.isCancelled, !termScope.isDisposed else {
+                    try? await call.closeSend()
                     await call.cancel()
                     return
                 }
+
                 session.duplex = call
+                termScope.effect {
+                    try? await call.closeSend()
+                    await call.cancel()
+                }
 
                 // Flush any input/resize frames queued while the duplex stream was opening.
                 let queued = session.pendingInputs
                 session.pendingInputs.removeAll()
                 for item in queued {
+                    guard !Task.isCancelled, !termScope.isDisposed else { break }
                     try? await call.send(item)
                 }
 
                 for try await frame in call {
-                    if Task.isCancelled || session.detachedLocally { break }
+                    if Task.isCancelled || termScope.isDisposed { break }
                     if let translated = TerminalWireFrameMapper.inboundBridgeFrame(from: frame, terminalID: terminalID) {
                         send(.termFrame(type: translated.type, payload: translated.payload))
                     }
                 }
 
-                if !session.detachedLocally {
+                if !Task.isCancelled && !termScope.isDisposed {
                     send(.termFrame(type: "term.closed", payload: [
                         "terminal_id": .string(terminalID),
                         "fatal": .bool(false),
                     ]))
                 }
             } catch {
-                if !session.detachedLocally {
+                if !Task.isCancelled && !termScope.isDisposed {
                     let classified = await tunnels.classifyStreamError(
                         deviceID: deviceID,
                         error: error,
@@ -282,7 +299,9 @@ final class TerminalStreamBridge {
             }
 
             if let self, self.sessions[terminalID] === session {
+                session.duplex = nil
                 self.sessions.removeValue(forKey: terminalID)
+                self.terminalScopes.dispose(for: terminalID)
                 if self.sessions.isEmpty {
                     self.onActiveTerminalsChanged?(false)
                 }
@@ -291,9 +310,9 @@ final class TerminalStreamBridge {
     }
 
     private func sendInput(_ frame: JSONValue, to terminalID: String) {
-        guard let session = sessions[terminalID], !session.detachedLocally else { return }
+        guard let session = sessions[terminalID], !session.scope.isDisposed else { return }
         if let duplex = session.duplex {
-            Task {
+            _ = try? session.scope.launch {
                 try? await duplex.send(frame)
             }
         } else if session.pendingInputs.count < 64 {

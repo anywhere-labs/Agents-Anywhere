@@ -144,6 +144,7 @@ final class ConversationPanelViewController: UIViewController {
             name: "bridge-panel",
             fallbackToRoot: true
         ) ?? Scope.root("bridge-panel")
+        terminalBridge.rebind(bridgeScope: nextScope)
         bridgeDispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
             tunnels: model.tunnels,

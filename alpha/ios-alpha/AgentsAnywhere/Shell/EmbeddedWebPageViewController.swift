@@ -314,6 +314,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             name: "bridge-main",
             fallbackToRoot: true
         ) ?? Scope.root("bridge-main")
+        terminalBridge.rebind(bridgeScope: nextScope)
         bridgeDispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
             tunnels: model.tunnels,
