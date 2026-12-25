@@ -1441,6 +1441,7 @@ class NativeWebViewBridge(
                     scheduleNativeScrollIdleCheck(140L)
                 }
                 outbox.reset(dropPending = true)
+                outbox.enqueue(NativeToWebMessage.Hello())
                 outbox.enqueue(NativeToWebMessage.ChromeTheme(lastTheme))
                 outbox.enqueue(NativeToWebMessage.ChromeLocale(lastLocale))
                 lastRoute?.let { outbox.enqueue(NativeToWebMessage.ChromeRoute(it)) }

@@ -1,14 +1,13 @@
 package dev.agentsanywhere.v3.core.bridge
 
-import dev.agentsanywhere.v3.core.asObj
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
 import dev.agentsanywhere.v3.core.auth.RelativePathValidator
-import dev.agentsanywhere.v3.core.int
-import dev.agentsanywhere.v3.core.long
 import dev.agentsanywhere.v3.core.mesh.DeviceBusinessServices
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.str
 import io.github.t4wefan.meshcall.DuplexCall
@@ -18,7 +17,9 @@ import io.github.t4wefan.meshcall.ResourceExhaustedException
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /** Minimal bidirectional terminal session abstraction (backed by MeshCall [DuplexCall] in production). */
 interface BridgeTerminalDuplex {
@@ -56,15 +58,18 @@ data class TerminalAttachParams(
 )
 
 /**
- * Executes `aa.native/3` Channel-2 transport proxy calls (`rpc.unary`, `rpc.stream.open`,
- * `rpc.stream.cancel`, `http.request`, and `term.*` duplex) with strict security enforcement:
- * - Only the 7 device business services in [DeviceBusinessServices.allowed] may be called via `rpc.*`.
- * - Only validated relative paths starting with `/` may be proxied via `http.request`.
- * - Terminal duplex frames (`term.attach` / `term.input` / `term.resize` / `term.claim` /
- *   `term.release` / `term.detach`) bridge directly to `aa.v3.Terminals/attach`.
+ * Executes `aa.native/3` Channel-2 transport proxy calls (`rpc.unary`, `rpc.unary.cancel`,
+ * `rpc.stream.open`, `rpc.stream.cancel`, `http.request`, `http.cancel`, and `term.*` duplex)
+ * under a two-tier `cordis-lite` [Scope] hierarchy:
+ * - [bridgeScope] owns long-lived `term.*` terminal duplex sessions (survives main-route switches).
+ * - Internal child `routeScope = bridgeScope.fork("route")` owns per-route `rpc.unary`,
+ *   `rpc.stream.*`, and `http.request` jobs; [resetRouteScope] atomically cancels old-route
+ *   in-flight requests without disturbing active terminals.
+ * - Disposing [bridgeScope] (or its parent `accountScope`) cascades teardown to `routeScope`,
+ *   all tracked RPC/stream/HTTP jobs, and all active terminal duplexes.
  */
 class BridgeTransportDispatcher(
-    private val scope: CoroutineScope,
+    private val bridgeScope: Scope,
     private val sendToWeb: (NativeToWebMessage) -> Unit,
     private val invokeUnary: suspend (deviceId: String, service: String, method: String, payload: JsonElement) -> JsonElement,
     private val openStream: suspend (deviceId: String, service: String, method: String, payload: JsonElement) -> Flow<JsonElement>,
@@ -74,22 +79,37 @@ class BridgeTransportDispatcher(
     private val defaultDeviceId: () -> String? = { null },
     private val onActiveTerminalsChanged: ((Boolean) -> Unit)? = null,
 ) {
+    private class RouteJob(
+        val ownerScope: Scope,
+        val job: Job,
+    )
+
     private class ActiveTerminal(
         val terminalId: String,
     ) {
-        @Volatile var duplex: BridgeTerminalDuplex? = null
+        val duplexRef = AtomicReference<BridgeTerminalDuplex?>(null)
         @Volatile var job: Job? = null
         @Volatile var detachedLocally: Boolean = false
         val pendingInputs = ArrayDeque<JsonObject>()
     }
 
-    private val activeStreams = ConcurrentHashMap<String, Job>()
+    private val routeLock = Any()
+    @Volatile
+    private var routeScope: Scope? = forkRouteScopeOrNull()
+
+    private val activeUnaryRpcs = ConcurrentHashMap<String, RouteJob>()
+    private val activeStreams = ConcurrentHashMap<String, RouteJob>()
+    private val activeHttpRequests = ConcurrentHashMap<String, RouteJob>()
     private val activeTerminals = ConcurrentHashMap<String, ActiveTerminal>()
 
     val hasActiveTerminals: Boolean get() = activeTerminals.isNotEmpty()
 
+    init {
+        bridgeScope.effect { cancelAllStreams() }
+    }
+
     constructor(
-        scope: CoroutineScope,
+        bridgeScope: Scope,
         sendToWeb: (NativeToWebMessage) -> Unit,
         tunnelPool: DeviceTunnelPool,
         authSession: AuthSession,
@@ -97,7 +117,7 @@ class BridgeTransportDispatcher(
         defaultDeviceId: () -> String? = { null },
         onActiveTerminalsChanged: ((Boolean) -> Unit)? = null,
     ) : this(
-        scope = scope,
+        bridgeScope = bridgeScope,
         sendToWeb = sendToWeb,
         invokeUnary = { deviceId, service, method, payload ->
             tunnelPool.invokeWhitelistedUnary(deviceId, service, method, payload)
@@ -137,9 +157,32 @@ class BridgeTransportDispatcher(
         onActiveTerminalsChanged = onActiveTerminalsChanged,
     )
 
+    /**
+     * Atomically swaps the child `routeScope`, cancelling every in-flight `rpc.unary`, `rpc.stream`,
+     * and `http.request` belonging to the previous route while keeping [activeTerminals] on
+     * [bridgeScope] completely untouched.
+     */
+    fun resetRouteScope() {
+        val previous: Scope?
+        synchronized(routeLock) {
+            previous = routeScope
+            routeScope = forkRouteScopeOrNull()
+        }
+        if (previous != null) {
+            previous.disposeAsync()
+            cancelRouteEntriesForScope(activeUnaryRpcs, previous)
+            cancelRouteEntriesForScope(activeStreams, previous)
+            cancelRouteEntriesForScope(activeHttpRequests, previous)
+        }
+    }
+
     fun handle(message: WebToNativeMessage): Boolean = when (message) {
         is WebToNativeMessage.RpcUnary -> {
             dispatchRpcUnary(message)
+            true
+        }
+        is WebToNativeMessage.RpcUnaryCancel -> {
+            activeUnaryRpcs.remove(message.id)?.job?.cancel()
             true
         }
         is WebToNativeMessage.RpcStreamOpen -> {
@@ -147,11 +190,15 @@ class BridgeTransportDispatcher(
             true
         }
         is WebToNativeMessage.RpcStreamCancel -> {
-            activeStreams.remove(message.streamId)?.cancel()
+            activeStreams.remove(message.streamId)?.job?.cancel()
             true
         }
         is WebToNativeMessage.HttpRequest -> {
             dispatchHttpRequest(message)
+            true
+        }
+        is WebToNativeMessage.HttpCancel -> {
+            activeHttpRequests.remove(message.id)?.job?.cancel()
             true
         }
         is WebToNativeMessage.TermRaw -> {
@@ -159,6 +206,71 @@ class BridgeTransportDispatcher(
             true
         }
         else -> false
+    }
+
+    private fun forkRouteScopeOrNull(): Scope? {
+        if (bridgeScope.isDisposed) return null
+        return try {
+            bridgeScope.fork("route")
+        } catch (_: ScopeDisposedException) {
+            null
+        }
+    }
+
+    private fun currentRouteScope(): Scope? {
+        val current = routeScope
+        if (current != null && !current.isDisposed) return current
+        return synchronized(routeLock) {
+            val latest = routeScope
+            if (latest != null && !latest.isDisposed) {
+                latest
+            } else {
+                val created = forkRouteScopeOrNull()
+                routeScope = created
+                created
+            }
+        }
+    }
+
+    private fun cancelRouteEntriesForScope(
+        map: ConcurrentHashMap<String, RouteJob>,
+        disposedScope: Scope,
+    ) {
+        for ((id, entry) in map.entries.toList()) {
+            if (entry.ownerScope === disposedScope) {
+                if (map.remove(id, entry)) {
+                    entry.job.cancel()
+                }
+            }
+        }
+    }
+
+    private inline fun launchTrackedRouteJob(
+        map: ConcurrentHashMap<String, RouteJob>,
+        id: String,
+        crossinline block: suspend CoroutineScope.() -> Unit,
+    ) {
+        val targetScope = currentRouteScope() ?: return
+        if (targetScope.isDisposed) return
+        lateinit var entry: RouteJob
+        val job = targetScope.coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                block()
+            } finally {
+                map.remove(id, entry)
+            }
+        }
+        entry = RouteJob(ownerScope = targetScope, job = job)
+        map.put(id, entry)?.job?.cancel()
+        if (targetScope.isDisposed) {
+            map.remove(id, entry)
+            job.cancel()
+            return
+        }
+        job.start()
+        if (job.isCompleted) {
+            map.remove(id, entry)
+        }
     }
 
     private fun dispatchRpcUnary(msg: WebToNativeMessage.RpcUnary) {
@@ -173,13 +285,15 @@ class BridgeTransportDispatcher(
             )
             return
         }
-        scope.launch {
+        launchTrackedRouteJob(activeUnaryRpcs, msg.reqId) {
             try {
                 val data = invokeUnary(msg.deviceId, msg.service, msg.method, msg.payload)
+                ensureActive()
                 sendToWeb(NativeToWebMessage.RpcUnaryResult(reqId = msg.reqId, ok = true, data = data))
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
+                ensureActive()
                 val (code, text) = classifyError(err)
                 sendToWeb(
                     NativeToWebMessage.RpcUnaryResult(
@@ -204,17 +318,19 @@ class BridgeTransportDispatcher(
             )
             return
         }
-        activeStreams.remove(msg.streamId)?.cancel()
-        val job = scope.launch {
+        launchTrackedRouteJob(activeStreams, msg.streamId) {
             try {
                 val flow = openStream(msg.deviceId, msg.service, msg.method, msg.payload)
                 flow.collect { item ->
+                    ensureActive()
                     sendToWeb(NativeToWebMessage.RpcStreamFrame(streamId = msg.streamId, item = item))
                 }
+                ensureActive()
                 sendToWeb(NativeToWebMessage.RpcStreamClose(streamId = msg.streamId))
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
+                ensureActive()
                 val (code, text) = classifyError(err)
                 sendToWeb(
                     NativeToWebMessage.RpcStreamClose(
@@ -223,11 +339,8 @@ class BridgeTransportDispatcher(
                         errorMessage = text,
                     ),
                 )
-            } finally {
-                activeStreams.remove(msg.streamId)
             }
         }
-        activeStreams[msg.streamId] = job
     }
 
     private fun dispatchHttpRequest(msg: WebToNativeMessage.HttpRequest) {
@@ -243,19 +356,20 @@ class BridgeTransportDispatcher(
             sendToWeb(NativeToWebMessage.HttpResponse(reqId = msg.reqId, status = 403, error = err.message))
             return
         }
-        scope.launch {
+        launchTrackedRouteJob(activeHttpRequests, msg.reqId) {
             val decodedBody = if (msg.bodyBase64 != null) {
                 try {
                     Base64.getDecoder().decode(msg.bodyBase64)
                 } catch (err: IllegalArgumentException) {
                     sendToWeb(NativeToWebMessage.HttpResponse(reqId = msg.reqId, status = 400, error = "Invalid body_base64"))
-                    return@launch
+                    return@launchTrackedRouteJob
                 }
             } else {
                 null
             }
             try {
                 val resp = proxyHttp(safeMethod, safePath, msg.headers, decodedBody)
+                ensureActive()
                 val contentType = resp.headers.entries
                     .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
                     ?.value
@@ -269,6 +383,7 @@ class BridgeTransportDispatcher(
                 if (shouldUseBlob) {
                     val mime = contentType.ifEmpty { "application/octet-stream" }
                     val blobUrl = blobRegistrar(resp.body, mime)
+                    ensureActive()
                     sendToWeb(
                         NativeToWebMessage.HttpResponse(
                             reqId = msg.reqId,
@@ -291,6 +406,7 @@ class BridgeTransportDispatcher(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: ControlHttpException) {
+                ensureActive()
                 sendToWeb(
                     NativeToWebMessage.HttpResponse(
                         reqId = msg.reqId,
@@ -299,6 +415,7 @@ class BridgeTransportDispatcher(
                     ),
                 )
             } catch (err: Throwable) {
+                ensureActive()
                 sendToWeb(
                     NativeToWebMessage.HttpResponse(
                         reqId = msg.reqId,
@@ -315,6 +432,7 @@ class BridgeTransportDispatcher(
         val terminalId = raw["terminal_id"].str ?: raw["id"].str ?: return
         when (msg.type) {
             "term.attach" -> {
+                if (bridgeScope.isDisposed) return
                 val attacher = attachTerminal ?: run {
                     sendToWeb(
                         NativeToWebMessage.TermFrame(
@@ -363,75 +481,88 @@ class BridgeTransportDispatcher(
                     resumeSeq = safeResume,
                     label = raw["label"].str?.takeIf { it.isNotBlank() } ?: "Android",
                 )
-                entry.job = scope.launch {
-                    try {
-                        val duplex = attacher(params)
-                        if (entry.detachedLocally) {
-                            runCatching { duplex.closeSend() }
-                            duplex.cancel()
-                            return@launch
-                        }
-                        entry.duplex = duplex
-                        // Flush any input/resize/claim frames queued while the duplex stream was opening.
-                        val queued = synchronized(entry.pendingInputs) {
-                            val list = entry.pendingInputs.toList()
-                            entry.pendingInputs.clear()
-                            list
-                        }
-                        for (item in queued) {
-                            runCatching { duplex.send(item) }
-                        }
+                val job = try {
+                    bridgeScope.launch {
+                        try {
+                            val duplex = attacher(params)
+                            if (entry.detachedLocally || bridgeScope.isDisposed) {
+                                runCatching { duplex.closeSend() }
+                                duplex.cancel()
+                                return@launch
+                            }
+                            entry.duplexRef.set(duplex)
+                            // Flush any input/resize/claim frames queued while the duplex stream was opening.
+                            val queued = synchronized(entry.pendingInputs) {
+                                val list = entry.pendingInputs.toList()
+                                entry.pendingInputs.clear()
+                                list
+                            }
+                            for (item in queued) {
+                                runCatching { duplex.send(item) }
+                            }
 
-                        duplex.output.collect { frame ->
-                            if (entry.detachedLocally) return@collect
-                            val translated = TerminalWireFrameMapper.inboundBridgeFrame(frame, terminalId) ?: return@collect
-                            sendToWeb(NativeToWebMessage.TermFrame(type = translated.type, payload = translated.payload))
-                        }
-                        if (!entry.detachedLocally) {
-                            sendToWeb(
-                                NativeToWebMessage.TermFrame(
-                                    type = "term.closed",
-                                    payload = mapOf(
-                                        "terminal_id" to JsonPrimitive(terminalId),
-                                        "fatal" to JsonPrimitive(false),
+                            duplex.output.collect { frame ->
+                                if (entry.detachedLocally) return@collect
+                                val translated = TerminalWireFrameMapper.inboundBridgeFrame(frame, terminalId) ?: return@collect
+                                sendToWeb(NativeToWebMessage.TermFrame(type = translated.type, payload = translated.payload))
+                            }
+                            if (!entry.detachedLocally) {
+                                sendToWeb(
+                                    NativeToWebMessage.TermFrame(
+                                        type = "term.closed",
+                                        payload = mapOf(
+                                            "terminal_id" to JsonPrimitive(terminalId),
+                                            "fatal" to JsonPrimitive(false),
+                                        ),
                                     ),
-                                ),
-                            )
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (err: Throwable) {
-                        if (!entry.detachedLocally) {
-                            val (code, message) = classifyError(err)
-                            val fatal = err is PermissionDeniedException ||
-                                err is PairingException ||
-                                err is UnauthenticatedException ||
-                                code == "not_found"
-                            val snapshotNext = err is ResourceExhaustedException || code == "resource_exhausted"
-                            val closedPayload = LinkedHashMap<String, JsonElement>()
-                            closedPayload["terminal_id"] = JsonPrimitive(terminalId)
-                            closedPayload["fatal"] = JsonPrimitive(fatal)
-                            closedPayload["snapshot_next"] = JsonPrimitive(snapshotNext)
-                            closedPayload["error_code"] = JsonPrimitive(code)
-                            closedPayload["error_message"] = JsonPrimitive(message)
-                            sendToWeb(NativeToWebMessage.TermFrame(type = "term.closed", payload = closedPayload))
-                        }
-                    } finally {
-                        if (activeTerminals[terminalId] === entry) {
-                            activeTerminals.remove(terminalId)
-                            if (activeTerminals.isEmpty()) onActiveTerminalsChanged?.invoke(false)
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (err: Throwable) {
+                            if (!entry.detachedLocally) {
+                                val (code, message) = classifyError(err)
+                                val fatal = err is PermissionDeniedException ||
+                                    err is PairingException ||
+                                    err is UnauthenticatedException ||
+                                    code == "not_found"
+                                val snapshotNext = err is ResourceExhaustedException || code == "resource_exhausted"
+                                val closedPayload = LinkedHashMap<String, JsonElement>()
+                                closedPayload["terminal_id"] = JsonPrimitive(terminalId)
+                                closedPayload["fatal"] = JsonPrimitive(fatal)
+                                closedPayload["snapshot_next"] = JsonPrimitive(snapshotNext)
+                                closedPayload["error_code"] = JsonPrimitive(code)
+                                closedPayload["error_message"] = JsonPrimitive(message)
+                                sendToWeb(NativeToWebMessage.TermFrame(type = "term.closed", payload = closedPayload))
+                            }
+                        } finally {
+                            entry.duplexRef.getAndSet(null)?.cancel()
+                            if (activeTerminals.remove(terminalId, entry)) {
+                                if (activeTerminals.isEmpty()) onActiveTerminalsChanged?.invoke(false)
+                            }
                         }
                     }
+                } catch (_: ScopeDisposedException) {
+                    if (activeTerminals.remove(terminalId, entry) && activeTerminals.isEmpty()) {
+                        onActiveTerminalsChanged?.invoke(false)
+                    }
+                    return
                 }
+                entry.job = job
             }
             "term.detach" -> detachTerminal(terminalId)
             "term.input", "term.resize", "term.claim", "term.release" -> {
+                if (bridgeScope.isDisposed) return
                 val entry = activeTerminals[terminalId] ?: return
                 if (entry.detachedLocally) return
                 val mapped = TerminalWireFrameMapper.outboundConnectorFrame(msg.type, raw) ?: return
-                val duplex = entry.duplex
+                val duplex = entry.duplexRef.get()
                 if (duplex != null) {
-                    scope.launch { runCatching { duplex.send(mapped) } }
+                    try {
+                        bridgeScope.launch { runCatching { duplex.send(mapped) } }
+                    } catch (_: ScopeDisposedException) {
+                        // Bridge scope disposed concurrently.
+                    }
                 } else {
                     synchronized(entry.pendingInputs) {
                         if (entry.pendingInputs.size < 64) entry.pendingInputs.addLast(mapped)
@@ -447,11 +578,18 @@ class BridgeTransportDispatcher(
         prev.detachedLocally = true
         synchronized(prev.pendingInputs) { prev.pendingInputs.clear() }
         prev.job?.cancel()
-        val duplex = prev.duplex
-        prev.duplex = null
+        val duplex = prev.duplexRef.getAndSet(null)
         if (duplex != null) {
-            scope.launch {
-                runCatching { duplex.closeSend() }
+            if (!bridgeScope.isDisposed) {
+                try {
+                    bridgeScope.launch {
+                        runCatching { duplex.closeSend() }
+                        duplex.cancel()
+                    }
+                } catch (_: ScopeDisposedException) {
+                    duplex.cancel()
+                }
+            } else {
                 duplex.cancel()
             }
         }
@@ -459,9 +597,17 @@ class BridgeTransportDispatcher(
     }
 
     fun cancelAllStreams() {
-        val jobs = activeStreams.values.toList()
+        val unaryJobs = activeUnaryRpcs.values.toList()
+        activeUnaryRpcs.clear()
+        unaryJobs.forEach { it.job.cancel() }
+
+        val streamJobs = activeStreams.values.toList()
         activeStreams.clear()
-        jobs.forEach { it.cancel() }
+        streamJobs.forEach { it.job.cancel() }
+
+        val httpJobs = activeHttpRequests.values.toList()
+        activeHttpRequests.clear()
+        httpJobs.forEach { it.job.cancel() }
 
         val wasActive = activeTerminals.isNotEmpty()
         val terms = activeTerminals.values.toList()
@@ -469,7 +615,7 @@ class BridgeTransportDispatcher(
         terms.forEach {
             it.detachedLocally = true
             synchronized(it.pendingInputs) { it.pendingInputs.clear() }
-            it.duplex?.cancel()
+            it.duplexRef.getAndSet(null)?.cancel()
             it.job?.cancel()
         }
         if (wasActive) onActiveTerminalsChanged?.invoke(false)
