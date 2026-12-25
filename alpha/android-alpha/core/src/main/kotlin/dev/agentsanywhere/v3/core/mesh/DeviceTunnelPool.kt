@@ -291,7 +291,7 @@ class DeviceTunnelPool(
         private val closableMesh: Mesh? = rpc as? Mesh,
     ) {
         val mesh: Mesh get() = closableMesh ?: error("Relayed tunnel has no direct Mesh instance")
-        val isRelayed: Boolean get() = closableMesh == null
+        val isRelayed: Boolean get() = info.relayedViaHostId != null
 
         fun isExpiringSoon(now: Long, marginMs: Long = TUNNEL_FRESH_MARGIN_MS): Boolean =
             info.expiresAtMs - now <= marginMs
@@ -763,7 +763,7 @@ class DeviceTunnelPool(
         }
     }
 
-    private fun isRefreshableTunnelError(err: Throwable, pooled: PooledTunnel): Boolean {
+    internal fun isRefreshableTunnelError(err: Throwable, pooled: PooledTunnel): Boolean {
         if (pooled.info.encrypted && isClientRevokedError(err, pooled.info.deviceId, pooled.info.pinnedPub)) {
             return false
         }
@@ -1041,6 +1041,12 @@ class DeviceTunnelPool(
     }
 
     // ── Direct Typed Accessors (prefer `with*` for unary calls; streams use these directly) ──
+
+    /**
+     * Returns a standard [MeshCallRpc] bound to [deviceId] backed by this tunnel pool
+     * (with transparent stale-tunnel refresh, anti-downgrade, and revocation enforcement).
+     */
+    fun deviceRpc(deviceId: String): MeshCallRpc = TunnelDeviceRpc(this, deviceId)
 
     suspend fun aapAgents(deviceId: String): AapAgentsClient =
         AapAgentsClient(tunnel(deviceId).rpc.withOptions(clientCallOptions()), deviceId)

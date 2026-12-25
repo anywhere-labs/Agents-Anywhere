@@ -363,6 +363,10 @@ public final class Scope: @unchecked Sendable {
         state != .active
     }
 
+    internal var abortListenerCountForTest: Int {
+        lock.withLock { abortListeners.count }
+    }
+
     public func fork(_ name: String = "child") throws -> Scope {
         if parent?.isDisposed == true {
             throw ScopeError.disposed("Cannot fork disposed scope \"\(self.name)\"")

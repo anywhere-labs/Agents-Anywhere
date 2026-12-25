@@ -257,6 +257,9 @@ public class Scope private constructor(
     public val isDisposed: Boolean
         get() = state != ScopeState.ACTIVE
 
+    internal val abortListenerCountForTest: Int
+        get() = synchronized(lock) { abortListeners.size }
+
     public fun fork(
         name: String = "child",
         dispatcher: CoroutineDispatcher = this.dispatcher,
