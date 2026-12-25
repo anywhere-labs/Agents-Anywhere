@@ -4,11 +4,13 @@
  * Built-in conversation Right SidePanel slot registrations (`sidepanel.view` &
  * `sidepanel.toolbar.actions`).
  *
- * Views read shared session state & actions from `useSidePanelSession()` while receiving only
- * the 5 tab-level fields in `SidePanelViewSlotProps`. Intentionally free of Desktop, Orches,
- * and Vault imports so `AA_MOBILE_EMBED=1` shares the exact same registrations cleanly.
+ * Views read only their required state slice via `useSidePanelSlice(...)` and stable callbacks via
+ * `useSidePanelActions()` while receiving only the 5 tab-level fields in `SidePanelViewSlotProps`.
+ * Intentionally free of Desktop, Orches, and Vault imports so `AA_MOBILE_EMBED=1` shares the exact
+ * same registrations cleanly.
  */
 
+import { memo, useCallback } from "react"
 import {
   BotIcon,
   FileDiffIcon,
@@ -24,7 +26,10 @@ import {
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { SideBrowserView } from "@/components/conversation/side-browser-view"
 import { ChangesTab } from "@/components/conversation/side-panel-changes"
-import { useSidePanelSession } from "@/components/conversation/side-panel-context"
+import {
+  useSidePanelActions,
+  useSidePanelSlice,
+} from "@/components/conversation/side-panel-context"
 import {
   ConversationTerminal,
   terminalStorageKey,
@@ -41,8 +46,20 @@ import type {
   SidePanelViewSlotProps,
 } from "./slot-contracts"
 
-function BlankPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+const BlankPanelSlotView = memo(function BlankPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    sessionId: st.sessionId,
+    cwd: st.cwd,
+    messages: st.messages,
+    control: st.control,
+    edits: st.edits,
+    tabs: st.tabs,
+    activeTabId: st.activeTabId,
+    canOpenBrowserUrl: st.canOpenBrowserUrl,
+  }))
+  const actions = useSidePanelActions()
   return (
     <PanelNewTab
       tunnelManager={s.tunnelManager}
@@ -56,18 +73,26 @@ function BlankPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
       activeTabId={s.activeTabId}
       currentTabId={tab.id}
       active={active}
-      onActivateTab={s.onActivateTab}
-      onCloseTab={s.onCloseTab}
-      onOpen={s.onOpenView}
-      onOpenPath={s.onOpenPath}
-      onOpenSubagent={s.onOpenSubagent}
-      onOpenBrowserUrl={s.onOpenBrowserUrl}
+      onActivateTab={actions.onActivateTab}
+      onCloseTab={actions.onCloseTab}
+      onOpen={actions.onOpenView}
+      onOpenPath={actions.onOpenPath}
+      onOpenSubagent={actions.onOpenSubagent}
+      onOpenBrowserUrl={s.canOpenBrowserUrl ? actions.onOpenBrowserUrl : undefined}
     />
   )
-}
+})
 
-function FilesPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+const FilesPanelSlotView = memo(function FilesPanelSlotView({
+  active,
+  tabReloadNonce,
+}: SidePanelViewSlotProps) {
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    cwd: st.cwd,
+  }))
+  const actions = useSidePanelActions()
   return (
     <FileBrowser
       tunnelManager={s.tunnelManager}
@@ -75,34 +100,57 @@ function FilesPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) 
       initialPath={s.cwd}
       active={active}
       reloadNonce={tabReloadNonce}
-      onOpenFile={s.onOpenPath}
-      onMissingInitialPath={s.onMissingCwd}
+      onOpenFile={actions.onOpenPath}
+      onMissingInitialPath={actions.onMissingCwd}
       layout="stack"
       flush
       className="min-h-0 flex-1"
     />
   )
-}
+})
 
-function DiffPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+const DiffPanelSlotView = memo(function DiffPanelSlotView({
+  active,
+  tabReloadNonce,
+}: SidePanelViewSlotProps) {
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    cwd: st.cwd,
+    messages: st.messages,
+    sessionStatus: st.control?.state,
+  }))
+  const actions = useSidePanelActions()
   return (
     <ChangesTab
       tunnelManager={s.tunnelManager}
       device={s.device}
       cwd={s.cwd}
       messages={s.messages}
-      sessionStatus={s.control?.state}
+      sessionStatus={s.sessionStatus}
       active={active}
       reloadNonce={tabReloadNonce}
-      onOpenPath={s.onOpenPath}
-      onMissingCwd={s.onMissingCwd}
+      onOpenPath={actions.onOpenPath}
+      onMissingCwd={actions.onMissingCwd}
     />
   )
-}
+})
 
-function TerminalPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+const TerminalPanelSlotView = memo(function TerminalPanelSlotView({
+  tab,
+  active,
+}: SidePanelViewSlotProps) {
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    sessionId: st.sessionId,
+    cwd: st.cwd,
+  }))
+  const actions = useSidePanelActions()
+  const handleTerminal = useCallback(
+    (terminalId: string | null) => actions.onTerminal(tab.id, terminalId),
+    [actions, tab.id],
+  )
   return (
     <ConversationTerminal
       tunnelManager={s.tunnelManager}
@@ -112,21 +160,28 @@ function TerminalPanelSlotView({ tab, active }: SidePanelViewSlotProps) {
       tabId={tab.id}
       active={active}
       terminalId={tab.terminalId}
-      onTerminal={(terminalId) => s.onTerminal(tab.id, terminalId)}
-      onMissingCwd={s.onMissingCwd}
+      onTerminal={handleTerminal}
+      onMissingCwd={actions.onMissingCwd}
       storageKey={terminalStorageKey(s.device?.id ?? "", s.sessionId, tab.id)}
       legacyKey={terminalStorageKey(s.device?.id ?? "", s.sessionId)}
     />
   )
-}
+})
 
-function FilePreviewPanelSlotView({
+const FilePreviewPanelSlotView = memo(function FilePreviewPanelSlotView({
   tab,
   active,
   activeFileEditVersion,
   tabReloadNonce,
 }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    cwd: st.cwd,
+    cwdPending: st.cwdPending,
+    threadEnv: st.threadEnv,
+  }))
+  const actions = useSidePanelActions()
   return (
     <FilePreview
       tunnelManager={s.tunnelManager}
@@ -139,16 +194,27 @@ function FilePreviewPanelSlotView({
       lineNonce={tab.lineNonce}
       changeVersion={active ? activeFileEditVersion : 0}
       reloadNonce={tabReloadNonce}
-      onOpenPath={s.onOpenPath}
+      onOpenPath={actions.onOpenPath}
       threadEnv={s.threadEnv}
       flush
       className="min-h-0 flex-1"
     />
   )
-}
+})
 
-function SubagentPanelSlotView({ tab, active, tabReloadNonce }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+const SubagentPanelSlotView = memo(function SubagentPanelSlotView({
+  tab,
+  active,
+  tabReloadNonce,
+}: SidePanelViewSlotProps) {
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    sessionId: st.sessionId,
+    messages: st.messages,
+    threadEnv: st.threadEnv,
+    detail: st.detail,
+  }))
   if (!tab.subagentId) return null
   return (
     <SubagentPanelView
@@ -165,10 +231,23 @@ function SubagentPanelSlotView({ tab, active, tabReloadNonce }: SidePanelViewSlo
       className="min-h-0 flex-1"
     />
   )
-}
+})
 
-function BrowserPanelSlotView({ tab, active, browserReloadNonce }: SidePanelViewSlotProps) {
-  const s = useSidePanelSession()
+const BrowserPanelSlotView = memo(function BrowserPanelSlotView({
+  tab,
+  active,
+  browserReloadNonce,
+}: SidePanelViewSlotProps) {
+  const s = useSidePanelSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    device: st.device,
+    resolvedDeviceName: st.resolvedDeviceName,
+  }))
+  const actions = useSidePanelActions()
+  const handleMetaChange = useCallback(
+    (patch: { url?: string; title?: string }) => actions.onBrowserMeta(tab.id, patch),
+    [actions, tab.id],
+  )
   return (
     <SideBrowserView
       tabId={tab.id}
@@ -178,12 +257,12 @@ function BrowserPanelSlotView({ tab, active, browserReloadNonce }: SidePanelView
       tunnelManager={s.tunnelManager}
       device={s.device}
       deviceName={s.resolvedDeviceName}
-      onMetaChange={(patch) => s.onBrowserMeta?.(tab.id, patch)}
-      onOpenNewTab={(url) => s.onOpenBrowserUrl?.(url)}
+      onMetaChange={handleMetaChange}
+      onOpenNewTab={actions.onOpenBrowserUrl}
       className="min-h-0 flex-1"
     />
   )
-}
+})
 
 export function DefaultSidePanelToolbarActions({
   onNewTab,
