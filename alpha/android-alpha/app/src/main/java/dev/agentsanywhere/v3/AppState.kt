@@ -109,9 +109,11 @@ import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRoute
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRouteResolver
 import dev.agentsanywhere.v3.core.push.AuthSessionPushRegistrar
+import dev.agentsanywhere.v3.core.push.LiveActivityTracker
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
 import dev.agentsanywhere.v3.core.push.LiveUpdatePlanner
 import dev.agentsanywhere.v3.core.push.LiveUpdateProgressSnapshot
+import dev.agentsanywhere.v3.core.push.LiveUpdatePrompt
 import dev.agentsanywhere.v3.core.push.LiveUpdateSessionEntry
 import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
@@ -158,6 +160,7 @@ import dev.agentsanywhere.v3.core.update.InstallChannel
 import dev.agentsanywhere.v3.core.update.InstallSourceClassification
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
+import dev.agentsanywhere.v3.design.resolveAgentDisplayName
 import dev.agentsanywhere.v3.platform.AndroidTelemetryHost
 import dev.agentsanywhere.v3.platform.ApkVerificationResult
 import dev.agentsanywhere.v3.platform.AppUpdateManager
@@ -543,6 +546,9 @@ class AppState(
     var activeSlots by mutableStateOf<List<AapSlotSummary>>(emptyList()); private set
     var activeSnapshotRaw by mutableStateOf<JsonElement?>(null); private set
     var activeToolItems by mutableStateOf<Map<String, JsonElement>>(emptyMap()); private set
+
+    /** What the open conversation's Agent is doing now, for the Live Update / 流体云 card. */
+    private val liveActivity = LiveActivityTracker()
     var activeTodoEntries by mutableStateOf<List<AapChecklistEntry>?>(null); private set
     var activeTodoLoading by mutableStateOf(false); private set
     var activeTodoError by mutableStateOf<String?>(null); private set
@@ -4146,6 +4152,7 @@ class AppState(
         activeSlots = emptyList()
         activeSnapshotRaw = null
         activeToolItems = emptyMap()
+        liveActivity.reset()
         activeTodoEntries = null
         activeTodoLoading = false
         activeTodoError = null
@@ -4345,11 +4352,13 @@ class AppState(
                                     activeHasMore = (rawSnapshot as? JsonObject)?.get("has_more")?.bool ?: false
                                     lastSnapshotReceivedAtMs = System.currentTimeMillis()
                                     webPool.main.send(NativeToWebMessage.AapSnapshot(deviceId, sessionId, rawSnapshot))
-                                    val indexed = withContext(Dispatchers.Default) {
-                                        InteractionToolContext.indexToolItems(rawSnapshot)
+                                    val (indexed, snapshotActivity) = withContext(Dispatchers.Default) {
+                                        InteractionToolContext.indexToolItems(rawSnapshot) to
+                                            LiveActivityTracker().also { it.ingestSnapshot(rawSnapshot) }
                                     }
                                     if (isActive && conversationWatchGeneration == generation) {
                                         activeToolItems = indexed
+                                        liveActivity.replaceWith(snapshotActivity)
                                     }
                                 }
                                 val loadState = env.snapshotMetadata?.load?.state ?: env.load?.state
@@ -4377,8 +4386,15 @@ class AppState(
                                         val id = (itemObj["id"] as? JsonPrimitive)?.content
                                         if (!id.isNullOrEmpty()) {
                                             activeToolItems = activeToolItems + (id to item)
+                                            // The pending request's command lives on its tool item.
+                                            if (activeInteractions.any { it.blocking && it.itemId == id }) {
+                                                syncLiveUpdateFromActive(deviceId, sessionId)
+                                            }
                                         }
                                     }
+                                }
+                                if (liveActivity.ingestEvent(env.raw)) {
+                                    syncLiveUpdateFromActive(deviceId, sessionId)
                                 }
                                 webPool.main.send(NativeToWebMessage.AapEvent(deviceId, sessionId, env.raw))
                                 env.load?.let { load ->
@@ -4838,14 +4854,15 @@ class AppState(
         }
     }
 
-    fun respondInteraction(interactionId: String, actionId: String, input: JsonElement? = null) {
+    /** Returns the delivery job (`null` when nothing is sent) so callers outside the UI can wait for it. */
+    fun respondInteraction(interactionId: String, actionId: String, input: JsonElement? = null): Job? {
         if (debugDemoActive) {
             activeInteractions = activeInteractions.filterNot { it.id == interactionId }
             showToast("已响应审批操作", "success")
-            return
+            return null
         }
-        val conv = destination as? PrimaryDestination.Conversation ?: return
-        scope.launch {
+        val conv = destination as? PrimaryDestination.Conversation ?: return null
+        return scope.launch {
             try {
                 tunnelPool.interactAapSession(
                     deviceId = conv.deviceId,
@@ -5195,13 +5212,16 @@ class AppState(
                 LiveUpdatePhase.WAITING_QUESTION -> s.pendingInteractions.firstOrNull { !it.blocking && it.role.equals("question", ignoreCase = true) }?.title?.takeIf { it.isNotBlank() }
                 else -> null
             }
+            val viewingAgent = viewingSession?.let { cached?.agentName ?: resolveAgentDisplayName(it.agent.id, it.agent.title) }
             entriesByKey[rawKey] = LiveUpdateSessionEntry(
+                activity = if (viewingSession != null) liveActivity.activity() else null,
+                prompt = viewingAgent?.let { LiveUpdatePrompt.pending(activeInteractions, activeToolItems, it) },
                 deviceId = s.deviceId,
                 deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(s.deviceId),
                 deviceColor = resolveDeviceColor(s.deviceId),
                 sessionId = s.id,
                 agentId = viewingSession?.agent?.id ?: s.agent,
-                agentName = cached?.agentName ?: viewingSession?.agent?.title,
+                agentName = cached?.agentName ?: resolveAgentDisplayName(viewingSession?.agent?.id ?: s.agent, viewingSession?.agent?.title),
                 title = rawTitle,
                 detail = interactionDetail ?: cached?.detail,
                 phase = phase,
@@ -5235,12 +5255,14 @@ class AppState(
                     val mergedTitle = mergedSessions.firstOrNull { it.deviceId == activeConv.deviceId && it.id == activeConv.sessionId }?.title
                     val nowEpoch = System.currentTimeMillis() / 1000.0
                     entriesByKey[rawKey] = LiveUpdateSessionEntry(
+                        activity = liveActivity.activity(),
+                        prompt = LiveUpdatePrompt.pending(activeInteractions, activeToolItems, cached?.agentName ?: resolveAgentDisplayName(liveActive.agent.id, liveActive.agent.title)),
                         deviceId = activeConv.deviceId,
                         deviceName = dev?.name?.trim()?.takeIf { it.isNotEmpty() } ?: resolveDeviceName(activeConv.deviceId),
                         deviceColor = resolveDeviceColor(activeConv.deviceId),
                         sessionId = activeConv.sessionId,
                         agentId = liveActive.agent.id,
-                        agentName = cached?.agentName ?: liveActive.agent.title,
+                        agentName = cached?.agentName ?: resolveAgentDisplayName(liveActive.agent.id, liveActive.agent.title),
                         title = SessionTitles.conversationTitle(liveActive.title, mergedTitle).orEmpty(),
                         detail = cached?.detail,
                         phase = phase,
@@ -6362,6 +6384,8 @@ class AppState(
                         encrypted = encrypted,
                         kind = kind,
                         rawTitle = title,
+                        // The open conversation knows the final reply or error; others only their title.
+                        rawBody = if (isViewingTarget && !encrypted) liveActivity.notificationBody(kind) else null,
                         interactionId = candidate.interactionId,
                         interactionTitle = candidate.interactionTitle,
                         playSound = decision.playSound,

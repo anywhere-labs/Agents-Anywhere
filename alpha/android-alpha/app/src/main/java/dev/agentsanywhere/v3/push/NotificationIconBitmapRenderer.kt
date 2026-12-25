@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import dev.agentsanywhere.v3.core.push.NotificationIconSpec
+import dev.agentsanywhere.v3.design.AAIcons
+import dev.agentsanywhere.v3.design.drawInto
 
 /**
  * Rasterizes the Web/Desktop/iOS-identical notification icon (`#18181b` rounded tile + Agent mark
@@ -80,5 +82,28 @@ object NotificationIconBitmapRenderer {
             raw.isNotEmpty() -> raw.take(2).uppercase()
             else -> ">_"
         }
+    }
+
+    /**
+     * Live Update / 流体云 icon: the Agent's real logo (the same mark as the app header) in white
+     * on the dark tile, without the device dot — the device is named in the text instead.
+     * Falls back to [render]'s letter glyph for Agents without a logo.
+     */
+    fun renderAgentLogo(spec: NotificationIconSpec): Bitmap {
+        val agent = spec.agent?.trim().orEmpty()
+        if (agent.isEmpty() || spec.isOrches) return render(spec.copy(deviceColor = null, deviceId = null))
+        val bmp = Bitmap.createBitmap(SIZE_PX, SIZE_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val s = SIZE_PX.toFloat()
+        val tileRect = RectF(4f, 4f, s - 4f, s - 4f)
+        canvas.drawRoundRect(tileRect, s * 0.24f, s * 0.24f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = TILE_BG })
+        val inset = s * 0.24f
+        val drawn = AAIcons.drawInto(
+            dev.agentsanywhere.v3.design.resolveAgentIconName(agent),
+            canvas,
+            RectF(inset, inset, s - inset, s - inset),
+            MARK_FG,
+        )
+        return if (drawn) bmp else render(spec.copy(deviceColor = null, deviceId = null))
     }
 }
