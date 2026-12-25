@@ -4,10 +4,10 @@
 //
 // Default mode (aligned with AA v2 `web-next/src/components/app-sidebar.tsx`):
 //   Top actions (`sidebar.nav.top`: + New conversation, Orches, Drive, Mobile Connect)
-//   → Devices (collapsible section, `sidebar.item` key `"device"`)
-//   → Pinned (collapsible section, `sidebar.item` keys `"project"` / `"session"`)
-//   → Projects (collapsible section with Device/Agent filter + Create Project button, `sidebar.item` key `"project"`)
-//   → Recent (collapsible section, day-bucketed `sidebar.item` key `"session"`)
+//   → Devices (collapsible section, `SidebarDeviceRow`)
+//   → Pinned (collapsible section, `SidebarProjectRow` / `SidebarSessionRow`)
+//   → Projects (collapsible section with Device/Agent filter + Create Project button, `SidebarProjectRow`)
+//   → Recent (collapsible section, day-bucketed `SidebarSessionRow`)
 //
 // Secondary drill-down pane (`sidebar.drill.pane`, open-set keyed with declarative `meta.matchRoute`
 // and `meta.isAvailable`) slides in cleanly without hardcoded pane switches or render callbacks.
@@ -72,6 +72,7 @@ import {
   SidebarHeader,
   SidebarMenu,
   SidebarMenuItem,
+  useSidebarActions as useUiSidebarActions,
 } from "@/components/ui/sidebar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { PairDeviceDialog } from "@/components/workbench/pair-device-dialog"
@@ -80,7 +81,6 @@ import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dia
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import {
   SidebarCollapseButton,
-  SidebarMobileCloser,
   SidebarRenameAndDeleteDialogs,
   SidebarResizeRail,
   type SidebarResize,
@@ -89,7 +89,10 @@ import {
   SidebarContextProvider,
   useSidebarStoreBridge,
 } from "@/components/workbench/sidebar-context"
+import { SidebarDeviceRow } from "@/components/workbench/sidebar-device-row"
 import { OrchesConversationList } from "@/components/workbench/sidebar-orches-pane"
+import { SidebarProjectRow } from "@/components/workbench/sidebar-project-row"
+import { SidebarSessionRow } from "@/components/workbench/sidebar-session-row"
 import {
   PROJECT_PREVIEW,
   RECENT_SESSION_PREVIEW,
@@ -102,10 +105,7 @@ import { ADMIN_HOME } from "@/lib/admin/paths"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import {
   KeyedSlot,
-  KeyedSlotList,
   Slot,
-  SlotErrorBoundary,
-  useKeyedSlotMap,
   useSlotEntries,
   useSlotRegistry,
 } from "@/lib/kernel"
@@ -116,7 +116,6 @@ import { shouldShowMobileConnectNav } from "@/lib/platform/download-url"
 import type {
   SidebarDrillRouteContext,
   SidebarDrillTarget,
-  SidebarItemSlotProps,
 } from "@/lib/plugins/slot-contracts"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -169,11 +168,9 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   const pathname = usePathname()
   const router = useRouter()
   const isMobile = useIsMobile()
-  const setOpenMobileRef = useRef<(open: boolean) => void>(() => undefined)
+  const { setOpenMobile } = useUiSidebarActions()
   const slotRegistry = useSlotRegistry()
   const drillPaneEntries = useSlotEntries("sidebar.drill.pane")
-  const { entriesByKey: sidebarItemEntries, maxSeq: sidebarItemMaxSeq } =
-    useKeyedSlotMap("sidebar.item")
   const updateIndicatorVisible = useDesktopUpdateIndicatorVisible()
   const {
     openMobileLoginQr,
@@ -550,10 +547,10 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
 
   const go = (href: string) => {
     router.push(href)
-    if (isMobile) setOpenMobileRef.current(false)
+    if (isMobile) setOpenMobile(false)
   }
   const closeOnMobile = () => {
-    if (isMobile) setOpenMobileRef.current(false)
+    if (isMobile) setOpenMobile(false)
   }
 
   const setProjectExpanded = (projectKey: string, open: boolean) => {
@@ -860,11 +857,7 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     }
   }
 
-  const {
-    store: sidebarStore,
-    actions: sidebarActions,
-    stableCloseDrill,
-  } = useSidebarStoreBridge(
+  const { store: sidebarStore, actions: sidebarActions } = useSidebarStoreBridge(
     {
       pathname,
       isMobile,
@@ -927,6 +920,7 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     },
   )
   const stableCloseOnMobile = sidebarActions.closeOnMobile
+  const stableCloseDrill = sidebarActions.closeDrill
 
   const adminDestinations: readonly SectionDestination[] = isAdmin
     ? onAdminRoute
@@ -1081,15 +1075,14 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
                   )}
                 </SidebarMenuItem>
               ) : (
-                <KeyedSlotList
-                  name="sidebar.item"
-                  items={devices}
-                  getEntryKey={() => "device"}
-                  getItemKey={(dev) => dev.id}
-                  getProps={(dev, devIndex): SidebarItemSlotProps => ({
-                    item: { kind: "device", device: dev, index: devIndex, assistantMode },
-                  })}
-                />
+                devices.map((dev, devIndex) => (
+                  <SidebarDeviceRow
+                    key={dev.id}
+                    device={dev}
+                    index={devIndex}
+                    assistantMode={assistantMode}
+                  />
+                ))
               )}
             </SidebarMenu>
           </SidebarGroupContent>
@@ -1128,37 +1121,16 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
     return { visible, hiddenCount: regularProjects.length - visible.length }
   }, [activeSessionKey, regularProjects, showAllProjects])
 
-  const getProjectEntryKey = useCallback(() => "project" as const, [])
-  const getProjectItemKey = useCallback((project: CrossDeviceProjectGroup) => project.key, [])
-  const getSessionEntryKey = useCallback(() => "session" as const, [])
-  const getSessionItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
-  const getPinnedProjectProps = useCallback(
-    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
-      item: { kind: "project", project, sectionList: pinnedProjects },
-    }),
-    [pinnedProjects],
-  )
-  const getPinnedSessionProps = useCallback(
-    (s: SessionSummary): SidebarItemSlotProps => ({
-      item: { kind: "session", session: s, showAge: false },
-    }),
-    [],
-  )
-  const getRegularProjectProps = useCallback(
-    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
-      item: { kind: "project", project, sectionList: regularProjects },
-    }),
-    [regularProjects],
-  )
-  const ProjectSlotComponent = sidebarItemEntries.get("project")?.component
   const renderHomeProjectChunk = useCallback(
-    (chunk: readonly CrossDeviceProjectGroup[]) => {
-      if (!ProjectSlotComponent) return null
-      return chunk.map((project) => (
-        <ProjectSlotComponent key={project.key} {...getRegularProjectProps(project)} />
-      ))
-    },
-    [ProjectSlotComponent, getRegularProjectProps],
+    (chunk: readonly CrossDeviceProjectGroup[]) =>
+      chunk.map((project) => (
+        <SidebarProjectRow
+          key={project.key}
+          project={project}
+          sectionList={regularProjects}
+        />
+      )),
+    [regularProjects],
   )
   const isHomeProjectPinnedInVirtual = useCallback(
     (project: CrossDeviceProjectGroup) => {
@@ -1219,20 +1191,16 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
                 <CollapsibleContent className="-mx-1 px-1">
                   <SidebarGroupContent className="py-1">
                     <SidebarMenu>
-                      <KeyedSlotList
-                        name="sidebar.item"
-                        items={pinnedProjects}
-                        getEntryKey={getProjectEntryKey}
-                        getItemKey={getProjectItemKey}
-                        getProps={getPinnedProjectProps}
-                      />
-                      <KeyedSlotList
-                        name="sidebar.item"
-                        items={pinnedSessions}
-                        getEntryKey={getSessionEntryKey}
-                        getItemKey={getSessionItemKey}
-                        getProps={getPinnedSessionProps}
-                      />
+                      {pinnedProjects.map((project) => (
+                        <SidebarProjectRow
+                          key={project.key}
+                          project={project}
+                          sectionList={pinnedProjects}
+                        />
+                      ))}
+                      {pinnedSessions.map((s) => (
+                        <SidebarSessionRow key={sessionKey(s)} session={s} />
+                      ))}
                     </SidebarMenu>
                   </SidebarGroupContent>
                 </CollapsibleContent>
@@ -1385,33 +1353,27 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
                     ) : (
                       <>
                         {projectsCapped.visible.length <= 20 ? (
-                          <KeyedSlotList
-                            name="sidebar.item"
-                            items={projectsCapped.visible}
-                            getEntryKey={getProjectEntryKey}
-                            getItemKey={getProjectItemKey}
-                            getProps={getRegularProjectProps}
-                          />
+                          projectsCapped.visible.map((project) => (
+                            <SidebarProjectRow
+                              key={project.key}
+                              project={project}
+                              sectionList={regularProjects}
+                            />
+                          ))
                         ) : (
                           <li role="presentation">
-                            <SlotErrorBoundary
-                              slotName="sidebar.item"
-                              entryId="home-projects"
-                              entrySeq={sidebarItemMaxSeq}
-                            >
-                              <VirtualChunkList
-                                items={projectsCapped.visible}
-                                scopeKey="sidebar-projects-home"
-                                chunkSize={10}
-                                threshold={20}
-                                itemEstimatePx={40}
-                                listElement="ul"
-                                className="flex w-full min-w-0 flex-col gap-1"
-                                chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                                isItemPinned={isHomeProjectPinnedInVirtual}
-                                renderChunk={renderHomeProjectChunk}
-                              />
-                            </SlotErrorBoundary>
+                            <VirtualChunkList
+                              items={projectsCapped.visible}
+                              scopeKey="sidebar-projects-home"
+                              chunkSize={10}
+                              threshold={20}
+                              itemEstimatePx={40}
+                              listElement="ul"
+                              className="flex w-full min-w-0 flex-col gap-1"
+                              chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                              isItemPinned={isHomeProjectPinnedInVirtual}
+                              renderChunk={renderHomeProjectChunk}
+                            />
                           </li>
                         )}
                         {projectsCapped.hiddenCount > 0 && (
@@ -1507,13 +1469,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       filterActive,
       filterAgents,
       filterMenuOpen,
-      getPinnedProjectProps,
-      getPinnedSessionProps,
-      getProjectEntryKey,
-      getProjectItemKey,
-      getRegularProjectProps,
-      getSessionEntryKey,
-      getSessionItemKey,
       hasPinnedItems,
       hiddenByFilter,
       isHomeProjectPinnedInVirtual,
@@ -1532,7 +1487,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       renderHomeProjectChunk,
       sidebarActions,
       sidebarFilter,
-      sidebarItemMaxSeq,
       stableCloseOnMobile,
       t,
       unreadSessions.length,
@@ -1566,7 +1520,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   return (
     <SidebarContextProvider store={sidebarStore} actions={sidebarActions}>
       <Sidebar collapsible="offcanvas">
-        <SidebarMobileCloser setOpenMobileRef={setOpenMobileRef} />
         {header}
         <SidebarContent className="overflow-hidden p-0!">
           <div

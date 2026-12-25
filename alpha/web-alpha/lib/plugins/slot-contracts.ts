@@ -1,7 +1,7 @@
 /**
  * Central compile-time `SlotMap` declarations across the 5 Agents Anywhere Web Slot domains:
  *   1. `shell.*`        — Workbench shell global overlays & host dialogs
- *   2. `sidebar.*`      — Left sidebar top nav, drill panes (with declarative routing), items & footer
+ *   2. `sidebar.*`      — Left sidebar top nav, drill panes (with declarative routing) & footer
  *   3. `sidepanel.*`    — Right conversation side-panel views (with tab metadata) & toolbar
  *   4. `settings.*`     — Settings dialog appearance/general/advanced host rows & groups
  *   5. `conversation.*` — Conversation timeline step renderers (`keyed`) & tool cards (`chain`)
@@ -19,9 +19,8 @@ import type { StepContext } from "@/components/conversation/steps"
 import type { Step } from "@/components/conversation/turns"
 import type { MessageKey } from "@/lib/i18n"
 import type { SlotDefinition } from "@/lib/kernel"
-import type { DeviceRecord, SessionSummary, ToolPart } from "@/lib/types/v3"
+import type { DeviceRecord, ToolPart } from "@/lib/types/v3"
 import type { PanelTabSpec, PanelViewKind } from "@/lib/workbench/panel-tabs"
-import type { CrossDeviceProjectGroup } from "@/lib/workbench/tree"
 
 // ── 1. Shell Overlays ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -73,38 +72,6 @@ export interface SidebarNavTopSlotProps {
   readonly pathname: string
   readonly assistantPrimary: boolean
   readonly closeOnMobile: () => void
-}
-
-export interface SidebarSessionOrderContext {
-  readonly projectKey: string
-  readonly list: SessionSummary[]
-  readonly index: number
-  readonly online: boolean
-}
-
-export type SidebarItemEntry =
-  | {
-      readonly kind: "session"
-      readonly session: SessionSummary
-      readonly showAge?: boolean
-      readonly orderCtx?: SidebarSessionOrderContext
-      readonly hideDeviceDot?: boolean
-    }
-  | {
-      readonly kind: "project"
-      readonly project: CrossDeviceProjectGroup
-      readonly sectionList: readonly CrossDeviceProjectGroup[]
-      readonly hideDeviceName?: boolean
-    }
-  | {
-      readonly kind: "device"
-      readonly device: DeviceRecord
-      readonly index: number
-      readonly assistantMode: boolean
-    }
-
-export interface SidebarItemSlotProps {
-  readonly item: SidebarItemEntry
 }
 
 export interface SidebarFooterIndicatorSlotProps {
@@ -189,12 +156,6 @@ declare module "@/lib/kernel/slots/types" {
 
     // 2. Left Sidebar
     "sidebar.nav.top": SlotDefinition<"list", SidebarNavTopSlotProps>
-    "sidebar.item": SlotDefinition<
-      "keyed",
-      SidebarItemSlotProps,
-      Record<string, never>,
-      string
-    >
     "sidebar.footer.indicator": SlotDefinition<"list", SidebarFooterIndicatorSlotProps>
     "sidebar.footer.offline.banner": SlotDefinition<"list", SidebarFooterOfflineBannerSlotProps>
     "sidebar.footer.offline.actions": SlotDefinition<"list", SidebarFooterOfflineActionsSlotProps>

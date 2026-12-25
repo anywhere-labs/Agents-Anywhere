@@ -6,6 +6,16 @@ export {
   type StoreListener,
 } from "./store"
 export {
+  createScopedStoreContext,
+  type ScopedStoreContext,
+  type ScopedStoreProviderProps,
+} from "./scoped-store-context"
+export {
+  createStreamCoalescer,
+  type StreamCoalescer,
+  type StreamCoalescerOptions,
+} from "./stream-coalescer"
+export {
   createInitialHostEnvSnapshot,
   HostEnvironmentService,
   syncClientHostEnvStore,
@@ -22,16 +32,13 @@ export {
   ChainSlot,
   getDefaultSlotRegistry,
   KeyedSlot,
-  KeyedSlotList,
   SingleSlot,
   Slot,
   SlotErrorBoundary,
   SlotRegistryContext,
-  useKeyedSlotMap,
   useSlotEntries,
   useSlotRegistry,
   type ChainSlotOutletProps,
-  type KeyedSlotListProps,
   type KeyedSlotOutletProps,
   type SingleSlotOutletProps,
   type SlotOutletProps,

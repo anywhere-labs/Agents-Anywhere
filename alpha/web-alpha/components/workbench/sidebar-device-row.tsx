@@ -1,12 +1,12 @@
 "use client"
 
 /**
- * Built-in Left Sidebar device row (`sidebar.item` key `"device"`).
+ * Left Sidebar device row.
  * Handles drag/drop device reordering, drill-in / direct navigation, and device context menus.
  *
- * Subscribes strictly to its own scalar slices (`useSidebarStore`, `useTopologySlice`,
- * `useConnectionSlice`) + ref-backed `useSidebarActions()` so unrelated sidebar changes never
- * re-render device rows.
+ * Flat, referentially-stable props + standard React `memo` + fine-grained scalar slices
+ * (`useSidebarStore`, `useTopologySlice`, `useConnectionSlice`) ensure unrelated sidebar changes
+ * never re-render device rows.
  */
 
 import { memo } from "react"
@@ -34,9 +34,8 @@ import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from "@/compone
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { useSidebarActions, useSidebarStore } from "@/components/workbench/sidebar-context"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type { SidebarItemSlotProps } from "@/lib/plugins/slot-contracts"
 import { useConnectionSlice, useTopologySlice } from "@/lib/state/workbench-context"
-import { isSharedDevice } from "@/lib/types/v3"
+import { isSharedDevice, type DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import {
   computeDropEdge,
@@ -45,35 +44,28 @@ import {
 } from "@/lib/workbench/drag-reorder"
 import { deviceHref, isRemoteEncryptedDevice } from "@/lib/workbench/tree"
 
-function areDeviceItemPropsEqual(
-  prev: SidebarItemSlotProps,
-  next: SidebarItemSlotProps,
-): boolean {
-  if (prev.item === next.item) return true
-  if (prev.item.kind !== "device" || next.item.kind !== "device") return false
-  return (
-    prev.item.device === next.item.device &&
-    prev.item.index === next.item.index &&
-    prev.item.assistantMode === next.item.assistantMode
-  )
+export interface SidebarDeviceRowProps {
+  readonly device: DeviceRecord
+  readonly index: number
+  readonly assistantMode: boolean
 }
 
-function SidebarDeviceItemSlotInner({ item }: SidebarItemSlotProps) {
+export const SidebarDeviceRow = memo(function SidebarDeviceRow({
+  device: dev,
+  index: devIndex,
+  assistantMode: drillIn,
+}: SidebarDeviceRowProps) {
   const { t } = useI18n()
   const actions = useSidebarActions()
 
-  const isDevice = item.kind === "device"
-  const dev = isDevice ? item.device : null
-  const devIndex = isDevice ? item.index : 0
-  const drillIn = isDevice ? item.assistantMode : false
-  const devId = dev?.id ?? ""
-  const href = dev ? deviceHref(devId) : ""
-  const devDropKey = dev ? `dev:${devId}` : null
+  const devId = dev.id
+  const href = deviceHref(devId)
+  const devDropKey = `dev:${devId}`
 
   const rowUi = useSidebarStore((st) => ({
-    isActive: Boolean(href) && st.pathname === href,
-    dropEdge: devDropKey && st.dropTarget?.key === devDropKey ? st.dropTarget.edge : null,
-    isDraggingDevice: Boolean(devId) && st.dragState?.kind === "device" && st.dragState.deviceId === devId,
+    isActive: st.pathname === href,
+    dropEdge: st.dropTarget?.key === devDropKey ? st.dropTarget.edge : null,
+    isDraggingDevice: st.dragState?.kind === "device" && st.dragState.deviceId === devId,
     isMobile: st.isMobile,
   }))
 
@@ -83,8 +75,6 @@ function SidebarDeviceItemSlotInner({ item }: SidebarItemSlotProps) {
     isLocal: st.localDevice?.id === devId,
   }))
   const hasTrust = useConnectionSlice((st) => Boolean(st.deviceTrusts[devId]))
-
-  if (!dev) return null
 
   const isLocal = Boolean(dev.is_local || topoSlice.isLocal)
   const unpaired = dev.mode_hint === "encrypted" && !isLocal && !hasTrust
@@ -296,6 +286,4 @@ function SidebarDeviceItemSlotInner({ item }: SidebarItemSlotProps) {
       </DropdownMenu>
     </SidebarMenuItem>
   )
-}
-
-export const SidebarDeviceItemSlot = memo(SidebarDeviceItemSlotInner, areDeviceItemPropsEqual)
+})

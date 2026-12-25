@@ -17,7 +17,6 @@ import {
   Fragment,
   useCallback,
   useContext,
-  useMemo,
   useSyncExternalStore,
   type ErrorInfo,
   type ReactNode,
@@ -218,71 +217,6 @@ export function KeyedSlot<K extends KeyedSlotName>(
       fallback={errorFallback}
     >
       <EntryComponent {...ownerProps} />
-    </SlotErrorBoundary>
-  )
-}
-
-/**
- * Resolves all registered entries of a `keyed` slot into a lookup `Map` with a single
- * `useSyncExternalStore` subscription so hot list containers avoid N per-row subscriptions.
- */
-export function useKeyedSlotMap<K extends KeyedSlotName>(name: K): {
-  readonly entriesByKey: ReadonlyMap<string, ResolvedSlotEntry<K>>
-  readonly maxSeq: number
-} {
-  const entries = useSlotEntries(name)
-  return useMemo(() => {
-    const entriesByKey = new Map<string, ResolvedSlotEntry<K>>()
-    let maxSeq = 0
-    for (const entry of entries) {
-      if (entry.key !== undefined && !entriesByKey.has(entry.key)) {
-        entriesByKey.set(entry.key, entry)
-      }
-      if (entry.seq > maxSeq) maxSeq = entry.seq
-    }
-    return { entriesByKey, maxSeq }
-  }, [entries])
-}
-
-export interface KeyedSlotListProps<K extends KeyedSlotName, T> {
-  readonly name: K
-  readonly items: readonly T[]
-  readonly getEntryKey: (item: T, index: number) => SlotKeyOf<K> | string
-  readonly getItemKey: (item: T, index: number) => string
-  readonly getProps: (item: T, index: number) => SlotOwnerProps<K>
-  readonly fallback?: ReactNode
-  readonly errorFallback?: ReactNode
-}
-
-/**
- * High-throughput list variant of `KeyedSlot`: subscribes ONCE to `name` and isolates crashes at
- * the list level rather than mounting N `useSyncExternalStore` + Class `SlotErrorBoundary` pairs.
- */
-export function KeyedSlotList<K extends KeyedSlotName, T>({
-  name,
-  items,
-  getEntryKey,
-  getItemKey,
-  getProps,
-  fallback = null,
-  errorFallback = null,
-}: KeyedSlotListProps<K, T>): ReactNode {
-  const { entriesByKey, maxSeq } = useKeyedSlotMap(name)
-  if (items.length === 0) return fallback
-
-  return (
-    <SlotErrorBoundary
-      slotName={name}
-      entryId={name}
-      entrySeq={maxSeq}
-      fallback={errorFallback}
-    >
-      {items.map((item, index) => {
-        const entry = entriesByKey.get(String(getEntryKey(item, index)))
-        if (!entry) return null
-        const EntryComponent = entry.component
-        return <EntryComponent key={getItemKey(item, index)} {...getProps(item, index)} />
-      })}
     </SlotErrorBoundary>
   )
 }

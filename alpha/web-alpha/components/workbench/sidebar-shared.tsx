@@ -22,8 +22,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
-import { KeyedSlotList, SlotErrorBoundary, useKeyedSlotMap } from "@/lib/kernel"
-import type { SidebarItemSlotProps } from "@/lib/plugins/slot-contracts"
+import { SidebarSessionRow } from "@/components/workbench/sidebar-session-row"
 import type { SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { sessionKey } from "@/lib/workbench/tree"
@@ -144,7 +143,7 @@ export const SidebarNewConversationRow = memo(function SidebarNewConversationRow
   )
 })
 
-/** Recent conversations under day headings (today / yesterday / past week / older), rendered via `sidebar.item`. */
+/** Recent conversations under day headings (today / yesterday / past week / older). */
 export const SidebarRecentGroups = memo(function SidebarRecentGroups({
   visible,
   activeSessionKey,
@@ -155,7 +154,6 @@ export const SidebarRecentGroups = memo(function SidebarRecentGroups({
   hideDeviceDot?: boolean
 }) {
   const { t } = useI18n()
-  const { entriesByKey, maxSeq } = useKeyedSlotMap("sidebar.item")
 
   const buckets = useMemo(() => {
     const now = new Date()
@@ -176,22 +174,17 @@ export const SidebarRecentGroups = memo(function SidebarRecentGroups({
     ["older", t("shell.dateOlder")],
   ] as const
 
-  const getEntryKey = useCallback(() => "session" as const, [])
-  const getItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
-  const getProps = useCallback(
-    (s: SessionSummary): SidebarItemSlotProps => ({
-      item: { kind: "session", session: s, showAge: true, hideDeviceDot },
-    }),
-    [hideDeviceDot],
-  )
-
-  const SessionComponent = entriesByKey.get("session")?.component
   const renderChunk = useCallback(
-    (chunk: readonly SessionSummary[]) => {
-      if (!SessionComponent) return null
-      return chunk.map((s) => <SessionComponent key={sessionKey(s)} {...getProps(s)} />)
-    },
-    [SessionComponent, getProps],
+    (chunk: readonly SessionSummary[]) =>
+      chunk.map((s) => (
+        <SidebarSessionRow
+          key={sessionKey(s)}
+          session={s}
+          showAge
+          hideDeviceDot={hideDeviceDot}
+        />
+      )),
+    [hideDeviceDot],
   )
   const isItemPinned = useCallback(
     (s: SessionSummary) =>
@@ -210,33 +203,28 @@ export const SidebarRecentGroups = memo(function SidebarRecentGroups({
               <p className="px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground/70">{label}</p>
             </SidebarMenuItem>
             {rows.length <= 20 ? (
-              <KeyedSlotList
-                name="sidebar.item"
-                items={rows}
-                getEntryKey={getEntryKey}
-                getItemKey={getItemKey}
-                getProps={getProps}
-              />
+              rows.map((s) => (
+                <SidebarSessionRow
+                  key={sessionKey(s)}
+                  session={s}
+                  showAge
+                  hideDeviceDot={hideDeviceDot}
+                />
+              ))
             ) : (
               <li role="presentation">
-                <SlotErrorBoundary
-                  slotName="sidebar.item"
-                  entryId={`recent:${key}`}
-                  entrySeq={maxSeq}
-                >
-                  <VirtualChunkList
-                    items={rows}
-                    scopeKey={`sidebar-recent:${key}`}
-                    chunkSize={16}
-                    threshold={20}
-                    itemEstimatePx={36}
-                    listElement="ul"
-                    className="flex w-full min-w-0 flex-col gap-1"
-                    chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                    isItemPinned={isItemPinned}
-                    renderChunk={renderChunk}
-                  />
-                </SlotErrorBoundary>
+                <VirtualChunkList
+                  items={rows}
+                  scopeKey={`sidebar-recent:${key}`}
+                  chunkSize={16}
+                  threshold={20}
+                  itemEstimatePx={36}
+                  listElement="ul"
+                  className="flex w-full min-w-0 flex-col gap-1"
+                  chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                  isItemPinned={isItemPinned}
+                  renderChunk={renderChunk}
+                />
               </li>
             )}
           </Fragment>

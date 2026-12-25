@@ -3,12 +3,12 @@
 /**
  * Self-contained Left Sidebar Device drill-down pane (`sidebar.drill.pane` key `"device"`).
  * Shared by Assistant-first mode (`assistantPrimary`) and normal mode's remote encrypted / shared
- * device drill-down — renders projects & sessions through `sidebar.item` without shell callbacks.
+ * device drill-down — renders `<SidebarProjectRow />` and `<SidebarSessionRow />` directly.
  *
  * Performance invariants:
  * - Memoized (`memo`) with `useMemo` on `devSessions`, `buildSidebarSections`, and capped lists.
- * - Uses `useSidebarActions()` + fine-grained `useSidebarStore(...)` + `<KeyedSlotList>` so
- *   switching sessions or toggling sibling rows never re-runs full section partitioning.
+ * - Uses `useSidebarActions()` + fine-grained `useSidebarStore(...)` so switching sessions or
+ *   toggling sibling rows never re-runs full section partitioning.
  */
 
 import Link from "next/link"
@@ -52,6 +52,8 @@ import {
   useSidebarStore,
   useSidebarUiStore,
 } from "@/components/workbench/sidebar-context"
+import { SidebarProjectRow } from "@/components/workbench/sidebar-project-row"
+import { SidebarSessionRow } from "@/components/workbench/sidebar-session-row"
 import {
   PROJECT_PREVIEW,
   RECENT_SESSION_PREVIEW,
@@ -60,12 +62,8 @@ import {
   SidebarRecentGroups,
 } from "@/components/workbench/sidebar-shared"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { KeyedSlotList, SlotErrorBoundary, useKeyedSlotMap } from "@/lib/kernel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type {
-  SidebarDrillPaneSlotProps,
-  SidebarItemSlotProps,
-} from "@/lib/plugins/slot-contracts"
+import type { SidebarDrillPaneSlotProps } from "@/lib/plugins/slot-contracts"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { SessionSummary } from "@/lib/types/v3"
 import { useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -76,6 +74,8 @@ import {
   sessionKey,
   type CrossDeviceProjectGroup,
 } from "@/lib/workbench/tree"
+
+const EMPTY_PROJECTS: readonly CrossDeviceProjectGroup[] = []
 
 export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
   target,
@@ -96,7 +96,6 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
   const tempContext = useTemporarySessionContext()
   const actions = useSidebarActions()
   const sidebarUiStore = useSidebarUiStore()
-  const { entriesByKey, maxSeq } = useKeyedSlotMap("sidebar.item")
 
   const paneUi = useSidebarStore((st) => ({
     assistantPrimary: st.assistantPrimary,
@@ -159,48 +158,18 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
     })
   }, [devSections, paneUi.activeSessionKey, paneUi.showAllRecent])
 
-  const getProjectEntryKey = useCallback(() => "project" as const, [])
-  const getProjectItemKey = useCallback((project: CrossDeviceProjectGroup) => project.key, [])
-  const getPinnedProjectProps = useCallback(
-    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
-      item: {
-        kind: "project",
-        project,
-        sectionList: devSections?.pinnedProjects ?? [],
-        hideDeviceName: true,
-      },
-    }),
-    [devSections?.pinnedProjects],
-  )
-  const getRegularProjectProps = useCallback(
-    (project: CrossDeviceProjectGroup): SidebarItemSlotProps => ({
-      item: {
-        kind: "project",
-        project,
-        sectionList: devSections?.regularProjects ?? [],
-        hideDeviceName: true,
-      },
-    }),
-    [devSections?.regularProjects],
-  )
-  const getSessionEntryKey = useCallback(() => "session" as const, [])
-  const getSessionItemKey = useCallback((s: SessionSummary) => sessionKey(s), [])
-  const getPinnedSessionProps = useCallback(
-    (s: SessionSummary): SidebarItemSlotProps => ({
-      item: { kind: "session", session: s, showAge: false, hideDeviceDot: true },
-    }),
-    [],
-  )
-
-  const ProjectComponent = entriesByKey.get("project")?.component
+  const regularProjects = devSections?.regularProjects ?? EMPTY_PROJECTS
   const renderProjectChunk = useCallback(
-    (chunk: readonly CrossDeviceProjectGroup[]) => {
-      if (!ProjectComponent) return null
-      return chunk.map((project) => (
-        <ProjectComponent key={project.key} {...getRegularProjectProps(project)} />
-      ))
-    },
-    [ProjectComponent, getRegularProjectProps],
+    (chunk: readonly CrossDeviceProjectGroup[]) =>
+      chunk.map((project) => (
+        <SidebarProjectRow
+          key={project.key}
+          project={project}
+          sectionList={regularProjects}
+          hideDeviceName
+        />
+      )),
+    [regularProjects],
   )
   const isProjectPinnedInVirtual = useCallback(
     (project: CrossDeviceProjectGroup) => {
@@ -460,20 +429,17 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
                 <CollapsibleContent className="-mx-1 px-1">
                   <SidebarGroupContent className="py-1">
                     <SidebarMenu>
-                      <KeyedSlotList
-                        name="sidebar.item"
-                        items={devSections.pinnedProjects}
-                        getEntryKey={getProjectEntryKey}
-                        getItemKey={getProjectItemKey}
-                        getProps={getPinnedProjectProps}
-                      />
-                      <KeyedSlotList
-                        name="sidebar.item"
-                        items={devSections.pinnedSessions}
-                        getEntryKey={getSessionEntryKey}
-                        getItemKey={getSessionItemKey}
-                        getProps={getPinnedSessionProps}
-                      />
+                      {devSections.pinnedProjects.map((project) => (
+                        <SidebarProjectRow
+                          key={project.key}
+                          project={project}
+                          sectionList={devSections.pinnedProjects}
+                          hideDeviceName
+                        />
+                      ))}
+                      {devSections.pinnedSessions.map((s) => (
+                        <SidebarSessionRow key={sessionKey(s)} session={s} hideDeviceDot />
+                      ))}
                     </SidebarMenu>
                   </SidebarGroupContent>
                 </CollapsibleContent>
@@ -521,33 +487,28 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
                     ) : (
                       <>
                         {devProjectsCapped.visible.length <= 20 ? (
-                          <KeyedSlotList
-                            name="sidebar.item"
-                            items={devProjectsCapped.visible}
-                            getEntryKey={getProjectEntryKey}
-                            getItemKey={getProjectItemKey}
-                            getProps={getRegularProjectProps}
-                          />
+                          devProjectsCapped.visible.map((project) => (
+                            <SidebarProjectRow
+                              key={project.key}
+                              project={project}
+                              sectionList={devSections.regularProjects}
+                              hideDeviceName
+                            />
+                          ))
                         ) : (
                           <li role="presentation">
-                            <SlotErrorBoundary
-                              slotName="sidebar.item"
-                              entryId={`dev-projects:${dev.id}`}
-                              entrySeq={maxSeq}
-                            >
-                              <VirtualChunkList
-                                items={devProjectsCapped.visible}
-                                scopeKey={`sidebar-dev-projects:${dev.id}`}
-                                chunkSize={10}
-                                threshold={20}
-                                itemEstimatePx={40}
-                                listElement="ul"
-                                className="flex w-full min-w-0 flex-col gap-1"
-                                chunkClassName="flex w-full min-w-0 flex-col gap-1"
-                                isItemPinned={isProjectPinnedInVirtual}
-                                renderChunk={renderProjectChunk}
-                              />
-                            </SlotErrorBoundary>
+                            <VirtualChunkList
+                              items={devProjectsCapped.visible}
+                              scopeKey={`sidebar-dev-projects:${dev.id}`}
+                              chunkSize={10}
+                              threshold={20}
+                              itemEstimatePx={40}
+                              listElement="ul"
+                              className="flex w-full min-w-0 flex-col gap-1"
+                              chunkClassName="flex w-full min-w-0 flex-col gap-1"
+                              isItemPinned={isProjectPinnedInVirtual}
+                              renderChunk={renderProjectChunk}
+                            />
                           </li>
                         )}
                         {devProjectsCapped.hiddenCount > 0 && (

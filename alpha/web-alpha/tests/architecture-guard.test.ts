@@ -106,8 +106,8 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const sidebarSrc = stripComments(readFileSync(path.join(root, "components/workbench/workbench-sidebar.tsx"), "utf8"))
     expect(sidebarSrc).toContain('name="sidebar.drill.pane"')
     expect(sidebarSrc).toContain('name="sidebar.nav.top"')
-    expect(sidebarSrc).toContain('name="sidebar.item"')
     expect(sidebarSrc).toContain('name="sidebar.footer.indicator"')
+    expect(sidebarSrc).not.toContain('name="sidebar.item"')
     for (const forbidden of [
       "DesktopUpdateFooterIndicator",
       "ADMIN_USERS",
@@ -115,9 +115,6 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       "ADMIN_AUDIT",
       "SidebarOrchesDrillPane",
       "SidebarDeviceDrillPane",
-      "SidebarSessionItemSlot",
-      "SidebarProjectItemSlot",
-      "SidebarDeviceItemSlot",
       "SidebarNewChatTopItem",
     ]) {
       expect(sidebarSrc, `workbench-sidebar.tsx must not back-import ${forbidden}`).not.toContain(forbidden)
@@ -333,11 +330,6 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       "drive",
       "mobile-connect",
     ])
-    expect(desktopKernel.slots.getEntries("sidebar.item").map((e) => e.key)).toEqual([
-      "session",
-      "project",
-      "device",
-    ])
     expect(desktopKernel.slots.getEntries("shell.overlays").length).toBeGreaterThanOrEqual(3)
     expect(desktopKernel.slots.getEntries("settings.general.groups").length).toBeGreaterThanOrEqual(2)
     expect(desktopKernel.slots.getEntries("sidebar.footer.indicator").length).toBeGreaterThanOrEqual(1)
@@ -400,7 +392,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     // Pre-existing legacy files > 1,000 lines are frozen below; lower or remove entries as each is refactored!
     const NEW_FILE_MAX_LINES = 1000
     const legacyCeilings = new Map<string, number>([
-      ["components/workbench/workbench-sidebar.tsx", 2010],
+      ["components/workbench/workbench-sidebar.tsx", 1950],
       ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 3300],
       ["lib/state/assistant-context.tsx", 3250],
       ["lib/state/workbench-provider.tsx", 2000],

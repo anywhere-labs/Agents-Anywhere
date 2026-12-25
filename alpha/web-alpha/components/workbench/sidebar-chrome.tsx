@@ -6,7 +6,7 @@
  * its 70+ project/session rows.
  */
 
-import { memo, useEffect, useLayoutEffect, type MutableRefObject } from "react"
+import { memo } from "react"
 import { PanelLeftIcon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
@@ -26,8 +26,6 @@ import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import type { SessionSummary } from "@/lib/types/v3"
 
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
-
 /** The sidebar's width, owned by the shell (it sets `--sidebar-width` on the sidebar's wrapper). */
 export interface SidebarResize {
   width: number
@@ -38,18 +36,6 @@ export interface SidebarResize {
   reset: () => void
   onResizing: (resizing: boolean) => void
 }
-
-export const SidebarMobileCloser = memo(function SidebarMobileCloser({
-  setOpenMobileRef,
-}: {
-  readonly setOpenMobileRef: MutableRefObject<(open: boolean) => void>
-}) {
-  const { setOpenMobile } = useSidebar()
-  useIsomorphicLayoutEffect(() => {
-    setOpenMobileRef.current = setOpenMobile
-  }, [setOpenMobile, setOpenMobileRef])
-  return null
-})
 
 export const SidebarCollapseButton = memo(function SidebarCollapseButton() {
   const { t } = useI18n()
