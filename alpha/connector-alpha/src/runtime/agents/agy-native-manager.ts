@@ -22,7 +22,7 @@ import { managedRuntimeBinCatalogFolder } from "./managed-npm.js";
 const execFileAsync = promisify(execFile);
 
 export const AGY_SIDECAR_PLUGIN_NAME = "agents-anywhere";
-export const AGY_SIDECAR_EXPECTED_VERSION = "0.1.7";
+export const AGY_SIDECAR_EXPECTED_VERSION = "0.1.8";
 
 export type AgyTransportMode = "acp" | "native";
 
@@ -36,6 +36,7 @@ export type AgyPluginState =
 
 export interface AgyNativeIntegrationStatus {
   transport: AgyTransportMode;
+  desktop_integration_enabled: boolean;
   plugin_state: AgyPluginState;
   plugin_version: string | null;
   expected_plugin_version: string;
@@ -185,6 +186,7 @@ async function isAntigravityDesktopRunning(platform: NodeJS.Platform = process.p
 
 export async function probeAgyNativeStatus(opts: {
   transport: AgyTransportMode;
+  desktopIntegrationEnabled?: boolean;
   agyCommand?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -242,6 +244,7 @@ export async function probeAgyNativeStatus(opts: {
 
   return {
     transport: opts.transport,
+    desktop_integration_enabled: opts.desktopIntegrationEnabled === true,
     plugin_state: pluginState,
     plugin_version: pluginVersion,
     expected_plugin_version: AGY_SIDECAR_EXPECTED_VERSION,
@@ -255,6 +258,7 @@ export async function probeAgyNativeStatus(opts: {
 
 export async function installAgySidecarPlugin(opts: {
   transport: AgyTransportMode;
+  desktopIntegrationEnabled?: boolean;
   agyCommand?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;

@@ -86,6 +86,22 @@ export function resolveAgyTransport(
   return raw === "native" ? "native" : "acp";
 }
 
+/**
+ * Antigravity Desktop Sidecar integration defaults to off (`false`) independently of whether the
+ * experimental native AAP transport is enabled. Explicit persisted `configured` (`true` | `false`)
+ * takes precedence; otherwise `AA_AGY_DESKTOP_INTEGRATION` can opt in via env.
+ */
+export function resolveAgyDesktopIntegration(
+  env: Record<string, string | undefined>,
+  configured?: boolean | null,
+): boolean {
+  if (configured === true || configured === false) return configured;
+  const raw = env.AA_AGY_DESKTOP_INTEGRATION?.trim().toLowerCase();
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  return false;
+}
+
 export function buildAgentChildEnv(
   spec: AgentLaunchSpec,
   systemProxy: DetectedSystemProxy = NO_SYSTEM_PROXY,

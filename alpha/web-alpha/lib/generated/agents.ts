@@ -33,6 +33,7 @@ export interface AgentsListResponseAgentInfo {
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   agy_transport?: "acp" | "native";
+  agy_desktop_integration?: boolean;
   codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   usage_supported: boolean;
@@ -237,6 +238,9 @@ export const AgentsListResponseSchema: JsonSchema = {
             "acp",
             "native"
           ]
+        },
+        "agy_desktop_integration": {
+          "type": "boolean"
         },
         "codex_desktop_bridge": {
           "type": "boolean"
@@ -591,6 +595,9 @@ export const AgentsEventSchema: JsonSchema = {
             "native"
           ]
         },
+        "agy_desktop_integration": {
+          "type": "boolean"
+        },
         "codex_desktop_bridge": {
           "type": "boolean"
         },
@@ -812,6 +819,7 @@ export interface AgentSettings {
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   agy_transport?: "acp" | "native";
+  agy_desktop_integration?: boolean;
   codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   proxy?: ProxySettings;
@@ -911,6 +919,9 @@ export const AgentSettingsSchema: JsonSchema = {
         "native"
       ]
     },
+    "agy_desktop_integration": {
+      "type": "boolean"
+    },
     "codex_desktop_bridge": {
       "type": "boolean"
     },
@@ -998,6 +1009,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   validate_command?: boolean;
   agy_transport?: "acp" | "native" | null;
   codex_desktop_bridge?: boolean | null;
+  agy_desktop_integration?: boolean | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -1015,6 +1027,7 @@ export interface AgentSettingsResultAgentSettings {
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   agy_transport?: "acp" | "native";
+  agy_desktop_integration?: boolean;
   codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   proxy?: ProxySettings;
@@ -1139,6 +1152,9 @@ export const AgentSettingsResultSchema: JsonSchema = {
             "native"
           ]
         },
+        "agy_desktop_integration": {
+          "type": "boolean"
+        },
         "codex_desktop_bridge": {
           "type": "boolean"
         },
@@ -1244,6 +1260,7 @@ export interface AgentInfo {
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
   agy_transport?: "acp" | "native";
+  agy_desktop_integration?: boolean;
   codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   usage_supported: boolean;
@@ -1410,6 +1427,9 @@ export const AgentInfoSchema: JsonSchema = {
         "acp",
         "native"
       ]
+    },
+    "agy_desktop_integration": {
+      "type": "boolean"
     },
     "codex_desktop_bridge": {
       "type": "boolean"
@@ -4849,6 +4869,7 @@ export interface AgentsServiceGetDesktopIntegrationStatusRequest {
 
 export interface AgyNativeStatus {
   transport: "acp" | "native";
+  desktop_integration_enabled?: boolean;
   plugin_state: "installed" | "outdated" | "disabled" | "not_installed" | "agy_missing" | "error";
   plugin_version: string | null;
   expected_plugin_version: string;
@@ -4922,6 +4943,9 @@ export const AgentDesktopIntegrationStatusSchema: JsonSchema = {
             "acp",
             "native"
           ]
+        },
+        "desktop_integration_enabled": {
+          "type": "boolean"
         },
         "plugin_state": {
           "type": "string",
@@ -5085,6 +5109,9 @@ export const InstallAgySidecarResultSchema: JsonSchema = {
             "acp",
             "native"
           ]
+        },
+        "desktop_integration_enabled": {
+          "type": "boolean"
         },
         "plugin_state": {
           "type": "string",
@@ -5547,6 +5574,7 @@ export class AgentsClient {
     validate_command?: boolean,
     agy_transport?: "acp" | "native" | null,
     codex_desktop_bridge?: boolean | null,
+    agy_desktop_integration?: boolean | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -5567,6 +5595,7 @@ export class AgentsClient {
         validate_command: validate_command,
         agy_transport: agy_transport,
         codex_desktop_bridge: codex_desktop_bridge,
+        agy_desktop_integration: agy_desktop_integration,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );

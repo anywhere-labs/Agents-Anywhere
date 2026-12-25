@@ -28,6 +28,7 @@ import {
 
 export {
   aapClientToHandler,
+  resolveAgyDesktopIntegration,
   resolveAgyTransport,
   resolveClaudeExecutableForSpec,
   type AgentHandle,

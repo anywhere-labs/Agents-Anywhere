@@ -11,12 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `ddfd305a40057c2348c6eb565d0051b266a4542a` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `7ba8fecf2926428839a08700c92896016d8b4bdd` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `7ba8fecf2926428839a08700c92896016d8b4bdd` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `7ba8fecf2926428839a08700c92896016d8b4bdd` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `7ba8fecf2926428839a08700c92896016d8b4bdd` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `7ba8fecf2926428839a08700c92896016d8b4bdd` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `7ba8fecf2926428839a08700c92896016d8b4bdd` | `adapters/pi` |
+
+`7ba8fec` ([#44](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/44)) fixes 7 Antigravity native Connect RPC issues: fixes `mode.ts` preset mapping/ascending `allowedModes` order and adds `GetPermissionSettings` (Sidecar `0.1.8`, with local `config.json` fallback for `<= 0.1.7`) + explicit `AGENT_PERMISSION_PRESET_DEFAULT` write-back and `resetMode()`; keeps `view.idle` accurate and prevents false `failed`/`interrupted` turns for detached background daemons (`isDaemon`/`movedToBackgroundAt`) while surfacing `taskDetails.progress`/`stopped` and eliminating empty `{}` tool outputs; emits `thinking` before assistant `response`; summarizes `task_notification` system messages without raw terminal log dumps and forwards `ext["agy/*"]`; propagates `priorTurns` via `AapSessionEngine.setHistoricalTurnCount` so windowed `session.turn_count` reflects total turns and unlocks `rewind`; formats `manage_task` / protobuf `Any` tool payloads; and preserves per-step `metadata.createdAt` in `item.ext["aap/created_at"]` and native replay `turn.started_at`.
 
 `ddfd305` ([#37](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/37)) caches native `aap-adapter-agy` load metadata (`GetCascadeModelConfigData`, `FetchAdminControls`, `GetSlashCommands`) and summary-known permission presets per backend (eliminating full `GetAllCascadeTrajectories` scans on every conversation open), decouples concurrent `Handoff` reads and unrelated session `acquire()` calls from the global lifecycle barrier while pinning idle retirement, adds a 1.5s TTL cache on OS `desktopRunning()` probes, and adds bounded LRU disk eviction (`512` entries / `256 MiB`) to `MediaCache`.
 
@@ -63,12 +65,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-222fbf84b6935411dfb737608e51ef0b8740f562daca57941e83db2a4c7cd9aa  anywhere-labs-aap-0.1.0.tgz
-1080806f03f16a5ba9058f99ad1f49647a342a7d0b06f76bcbde8d078974c1c2  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-87cd0c2f3dd2fbf2634131cc6ffb76234b6aa354c20544cc7a42f4dcd575206d  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-ef1a93bd2391bef0846e586bac32870e7b99138059400520ba420850e73a412c  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-011fcbbf77184c8fc746e3d2d587fd8cdce1142ea1422c9053af58b702b0713f  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-d48801b465ff8c3583b1dc529248141470c6288460e3d3e5c6abb7c0fcebdaf6  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+3fd7861a97ea7f4432cc22aef2e2e815481109e7ead292fdce684fd8e42eb6da  anywhere-labs-aap-0.1.0.tgz
+8b752445e95488ba8a58d2aba7db61c17b71a26fa7a3f5e819e0d0e9a2de084d  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+52667958de3e55c1bd4c5d35bfdceac49191d9d1a14a224eb8e1e9e3672b79ed  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+90656299b037d56d3776a8f096327eaabe0e741497f445de67356616b89b59bc  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+a25db472364c12e7cd583b739a4da7a8fcedc73687aa93a2ed0c82699a2ac056  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+b7c5f30c8af4d3f16dcc4241d568dc20a08ff42d804b2658448be13826759d27  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

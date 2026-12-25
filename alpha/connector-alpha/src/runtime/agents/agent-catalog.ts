@@ -1130,8 +1130,10 @@ export interface AgentLaunchSpec {
   proxy?: ProxyConfig;
   /** Antigravity only: directory for newly created sessions (live-updatable, excluded from restart fingerprint). */
   agyAppDataDir?: AgyAppDataDir | null;
-  /** Antigravity only: transport mode (`"acp"` default vs experimental `"native"` Connect RPC). */
+  /** Antigravity only: transport mode (`"acp"` default vs experimental `"native"` AAP). */
   agyTransport?: AgyTransport | null;
+  /** Antigravity only: whether native AAP attaches to Antigravity Desktop's Sidecar (`false` by default). */
+  agyDesktopIntegration?: boolean | null;
   /** Codex only: opt-in local Go `codex-bridge` desktop integration. */
   codexDesktopBridge?: boolean;
   /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
@@ -1242,6 +1244,8 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
 
   const agyAppDataDir = native === "agy" ? (config?.agyAppDataDir ?? null) : null;
   const agyTransport = native === "agy" ? (config?.agyTransport ?? null) : null;
+  const agyDesktopIntegration =
+    native === "agy" && config?.agyDesktopIntegration != null ? config.agyDesktopIntegration : null;
   const codexDesktopBridge = native === "codex" ? config?.codexDesktopBridge === true : false;
   const proxy: ProxyConfig = custom
     ? (config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG })
@@ -1256,6 +1260,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         protocol,
         ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
         ...(agyTransport ? { agyTransport } : {}),
+        ...(agyDesktopIntegration !== null ? { agyDesktopIntegration } : {}),
         ...(codexDesktopBridge ? { codexDesktopBridge: true } : {}),
       }),
     )
@@ -1274,6 +1279,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       proxy,
       ...(agyAppDataDir ? { agyAppDataDir } : {}),
       ...(agyTransport ? { agyTransport } : {}),
+      ...(agyDesktopIntegration !== null ? { agyDesktopIntegration } : {}),
       ...(codexDesktopBridge ? { codexDesktopBridge: true } : {}),
       fingerprint,
     },
