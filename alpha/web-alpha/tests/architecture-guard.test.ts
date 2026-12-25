@@ -524,7 +524,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     expect(offenders).toEqual([])
   })
 
-  it("Guard 8: Migrated Host Capability modules (Cloud Drive, Mobile Providers, Device Info & Drive Transfers) have zero hard useWorkbench() coupling", () => {
+  it("Guard 8: Migrated Host Capability modules (Cloud Drive, Mobile Providers, Device/Orches Panels & Transfers) have zero hard useWorkbench() coupling", () => {
     const driveFiles = walk(path.join(root, "components/drive"), [".ts", ".tsx"])
     expect(driveFiles.length).toBeGreaterThanOrEqual(8)
 
@@ -536,8 +536,20 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       path.join(root, "components/mobile-embed/account-providers-context-stub.ts"),
       path.join(root, "lib/workbench/device-info.ts"),
       path.join(root, "lib/drive/transfers-context.tsx"),
+      path.join(root, "components/workbench/device-share-panel.tsx"),
+      path.join(root, "components/workbench/device-previews-panel.tsx"),
+      path.join(root, "components/conversation/side-browser-view.tsx"),
+      path.join(root, "components/workbench/device-settings-signpost.tsx"),
+      path.join(root, "components/workbench/account-providers-settings.tsx"),
+      path.join(root, "components/workbench/agent-settings-dialog.tsx"),
+      path.join(root, "components/workbench/telemetry-settings-card.tsx"),
+      path.join(root, "components/workbench/device-lan-settings.tsx"),
+      path.join(root, "components/desktop/pending-pairings-list.tsx"),
+      path.join(root, "components/orches/orches-cli-landing.tsx"),
+      path.join(root, "components/orches/remote-orches-devices.tsx"),
+      path.join(root, "components/workbench/device-settings-dialog.tsx"),
     ]
-    expect(pilotFiles.length).toBeGreaterThanOrEqual(14)
+    expect(pilotFiles.length).toBeGreaterThanOrEqual(26)
 
     const migratedDriveBridgeFree = new Set([
       "components/drive/drive-browser.tsx",
@@ -545,6 +557,10 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
       "components/drive/drive-preview.tsx",
       "components/drive/drive-share-link-dialog.tsx",
       "lib/drive/transfers-context.tsx",
+    ])
+    const noDirectControlShareHttp = new Set([
+      "components/workbench/device-share-panel.tsx",
+      "components/workbench/device-settings-dialog.tsx",
     ])
     const offenders: string[] = []
     for (const file of pilotFiles) {
@@ -561,6 +577,12 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
         (/\bNEXT_PUBLIC_AA_MOBILE_EMBED\b/.test(src) || /\buseRouter\b/.test(src))
       ) {
         offenders.push(`${rel}: must use useHostCapability("http.sse") & useHostUi().navigate, never NEXT_PUBLIC_AA_MOBILE_EMBED or useRouter()`)
+      }
+      if (
+        noDirectControlShareHttp.has(rel) &&
+        /\bfrom\s+["']@\/lib\/api\/control-http["']/.test(src)
+      ) {
+        offenders.push(`${rel}: must use createHostDeviceSharesClient(useHostHttp()), never raw @/lib/api/control-http`)
       }
     }
     expect(offenders).toEqual([])

@@ -53,7 +53,8 @@ import {
   type SideBrowserTabState,
   type SideBrowserViewportPreset,
 } from "@/lib/platform/desktop"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { shallowEqual, useHostHttp, useHostMirror } from "@/lib/kernel"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { guardImeFormEnter } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -162,17 +163,22 @@ export function SideBrowserView({
   className?: string
 }) {
   const { t } = useI18n()
-  const { activeAccount, desktopState, getFreshAccessToken, isLocalDevice } = useWorkbench()
+  const hostHttp = useHostHttp()
+  const { hasAccount, localDeviceId } = useHostMirror(
+    (s) => ({ hasAccount: s.accountId !== null, localDeviceId: s.localDeviceId }),
+    shallowEqual
+  )
+  const desktopState = useOptionalWorkbench()?.desktopState ?? null
   const bridge = getDesktopBridge()
   const browserApi = bridge?.browser ?? null
   const isNativeDesktop = Boolean(browserApi)
-  const isLocal = Boolean(device && isLocalDevice(device.id))
+  const isLocal = Boolean(device && localDeviceId && device.id === localDeviceId)
   const online = device?.presence === "online"
   const canOpenDirectLocal = isNativeDesktop && isLocal
   const frpAvailable = Boolean(
     device &&
       online &&
-      activeAccount &&
+      hasAccount &&
       (!isLocal || !isDesktopApp() || desktopState?.status?.online)
   )
   const initialSanitizedUrl = stripEphemeralPreviewAuth(initialUrl) ?? ""
@@ -709,8 +715,7 @@ export function SideBrowserView({
         const { displayUrl, nextPath } = buildPreviewUrlWithPath(preview.url, opts?.sourceUrl)
         const targetUrl = await resolvePreviewOpenUrl({
           preview,
-          serverUrl: activeAccount?.serverUrl,
-          getFreshAccessToken,
+          hostHttp,
           nextPath,
         })
         authedPreviewOriginKeyRef.current = `${preview.preview_id}:${displayUrl}`
@@ -728,7 +733,7 @@ export function SideBrowserView({
         setOpeningPreviewId(null)
       }
     },
-    [activeAccount?.serverUrl, getFreshAccessToken, navigateTo, t]
+    [hostHttp, navigateTo, t]
   )
 
   // Apply live URL updates synced from another device on an already-mounted browser tab (without echo loops).
@@ -806,8 +811,7 @@ export function SideBrowserView({
       try {
         const targetUrl = await resolvePreviewOpenUrl({
           preview,
-          serverUrl: activeAccount?.serverUrl,
-          getFreshAccessToken,
+          hostHttp,
         })
         if (bridge) void bridge.openExternal(targetUrl)
         else window.open(targetUrl, "_blank", "noopener,noreferrer")
@@ -819,7 +823,7 @@ export function SideBrowserView({
         )
       }
     },
-    [activeAccount?.serverUrl, bridge, getFreshAccessToken, t]
+    [bridge, hostHttp, t]
   )
 
   const openCurrentExternal = useCallback(async () => {

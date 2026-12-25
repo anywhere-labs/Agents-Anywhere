@@ -5,14 +5,14 @@
 // Closes ⌘,, routes to `/devices/<id>?settings=<tab>`, and lets the device page auto-open
 // DeviceSettingsDialog on the exact target tab while cleaning the query string immediately.
 
-import { useRouter } from "next/navigation"
 import { ArrowRightIcon, LaptopIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { DeviceSection } from "@/components/workbench/device-settings-dialog"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { shallowEqual, useHostMirror, useHostUi } from "@/lib/kernel"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
 export function buildDeviceSettingsDeepLink(deviceId: string, tab: DeviceSection): string {
@@ -36,11 +36,16 @@ export function DeviceSettingsSignpost({
   className?: string
 }) {
   const { t } = useI18n()
-  const router = useRouter()
-  const { desktopState, devices } = useWorkbench()
+  const hostUi = useHostUi()
+  const { devices, localDeviceId: mirrorLocalDeviceId } = useHostMirror(
+    (s) => ({ devices: s.devices, localDeviceId: s.localDeviceId }),
+    shallowEqual
+  )
+  const desktopState = useOptionalWorkbench()?.desktopState ?? null
 
   const localStatus = desktopState?.status ?? null
   const localDeviceId =
+    mirrorLocalDeviceId ??
     localStatus?.device_id ??
     desktopState?.localConnection?.deviceId ??
     devices.find((d) => d.is_local)?.id ??
@@ -79,7 +84,7 @@ export function DeviceSettingsSignpost({
   const handleJump = () => {
     if (!jumpDeviceId) return
     onNavigate()
-    router.push(buildDeviceSettingsDeepLink(jumpDeviceId, targetTab))
+    hostUi.navigate({ kind: "path", href: buildDeviceSettingsDeepLink(jumpDeviceId, targetTab) })
   }
 
   return (

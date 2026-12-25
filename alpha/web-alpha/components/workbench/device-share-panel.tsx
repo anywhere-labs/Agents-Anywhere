@@ -7,9 +7,8 @@
 //     the device's 20-collaborator cap during its validity window; accepted collaborators never auto-expire).
 //   - Active collaborators list with per-member removal, and active share links list with revocation.
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link2Icon, LoaderCircleIcon, LockIcon, Trash2Icon, UsersIcon } from "lucide-react"
-import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyableValue } from "@/components/console/copyable-value"
@@ -29,14 +28,9 @@ import {
 } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
-import {
-  createDeviceShareInvite,
-  listDeviceShares,
-  revokeDeviceShare,
-  revokeDeviceShareInvite,
-} from "@/lib/api/control-http"
+import { createHostDeviceSharesClient } from "@/lib/api/host-http-client"
 import { intlLocale } from "@/lib/i18n"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 import type { DeviceShareInviteView, DeviceShareMemberView } from "@/lib/types/v3"
 
 /** Matches `server-v3`'s `MAX_ACTIVE_SHARES_PER_DEVICE` so links remain reusable throughout their validity window. */
@@ -77,7 +71,10 @@ export function DeviceSharePanel({
   onNavigateHelp?: () => void
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
+  const sharesClient = useMemo(() => createHostDeviceSharesClient(hostHttp), [hostHttp])
 
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
@@ -106,7 +103,7 @@ export function DeviceSharePanel({
     async (opts?: { silent?: boolean }) => {
       const silent = opts?.silent === true
       const seq = ++loadSeqRef.current
-      if (!activeAccount) {
+      if (!hasAccount) {
         if (!silent) {
           setLoading(false)
           setLoaded(true)
@@ -118,8 +115,7 @@ export function DeviceSharePanel({
         setLoadError(null)
       }
       try {
-        const token = await getFreshAccessToken()
-        const res = await listDeviceShares(activeAccount.serverUrl, token, deviceId)
+        const res = await sharesClient.listDeviceShares(deviceId)
         if (seq !== loadSeqRef.current) return
         setShares(res.shares)
         setInvites(res.invites)
@@ -135,7 +131,7 @@ export function DeviceSharePanel({
         }
       }
     },
-    [activeAccount, deviceId, getFreshAccessToken]
+    [deviceId, hasAccount, sharesClient]
   )
 
   useEffect(() => {
@@ -147,7 +143,7 @@ export function DeviceSharePanel({
   }, [load])
 
   useEffect(() => {
-    if (!activeAccount || !loaded) return
+    if (!hasAccount || !loaded) return
     const shouldPoll = () =>
       typeof document !== "undefined" &&
       document.visibilityState === "visible" &&
@@ -166,7 +162,7 @@ export function DeviceSharePanel({
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [activeAccount, creating, disabling, load, loaded, removing, revokingInviteId])
+  }, [creating, disabling, hasAccount, load, loaded, removing, revokingInviteId])
 
   const hasActive = shares.length > 0 || invites.length > 0
   const sharingOn = hasActive || userEnabled
@@ -184,28 +180,26 @@ export function DeviceSharePanel({
   }
 
   const handleConfirmDisableAll = async () => {
-    if (!activeAccount || disabling) return
+    if (!hasAccount || disabling) return
     setDisabling(true)
     try {
-      const token = await getFreshAccessToken()
       const shareTargets = [...shares]
       const inviteTargets = [...invites]
       const shareResults = await Promise.allSettled(
-        shareTargets.map((s) =>
-          revokeDeviceShare(activeAccount.serverUrl, token, deviceId, s.share_id)
-        )
+        shareTargets.map((s) => sharesClient.removeDeviceShareMember(deviceId, s.share_id))
       )
       const inviteResults = await Promise.allSettled(
-        inviteTargets.map((inv) =>
-          revokeDeviceShareInvite(activeAccount.serverUrl, token, deviceId, inv.invite_id)
-        )
+        inviteTargets.map((inv) => sharesClient.revokeDeviceShareInvite(deviceId, inv.invite_id))
       )
       const failedShare = shareResults.find((r) => r.status === "rejected")
       const failedInvite = inviteResults.find((r) => r.status === "rejected")
       if (failedShare || failedInvite) {
         await load()
         const firstErr = (failedShare ?? failedInvite) as PromiseRejectedResult
-        toast.error(firstErr.reason instanceof Error ? firstErr.reason.message : String(firstErr.reason))
+        hostUi.toast(
+          firstErr.reason instanceof Error ? firstErr.reason.message : String(firstErr.reason),
+          "danger"
+        )
         return
       }
 
@@ -219,72 +213,69 @@ export function DeviceSharePanel({
       setUserEnabled(false)
       setDisableConfirmOpen(false)
       if (anyDeferredOffline) {
-        toast.message(t("sharing.disabledOfflineNote"))
+        hostUi.toast(t("sharing.disabledOfflineNote"), "info")
       } else {
-        toast.success(t("sharing.disabledDone"))
+        hostUi.toast(t("sharing.disabledDone"), "success")
       }
       if (shareTargets.length > 0) {
         onRevokedMember?.()
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      hostUi.toast(err instanceof Error ? err.message : String(err), "danger")
     } finally {
       setDisabling(false)
     }
   }
 
   const handleCreateInvite = async () => {
-    if (!activeAccount || creating) return
+    if (!hasAccount || creating) return
     setCreating(true)
     try {
-      const token = await getFreshAccessToken()
-      const res = await createDeviceShareInvite(activeAccount.serverUrl, token, deviceId, {
+      const res = await sharesClient.createDeviceShareInvite(deviceId, {
         expires_in_hours: Number(expiryHours) || 168,
         max_uses: REUSABLE_INVITE_MAX_USES,
       })
       setCreatedShareUrl(res.share_url)
       setInvites((prev) => [res.invite, ...prev.filter((i) => i.invite_id !== res.invite.invite_id)])
-      toast.success(t("sharing.linkCreated"))
+      hostUi.toast(t("sharing.linkCreated"), "success")
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      hostUi.toast(err instanceof Error ? err.message : String(err), "danger")
     } finally {
       setCreating(false)
     }
   }
 
   const handleRevokeInvite = async (inviteId: string) => {
-    if (!activeAccount || revokingInviteId) return
+    if (!hasAccount || revokingInviteId) return
     setRevokingInviteId(inviteId)
     try {
-      const token = await getFreshAccessToken()
-      await revokeDeviceShareInvite(activeAccount.serverUrl, token, deviceId, inviteId)
+      await sharesClient.revokeDeviceShareInvite(deviceId, inviteId)
       setInvites((prev) => prev.filter((i) => i.invite_id !== inviteId))
-      toast.success(t("sharing.inviteRevoked"))
+      hostUi.toast(t("sharing.inviteRevoked"), "success")
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      hostUi.toast(err instanceof Error ? err.message : String(err), "danger")
     } finally {
       setRevokingInviteId(null)
     }
   }
 
   const handleRemoveMember = async () => {
-    if (!activeAccount || !removeTarget || removing) return
+    if (!hasAccount || !removeTarget || removing) return
     const target = removeTarget
     const displayName = target.guest_display_name || target.guest_email || target.guest_user_id
     setRemoving(true)
     try {
-      const token = await getFreshAccessToken()
-      const res = await revokeDeviceShare(activeAccount.serverUrl, token, deviceId, target.share_id)
+      const res = await sharesClient.removeDeviceShareMember(deviceId, target.share_id)
       setShares((prev) => prev.filter((s) => s.share_id !== target.share_id))
       setRemoveTarget(null)
       if (encrypted && !res.device_notified) {
-        toast.message(t("sharing.memberRemovedOfflineNote", { name: displayName }))
+        hostUi.toast(t("sharing.memberRemovedOfflineNote", { name: displayName }), "info")
       } else {
-        toast.success(t("sharing.memberRemoved", { name: displayName }))
+        hostUi.toast(t("sharing.memberRemoved", { name: displayName }), "success")
       }
       onRevokedMember?.()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      hostUi.toast(err instanceof Error ? err.message : String(err), "danger")
     } finally {
       setRemoving(false)
     }
@@ -297,7 +288,7 @@ export function DeviceSharePanel({
     </>
   )
 
-  if (!activeAccount) {
+  if (!hasAccount) {
     return (
       <Group title={t("sharing.title")} description={shareDesc}>
         <Card>
