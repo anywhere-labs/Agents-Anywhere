@@ -234,7 +234,7 @@ final class AppModel {
     var cache: LocalCache?
     var merger = SessionMerger()
     var projectsStore = DeviceProjectsStore()
-    @ObservationIgnored let appScope = Scope.root("app")
+    @ObservationIgnored let appScope: Scope
     @ObservationIgnored private(set) var accountScope: Scope
     @ObservationIgnored private var accountScopeObservers: [WeakAccountScopeObserver] = []
     @ObservationIgnored let devicesWatchSlot = ScopedTaskSlot()
@@ -644,8 +644,9 @@ final class AppModel {
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
+        let appScope = Scope.root("app")
         let notificationDedup = SharedNotificationEventDedup()
-        let liveActivity = LiveActivityCoordinator(auth: auth, eventDedup: notificationDedup)
+        let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
         let telemetry = Self.makeTelemetryReporter(auth: auth)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
@@ -682,6 +683,7 @@ final class AppModel {
         self.updateChecker = updateChecker
         self.telemetry = telemetry
         self.updateState = initialUpdateState
+        self.appScope = appScope
         self.accountScope = (try? appScope.fork("account:signed_out")) ?? Scope.root("account:signed_out")
         let weakBox = WeakAppModelBox(self)
         liveActivity.onActivityStarted = {

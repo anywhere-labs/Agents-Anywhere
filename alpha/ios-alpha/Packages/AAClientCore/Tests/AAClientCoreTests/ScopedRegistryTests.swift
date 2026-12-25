@@ -306,4 +306,144 @@ struct ScopedRegistryTests {
         #expect(fallback?.isDisposed == true)
         #expect(!slot.isActive)
     }
+
+    @Test("6. Terminal-style ScopedKeyedRegistry runs duplex teardown effects on replace, detach, and accountScope cascade")
+    func terminalStyleRegistryReplaceDetachAndAccountCascade() async throws {
+        let appScope = Scope.root("app")
+        let accountScope = try appScope.fork("account:alice")
+        let bridgeScope = try accountScope.fork("bridge-main")
+        let terminalScopes = ScopedKeyedRegistry<String>()
+        let closedDuplexes = ValueLog<String>()
+
+        func attachFakeTerminal(id: String, instanceLabel: String) throws -> (started: RegistrySignal, cancelled: RegistrySignal, closed: RegistrySignal) {
+            let started = RegistrySignal()
+            let cancelled = RegistrySignal()
+            let release = RegistrySignal()
+            let closed = RegistrySignal()
+            let termScope = try #require(terminalScopes.replace(for: id, under: bridgeScope, name: "terminal:\(id)"))
+            termScope.effect {
+                closedDuplexes.append(instanceLabel)
+                closed.signal()
+            }
+            try termScope.launch {
+                await suspendUntilCancelled(started: started, cancelled: cancelled, release: release)
+            }
+            return (started, cancelled, closed)
+        }
+
+        let t1Old = try attachFakeTerminal(id: "t1", instanceLabel: "t1-old")
+        let t2 = try attachFakeTerminal(id: "t2", instanceLabel: "t2")
+        await t1Old.started.wait()
+        await t2.started.wait()
+
+        // Same-key replace cancels old t1 loop & runs old t1 duplex effect; t2 stays live.
+        let t1New = try attachFakeTerminal(id: "t1", instanceLabel: "t1-new")
+        await t1Old.cancelled.wait()
+        await t1Old.closed.wait()
+        await t1New.started.wait()
+        #expect(closedDuplexes.snapshot() == ["t1-old"])
+        #expect(terminalScopes.activeKeys == Set(["t1", "t2"]))
+
+        // Single-key detach disposes t2 only; t1-new stays live.
+        terminalScopes.dispose(for: "t2")
+        await t2.cancelled.wait()
+        await t2.closed.wait()
+        #expect(closedDuplexes.snapshot() == ["t1-old", "t2"])
+        #expect(terminalScopes.activeKeys == Set(["t1"]))
+
+        // Add t3 and dispose parent accountScope: cascades bridgeScope -> all remaining terminals.
+        let t3 = try attachFakeTerminal(id: "t3", instanceLabel: "t3")
+        await t3.started.wait()
+
+        await accountScope.dispose()
+        await t1New.cancelled.wait()
+        await t1New.closed.wait()
+        await t3.cancelled.wait()
+        await t3.closed.wait()
+
+        let closedSet = Set(closedDuplexes.snapshot())
+        #expect(closedSet == Set(["t1-old", "t2", "t1-new", "t3"]))
+        #expect(terminalScopes.count == 0)
+        await appScope.dispose()
+    }
+
+    @Test("7. accountScope disposal cascades conversationScope slots while leaving appScope-owned LiveActivity slots live for sign-out")
+    func conversationAndLiveActivityScopeSeparation() async throws {
+        let appScope = Scope.root("app")
+        let accountScope = try appScope.fork("account:alice")
+        let conversationScope = try accountScope.fork("conversation:dev-1/sess-1")
+        let liveActivityScope = try appScope.fork("live-activity")
+
+        let watchSlot = ScopedTaskSlot()
+        let todoSlot = ScopedTaskSlot()
+        let commandsSlot = ScopedTaskSlot()
+        let transitionSlot = ScopedTaskSlot()
+        let pushToStartSlot = ScopedTaskSlot()
+
+        let watchStarted = RegistrySignal()
+        let watchCancelled = RegistrySignal()
+        let watchRelease = RegistrySignal()
+
+        let todoStarted = RegistrySignal()
+        let todoCancelled = RegistrySignal()
+        let todoRelease = RegistrySignal()
+
+        let cmdStarted = RegistrySignal()
+        let cmdCancelled = RegistrySignal()
+        let cmdRelease = RegistrySignal()
+
+        let transitionStarted = RegistrySignal()
+        let transitionCancelled = RegistrySignal()
+        let transitionRelease = RegistrySignal()
+
+        let ptsStarted = RegistrySignal()
+        let ptsCancelled = RegistrySignal()
+        let ptsRelease = RegistrySignal()
+
+        watchSlot.replace(under: conversationScope, name: "watch") { _ in
+            await suspendUntilCancelled(started: watchStarted, cancelled: watchCancelled, release: watchRelease)
+        }
+        todoSlot.replace(under: conversationScope, name: "todo-watch") { _ in
+            await suspendUntilCancelled(started: todoStarted, cancelled: todoCancelled, release: todoRelease)
+        }
+        commandsSlot.replace(under: conversationScope, name: "commands-fetch") { _ in
+            await suspendUntilCancelled(started: cmdStarted, cancelled: cmdCancelled, release: cmdRelease)
+        }
+        transitionSlot.replace(under: liveActivityScope, name: "lifecycle-transitions") { _ in
+            await suspendUntilCancelled(started: transitionStarted, cancelled: transitionCancelled, release: transitionRelease)
+        }
+        pushToStartSlot.replace(under: liveActivityScope, name: "push-to-start-tokens") { _ in
+            await suspendUntilCancelled(started: ptsStarted, cancelled: ptsCancelled, release: ptsRelease)
+        }
+
+        await watchStarted.wait()
+        await todoStarted.wait()
+        await cmdStarted.wait()
+        await transitionStarted.wait()
+        await ptsStarted.wait()
+
+        // Sign-out disposes accountScope + explicitly clears pushToStartSlot, while keeping liveActivityScope alive
+        // so ActivityKit end-all transitions can finish gracefully.
+        pushToStartSlot.clear()
+        await accountScope.dispose()
+
+        await watchCancelled.wait()
+        await todoCancelled.wait()
+        await cmdCancelled.wait()
+        await ptsCancelled.wait()
+
+        #expect(conversationScope.isDisposed)
+        #expect(!watchSlot.isActive)
+        #expect(!todoSlot.isActive)
+        #expect(!commandsSlot.isActive)
+        #expect(!pushToStartSlot.isActive)
+        #expect(liveActivityScope.isLive)
+        #expect(transitionSlot.isActive)
+
+        // Disposing appScope tears down LiveActivity slots cleanly.
+        await appScope.dispose()
+        await transitionCancelled.wait()
+        #expect(liveActivityScope.isDisposed)
+        #expect(!transitionSlot.isActive)
+    }
 }
