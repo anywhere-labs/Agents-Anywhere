@@ -1,0 +1,764 @@
+{
+  "version": 1,
+  "description": "Cross-platform golden state-machine vectors locking Android (:core) and iOS (AAClientCore) Layer 4 domain behavior 1:1.",
+  "conversation_sync": [
+    {
+      "name": "cold_open_loading_then_ready",
+      "steps": [
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": false,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "loading",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "ready",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreground_resume_stream_alive_and_snapshot_settles",
+      "steps": [
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": false,
+          "stream_alive": true,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": true,
+          "stream_alive": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "ready",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreground_resume_stream_dead_reconnect_hydration_via_load_state",
+      "steps": [
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": true,
+          "stream_alive": false,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "loading",
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_load_state_event",
+          "load_state": "loading",
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_load_state_event",
+          "load_state": "ready",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "transport_dropped_online_vs_offline_and_null_load_state_recovery",
+      "steps": [
+        {
+          "event": "handle_transport_dropped",
+          "device_online": true,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "loading",
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_transport_dropped",
+          "device_online": false,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": null,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "manual_reconnect_cold_vs_warm_and_terminal_reset",
+      "steps": [
+        {
+          "event": "begin_manual_reconnect",
+          "has_existing_snapshot": false,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": true,
+          "stream_alive": true,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "reset_to_live",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        }
+      ]
+    }
+  ],
+  "device_topology_route": [
+    {
+      "name": "route_precedence_upgrade_and_fallback_cascade",
+      "steps": [
+        {
+          "event": "set_cloud_devices",
+          "devices": [
+            { "device_id": "dev-1", "online": true },
+            { "device_id": "dev-2", "online": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "offline"
+            },
+            "active_device_ids": ["dev-1"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "offline",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "host-a"],
+            "changed_device_ids": ["host-a"]
+          }
+        },
+        {
+          "event": "set_relayed_lan_peers",
+          "peers": [
+            { "device_id": "dev-1", "relay_host_id": "host-a", "reachable": true },
+            { "device_id": "dev-2", "relay_host_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-2"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true },
+            { "device_id": "dev-1", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "direct_lan",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true },
+            { "device_id": "dev-1", "reachable": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_cloud_devices",
+          "devices": [
+            { "device_id": "dev-1", "online": false },
+            { "device_id": "dev-2", "online": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "relayed_lan",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "offline",
+              "dev-2": "offline",
+              "host-a": "offline"
+            },
+            "active_device_ids": [],
+            "changed_device_ids": ["dev-1", "dev-2", "host-a"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "anti_detour_blocks_cloud_fallback_and_recovers",
+      "steps": [
+        {
+          "event": "set_cloud_devices",
+          "devices": [
+            { "device_id": "dev-1", "online": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay"
+            },
+            "active_device_ids": ["dev-1"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_anti_detour_blocked",
+          "device_id": "dev-1",
+          "blocked": true,
+          "expect": {
+            "routes": {
+              "dev-1": "offline"
+            },
+            "active_device_ids": [],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "offline",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["host-a"],
+            "changed_device_ids": ["host-a"]
+          }
+        },
+        {
+          "event": "set_relayed_lan_peers",
+          "peers": [
+            { "device_id": "dev-1", "relay_host_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true },
+            { "device_id": "dev-1", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "direct_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": false },
+            { "device_id": "dev-1", "reachable": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "offline",
+              "host-a": "offline"
+            },
+            "active_device_ids": [],
+            "changed_device_ids": ["dev-1", "host-a"]
+          }
+        },
+        {
+          "event": "set_anti_detour_blocked",
+          "device_id": "dev-1",
+          "blocked": false,
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "host-a": "offline"
+            },
+            "active_device_ids": ["dev-1"],
+            "changed_device_ids": ["dev-1"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict_one_hop_and_account_reset",
+      "steps": [
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["host-a"],
+            "changed_device_ids": ["host-a"]
+          }
+        },
+        {
+          "event": "set_relayed_lan_peers",
+          "peers": [
+            { "device_id": "peer-b", "relay_host_id": "host-a", "reachable": true },
+            { "device_id": "peer-c", "relay_host_id": "peer-b", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "host-a": "direct_lan",
+              "peer-b": "relayed_lan",
+              "peer-c": "offline"
+            },
+            "active_device_ids": ["host-a", "peer-b"],
+            "changed_device_ids": ["peer-b"]
+          }
+        },
+        {
+          "event": "reset_account",
+          "expect": {
+            "routes": {},
+            "active_device_ids": [],
+            "changed_device_ids": ["host-a", "peer-b"]
+          }
+        }
+      ]
+    }
+  ],
+  "account_session_lifecycle": [
+    {
+      "name": "sign_in_cache_hit_expiry_refresh_transient_errors_and_definitive_401",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "request_access_token",
+          "now_ms": 1000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "require_sign_in",
+            "status": "signed_out",
+            "account_epoch": 0,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example/",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 1000000,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1100000,
+          "force_refresh": false,
+          "expect": {
+            "action": "use_cached_token",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1250000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1250000,
+          "force_refresh": false,
+          "expect": {
+            "action": "coalesce_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": 503,
+          "expect": {
+            "action": "keep_signed_in_transient_error",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1260000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": null,
+          "expect": {
+            "action": "keep_signed_in_transient_error",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1270000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_succeeded",
+          "ttl_ms": 300000,
+          "now_ms": 1270000,
+          "expect": {
+            "action": "tokens_refreshed",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1520000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": 401,
+          "expect": {
+            "action": "signed_out_401",
+            "status": "signed_out",
+            "account_epoch": 2,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "same_account_reauth_vs_account_switch_and_sign_out",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 2000000,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 2010000,
+          "expect": {
+            "action": "update_tokens",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-bob",
+          "ttl_ms": 300000,
+          "now_ms": 2020000,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-bob",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "noop",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,223 @@
+import Foundation
+import Testing
+@testable import AAClientCore
+
+/// Golden contract tests locking iOS `AAClientCore` Layer 4 state machines 1:1 against
+/// `alpha/contracts/aa-v3/native-state-machines.json` (mirrored by Android `NativeStateMachineContractTest.kt`).
+@Suite("Native State Machine Golden Contract")
+struct NativeStateMachineContractTests {
+
+    private static func loadContractRoot() throws -> [String: Any] {
+        let alphaDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // AAClientCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // AAClientCore
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // ios-alpha
+            .deletingLastPathComponent() // alpha
+        let contractURL = alphaDir.appendingPathComponent("contracts/aa-v3/native-state-machines.json")
+        let data = try Data(contentsOf: contractURL)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(domain: "NativeStateMachineContractTests", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Expected top-level JSON object in \(contractURL.path)"
+            ])
+        }
+        return root
+    }
+
+    @Test("conversation_sync golden vectors match ConversationSyncStateMachine 1:1")
+    func conversationSyncVectors() throws {
+        let root = try Self.loadContractRoot()
+        #expect(root["version"] as? Int == 1)
+        let scenarios = try #require(root["conversation_sync"] as? [[String: Any]])
+        #expect(scenarios.count >= 5)
+
+        for scenario in scenarios {
+            let name = try #require(scenario["name"] as? String)
+            let steps = try #require(scenario["steps"] as? [[String: Any]])
+            #expect(!steps.isEmpty, "Scenario \(name) must have steps")
+
+            var sm = ConversationSyncStateMachine()
+            for (index, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                let settled: Bool
+                switch event {
+                case "begin_foreground_resume":
+                    sm.beginForegroundResume(
+                        hasExistingSnapshot: try #require(step["has_existing_snapshot"] as? Bool),
+                        streamAlive: try #require(step["stream_alive"] as? Bool)
+                    )
+                    settled = false
+                case "begin_manual_reconnect":
+                    sm.beginManualReconnect(
+                        hasExistingSnapshot: try #require(step["has_existing_snapshot"] as? Bool)
+                    )
+                    settled = false
+                case "handle_stream_opened":
+                    sm.handleStreamOpened(
+                        hasExistingSnapshot: try #require(step["has_existing_snapshot"] as? Bool)
+                    )
+                    settled = false
+                case "handle_snapshot_received":
+                    let loadState = step["load_state"] as? String
+                    settled = sm.handleSnapshotReceived(loadState: loadState)
+                case "handle_load_state_event":
+                    let loadState = try #require(step["load_state"] as? String)
+                    settled = sm.handleLoadStateEvent(loadState)
+                case "handle_transport_dropped":
+                    sm.handleTransportDropped(
+                        deviceOnline: try #require(step["device_online"] as? Bool)
+                    )
+                    settled = false
+                case "reset_to_live":
+                    sm.resetToLive()
+                    settled = false
+                default:
+                    Issue.record("Unknown conversation_sync event: \(event)")
+                    return
+                }
+
+                let expect = try #require(step["expect"] as? [String: Any])
+                let label = "conversation_sync[\(name)]#\(index)(\(event))"
+                let (phaseWire, afterReconnect): (String, Bool) = switch sm.phase {
+                case .live: ("live", false)
+                case .reconnecting: ("reconnecting", false)
+                case .syncing(let after): ("syncing", after)
+                }
+                #expect(phaseWire == (expect["phase"] as? String), "\(label) phase")
+                #expect(afterReconnect == (expect["after_reconnect"] as? Bool), "\(label) after_reconnect")
+                #expect(sm.awaitingFreshSnapshot == (expect["awaiting_fresh_snapshot"] as? Bool), "\(label) awaiting_fresh_snapshot")
+                #expect(sm.phase.isVisibleBanner == (expect["is_visible_banner"] as? Bool), "\(label) is_visible_banner")
+                #expect(sm.phase.showsRetryAction == (expect["shows_retry_action"] as? Bool), "\(label) shows_retry_action")
+                #expect(settled == (expect["settled"] as? Bool), "\(label) settled")
+            }
+        }
+    }
+
+    @Test("device_topology_route golden vectors match DeviceTopologyStateMachine 1:1")
+    func deviceTopologyRouteVectors() throws {
+        let root = try Self.loadContractRoot()
+        let scenarios = try #require(root["device_topology_route"] as? [[String: Any]])
+        #expect(scenarios.count >= 3)
+
+        for scenario in scenarios {
+            let name = try #require(scenario["name"] as? String)
+            let steps = try #require(scenario["steps"] as? [[String: Any]])
+            #expect(!steps.isEmpty, "Scenario \(name) must have steps")
+
+            var sm = DeviceTopologyStateMachine()
+            for (index, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                let transition: TopologyTransition
+                switch event {
+                case "set_cloud_devices":
+                    let rawDevices = try #require(step["devices"] as? [[String: Any]])
+                    let inputs = try rawDevices.map { d in
+                        CloudDeviceInput(
+                            deviceID: try #require(d["device_id"] as? String),
+                            online: try #require(d["online"] as? Bool)
+                        )
+                    }
+                    transition = sm.setCloudDevices(inputs)
+                case "set_direct_lan_devices":
+                    let rawDevices = try #require(step["devices"] as? [[String: Any]])
+                    let inputs = try rawDevices.map { d in
+                        DirectLanDeviceInput(
+                            deviceID: try #require(d["device_id"] as? String),
+                            reachable: try #require(d["reachable"] as? Bool)
+                        )
+                    }
+                    transition = sm.setDirectLanDevices(inputs)
+                case "set_relayed_lan_peers":
+                    let rawPeers = try #require(step["peers"] as? [[String: Any]])
+                    let inputs = try rawPeers.map { p in
+                        RelayedLanPeerInput(
+                            deviceID: try #require(p["device_id"] as? String),
+                            relayHostID: try #require(p["relay_host_id"] as? String),
+                            reachable: try #require(p["reachable"] as? Bool)
+                        )
+                    }
+                    transition = sm.setRelayedLanPeers(inputs)
+                case "set_anti_detour_blocked":
+                    transition = sm.setAntiDetourBlocked(
+                        deviceID: try #require(step["device_id"] as? String),
+                        blocked: try #require(step["blocked"] as? Bool)
+                    )
+                case "reset_account":
+                    transition = sm.resetAccount()
+                default:
+                    Issue.record("Unknown device_topology_route event: \(event)")
+                    return
+                }
+
+                let expect = try #require(step["expect"] as? [String: Any])
+                let label = "device_topology_route[\(name)]#\(index)(\(event))"
+                let expectedRoutes = try #require(expect["routes"] as? [String: String])
+                let actualRoutes = transition.routes.mapValues(\.wireValue)
+                #expect(actualRoutes == expectedRoutes, "\(label) routes")
+
+                let expectedActive = try #require(expect["active_device_ids"] as? [String])
+                #expect(transition.activeDeviceIDs == expectedActive, "\(label) active_device_ids")
+
+                let expectedChanged = try #require(expect["changed_device_ids"] as? [String])
+                #expect(transition.changedDeviceIDs == expectedChanged, "\(label) changed_device_ids")
+            }
+        }
+    }
+
+    @Test("account_session_lifecycle golden vectors match AccountSessionStateMachine 1:1")
+    func accountSessionLifecycleVectors() throws {
+        let root = try Self.loadContractRoot()
+        let scenarios = try #require(root["account_session_lifecycle"] as? [[String: Any]])
+        #expect(scenarios.count >= 2)
+
+        for scenario in scenarios {
+            let name = try #require(scenario["name"] as? String)
+            let freshMarginMs = Int64(try #require(scenario["fresh_margin_ms"] as? NSNumber).int64Value)
+            let steps = try #require(scenario["steps"] as? [[String: Any]])
+            #expect(!steps.isEmpty, "Scenario \(name) must have steps")
+
+            var sm = AccountSessionStateMachine(freshMarginMs: freshMarginMs)
+            for (index, step) in steps.enumerated() {
+                let event = try #require(step["event"] as? String)
+                let decision: AccountLifecycleDecision
+                switch event {
+                case "request_access_token":
+                    decision = sm.requestAccessToken(
+                        nowMs: try #require(step["now_ms"] as? NSNumber).int64Value,
+                        forceRefresh: try #require(step["force_refresh"] as? Bool)
+                    )
+                case "sign_in_succeeded":
+                    decision = sm.signInSucceeded(
+                        serverURL: try #require(step["server_url"] as? String),
+                        userID: try #require(step["user_id"] as? String),
+                        ttlMs: try #require(step["ttl_ms"] as? NSNumber).int64Value,
+                        nowMs: try #require(step["now_ms"] as? NSNumber).int64Value
+                    )
+                case "refresh_succeeded":
+                    decision = sm.refreshSucceeded(
+                        ttlMs: try #require(step["ttl_ms"] as? NSNumber).int64Value,
+                        nowMs: try #require(step["now_ms"] as? NSNumber).int64Value
+                    )
+                case "refresh_failed":
+                    let statusCode = (step["status_code"] as? NSNumber)?.intValue
+                    decision = sm.refreshFailed(statusCode: statusCode)
+                case "sign_out":
+                    decision = sm.signOut()
+                default:
+                    Issue.record("Unknown account_session_lifecycle event: \(event)")
+                    return
+                }
+
+                let expect = try #require(step["expect"] as? [String: Any])
+                let label = "account_session_lifecycle[\(name)]#\(index)(\(event))"
+                #expect(decision.action.wireValue == (expect["action"] as? String), "\(label) action")
+                #expect(decision.snapshot.status.wireValue == (expect["status"] as? String), "\(label) status")
+                #expect(decision.snapshot.accountEpoch == (expect["account_epoch"] as? NSNumber)?.int64Value, "\(label) account_epoch")
+                let expectedKey = expect["account_scope_key"] as? String
+                #expect(decision.snapshot.accountScopeKey == expectedKey, "\(label) account_scope_key")
+                #expect(decision.snapshot.refreshInFlight == (expect["refresh_in_flight"] as? Bool), "\(label) refresh_in_flight")
+            }
+        }
+    }
+}
