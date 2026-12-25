@@ -392,7 +392,13 @@ private fun ManualLoginSheet(
             while (isActive) {
                 delay(waitSec * 1000L)
                 try {
-                    when (val out = state.auth.pollDeviceFlow(flow.serverUrl, flow.started.deviceCode)) {
+                    when (
+                        val out = state.pollDeviceFlow(
+                            serverUrl = flow.serverUrl,
+                            deviceCode = flow.started.deviceCode,
+                            activateImmediately = false,
+                        )
+                    ) {
                         is DeviceFlowPollOutcome.Pending -> waitSec = out.intervalSeconds.coerceAtLeast(2)
                         is DeviceFlowPollOutcome.Approved -> {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)

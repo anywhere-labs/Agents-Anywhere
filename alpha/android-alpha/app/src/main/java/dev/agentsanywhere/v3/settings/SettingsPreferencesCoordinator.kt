@@ -99,30 +99,30 @@ internal class SettingsPreferencesCoordinator(
     suspend fun fetchDriveQuota(): DriveQuotaResponse {
         val client = state.auth.httpClient()
         return try {
-            client.driveQuota(state.auth.validAccessToken(false))
+            client.driveQuota(state.accountSessionService.validAccessToken(false))
         } catch (err: ControlHttpException) {
             if (!err.isUnauthorized) throw err
-            client.driveQuota(state.auth.validAccessToken(true))
+            client.driveQuota(state.accountSessionService.validAccessToken(true))
         }
     }
 
     suspend fun listMcpGrants(): List<McpGrantItem> {
         val client = state.auth.httpClient()
         return try {
-            client.listMcpGrants(state.auth.validAccessToken(false))
+            client.listMcpGrants(state.accountSessionService.validAccessToken(false))
         } catch (err: ControlHttpException) {
             if (!err.isUnauthorized) throw err
-            client.listMcpGrants(state.auth.validAccessToken(true))
+            client.listMcpGrants(state.accountSessionService.validAccessToken(true))
         }
     }
 
     suspend fun revokeMcpGrant(grantId: String) {
         val client = state.auth.httpClient()
         try {
-            client.revokeMcpGrant(state.auth.validAccessToken(false), grantId)
+            client.revokeMcpGrant(state.accountSessionService.validAccessToken(false), grantId)
         } catch (err: ControlHttpException) {
             if (!err.isUnauthorized) throw err
-            client.revokeMcpGrant(state.auth.validAccessToken(true), grantId)
+            client.revokeMcpGrant(state.accountSessionService.validAccessToken(true), grantId)
         }
     }
 

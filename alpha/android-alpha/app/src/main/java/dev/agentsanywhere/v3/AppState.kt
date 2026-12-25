@@ -11,6 +11,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.agentsanywhere.v3.auth.AccountLifecycleCoordinator
+import dev.agentsanywhere.v3.auth.AppStateAccountLifecycleHost
 import dev.agentsanywhere.v3.bridge.AppBridgeCoordinator
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.bridge.WebViewPool
@@ -31,12 +33,16 @@ import dev.agentsanywhere.v3.core.generated.FsListResponse
 import dev.agentsanywhere.v3.core.generated.FsMkdirResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.AccountLifecycleSnapshot
+import dev.agentsanywhere.v3.core.auth.AccountLifecycleStatus
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.DeviceFlowPollOutcome
 import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
 import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
+import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
@@ -171,7 +177,7 @@ class AppState(
     val scope: CoroutineScope
         get() = appScope.coroutineScope
     private val ioScopeContainer: Scope = appScope.fork("io", dispatcher = ioDispatcher)
-    private val ioScope: CoroutineScope
+    internal val ioScope: CoroutineScope
         get() = ioScopeContainer.coroutineScope
 
     /** Active workspace/account lifecycle scope, owned by [accountSessionService]. */
@@ -182,7 +188,7 @@ class AppState(
     val conversationScope: Scope?
         get() = conversationRuntime.conversationScope
 
-    private var cacheHydrationJob: Job? = null
+    internal var cacheHydrationJob: Job? = null
 
     val secureStore = KeystoreSecureStore(app)
     val peripheralServices = mountPeripheralServices(
@@ -208,29 +214,34 @@ class AppState(
     )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
-    private var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
+    internal var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
     var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
         internal set
     val deviceTrustService: DeviceTrustService = DeviceTrustService(trustStore)
     @Volatile
     var cache: LocalCache = LocalCache(accountCacheStore)
-        private set
+        internal set
     private val detachedUsageScopeContainer: Scope = appScope.fork("usage", dispatcher = ioDispatcher)
     private val detachedUsageScope: CoroutineScope
         get() = detachedUsageScopeContainer.coroutineScope
     private val settingsPreferences: SettingsPreferencesCoordinator = SettingsPreferencesCoordinator(this, ioDispatcher)
     var subscriptionUsageStore: SubscriptionUsageStore =
         settingsPreferences.createSubscriptionUsageStore(detachedUsageScope, accountCacheStore)
-        private set
+        internal set
 
-    val control = ControlPlaneClient(auth)
+    val control = ControlPlaneClient(
+        auth = auth,
+        accessTokenProvider = { force -> accountSessionService.validAccessToken(forceRefresh = force) },
+    )
+    private val accountLifecycleCoordinator: AccountLifecycleCoordinator =
+        AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
     val lanPeerStore = LanPeerStore(secureStore)
     val lanHttpClient = LanHttpClient()
     val lanProber = LanEndpointProber(lanHttpClient)
     private val lanMeshHttpClient = LanHttpClient.defaultDirectMeshOkHttpClient()
     val lanPairingCoordinator = LanPairingCoordinator(lanHttpClient, lanProber, identityStore)
 
-    private val lanTopology: LanTopologyController = LanTopologyController(AppStateLanTopologyHost(this))
+    internal val lanTopology: LanTopologyController = LanTopologyController(AppStateLanTopologyHost(this))
     private val deviceTopology: DeviceTopologyCoordinator = DeviceTopologyCoordinator(this, ioDispatcher)
     private val deviceTrust: DeviceTrustAndShareController = DeviceTrustAndShareController(
         host = AppStateDeviceTrustHost(this),
@@ -242,12 +253,12 @@ class AppState(
     )
     private val sidebarProjection: SidebarProjectionController = SidebarProjectionController(this)
     private val deviceRpcActions: DeviceRpcActions = DeviceRpcActions(this)
-    private val bridgeCoordinator: AppBridgeCoordinator = AppBridgeCoordinator(
+    internal val bridgeCoordinator: AppBridgeCoordinator = AppBridgeCoordinator(
         state = this,
         ioDispatcher = ioDispatcher,
         bridgeDispatcher = defaultDispatcher,
     )
-    private val notificationCoordinator: NotificationAndLiveUpdateCoordinator = NotificationAndLiveUpdateCoordinator(
+    internal val notificationCoordinator: NotificationAndLiveUpdateCoordinator = NotificationAndLiveUpdateCoordinator(
         host = AppStateNotificationHost(this),
     )
     private val keepAliveCoordinator: BackgroundKeepAliveCoordinator = BackgroundKeepAliveCoordinator(
@@ -278,7 +289,7 @@ class AppState(
     private fun currentUserDisplayName(): String? =
         auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: auth.currentUser?.label
 
-    private fun createDeviceTunnelPool(
+    internal fun createDeviceTunnelPool(
         targetTrustStore: TrustStore,
         boundAccountScope: Scope,
     ): DeviceTunnelPool = DeviceTunnelPool(
@@ -321,7 +332,7 @@ class AppState(
 
     @Volatile
     var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore, accountScope)
-        private set
+        internal set
     val deviceTopologyService = DeviceTopologyService(appScope, accountSessionService) { tunnelPool.deviceRpc(it) }
     val workspaceSyncService = WorkspaceSyncService(appScope, accountSessionService, deviceTopologyService, peripheralServices.clock)
     val conversationSyncService = ConversationSyncService(appScope, accountSessionService, peripheralServices.clock)
@@ -329,25 +340,36 @@ class AppState(
         appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService,
     )
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
-        private set
+        internal set
     var attachmentTransfer: AttachmentTransferService = AttachmentTransferService(
         auth = auth,
         tunnels = tunnelPool,
         onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
     )
-        private set
+        internal set
     val pushCoordinator = PushCoordinator(
         registrar = AuthSessionPushRegistrar(auth),
         tokenProvider = jpushProvider,
         deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" },
     )
 
-    // ── Reactive UI state ──
+    // ── Reactive UI state (single source of truth derived from `accountSessionService`) ──
     var authResolved by mutableStateOf(false); private set
-    var authState by mutableStateOf<AuthState>(auth.state.value); internal set
-    var lanOnlyMode by mutableStateOf(prefs.getBoolean(PREF_LAN_ONLY_MODE, false)); internal set
-    val isSignedInCloud: Boolean get() = authState is AuthState.SignedIn
-    val canEnterWorkspace: Boolean get() = isSignedInCloud || lanOnlyMode
+    var accountLifecycle by mutableStateOf<AccountLifecycleSnapshot>(accountSessionService.snapshot); internal set
+    internal var signedInProfile by mutableStateOf<AuthState.SignedIn?>(
+        if (accountSessionService.isSignedIn) auth.currentSignedInState() else null,
+    )
+    val authState: AuthState
+        get() = if (accountLifecycle.status == AccountLifecycleStatus.SignedIn) {
+            signedInProfile ?: AuthState.SignedOut
+        } else {
+            AuthState.SignedOut
+        }
+    val isSignedInCloud: Boolean get() = accountLifecycle.isSignedIn
+    val isCloudPending: Boolean get() = accountLifecycle.isCloudPending
+    val lanOnlyMode: Boolean get() = accountLifecycle.isLanMode
+    val canEnterWorkspace: Boolean get() = accountLifecycle.hasActiveWorkspace
+    val activeAccountScopeKey: String? get() = accountLifecycle.accountScopeKey
     var cloudDevices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); internal set
     var lanDirectPeers by mutableStateOf<List<LanPeerRecord>>(lanPeerStore.all()); internal set
     var lanRuntimeById by mutableStateOf<Map<String, LanPeerRuntimeState>>(emptyMap()); internal set
@@ -498,11 +520,10 @@ class AppState(
     internal val manualInterrupts = ManualInterruptTracker()
     internal val watchNotificationTracker = SessionWatchNotificationTracker()
     private var backgroundedAtMs: Long? = null
-    internal var activeAccountScopeKey: String? = null
     private var lastProfileSyncAccountKey: String? = null
     private var lastProfileSyncAtMs: Long = 0L
-    private var probedWebOriginServerUrl: String? = null
-    var serverWebOrigin by mutableStateOf<String?>(null); private set
+    internal var probedWebOriginServerUrl: String? = null
+    var serverWebOrigin by mutableStateOf<String?>(null); internal set
     @Volatile internal var isAppForegrounded = true
     @Volatile private var hasEnteredBackground = false
 
@@ -518,7 +539,7 @@ class AppState(
 
     private val debugDemoSeeder: DebugDemoSeeder = DebugDemoSeeder(app, this)
 
-    private fun launchInAccountScope(
+    internal fun launchInAccountScope(
         targetScope: Scope = accountScope,
         dispatcher: CoroutineDispatcher? = null,
         block: suspend CoroutineScope.() -> Unit,
@@ -533,11 +554,11 @@ class AppState(
     }
 
     /**
-     * Atomically tears down the previous [accountScope] (cascading cancellation to any active
-     * `conversationScope`, per-peer `lanPeerScope`s, `sasPairingScope`, watchers, timers,
-     * bridge streams, and prior `tunnelPool`) and forks a fresh live child scope under [appScope].
+     * Synchronously resets transient shell controllers whenever [accountSessionService] rotates
+     * `accountScope` (cascading cancellation to active `conversationScope`, per-peer `lanPeerScope`s,
+     * `sasPairingScope`, watchers, timers, bridge streams, and prior `tunnelPool`).
      */
-    internal fun resetAccountScope(scopeKey: String): Scope {
+    internal fun resetTransientControllersForScopeRotation() {
         conversationRuntime.stopWatch(clearState = true)
         lanTopology.disposeAllPeerScopes()
         deviceTrust.onAccountScopeReset()
@@ -550,8 +571,18 @@ class AppState(
         isSendingMessage = false
         isUploadingAttachment = false
         isContinuingWithProvider = false
-        return accountSessionService.rotateAccountScope(scopeKey)
     }
+
+    internal fun enterLanLifecycleMode(): Boolean =
+        accountLifecycleCoordinator.enterLanMode().snapshot.isLanMode
+
+    internal fun exitLanLifecycleMode(): Boolean =
+        accountLifecycleCoordinator.exitLanMode().scopeRotated
+
+    internal fun applyDebugDemoAccountState(
+        scopeLabel: String,
+        signedInOverride: AuthState.SignedIn? = null,
+    ) = accountLifecycleCoordinator.applyDebugDemoLifecycle(scopeLabel, signedInOverride)
 
     internal fun reconcileDeviceTopologyDomain() = deviceTopology.reconcileDeviceTopologyDomain()
 
@@ -682,15 +713,8 @@ class AppState(
         }
         telemetry.start()
         initAppUpdater()
+        accountLifecycleCoordinator.start()
         authResolved = true
-        appScope.launch {
-            auth.state.collect { next ->
-                if (!debugDemoActive) {
-                    authState = next
-                    onAuthStateChanged(next)
-                }
-            }
-        }
         appScope.launch {
             pushCoordinator.state.collect { pushState = it }
         }
@@ -698,193 +722,7 @@ class AppState(
 
     private fun wireDeviceFileReader() = bridgeCoordinator.wireDeviceFileReader()
 
-    private fun onAuthStateChanged(next: AuthState) {
-        when (next) {
-            AuthState.SignedOut -> {
-                activeAccountScopeKey = null
-                probedWebOriginServerUrl = null
-                serverWebOrigin = null
-                keepAliveTimedOut = false
-                mainHasActiveTerminals = false
-                sheetHasActiveTerminals = false
-                LiveKeepAliveService.stop(app)
-                // Single-stroke teardown: cancels conversationScope, per-device scopes, SAS polls, timers,
-                // bridge streams, revocation listener, and closes prior tunnelPool.
-                resetAccountScope("signed_out")
-                bridgeCoordinator.cancelAllActiveStreams()
-                cloudDevices = emptyList()
-                lanDirectPeers = lanPeerStore.all()
-                lanRelayedByHost = emptyMap()
-                cloudRelayedByHost = emptyMap()
-                lanRuntimeById = emptyMap()
-                devicesLoaded = false
-                devicesError = null
-                deviceInfoById = emptyMap()
-                deviceUsageSupportedAgents = emptyMap()
-                deviceAgentMetadataLoaded = emptySet()
-                sharedDeviceColors = emptyMap()
-                projectsStore.switchAccount(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
-                projectsByDevice = projectsStore.snapshotMap()
-                sessionMetaMutations.resetAll()
-                sortModeByDevice = emptyMap()
-                encryptedConnectionErrorByDevice = emptyMap()
-                dismissedNormalFallbackIds = emptySet()
-                manualNormalFallbackDeviceId = null
-                unpairConfirmDeviceId = null
-                activatedEncryptedDevices.clear()
-                manualInterrupts.clearAll()
-                watchNotificationTracker.clearAll()
-                notifySharedActivity = false
-                lanTopology.clearCloudLanListUnsupported()
-                trustStoreRevision += 1
-                mergeState = SessionMerge.createState()
-                destination = PrimaryDestination.NewSession()
-                liveUpdates.dismiss()
-                publishPushRuntimeSnapshot()
-                appScope.launch {
-                    if (!auth.isSignedIn) {
-                        withContext(ioDispatcher) { control.close() }
-                    }
-                }
-                if (lanOnlyMode) {
-                    activateLanOnlyWorkspaceScope()
-                } else {
-                    recomputeUnifiedDevices(notifyWebViews = false)
-                }
-            }
-            is AuthState.SignedIn -> {
-                val accountKey = auth.accountScopeKey()
-                // Token refreshes & profile updates re-emit `AuthState.SignedIn` for the SAME account:
-                // NEVER tear down active `accountScope` / control watch / `tunnelPool` / watchers mid-flight!
-                if (activeAccountScopeKey == accountKey) {
-                    return
-                }
-                if (lanOnlyMode) {
-                    lanOnlyMode = false
-                    prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, false).apply()
-                }
-                activeAccountScopeKey = accountKey
-                val nextAccountScope = resetAccountScope(accountKey)
-                bridgeCoordinator.cancelAllActiveStreams()
-                accountCacheStore = FileCacheStore(app, accountKey)
-                trustStore = TrustStore(secureStore, accountKey)
-                deviceTrustService.replaceTrustStore(trustStore)
-                cache = LocalCache(accountCacheStore)
-                val newTunnelPool = createDeviceTunnelPool(trustStore, nextAccountScope)
-                tunnelPool = newTunnelPool
-                nextAccountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
-                wireTunnelPoolRevocation()
-                sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
-                attachmentTransfer = AttachmentTransferService(
-                    auth = auth,
-                    tunnels = tunnelPool,
-                    onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
-                )
-                subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore)
-                observeSubscriptionUsageStore()
-                deviceInfoById = emptyMap()
-                deviceUsageSupportedAgents = emptyMap()
-                deviceAgentMetadataLoaded = emptySet()
-                sharedDeviceColors = loadSharedDeviceColors(accountKey)
-                projectsStore.switchAccount(accountKey)
-                projectsByDevice = projectsStore.snapshotMap()
-                sessionMetaMutations.resetAll()
-                sortModeByDevice = emptyMap()
-                encryptedConnectionErrorByDevice = emptyMap()
-                dismissedNormalFallbackIds = emptySet()
-                manualNormalFallbackDeviceId = null
-                unpairConfirmDeviceId = null
-                activatedEncryptedDevices.clear()
-                manualInterrupts.clearAll()
-                watchNotificationTracker.clearAll()
-                notificationCoordinator.loadLocalNotificationPreferencesForAccount(accountKey)
-                lanTopology.clearCloudLanListUnsupported()
-                trustStoreRevision += 1
-                wireMainBridge()
-
-                lanDirectPeers = emptyList()
-                lanRelayedByHost = emptyMap()
-                cloudRelayedByHost = emptyMap()
-                lanRuntimeById = emptyMap()
-                val targetScopeKey = accountKey
-                val targetCache = cache
-                val targetTrustStore = trustStore
-                cacheHydrationJob = launchInAccountScope(nextAccountScope) {
-                    val (localE2eeIds, cachedDevices, slices) = withContext(ioDispatcher) {
-                        targetCache.purgeLegacySnapshots()
-                        targetTrustStore.warmCache()
-                        runCatching { identityStore.getOrCreateKeyPair() }
-                        val e2eeIds = targetTrustStore.localE2eeDeviceIds()
-                        val cached = targetCache.devices()
-                        val cachedSlices = if (cached.isNotEmpty()) {
-                            targetCache.allSessionSlices(cached.map { it.id })
-                        } else {
-                            emptyMap()
-                        }
-                        Triple(e2eeIds, cached, cachedSlices)
-                    }
-                    if (nextAccountScope.isDisposed || activeAccountScopeKey != targetScopeKey) return@launchInAccountScope
-                    activatedEncryptedDevices.addAll(localE2eeIds)
-                    trustStoreRevision += 1
-                    if (cachedDevices.isNotEmpty() && !devicesLoaded && cloudDevices.isEmpty()) {
-                        cloudDevices = cachedDevices
-                        recomputeUnifiedDevices(notifyWebViews = false)
-                        mergeState = SessionMerge.createState(slices)
-                    }
-                }
-
-                startControlPlaneSync()
-                syncAccountProfile(force = false)
-                syncPush()
-                syncPushPreferencesFromServer(force = true)
-                publishPushRuntimeSnapshot()
-                pendingShareInviteToken?.let { token ->
-                    pendingShareInviteToken = null
-                    shareAcceptToken = token
-                }
-                flushPendingPushDestinations()
-            }
-        }
-    }
-
-    internal fun activateLanOnlyWorkspaceScope() {
-        val nextAccountScope = resetAccountScope(LAN_ONLY_CACHE_SCOPE)
-        activeAccountScopeKey = LAN_ONLY_CACHE_SCOPE
-        projectsStore.switchAccount(LAN_ONLY_CACHE_SCOPE)
-        projectsByDevice = projectsStore.snapshotMap()
-        sessionMetaMutations.resetAll()
-        accountCacheStore = FileCacheStore(app, LAN_ONLY_CACHE_SCOPE)
-        trustStore = TrustStore(secureStore, LAN_ONLY_CACHE_SCOPE)
-        deviceTrustService.replaceTrustStore(trustStore)
-        cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
-        val newTunnelPool = createDeviceTunnelPool(trustStore, nextAccountScope)
-        tunnelPool = newTunnelPool
-        nextAccountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
-        wireTunnelPoolRevocation()
-        sasCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
-        attachmentTransfer = AttachmentTransferService(
-            auth = auth,
-            tunnels = tunnelPool,
-            onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
-        )
-        subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore)
-        observeSubscriptionUsageStore()
-        wireMainBridge()
-
-        lanDirectPeers = lanPeerStore.all().take(1)
-        devicesLoaded = true
-        devicesError = null
-        recomputeUnifiedDevices(notifyWebViews = false)
-        if (devices.isNotEmpty()) {
-            val slices = cache.allSessionSlices(devices.map { it.id })
-            mergeState = SessionMerge.createState(slices)
-        }
-        connectAllLanDirectPeers(forceRefresh = false)
-        publishPushRuntimeSnapshot()
-        flushPendingPushDestinations()
-    }
-
-    private fun wireMainBridge() = bridgeCoordinator.wireMainBridge()
+    internal fun wireMainBridge() = bridgeCoordinator.wireMainBridge()
 
     fun acquireSheetBridge(): NativeWebViewBridge = bridgeCoordinator.acquireSheetBridge()
 
@@ -1015,15 +853,47 @@ class AppState(
         keepAliveCoordinator.scheduleBackgroundIdleClose()
     }
 
-    // ── Authentication ──
+    // ── Authentication (single authoritative entry via `accountLifecycleCoordinator` -> `accountSessionService`) ──
 
-    suspend fun signInLocal(serverUrl: String, email: String, password: String) {
-        auth.signInLocal(serverUrl, email, password)
+    suspend fun signInLocal(
+        serverUrl: String,
+        email: String,
+        password: String,
+        activateImmediately: Boolean = true,
+    ) {
+        accountLifecycleCoordinator.signInLocal(
+            serverUrl = serverUrl,
+            email = email,
+            password = password,
+            activateImmediately = activateImmediately,
+        )
     }
 
+    suspend fun exchangeMobileQrLogin(
+        payload: MobileLoginPayload,
+        requestSecret: String,
+        activateImmediately: Boolean = false,
+    ) {
+        accountLifecycleCoordinator.exchangeMobileQrLogin(
+            payload = payload,
+            requestSecret = requestSecret,
+            activateImmediately = activateImmediately,
+        )
+    }
+
+    suspend fun pollDeviceFlow(
+        serverUrl: String,
+        deviceCode: String,
+        activateImmediately: Boolean = false,
+    ): DeviceFlowPollOutcome =
+        accountLifecycleCoordinator.pollDeviceFlow(
+            serverUrl = serverUrl,
+            deviceCode = deviceCode,
+            activateImmediately = activateImmediately,
+        )
+
     suspend fun enterSignedInWorkspace() {
-        completeOnboarding()
-        auth.activateStoredSession()
+        accountLifecycleCoordinator.enterSignedInWorkspace()
     }
 
     suspend fun prepareOidcAuthorizeUrl(serverUrl: String): String {
@@ -1058,7 +928,12 @@ class AppState(
             }
             scope.launch {
                 try {
-                    auth.completeOidc(serverUrl, code, state, AppChannelConfig.current.oidcRedirectUri)
+                    accountLifecycleCoordinator.completeOidc(
+                        serverUrl = serverUrl,
+                        code = code,
+                        state = state,
+                        redirectUri = AppChannelConfig.current.oidcRedirectUri,
+                    )
                     pendingOidcServerUrl = null
                     pendingOidcState = null
                 } catch (err: Throwable) {
@@ -1076,7 +951,7 @@ class AppState(
         navigateToPushDestination(dest)
     }
 
-    private fun flushPendingPushDestinations() {
+    internal fun flushPendingPushDestinations() {
         val pending = PushRuntimeBridge.pendingDestinations.drainIfReady(canEnterWorkspace)
         val latest = pending.lastOrNull() ?: return
         navigateToPushDestination(latest)
@@ -1116,13 +991,8 @@ class AppState(
     }
 
     fun signOut() {
-        debugDemoActive = false
-        drawerOpen = false
-        PushRuntimeBridge.pendingDestinations.clear()
-        completeOnboarding()
         scope.launch {
-            auth.clientId?.let { runCatching { pushCoordinator.unregister(it) } }
-            auth.signOut()
+            accountLifecycleCoordinator.signOut()
         }
     }
 
@@ -1231,7 +1101,7 @@ class AppState(
     fun setLocalSharedDeviceColor(deviceId: String, color: String?) =
         deviceTopology.setLocalSharedDeviceColor(deviceId, color)
 
-    private fun loadSharedDeviceColors(scopeKey: String): Map<String, String> =
+    internal fun loadSharedDeviceColors(scopeKey: String): Map<String, String> =
         deviceTopology.loadSharedDeviceColors(scopeKey)
 
     /** True when a locally pinned E2EE device now reports `mode_hint == "normal"` (Scenario 2 anti-downgrade block). */
@@ -1271,7 +1141,7 @@ class AppState(
         }
     }
 
-    private fun startControlPlaneSync() = workspaceSync.startControlPlaneSync()
+    internal fun startControlPlaneSync() = workspaceSync.startControlPlaneSync()
 
     internal fun applyDeviceEvent(ev: WatchDevicesEvent) = deviceTopology.applyDeviceEvent(ev)
 
@@ -1361,8 +1231,8 @@ class AppState(
     internal fun refreshAllDeviceProjects() = workspaceSync.refreshAllDeviceProjects()
 
     internal fun currentProjectAccountScope(): String =
-        activeAccountScopeKey
-            ?: if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE else DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
+        if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE
+        else activeAccountScopeKey ?: DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
 
     suspend fun refreshDeviceProjects(deviceId: String) = workspaceSync.refreshDeviceProjects(deviceId)
 
@@ -1656,10 +1526,10 @@ class AppState(
     ): dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse =
         settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
 
-    private fun createSubscriptionUsageStore(store: dev.agentsanywhere.v3.core.cache.CacheStore): SubscriptionUsageStore =
+    internal fun createSubscriptionUsageStore(store: dev.agentsanywhere.v3.core.cache.CacheStore): SubscriptionUsageStore =
         settingsPreferences.createSubscriptionUsageStore(detachedUsageScope, store)
 
-    private fun observeSubscriptionUsageStore() = settingsPreferences.observeSubscriptionUsageStore()
+    internal fun observeSubscriptionUsageStore() = settingsPreferences.observeSubscriptionUsageStore()
 
     fun subscriptionUsageEntry(deviceId: String?, agentId: String?): SubscriptionUsageEntry =
         settingsPreferences.subscriptionUsageEntry(deviceId, agentId)
@@ -1724,7 +1594,7 @@ class AppState(
 
     fun dismissSasPairing() = deviceTrust.dismissSasPairing()
 
-    private fun wireTunnelPoolRevocation() = deviceTrust.wireTunnelPoolRevocation()
+    internal fun wireTunnelPoolRevocation() = deviceTrust.wireTunnelPoolRevocation()
 
     internal suspend fun onClientRevokedFromTunnel(deviceId: String) =
         deviceTrust.onClientRevokedFromTunnel(deviceId)
@@ -1887,7 +1757,7 @@ class AppState(
 
     fun grantPrivacyConsent() = notificationCoordinator.grantPrivacyConsent()
 
-    private fun syncPush() = notificationCoordinator.syncPush()
+    internal fun syncPush() = notificationCoordinator.syncPush()
 
     // ── In-App Version Check & Direct-APK Auto-Updater (delegates to `AppUpdateCoordinator`) ──
 

@@ -26,6 +26,36 @@ public struct PersistedAccountSession: Codable, Sendable, Hashable {
     }
 }
 
+private final class AuthUnauthorizedHandlerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextToken: UInt64 = 1
+    private var currentToken: UInt64 = 0
+    private var handler: (@Sendable () -> Void)?
+
+    func set(_ next: (@Sendable () -> Void)?) -> UInt64 {
+        lock.withLock {
+            let assigned = nextToken
+            nextToken += 1
+            currentToken = assigned
+            handler = next
+            return assigned
+        }
+    }
+
+    func clear(ifMatching token: UInt64) {
+        lock.withLock {
+            if currentToken == token {
+                handler = nil
+            }
+        }
+    }
+
+    func invoke() {
+        let fn = lock.withLock { handler }
+        fn?()
+    }
+}
+
 /// Manages the authenticated user session with Keychain persistence and single-flight access-token refresh.
 /// Connectivity errors never sign the user out; only a definitive 401 from `/auth/refresh` clears credentials.
 public actor AuthSession {
@@ -36,6 +66,7 @@ public actor AuthSession {
     private let httpService: any HttpService
     private let clock: any ClockService
     private let secretStoreService: (any SecretStoreService)?
+    private let unauthorizedHandlerBox = AuthUnauthorizedHandlerBox()
 
     public private(set) var serverURL: URL?
     public private(set) var user: UserView?
@@ -43,6 +74,19 @@ public actor AuthSession {
     private var accessTokenExpiresAtMs: Int64?
     private var refreshToken: String?
     private var refreshInFlight: Task<String, Error>?
+
+    /// Registers a callback invoked whenever `/auth/refresh` returns a definitive HTTP 401 and
+    /// local credentials are cleared. Returns a `Disposable` that removes the registration.
+    @discardableResult
+    public nonisolated func setOnUnauthorizedHandler(
+        _ handler: (@Sendable () -> Void)?
+    ) -> Disposable {
+        let token = unauthorizedHandlerBox.set(handler)
+        guard handler != nil else { return {} }
+        return { [unauthorizedHandlerBox] in
+            unauthorizedHandlerBox.clear(ifMatching: token)
+        }
+    }
 
     public init(
         store: any SecretStore,
@@ -345,6 +389,7 @@ public actor AuthSession {
             return try await task.value
         } catch let error as ControlHTTPError where error.isAuthFailure {
             await clearLocalState()
+            unauthorizedHandlerBox.invoke()
             throw error
         }
     }

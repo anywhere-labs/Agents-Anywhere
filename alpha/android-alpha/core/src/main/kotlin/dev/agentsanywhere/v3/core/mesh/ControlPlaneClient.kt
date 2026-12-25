@@ -56,6 +56,7 @@ class ControlPlaneClient(
     private val tokenIssuer: (suspend () -> List<RouterTokenEntry>)? = null,
     private val meshFactory: ((List<String>, String) -> Mesh)? = null,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val accessTokenProvider: (suspend (Boolean) -> String)? = null,
 ) : TunnelIssuer, SasPairingRelay {
 
     private data class ActiveControlMesh(
@@ -201,12 +202,14 @@ class ControlPlaneClient(
         val cid = auth.clientId
             ?: throw UnauthenticatedException("Not signed in to control server")
         val http = auth.httpClient()
-        val token = auth.validAccessToken(forceRefresh = false)
+        val fetchToken: suspend (Boolean) -> String =
+            accessTokenProvider ?: { force -> auth.validAccessToken(forceRefresh = force) }
+        val token = fetchToken(false)
         return try {
             http.issueRouterTokens(accessToken = token, clientId = cid, platform = "android").tokens
         } catch (err: dev.agentsanywhere.v3.core.auth.ControlHttpException) {
             if (!err.isUnauthorized) throw err
-            val refreshed = auth.validAccessToken(forceRefresh = true)
+            val refreshed = fetchToken(true)
             http.issueRouterTokens(accessToken = refreshed, clientId = cid, platform = "android").tokens
         }
     }

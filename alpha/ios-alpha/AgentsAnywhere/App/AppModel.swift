@@ -236,7 +236,10 @@ final class AppModel {
     @ObservationIgnored let workspaceSyncService: WorkspaceSyncService
     @ObservationIgnored let conversationSyncService: ConversationSyncService
     var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
+    @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
+    @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
+    @ObservationIgnored var isDebugLifecyclePreview = false
     @ObservationIgnored let lanPeerScopes = ScopedKeyedRegistry<String>()
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
     @ObservationIgnored private let reconnectDebounceSlot = ScopedTaskSlot()
@@ -257,14 +260,13 @@ final class AppModel {
 
     static let lanWorkbenchActiveKey = "aa.v3.lanWorkbenchActive"
     var hasResolvedAuth = false
-    var isSignedIn = false
-    var isLanWorkbenchActive: Bool = UserDefaults.standard.bool(forKey: "aa.v3.lanWorkbenchActive") {
-        didSet {
-            UserDefaults.standard.set(isLanWorkbenchActive, forKey: Self.lanWorkbenchActiveKey)
-        }
-    }
-    var hasActiveWorkspace: Bool { isSignedIn || isLanWorkbenchActive }
-    var isLanOnlyMode: Bool { !isSignedIn && isLanWorkbenchActive }
+    /// Authoritative account lifecycle snapshot mirrored solely from `accountSessionService`.
+    var accountLifecycle: AccountLifecycleSnapshot
+    var isSignedIn: Bool { accountLifecycle.isSignedIn }
+    var isCloudPending: Bool { accountLifecycle.isCloudPending }
+    var isLanWorkbenchActive: Bool { accountLifecycle.isLanMode }
+    var hasActiveWorkspace: Bool { accountLifecycle.hasActiveWorkspace }
+    var isLanOnlyMode: Bool { accountLifecycle.isLanMode }
     var showingLanConnectSheet = false
     var pendingLanPairingURI: String?
 
@@ -642,9 +644,11 @@ final class AppModel {
         let lanPairing = LanPairingCoordinator(identity: identity, trust: trust, lanStore: lanStore)
         let auth = (try? AuthSession.fromScope(appScope, identity: identity, fallbackStore: secrets))
             ?? AuthSession(store: secrets, identity: identity)
-        let control = ControlPlaneClient(auth: auth)
-        let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity)
         let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
+        let control = ControlPlaneClient(auth: auth) { [accountSessionService] forceRefresh in
+            try await accountSessionService.validAccessToken(forceRefresh: forceRefresh)
+        }
+        let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity)
         let deviceTopologyService = DeviceTopologyService(appScope: appScope, accountSession: accountSessionService) { tunnels.deviceRPC(for: $0) }
         let deviceTrustService = DeviceTrustService(trustStore: trust)
         let workspaceSyncService = WorkspaceSyncService(appScope: appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, clock: clock)
@@ -696,10 +700,12 @@ final class AppModel {
         self.updateState = initialUpdateState
         self.appScope = appScope
         self.accountSessionService = accountSessionService
+        self.accountLifecycle = accountSessionService.snapshot
         self.deviceTopologyService = deviceTopologyService
         self.deviceTrustService = deviceTrustService
         self.workspaceSyncService = workspaceSyncService
         self.conversationSyncService = conversationSyncService
+        installAccountLifecycleObserver()
         let weakBox = WeakAppModelBox(self)
         liveActivity.onActivityStarted = {
             Task { @MainActor in
@@ -919,158 +925,7 @@ final class AppModel {
         pathMonitor.start(queue: pathMonitorQueue)
     }
 
-    func bootstrap() async {
-        defer { hasResolvedAuth = true }
-        startTelemetryIfNeeded()
-        startAppUpdateChecksIfNeeded()
-        #if DEBUG
-        if await DebugLaunch.apply(to: self) {
-            return
-        }
-        #endif
-        let signedIn = await auth.isSignedIn
-        self.currentUser = await auth.user
-        if let url = await auth.serverURL {
-            self.serverURLText = url.absoluteString
-        }
-        self.isSignedIn = signedIn
-        if signedIn {
-            let boundAccount = resetAccountScope("cloud:\(currentUser?.id ?? "unknown")")
-            self.isLanWorkbenchActive = false
-            self.hasResolvedAuth = true
-            await tunnels.setClientUserName(currentUser?.displayName)
-            await startConnectedSession(boundAccount: boundAccount)
-            #if DEBUG
-            DebugLaunch.applyPostAuthOptions(to: self)
-            #endif
-        } else if isLanWorkbenchActive {
-            await hydratePersistedLanDevices()
-            if lanDirectDevices.isEmpty {
-                self.isLanWorkbenchActive = false
-                self.hasResolvedAuth = true
-            } else {
-                let boundAccount = resetAccountScope("lan")
-                self.hasResolvedAuth = true
-                await startLanOnlySession(boundAccount: boundAccount)
-                #if DEBUG
-                DebugLaunch.applyPostAuthOptions(to: self)
-                #endif
-            }
-        } else {
-            self.hasResolvedAuth = true
-        }
-    }
-
-    func signInLocal(
-        serverURL: String,
-        email: String,
-        password: String,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
-        let user = try await auth.signInLocal(serverURL: serverURL, email: email, password: password)
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
-    }
-
-    func registerLocal(
-        serverURL: String,
-        email: String,
-        password: String,
-        displayName: String = "",
-        setupToken: String? = nil,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
-        let user = try await auth.registerLocal(
-            serverURL: serverURL,
-            email: email,
-            password: password,
-            displayName: displayName,
-            setupToken: setupToken
-        )
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
-    }
-
-    func completeOAuth(
-        serverURL: String,
-        code: String,
-        redirectURI: String,
-        state: String,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
-        let user = try await auth.completeOAuth(serverURL: serverURL, code: code, redirectURI: redirectURI, state: state)
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
-    }
-
-    func completeTokenLogin(
-        serverURL: String,
-        response: AuthTokenResponse,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
-        let user = try await auth.completeTokenLogin(serverURL: serverURL, response: response)
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
-    }
-
-    /// Transitions from the pre-sign-in `AuthResultView` ("登录成功") into the live signed-in workspace shell.
-    func enterSignedInWorkspace() async {
-        guard let user = currentUser else { return }
-        if !isSignedIn {
-            let boundAccount = resetAccountScope("cloud:\(user.id)")
-            isSignedIn = true
-            destination = .newSession()
-            await startConnectedSession(boundAccount: boundAccount)
-        }
-    }
-
-    private func finalizeAuthenticatedLogin(
-        serverURL: String,
-        webOrigin: String? = nil,
-        user: UserView,
-        activateImmediately: Bool
-    ) async throws {
-        UserDefaults.standard.set(serverURL, forKey: "aa.v3.serverURL")
-        self.serverURLText = serverURL
-        let trimmedWebOrigin = webOrigin?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedWebOrigin, !trimmedWebOrigin.isEmpty {
-            UserDefaults.standard.set(trimmedWebOrigin, forKey: "aa.v3.webOrigin")
-            self.serverWebOrigin = trimmedWebOrigin
-        } else {
-            UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
-            self.serverWebOrigin = nil
-        }
-        self.currentUser = user
-        await tunnels.setClientUserName(user.displayName)
-        if activateImmediately {
-            let boundAccount = resetAccountScope("cloud:\(user.id)")
-            self.isSignedIn = true
-            self.destination = .newSession()
-            await startConnectedSession(boundAccount: boundAccount)
-        } else {
-            _ = resetAccountScope("cloud-pending:\(user.id)")
-        }
-    }
+    // Authentication & cold-start restore live in `AppModel+AccountLifecycle.swift`.
 
     // MARK: - Mobile QR Login Flow
 
@@ -1157,55 +1012,7 @@ final class AppModel {
         }
     }
 
-    func signOut() async {
-        resetAccountScope("signed_out")
-        if let cid = try? await auth.clientID() {
-            await push.unregister(clientID: cid)
-        }
-        await liveActivity.handleSignOut()
-        await tunnels.setClientUserName(nil)
-        await tunnels.closeAll()
-        await control.close()
-        await auth.signOut()
-        self.isSignedIn = false
-        self.isLanWorkbenchActive = false
-        self.currentUser = nil
-        self.serverWebOrigin = nil
-        UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
-        self.cloudDevices = []
-        self.cloudRelayedPeersByHost = [:]
-        self.lanDirectPresence = [:]
-        self.lanDirectStatus = [:]
-        self.lanRelayedPeersByHost = [:]
-        self.lanRelayedPeers = [:]
-        self.devices = []
-        self.remoteSharedDeviceColors = [:]
-        self.merger = SessionMerger()
-        self.mergedSessions = []
-        self.projectsStore.resetAll()
-        self.deviceProjects = [:]
-        self.deviceSortModes = [:]
-        self.deviceScratchRoots = [:]
-        self.deviceInfos = [:]
-        self.devicePairedClientsRevision = [:]
-        self.deviceUsageSupportedAgents = [:]
-        self.deviceAgents = [:]
-        self.revokedRepairPrompt = nil
-        self.normalModeFallbackPromptDeviceID = nil
-        self.dismissedNormalFallbackDeviceIDs = []
-        self.trustRevision &+= 1
-        self.deviceAgentMetadataLoaded = []
-        self.subscriptionUsageStore.clearAll()
-        self.interruptTracker.removeAll()
-        self.sessionNotificationTracker.removeAll()
-        self.notificationDedup.removeAll()
-        self.lastPublishedBadgeCount = nil
-        self.hasRecordedPushTelemetryThisSession = false
-        Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
-        self.destination = .newSession()
-        self.devicesLoaded = false
-        self.devicesError = nil
-    }
+    // Sign-out lives in `AppModel+AccountLifecycle.swift`.
 
     func handleDidEnterBackground() {
         isAppInForeground = false

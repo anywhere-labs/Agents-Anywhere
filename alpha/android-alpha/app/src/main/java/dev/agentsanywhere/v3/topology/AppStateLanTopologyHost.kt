@@ -28,13 +28,8 @@ internal class AppStateLanTopologyHost(
     override val canEnterWorkspace: Boolean get() = state.canEnterWorkspace
     override val lanOnlyCacheScopeKey: String get() = AppState.LAN_ONLY_CACHE_SCOPE
 
-    override var activeAccountScopeKey: String?
-        get() = state.activeAccountScopeKey
-        set(value) { state.activeAccountScopeKey = value }
-
-    override var lanOnlyMode: Boolean
-        get() = state.lanOnlyMode
-        set(value) { state.lanOnlyMode = value }
+    override val activeAccountScopeKey: String? get() = state.activeAccountScopeKey
+    override val lanOnlyMode: Boolean get() = state.lanOnlyMode
     override var cloudDevices: List<ListDevicesResponseDeviceRecord>
         get() = state.cloudDevices
         set(value) { state.cloudDevices = value }
@@ -103,13 +98,9 @@ internal class AppStateLanTopologyHost(
         get() = state.debugLanConnectInitialMode
         set(value) { state.debugLanConnectInitialMode = value }
 
-    override fun persistLanOnlyMode(enabled: Boolean) {
-        state.prefs.edit().putBoolean(AppState.PREF_LAN_ONLY_MODE, enabled).apply()
-    }
-
     override fun completeOnboarding() = state.completeOnboarding()
-    override fun activateLanOnlyWorkspaceScope() = state.activateLanOnlyWorkspaceScope()
-    override fun resetAccountScope(scopeKey: String): Scope = state.resetAccountScope(scopeKey)
+    override fun enterLanMode(): Boolean = state.enterLanLifecycleMode()
+    override fun exitLanMode(): Boolean = state.exitLanLifecycleMode()
 
     override fun allStoredLanPeers(): List<LanPeerRecord> = state.lanPeerStore.all()
     override fun getStoredLanPeer(deviceId: String): LanPeerRecord? = state.lanPeerStore.get(deviceId)

@@ -31,10 +31,8 @@ internal class DebugDemoSeeder(
     fun applyDebugDemoScreen(screen: String?) {
         if (!BuildConfig.DEBUG || screen.isNullOrBlank()) return
         if (screen in SIGNED_OUT_SCREENS) {
-            state.debugDemoActive = true
-            state.lanOnlyMode = false
             state.stopBackgroundTasksForDebugDemo()
-            state.authState = AuthState.SignedOut
+            state.applyDebugDemoAccountState(scopeLabel = "signed_out")
             if (screen == "lan_confirm" || screen == "lan_connected") {
                 state.pendingLanPairingUri = null
                 state.addLanFromSignIn = true
@@ -54,7 +52,10 @@ internal class DebugDemoSeeder(
         resetTransientOverlays()
 
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
-        state.authState = AuthState.SignedIn(AppChannelConfig.current.defaultServerUrl, "cid_demo", demoUser)
+        state.applyDebugDemoAccountState(
+            scopeLabel = "cloud:${demoUser.id}",
+            signedInOverride = AuthState.SignedIn(AppChannelConfig.current.defaultServerUrl, "cid_demo", demoUser),
+        )
         state.devicesLoaded = true
         val baseDemoDevices = DebugDemoFixtures.baseDevices()
         state.cloudDevices = baseDemoDevices
@@ -253,8 +254,7 @@ internal class DebugDemoSeeder(
 
     private fun applyLanOnlyScreen(screen: String) {
         val lanFixtures = DebugDemoFixtures.lanOnlyFixtureSet()
-        state.lanOnlyMode = true
-        state.authState = AuthState.SignedOut
+        state.applyDebugDemoAccountState(scopeLabel = "lan")
         state.cloudDevices = emptyList()
         state.lanDirectPeers = listOf(lanFixtures.directPeer)
         state.lanRuntimeById = lanFixtures.runtimeById

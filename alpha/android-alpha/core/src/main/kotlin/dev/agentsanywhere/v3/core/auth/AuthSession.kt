@@ -78,6 +78,7 @@ class AuthSession(
     @Volatile private var accessExpiresAtMs: Long = 0L
     @Volatile private var stored: StoredSessionRecord? = loadStored()
     @Volatile private var cachedHttp: ControlHttpClient? = null
+    @Volatile private var onUnauthorizedHandler: (() -> Unit)? = null
 
     private val _state = MutableStateFlow(toAuthState(stored))
     val state: StateFlow<AuthState> = _state.asStateFlow()
@@ -86,6 +87,27 @@ class AuthSession(
     val serverUrl: String? get() = stored?.serverUrl
     val clientId: String? get() = stored?.clientId
     val currentUser: UserView? get() = stored?.user
+
+    /**
+     * Returns the persisted [AuthState.SignedIn] record even while the session is awaiting
+     * explicit workspace activation (`cloud_pending`), or `null` when signed out.
+     */
+    fun currentSignedInState(): AuthState.SignedIn? =
+        stored?.let { AuthState.SignedIn(serverUrl = it.serverUrl, clientId = it.clientId, user = it.user) }
+
+    /**
+     * Registers a callback fired outside [refreshMutex] whenever `/auth/refresh` returns a
+     * definitive HTTP 401 and local credentials are cleared. Returns a disposer.
+     */
+    fun setOnUnauthorizedHandler(handler: (() -> Unit)?): dev.agentsanywhere.v3.core.scope.Disposable {
+        onUnauthorizedHandler = handler
+        if (handler == null) return {}
+        return {
+            if (onUnauthorizedHandler === handler) {
+                onUnauthorizedHandler = null
+            }
+        }
+    }
 
     fun accountScopeKey(): String {
         val current = stored ?: return "anonymous"
@@ -103,12 +125,17 @@ class AuthSession(
     suspend fun probeConfig(serverUrl: String): AuthConfigResponse =
         httpClientFactory(ControlHttpClient.normalizeServerUrl(serverUrl)).authConfig()
 
-    suspend fun signInLocal(serverUrl: String, email: String, password: String): AuthState.SignedIn {
+    suspend fun signInLocal(
+        serverUrl: String,
+        email: String,
+        password: String,
+        activateImmediately: Boolean = true,
+    ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
         val cid = existingOrNewClientId(normalized)
         val tokens = client.login(email = email, password = password, clientId = cid, clientPlatform = "android")
-        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
     }
 
     suspend fun registerLocal(
@@ -117,6 +144,7 @@ class AuthSession(
         password: String,
         displayName: String,
         setupToken: String? = null,
+        activateImmediately: Boolean = true,
     ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
@@ -129,7 +157,7 @@ class AuthSession(
             clientId = cid,
             clientPlatform = "android",
         )
-        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
     }
 
     suspend fun startOidc(serverUrl: String, redirectUri: String = defaultOidcRedirectUri): OAuthStartResponse {
@@ -142,6 +170,7 @@ class AuthSession(
         code: String,
         state: String,
         redirectUri: String = defaultOidcRedirectUri,
+        activateImmediately: Boolean = true,
     ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
@@ -153,7 +182,7 @@ class AuthSession(
             clientId = cid,
             clientPlatform = "android",
         )
-        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
     }
 
     // ── Mobile QR Code Login (4-step flow mirrored from iOS QRCodeLoginView) ──
@@ -237,7 +266,8 @@ class AuthSession(
         if (!forceRefresh && !currentToken.isNullOrBlank() && accessExpiresAtMs - currentNowMs() > FRESH_MARGIN_MS) {
             return currentToken
         }
-        return withContext(NonCancellable) {
+        var unauthorizedError: ControlHttpException? = null
+        val token = withContext(NonCancellable) {
             refreshMutex.withLock {
                 val rechecked = accessToken
                 if (!forceRefresh && !rechecked.isNullOrBlank() && accessExpiresAtMs - currentNowMs() > FRESH_MARGIN_MS) {
@@ -254,13 +284,26 @@ class AuthSession(
                 } catch (err: ControlHttpException) {
                     if (err.isUnauthorized) {
                         clearLocalSession()
+                        unauthorizedError = err
+                        return@withLock ""
                     }
                     throw err
                 }
-                commitTokens(record.serverUrl, client, refreshed, record.clientId, activateImmediately = true)
+                commitTokens(
+                    record.serverUrl,
+                    client,
+                    refreshed,
+                    record.clientId,
+                    activateImmediately = _state.value is AuthState.SignedIn,
+                )
                 refreshed.accessToken
             }
         }
+        unauthorizedError?.let { err ->
+            onUnauthorizedHandler?.invoke()
+            throw err
+        }
+        return token
     }
 
     /**

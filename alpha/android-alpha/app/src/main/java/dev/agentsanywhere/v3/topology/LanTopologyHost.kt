@@ -27,9 +27,8 @@ internal interface LanTopologyHost {
     val isSignedInCloud: Boolean
     val canEnterWorkspace: Boolean
     val lanOnlyCacheScopeKey: String
-    var activeAccountScopeKey: String?
-
-    var lanOnlyMode: Boolean
+    val activeAccountScopeKey: String?
+    val lanOnlyMode: Boolean
     var cloudDevices: List<ListDevicesResponseDeviceRecord>
     var lanDirectPeers: List<LanPeerRecord>
     var lanRuntimeById: Map<String, LanPeerRuntimeState>
@@ -54,10 +53,9 @@ internal interface LanTopologyHost {
     var pendingLanPairingUri: String?
     var debugLanConnectInitialMode: String?
 
-    fun persistLanOnlyMode(enabled: Boolean)
     fun completeOnboarding()
-    fun activateLanOnlyWorkspaceScope()
-    fun resetAccountScope(scopeKey: String): Scope
+    fun enterLanMode(): Boolean
+    fun exitLanMode(): Boolean
 
     fun allStoredLanPeers(): List<LanPeerRecord>
     fun getStoredLanPeer(deviceId: String): LanPeerRecord?

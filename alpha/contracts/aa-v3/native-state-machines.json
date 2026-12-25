@@ -759,6 +759,309 @@
           }
         }
       ]
+    },
+    {
+      "name": "cloud_pending_workspace_activation_and_token_access",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 3000000,
+          "activate_immediately": false,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "cloud_pending",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 3050000,
+          "force_refresh": false,
+          "expect": {
+            "action": "use_cached_token",
+            "status": "cloud_pending",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "cloud_pending",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 3100000,
+          "force_refresh": false,
+          "expect": {
+            "action": "use_cached_token",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "noop",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "require_sign_in",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "lan_mode_and_cloud_single_hop_transitions",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 4000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "require_sign_in",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "require_sign_in",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 4000000,
+          "activate_immediately": true,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "exit_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "lan",
+            "account_epoch": 4,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "exit_lan_mode",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 5,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "exit_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "signed_out",
+            "account_epoch": 5,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "rotate_scope_updates_status_consistently",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "rotate_scope",
+          "label": "cloud:sample",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "cloud:sample",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 5000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "cloud:sample",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": 503,
+          "expect": {
+            "action": "keep_signed_in_transient_error",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "cloud:sample",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "rotate_scope",
+          "label": "cloud-pending:u-bob",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "cloud_pending",
+            "account_epoch": 2,
+            "account_scope_key": "cloud-pending:u-bob",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "rotate_scope",
+          "label": "lan",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "lan",
+            "account_epoch": 3,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 5000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "require_sign_in",
+            "status": "lan",
+            "account_epoch": 3,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "rotate_scope",
+          "label": "signed_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 4,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
     }
   ],
   "device_trust_policy": [
