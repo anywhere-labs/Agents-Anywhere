@@ -1664,6 +1664,10 @@ final class PrewarmedSettingsWebHost {
     /// Reparents the already-hot `WKWebView` into a pushed Level-1 / Level-2 ViewController and flips its active section.
     /// Captures a crisp snapshot on the outgoing VC before detaching so multi-level `NavigationStack` push/pop
     /// animations and interactive edge swipe-back never expose a blank frame.
+    private static func routeScopeIdentity(for route: BridgeRoute) -> String {
+        "\(route.kind)|\(route.deviceID ?? "")|\(route.sessionID ?? "")"
+    }
+
     func attach(
         to vc: PrewarmedSettingsSectionViewController,
         below overlayView: UIView,
@@ -1679,7 +1683,7 @@ final class PrewarmedSettingsWebHost {
         }
 
         let routeChanged = (lastRoute != route)
-        if routeChanged {
+        if let prev = lastRoute, Self.routeScopeIdentity(for: prev) != Self.routeScopeIdentity(for: route) {
             bridgeDispatcher.resetRouteScope()
         }
         presenterVC = vc
@@ -1764,8 +1768,11 @@ final class PrewarmedSettingsWebHost {
 
     func syncRoute(_ route: BridgeRoute) {
         guard lastRoute != route else { return }
+        let previousRoute = lastRoute
         lastRoute = route
-        bridgeDispatcher.resetRouteScope()
+        if let previousRoute, Self.routeScopeIdentity(for: previousRoute) != Self.routeScopeIdentity(for: route) {
+            bridgeDispatcher.resetRouteScope()
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             if self.activeRoute != route { self.activeRoute = route }
