@@ -5,8 +5,7 @@
 // @ mention conversation examples (chat handoff, cross-device dispatch, multi-agent review, files).
 //
 // Headless / manual CLI commands stay tucked inside a collapsed FAQ item so regular users never
-// have to stare at a terminal wall. Enabling the experimental built-in Orches Assistant in Settings
-// replaces this page with <OrchesWorkspace />.
+// have to stare at a terminal wall.
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
@@ -37,7 +36,7 @@ import {
   useRemoteOrchesDevices,
 } from "@/components/orches/remote-orches-devices"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
+import { isLocalMcpAvailable } from "@/lib/mcp/local-mcp"
 import { formatCliLoginCommand } from "@/lib/cli-commands"
 import { APP_CONFIG } from "@/lib/config"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"

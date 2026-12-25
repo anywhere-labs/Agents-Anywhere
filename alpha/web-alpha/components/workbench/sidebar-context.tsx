@@ -45,8 +45,6 @@ export interface SidebarUiSnapshot {
   readonly routeDeviceId: string | null
   readonly onOrchesRoute: boolean
   readonly orchesEnabled: boolean
-  readonly orchesAssistantEnabled: boolean
-  readonly assistantPrimary: boolean
   readonly driveEnabled: boolean
   readonly activeDriveTransfers: number
   readonly showMobileConnect: boolean
@@ -71,7 +69,6 @@ export interface SidebarActions {
   readonly closeOnMobile: () => void
   readonly closeDrill: (shouldGoHome: boolean) => void
   readonly openDeviceDrill: (devId: string, nextHref?: string) => void
-  readonly openOrchesDrill: () => void
   readonly openCreateProject: (preferredDeviceId?: string) => void
   readonly openEditProject: (
     deviceId: string,
@@ -79,8 +76,6 @@ export interface SidebarActions {
     displayName: string,
   ) => void
   readonly openRenameSession: (session: SessionSummary) => void
-  readonly openRenameOrches: (conv: { id: string; title: string }) => void
-  readonly openDeleteOrches: (conv: { id: string; title: string }) => void
   readonly openPairDevice: (dev: DeviceRecord) => void
   readonly setPrefs: SidebarPrefsSetter
   readonly setProjectExpanded: (projectKey: string, open: boolean) => void

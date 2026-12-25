@@ -12,7 +12,7 @@ import {
   decryptProvider,
   encryptProvider,
   type ProviderPlainPayload,
-} from "@/lib/assistant/crypto"
+} from "@/lib/providers/crypto"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { vault, type LocalAccountProvider, type LocalAccountProviderEndpoint } from "@/lib/storage/idb"

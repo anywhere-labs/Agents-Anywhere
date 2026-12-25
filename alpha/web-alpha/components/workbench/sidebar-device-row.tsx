@@ -47,13 +47,11 @@ import { deviceHref, isRemoteEncryptedDevice } from "@/lib/workbench/tree"
 export interface SidebarDeviceRowProps {
   readonly device: DeviceRecord
   readonly index: number
-  readonly assistantMode: boolean
 }
 
 export const SidebarDeviceRow = memo(function SidebarDeviceRow({
   device: dev,
   index: devIndex,
-  assistantMode: drillIn,
 }: SidebarDeviceRowProps) {
   const { t } = useI18n()
   const actions = useSidebarActions()
@@ -87,24 +85,18 @@ export const SidebarDeviceRow = memo(function SidebarDeviceRow({
   const canReorderDevices = !rowUi.isMobile && topoSlice.hasMultipleDevices
 
   const onPick = () => {
-    if (drillIn) {
-      actions.openDeviceDrill(dev.id)
-    } else if (isolated) {
+    if (isolated) {
       actions.openDeviceDrill(dev.id, href)
     } else {
       actions.go(href)
     }
   }
   const openDevicePage = () => {
-    if (drillIn) {
-      actions.openDeviceDrill(dev.id, href)
-    } else {
-      onPick()
-    }
+    onPick()
   }
   const startDeviceConversation = () => {
     const nextHref = `/new?device=${encodeURIComponent(dev.id)}`
-    if (drillIn || isolated) {
+    if (isolated) {
       actions.openDeviceDrill(dev.id, nextHref)
     } else {
       actions.go(nextHref)
@@ -224,7 +216,7 @@ export const SidebarDeviceRow = memo(function SidebarDeviceRow({
           <span className="min-w-0 truncate">{dev.name || t("desktop.thisComputer")}</span>
           <DeviceProblemIcon device={dev} />
         </span>
-        {(drillIn || isolated) && (
+        {isolated && (
           <ChevronRightIcon className="size-3.5! shrink-0 text-muted-foreground md:group-focus-within/menu-item:hidden md:group-hover/menu-item:hidden md:group-has-data-popup-open/menu-item:hidden" />
         )}
       </SidebarMenuButton>

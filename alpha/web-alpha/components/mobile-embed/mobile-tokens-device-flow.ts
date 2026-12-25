@@ -12,8 +12,8 @@ import {
   DEFAULT_DEVICE_CLIENT_ID,
   launchTokensAuthorize,
   loadAccountTokens,
-} from "@/lib/assistant/tokens"
-import type { TokensDeviceFlowState } from "@/lib/state/assistant-context"
+} from "@/lib/providers/tokens"
+import type { TokensDeviceFlowState } from "@/lib/state/account-providers-context"
 import type { AssistantTokensView } from "@/lib/types/v3"
 
 /**

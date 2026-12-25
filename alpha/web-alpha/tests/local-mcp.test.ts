@@ -3,9 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   buildExternalMcpJsonSnippets,
   isLocalMcpAvailable,
-  isOrchesLocalMcpEnabled,
-} from "@/lib/assistant/local-mcp"
-import { requiresToolConfirmation } from "@/lib/assistant/mcp-client"
+} from "@/lib/mcp/local-mcp"
 import type { LocalAdminLocalMcpConfig, LocalAdminStatus } from "@/lib/platform/desktop"
 
 function makeStatus(overrides: Partial<LocalAdminStatus> = {}): LocalAdminStatus {
@@ -40,7 +38,7 @@ function makeStatus(overrides: Partial<LocalAdminStatus> = {}): LocalAdminStatus
   }
 }
 
-describe("local MCP availability & Orches auto-enablement", () => {
+describe("local MCP availability & external client config snippets", () => {
   it("allows loopback local MCP in offline, normal, and opt-in encrypted modes (when allow_local_mcp is enabled)", () => {
     const offlineOn = makeStatus({ mode: null, allow_mcp: true, allow_local_mcp: true, allow_cloud_mcp: false })
     const offlineOff = makeStatus({ mode: null, allow_mcp: false, allow_local_mcp: false, allow_cloud_mcp: false, mcp_url: null })
@@ -71,43 +69,6 @@ describe("local MCP availability & Orches auto-enablement", () => {
     expect(isLocalMcpAvailable(normalLocalOffCloudOn)).toBe(false)
     expect(isLocalMcpAvailable(encryptedOn)).toBe(true)
     expect(isLocalMcpAvailable(encryptedOff)).toBe(false)
-
-    // Default ON offline when preference is unset
-    expect(isOrchesLocalMcpEnabled({ assistantMcpServers: [] }, offlineOn)).toBe(true)
-    // Respects explicit opt-out offline
-    expect(
-      isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: false, assistantMcpServers: [] }, offlineOn)
-    ).toBe(false)
-    // Signed-in sessions ALWAYS use the remote Cloud MCP endpoint (never offline Local MCP),
-    // even if assistantLocalMcpEnabled was previously turned on offline.
-    expect(isOrchesLocalMcpEnabled({ assistantMcpServers: [] }, normalOn)).toBe(false)
-    expect(
-      isOrchesLocalMcpEnabled(
-        {
-          assistantLocalMcpEnabled: true,
-          assistantMcpServers: [],
-        },
-        normalOn
-      )
-    ).toBe(false)
-    expect(
-      isOrchesLocalMcpEnabled(
-        {
-          assistantLocalMcpEnabled: true,
-          assistantMcpServers: [
-            { id: "aa-1", name: "AA /mcp", url: "https://aa.test/mcp", enabled: true, isBuiltInAA: true },
-          ],
-        },
-        normalOn
-      )
-    ).toBe(false)
-    expect(isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, offlineOn, true)).toBe(
-      false
-    )
-    // Signed-in encrypted devices still do not auto-attach offline Local MCP into Cloud Orches
-    expect(
-      isOrchesLocalMcpEnabled({ assistantLocalMcpEnabled: true, assistantMcpServers: [] }, encryptedOn)
-    ).toBe(false)
   })
 
   it("formats ready-to-paste stdio and Streamable HTTP client JSON snippets", () => {
@@ -139,12 +100,5 @@ describe("local MCP availability & Orches auto-enablement", () => {
       mcpServers: { "agents-anywhere": { env?: Record<string, string> } }
     }
     expect("env" in noEnv.mcpServers["agents-anywhere"]).toBe(false)
-  })
-
-  it("treats list_agents as read-only for AA MCP while keeping write tools gated", () => {
-    expect(requiresToolConfirmation({ name: "list_agents", source: "aa" })).toBe(false)
-    expect(requiresToolConfirmation({ name: "list_devices", source: "aa" })).toBe(false)
-    expect(requiresToolConfirmation({ name: "create_session", source: "aa" })).toBe(true)
-    expect(requiresToolConfirmation({ name: "send_message", source: "aa" })).toBe(true)
   })
 })

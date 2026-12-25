@@ -9,7 +9,6 @@
 import { memo } from "react"
 import { PanelLeftIcon } from "lucide-react"
 
-import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -86,123 +85,48 @@ export const SidebarResizeRail = memo(function SidebarResizeRail({
   )
 })
 
-export const SidebarRenameAndDeleteDialogs = memo(function SidebarRenameAndDeleteDialogs({
+export const SidebarRenameDialog = memo(function SidebarRenameDialog({
   renaming,
   onChangeRenaming,
   onSubmitRename,
-  renamingOrches,
-  onChangeRenamingOrches,
-  onSubmitRenameOrches,
-  deletingOrches,
-  onCloseDeletingOrches,
-  onConfirmDeleteOrches,
 }: {
   readonly renaming: { session: SessionSummary; title: string } | null
   readonly onChangeRenaming: (next: { session: SessionSummary; title: string } | null) => void
   readonly onSubmitRename: () => void
-  readonly renamingOrches: { id: string; title: string } | null
-  readonly onChangeRenamingOrches: (next: { id: string; title: string } | null) => void
-  readonly onSubmitRenameOrches: (target: { id: string; title: string }) => Promise<void>
-  readonly deletingOrches: { id: string; title: string } | null
-  readonly onCloseDeletingOrches: () => void
-  readonly onConfirmDeleteOrches: (targetId: string) => Promise<void>
 }) {
   const { t } = useI18n()
   return (
-    <>
-      <Dialog open={Boolean(renaming)} onOpenChange={(open) => !open && onChangeRenaming(null)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{t("conv.renameTitle")}</DialogTitle>
-          </DialogHeader>
-          <form
-            id="sidebar-rename"
-            onSubmit={(e) => {
-              e.preventDefault()
-              onSubmitRename()
-            }}
-          >
-            <Input
-              autoFocus
-              value={renaming?.title ?? ""}
-              placeholder={t("conv.renamePlaceholder")}
-              aria-label={t("conv.renameTitle")}
-              onChange={(e) =>
-                onChangeRenaming(renaming ? { ...renaming, title: e.target.value } : null)
-              }
-            />
-          </form>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onChangeRenaming(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" form="sidebar-rename">
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(renamingOrches)}
-        onOpenChange={(open) => {
-          if (!open) onChangeRenamingOrches(null)
-        }}
-      >
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t("conv.rename")}</DialogTitle>
-          </DialogHeader>
-          <form
-            id="sidebar-orches-rename"
-            onSubmit={async (e) => {
-              e.preventDefault()
-              if (!renamingOrches) return
-              const target = renamingOrches
-              onChangeRenamingOrches(null)
-              await onSubmitRenameOrches(target)
-            }}
-          >
-            <Input
-              autoFocus
-              value={renamingOrches?.title ?? ""}
-              placeholder={t("conv.renamePlaceholder")}
-              aria-label={t("conv.renameTitle")}
-              onChange={(e) =>
-                onChangeRenamingOrches(
-                  renamingOrches ? { ...renamingOrches, title: e.target.value } : null,
-                )
-              }
-            />
-          </form>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onChangeRenamingOrches(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" form="sidebar-orches-rename">
-              {t("common.save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <ConfirmDialog
-        open={Boolean(deletingOrches)}
-        onOpenChange={(open) => {
-          if (!open) onCloseDeletingOrches()
-        }}
-        title={t("assistant.deleteConfirmTitle")}
-        description={t("assistant.deleteConfirmDesc")}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        onConfirm={async () => {
-          if (!deletingOrches) return
-          const targetId = deletingOrches.id
-          onCloseDeletingOrches()
-          await onConfirmDeleteOrches(targetId)
-        }}
-      />
-    </>
+    <Dialog open={Boolean(renaming)} onOpenChange={(open) => !open && onChangeRenaming(null)}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("conv.renameTitle")}</DialogTitle>
+        </DialogHeader>
+        <form
+          id="sidebar-rename"
+          onSubmit={(e) => {
+            e.preventDefault()
+            onSubmitRename()
+          }}
+        >
+          <Input
+            autoFocus
+            value={renaming?.title ?? ""}
+            placeholder={t("conv.renamePlaceholder")}
+            aria-label={t("conv.renameTitle")}
+            onChange={(e) =>
+              onChangeRenaming(renaming ? { ...renaming, title: e.target.value } : null)
+            }
+          />
+        </form>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onChangeRenaming(null)}>
+            {t("common.cancel")}
+          </Button>
+          <Button type="submit" form="sidebar-rename">
+            {t("common.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 })

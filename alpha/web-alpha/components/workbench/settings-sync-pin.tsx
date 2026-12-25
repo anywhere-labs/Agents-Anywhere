@@ -18,8 +18,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DeviceSettingsSignpost } from "@/components/workbench/device-settings-signpost"
 import { Card } from "@/components/workbench/settings-parts"
-import { assessPassphraseStrength } from "@/lib/assistant/crypto"
-import { useAssistant } from "@/lib/state/assistant-context"
+import { assessPassphraseStrength } from "@/lib/providers/crypto"
+import { useAccountProviders } from "@/lib/state/account-providers-context"
 import { cn } from "@/lib/utils"
 
 export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
@@ -33,7 +33,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
     changeEncryptionPassword,
     resetEncryption,
     disableEncryption,
-  } = useAssistant()
+  } = useAccountProviders()
 
   const [password, setPassword] = useState("")
   const [newPassword, setNewPassword] = useState("")

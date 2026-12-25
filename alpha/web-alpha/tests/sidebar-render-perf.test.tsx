@@ -119,12 +119,9 @@ function createStubActions(
     closeOnMobile: vi.fn(),
     closeDrill: vi.fn(),
     openDeviceDrill: vi.fn(),
-    openOrchesDrill: vi.fn(),
     openCreateProject: vi.fn(),
     openEditProject: vi.fn(),
     openRenameSession: vi.fn(),
-    openRenameOrches: vi.fn(),
-    openDeleteOrches: vi.fn(),
     openPairDevice: vi.fn(),
     setPrefs: vi.fn(),
     setProjectExpanded: (projectKey, open) => {
@@ -190,8 +187,6 @@ describe("Sidebar list render isolation", () => {
       routeDeviceId: "dev-1",
       onOrchesRoute: false,
       orchesEnabled: true,
-      orchesAssistantEnabled: false,
-      assistantPrimary: false,
       driveEnabled: false,
       activeDriveTransfers: 0,
       showMobileConnect: false,
@@ -238,7 +233,7 @@ describe("Sidebar list render isolation", () => {
             <ul>
               {devices.map((d, idx) => (
                 <Profiler key={d.id} id={d.id} onRender={() => bump(counts.device, d.id)}>
-                  <SidebarDeviceRow device={d} index={idx} assistantMode={false} />
+                  <SidebarDeviceRow device={d} index={idx} />
                 </Profiler>
               ))}
             </ul>

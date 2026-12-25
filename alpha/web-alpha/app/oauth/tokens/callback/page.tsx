@@ -8,8 +8,8 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
-import { completeTokensCallback } from "@/lib/assistant/tokens"
-import { useAssistant } from "@/lib/state/assistant-context"
+import { completeTokensCallback } from "@/lib/providers/tokens"
+import { useAccountProviders } from "@/lib/state/account-providers-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
 function TokensCallbackInner() {
@@ -17,7 +17,7 @@ function TokensCallbackInner() {
   const router = useRouter()
   const params = useSearchParams()
   const { ready, activeAccount, getFreshAccessToken } = useWorkbench()
-  const { refreshTokens } = useAssistant()
+  const { refreshTokens } = useAccountProviders()
   const [error, setError] = useState<string | null>(null)
   const ranRef = useRef(false)
 

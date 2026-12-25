@@ -2,8 +2,8 @@
 
 /**
  * Self-contained Left Sidebar Device drill-down pane (`sidebar.drill.pane` key `"device"`).
- * Shared by Assistant-first mode (`assistantPrimary`) and normal mode's remote encrypted / shared
- * device drill-down — renders `<SidebarProjectRow />` and `<SidebarSessionRow />` directly.
+ * Renders remote encrypted / shared device drill-down with `<SidebarProjectRow />` and
+ * `<SidebarSessionRow />` directly.
  *
  * Performance invariants:
  * - Memoized (`memo`) with `useMemo` on `devSessions`, `buildSidebarSections`, and capped lists.
@@ -98,7 +98,6 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
   const sidebarUiStore = useSidebarUiStore()
 
   const paneUi = useSidebarStore((st) => ({
-    assistantPrimary: st.assistantPrimary,
     deviceSortModes: st.deviceSortModes,
     pins: st.pins,
     showAllProjects: st.showAllProjects,
@@ -185,9 +184,6 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
 
   if (!dev || !devSections) return null
 
-  const variant: "assistant" | "classic-encrypted" = paneUi.assistantPrimary
-    ? "assistant"
-    : "classic-encrypted"
   const unpaired = actions.isUnpairedRemote(dev)
   const online = dev.presence === "online"
   const remoteEnc = actions.isRemoteEnc(dev)
@@ -221,10 +217,8 @@ export const SidebarDeviceDrillPane = memo(function SidebarDeviceDrillPane({
       : online
         ? t("devices.online")
         : t("devices.offline")
-  const backLabel =
-    variant === "assistant" ? t("shell.backToAssistantList") : t("shell.backToWorkbench")
-  const handleBack = () =>
-    closeDrill(variant === "assistant" ? false : paneUi.routeDeviceId === dev.id || pathname === "/new")
+  const backLabel = t("shell.backToWorkbench")
+  const handleBack = () => closeDrill(paneUi.routeDeviceId === dev.id || pathname === "/new")
   const showBody =
     !unpaired &&
     !(meshState?.status === "connecting" && !hasAnyData) &&

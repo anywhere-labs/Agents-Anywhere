@@ -132,8 +132,6 @@ export interface WorkbenchContextValue {
   /** Clear local E2EE pin after user confirmation and reconnect the device in normal mode. */
   confirmNormalModeFallback: (deviceId: string) => Promise<void>
   setOrchesEnabled: (enabled: boolean) => Promise<void>
-  setOrchesAssistantEnabled: (enabled: boolean) => Promise<void>
-  setAssistantPrimary: (enabled: boolean) => Promise<void>
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
   updateDeviceAppearance: (deviceId: string, patch: { name?: string; color?: string | null }) => Promise<void>
   resetBrowserVault: () => Promise<void>
