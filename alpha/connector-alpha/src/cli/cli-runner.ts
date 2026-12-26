@@ -64,6 +64,8 @@ import {
 } from "./cli-interactive.js";
 import { clearOrchesMcpCache } from "./orches-client.js";
 import { runOrchesCli } from "./orches-cli.js";
+import { defaultLinuxServiceDeps, LinuxServiceManager } from "./service/linux-service.js";
+import { defaultServiceRuntime, runServiceCli } from "./service/service-cli.js";
 import {
   offlineAgentSettings,
   offlineApplyAgentConfig,
@@ -424,6 +426,10 @@ function usageText(channel?: AppChannel): string {
     "  lan [status | enable [--port P] [--allow-jump-relay] [--allow-being-relayed] [--no-mdns] | disable | qr [--ttl N] | clients | revoke <pub_key> | discover | peers | peer-add <uri|host:port> [--relay] | peer-remove <id> | peer-relay <id> <on|off>]",
     "  cache clear",
     "  local-token [--scopes s1,s2] [--ttl N] [--principal P] [--tunnel]",
+    "",
+    "Background service (Linux, systemd; asks for your sudo password, runs as you):",
+    "  service install [--replace]   Start the Connector at boot, even before anyone logs in",
+    "  service uninstall | status | start | stop | restart",
     "  orches <subcommand> [args...]  (alias: 'orches' — cross-device orchestration CLI)",
     "",
   ].join("\n");
@@ -1131,6 +1137,33 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
       ...(rawIo.fetchImpl ? { fetchImpl: rawIo.fetchImpl } : {}),
     });
     return EXIT_OK;
+  }
+
+  if (command === "service") {
+    const sudoCanPrompt =
+      !isJson && !parsed.booleans.has("non-interactive") && (rawIo.isTTY ?? Boolean(process.stdin.isTTY));
+    return runServiceCli(
+      { sub: rest[0], replace: parsed.booleans.has("replace") },
+      {
+        platform: process.platform,
+        createManager: () =>
+          new LinuxServiceManager(
+            defaultLinuxServiceDeps(env, (dir) => stopRunningInstance(dir, "service_install", 10_000), {
+              // sudo reads the password from the terminal, so piping stdout (`| tee`) must not disable the prompt.
+              interactive: sudoCanPrompt,
+              announce: sudoCanPrompt
+                ? () => stderr.write("Administrator access is needed to change the system service.\n")
+                : undefined,
+            }),
+            dataDir,
+            CONNECTOR_VERSION,
+          ),
+        resolveRuntime: () => defaultServiceRuntime(env),
+        stdout,
+        stderr,
+        json: isJson,
+      },
+    );
   }
 
   const offlineCtx: OfflineContext = {

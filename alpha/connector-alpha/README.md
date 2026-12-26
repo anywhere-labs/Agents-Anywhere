@@ -69,7 +69,22 @@ anywhere-cli previews [list|open|update|close] ...
 anywhere-cli logs [--lines N] [--follow]
 anywhere-cli cache clear
 anywhere-cli local-token [--scopes s1,s2] [--tunnel]
+anywhere-cli service install [--replace]
+anywhere-cli service [status|start|stop|restart|uninstall]
 ```
+
+### 后台服务（Linux）
+
+`anywhere-cli service install` 与发行版守护进程（如 sshd）相同：生成 systemd **系统级**服务 `/etc/systemd/system/agents-anywhere-connector-<user>.service`，挂在 `multi-user.target` 下开机即启动、无需任何人登录，并以 `User=<安装用户>` 运行 `anywhere-cli serve --data-dir <dataDir>`（Connector 从不以 root 运行）。
+
+- 以目标用户本人身份运行（不要加 `sudo`，以 root 运行会被拒绝并返回 `run_as_root`）；写入 unit 与 `systemctl daemon-reload / enable / restart` 合并为一次 `sudo` 调用，只输入一次密码。`--json` / 非交互模式使用 `sudo -n`，无缓存凭据时直接返回 `sudo_failed`，不会挂起。
+- 每个用户一个 unit，同一台机器上的多个账号互不影响。
+- 已有服务以外的 Connector 在运行时默认拒绝安装（退出码 `4`），`--replace` 会先优雅停止它再交给服务。安装完成后等待 Connector 就绪才返回，启动失败时附带最近的服务日志。
+- unit 以 `Restart=on-failure` 运行：崩溃自动重启，`anywhere-cli stop` 等正常退出则保持停止直到下次开机或 `service start`；`RestartPreventExitStatus=4` 避免与其他 Connector 争锁时反复重启。
+- unit 只固化安装时的 `PATH`（去掉 fnm 等每个 shell 独有的临时目录）、语言与代理变量（白名单），不会写入其他环境变量；Node 或 `anywhere-cli` 路径失效时 `service status` 会提示重新安装。安装信息记录在 `<dataDir>/service.json`。
+- `service status` 不需要 sudo；`start` / `stop` / `restart` / `uninstall` 需要。日志：`journalctl -u agents-anywhere-connector-<user>.service -e`（不在 `adm` / `systemd-journal` 组时加 sudo）。
+- 服务进程不在登录会话内，没有 `XDG_RUNTIME_DIR` 与用户级 D-Bus，依赖桌面密钥环的工具可能需要登录后才能使用。
+- macOS 与 Windows 暂不支持，返回 `unsupported_platform`。
 
 ## 注意事项
 
