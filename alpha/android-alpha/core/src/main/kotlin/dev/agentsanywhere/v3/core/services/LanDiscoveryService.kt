@@ -122,6 +122,155 @@ public interface LanDiscoveryService {
     ): Disposable
 }
 
+/**
+ * Pure, thread-safe generation-guarded session state shared by native mDNS/Bonjour drivers
+ * (`LanNsdDiscovery` on Android, `LanBonjourBrowser` on iOS).
+ *
+ * Guarantees:
+ * - Monotonic [currentGeneration] increments on every [beginSession] and [endSession].
+ * - [endSession] unconditionally clears cached peers so stopped sessions never retain stale records.
+ * - Any late OS callback carrying an older generation (or arriving after [endSession]) is ignored
+ *   and produces zero snapshot emissions and zero state mutations.
+ */
+public class LanDiscoverySessionTracker(
+    private val deduplicateByDeviceOrAddress: Boolean = false,
+) {
+    private val lock = Any()
+    private var browseGeneration: Long = 0L
+    private var active: Boolean = false
+    private var availability: LanDiscoveryAvailability = LanDiscoveryAvailability.IDLE
+    private var errorMessage: String? = null
+    private val peersByKey = LinkedHashMap<String, LanDiscoveredPeer>()
+
+    public val isActive: Boolean
+        get() = synchronized(lock) { active }
+
+    public val currentGeneration: Long
+        get() = synchronized(lock) { browseGeneration }
+
+    public val cachedPeerCount: Int
+        get() = synchronized(lock) { peersByKey.size }
+
+    public fun isCurrent(generation: Long): Boolean =
+        synchronized(lock) { active && browseGeneration == generation }
+
+    public fun beginSession(): Pair<Long, LanDiscoverySnapshot> = synchronized(lock) {
+        browseGeneration += 1L
+        active = true
+        peersByKey.clear()
+        availability = LanDiscoveryAvailability.ACTIVE
+        errorMessage = null
+        browseGeneration to buildSnapshotLocked()
+    }
+
+    public fun endSession(emitIdle: Boolean): LanDiscoverySnapshot? = synchronized(lock) {
+        browseGeneration += 1L
+        active = false
+        peersByKey.clear()
+        if (emitIdle) {
+            availability = LanDiscoveryAvailability.IDLE
+            errorMessage = null
+            buildSnapshotLocked()
+        } else {
+            null
+        }
+    }
+
+    public fun failSession(
+        generation: Long,
+        availability: LanDiscoveryAvailability,
+        errorMessage: String?,
+    ): LanDiscoverySnapshot? = synchronized(lock) {
+        if (!active || browseGeneration != generation) return null
+        this.availability = availability
+        this.errorMessage = errorMessage
+        peersByKey.clear()
+        val snap = buildSnapshotLocked()
+        active = false
+        browseGeneration += 1L
+        snap
+    }
+
+    public fun updateStatus(
+        generation: Long,
+        availability: LanDiscoveryAvailability,
+        errorMessage: String?,
+    ): LanDiscoverySnapshot? = synchronized(lock) {
+        if (!active || browseGeneration != generation) return null
+        this.availability = availability
+        this.errorMessage = errorMessage
+        buildSnapshotLocked()
+    }
+
+    public fun upsertPeer(
+        generation: Long,
+        key: String,
+        peer: LanDiscoveredPeer,
+    ): LanDiscoverySnapshot? = synchronized(lock) {
+        if (!active || browseGeneration != generation) return null
+        peersByKey[key] = peer
+        buildSnapshotLocked()
+    }
+
+    public fun updatePeerEndpoints(
+        generation: Long,
+        key: String,
+        endpoints: List<LanEndpointSpec>,
+    ): LanDiscoverySnapshot? = synchronized(lock) {
+        if (!active || browseGeneration != generation || endpoints.isEmpty()) return null
+        val existing = peersByKey[key] ?: return null
+        peersByKey[key] = existing.copy(endpoints = endpoints)
+        buildSnapshotLocked()
+    }
+
+    public fun removePeer(
+        generation: Long,
+        key: String,
+    ): LanDiscoverySnapshot? = synchronized(lock) {
+        if (!active || browseGeneration != generation) return null
+        if (peersByKey.remove(key) == null) return null
+        buildSnapshotLocked()
+    }
+
+    public fun existingEndpoints(generation: Long, key: String): List<LanEndpointSpec> =
+        synchronized(lock) {
+            if (!active || browseGeneration != generation) return emptyList()
+            peersByKey[key]?.endpoints ?: emptyList()
+        }
+
+    public fun reconcilePeers(
+        generation: Long,
+        nextPeers: Map<String, LanDiscoveredPeer>,
+    ): Pair<List<String>, LanDiscoverySnapshot>? = synchronized(lock) {
+        if (!active || browseGeneration != generation) return null
+        val removed = peersByKey.keys.filter { !nextPeers.containsKey(it) }
+        peersByKey.clear()
+        peersByKey.putAll(nextPeers)
+        removed to buildSnapshotLocked()
+    }
+
+    private fun buildSnapshotLocked(): LanDiscoverySnapshot {
+        val values: Collection<LanDiscoveredPeer> = if (deduplicateByDeviceOrAddress) {
+            val deduped = LinkedHashMap<String, LanDiscoveredPeer>()
+            for (item in peersByKey.values) {
+                val dedupeKey = item.deviceId ?: item.primaryAddressText.lowercase()
+                deduped.putIfAbsent(dedupeKey, item)
+            }
+            deduped.values
+        } else {
+            peersByKey.values
+        }
+        val sorted = values.sortedWith(
+            compareBy<LanDiscoveredPeer> { it.displayName.lowercase() }.thenBy { it.serviceKey },
+        )
+        return LanDiscoverySnapshot(
+            availability = availability,
+            peers = sorted,
+            errorMessage = errorMessage,
+        )
+    }
+}
+
 /** Deterministic pure-memory test driver for [LanDiscoveryService]. */
 public class FakeLanDiscoveryService(
     initialAvailability: LanDiscoveryAvailability = LanDiscoveryAvailability.ACTIVE,

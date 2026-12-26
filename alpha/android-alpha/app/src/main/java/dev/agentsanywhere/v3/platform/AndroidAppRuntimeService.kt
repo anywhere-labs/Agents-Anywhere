@@ -75,16 +75,24 @@ class AndroidAppRuntimeService(
         registerNetworkCallback()
     }
 
+    private fun isActiveLifecycleObserver(obs: DefaultLifecycleObserver): Boolean =
+        synchronized(lock) { !detached && lifecycleObserver === obs }
+
+    private fun isActiveNetworkCallback(cb: ConnectivityManager.NetworkCallback): Boolean =
+        synchronized(lock) { !detached && networkCallback === cb }
+
     private fun registerLifecycleObserver() {
         val attachTask = Runnable {
             runCatching {
                 val lifecycle = ProcessLifecycleOwner.get().lifecycle
                 val observer = object : DefaultLifecycleObserver {
                     override fun onStart(owner: LifecycleOwner) {
+                        if (!isActiveLifecycleObserver(this)) return
                         hub.updateLifecycle(AppLifecycleState.FOREGROUND)
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
+                        if (!isActiveLifecycleObserver(this)) return
                         hub.updateLifecycle(AppLifecycleState.BACKGROUND)
                     }
                 }
@@ -98,12 +106,16 @@ class AndroidAppRuntimeService(
                 }
                 if (!shouldAttach) return@Runnable
                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                    hub.updateLifecycle(AppLifecycleState.FOREGROUND)
+                    if (isActiveLifecycleObserver(observer)) {
+                        hub.updateLifecycle(AppLifecycleState.FOREGROUND)
+                    }
                 }
                 lifecycle.addObserver(observer)
             }.onFailure { err ->
                 Log.w(TAG, "ProcessLifecycleOwner unavailable (reporting UNKNOWN): ${err.message}")
-                hub.updateLifecycle(AppLifecycleState.UNKNOWN)
+                if (!synchronized(lock) { detached }) {
+                    hub.updateLifecycle(AppLifecycleState.UNKNOWN)
+                }
             }
         }
         runOnMainIfAvailable(attachTask)
@@ -113,26 +125,34 @@ class AndroidAppRuntimeService(
         runCatching {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             if (cm == null) {
-                hub.updateNetwork(NetworkConnectivityState.UNKNOWN)
+                if (!synchronized(lock) { detached }) {
+                    hub.updateNetwork(NetworkConnectivityState.UNKNOWN)
+                }
                 return
             }
             // Initial synchronous snapshot (explicitly UNKNOWN if capabilities cannot be queried).
-            hub.updateNetwork(resolveCurrentNetworkState(cm))
+            if (!synchronized(lock) { detached }) {
+                hub.updateNetwork(resolveCurrentNetworkState(cm))
+            }
 
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (!isActiveNetworkCallback(this)) return
                     val mapped = runCatching {
                         val caps = cm.getNetworkCapabilities(network)
                         mapNetworkCapabilities(hasActiveNetwork = true, caps = caps)
                     }.getOrDefault(NetworkConnectivityState.UNKNOWN)
+                    if (!isActiveNetworkCallback(this)) return
                     hub.updateNetwork(mapped)
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (!isActiveNetworkCallback(this)) return
                     hub.updateNetwork(mapNetworkCapabilities(hasActiveNetwork = true, caps = networkCapabilities))
                 }
 
                 override fun onLost(network: Network) {
+                    if (!isActiveNetworkCallback(this)) return
                     val remaining = runCatching {
                         val active = cm.activeNetwork
                         if (active == null || active == network) {
@@ -141,10 +161,12 @@ class AndroidAppRuntimeService(
                             mapNetworkCapabilities(hasActiveNetwork = true, caps = cm.getNetworkCapabilities(active))
                         }
                     }.getOrDefault(NetworkConnectivityState.OFFLINE)
+                    if (!isActiveNetworkCallback(this)) return
                     hub.updateNetwork(remaining)
                 }
 
                 override fun onUnavailable() {
+                    if (!isActiveNetworkCallback(this)) return
                     hub.updateNetwork(NetworkConnectivityState.OFFLINE)
                 }
             }
@@ -175,7 +197,9 @@ class AndroidAppRuntimeService(
             }
         }.onFailure { err ->
             Log.w(TAG, "ConnectivityManager unavailable or denied (reporting UNKNOWN): ${err.message}")
-            hub.updateNetwork(NetworkConnectivityState.UNKNOWN)
+            if (!synchronized(lock) { detached }) {
+                hub.updateNetwork(NetworkConnectivityState.UNKNOWN)
+            }
         }
     }
 
@@ -190,6 +214,7 @@ class AndroidAppRuntimeService(
             networkCallback = null
             Triple(o, m, c)
         }
+        hub.close()
         if (obs != null) {
             runOnMainIfAvailable {
                 runCatching { ProcessLifecycleOwner.get().lifecycle.removeObserver(obs) }

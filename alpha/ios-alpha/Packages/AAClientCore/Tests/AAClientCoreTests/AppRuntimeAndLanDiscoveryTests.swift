@@ -316,4 +316,127 @@ struct AppRuntimeAndLanDiscoveryTests {
         await scopeB.dispose()
         #expect(runtimeB.activeWatcherCount == 0)
     }
+
+    @Test("5. LanDiscoverySessionTracker clears peers on stop and blocks stale-generation late callbacks")
+    func lanDiscoverySessionTrackerClearsAndGuardsStaleGenerations() {
+        let tracker = LanDiscoverySessionTracker(deduplicateByDeviceOrAddress: false)
+        let (gen1, start1) = tracker.beginSession()
+        #expect(tracker.isActive == true)
+        #expect(tracker.isCurrent(gen1) == true)
+        #expect(start1.availability == .active)
+        #expect(start1.peers.isEmpty)
+
+        let key = "mac|_agents-anywhere._tcp|local."
+        let peer1 = LanDiscoveredPeer(
+            serviceKey: key,
+            serviceName: "mac",
+            deviceID: "dev-mac",
+            displayName: "Mac Studio",
+            port: 17420,
+            endpoints: []
+        )
+        let reconciled = tracker.reconcilePeers(generation: gen1, nextPeers: [key: peer1])
+        #expect(reconciled?.snapshot.peers.count == 1)
+        #expect(tracker.cachedPeerCount == 1)
+
+        // Stopping clears cached hosts and bumps generation.
+        let idleSnap = tracker.endSession(emitIdle: true)
+        #expect(tracker.isActive == false)
+        #expect(tracker.isCurrent(gen1) == false)
+        #expect(tracker.cachedPeerCount == 0)
+        #expect(idleSnap?.availability == .idle)
+        #expect(idleSnap?.peers.isEmpty == true)
+
+        // Late NetService / NWBrowser callbacks from gen1 after stop MUST emit 0 snapshots and leave cache empty.
+        #expect(
+            tracker.updatePeerEndpoints(
+                generation: gen1,
+                key: key,
+                endpoints: [LanEndpointSpec(host: "192.168.1.44", port: 17420, kind: "lan")]
+            ) == nil
+        )
+        #expect(tracker.upsertPeer(generation: gen1, key: key, peer: peer1) == nil)
+        #expect(tracker.removePeer(generation: gen1, key: key) == nil)
+        #expect(tracker.updateStatus(generation: gen1, availability: .active, errorMessage: nil) == nil)
+        #expect(tracker.failSession(generation: gen1, availability: .unavailable, errorMessage: "stale") == nil)
+        #expect(tracker.cachedPeerCount == 0)
+
+        // Restarting enters gen2; late gen1 NetService resolve cannot overwrite gen2 endpoints or remove peers.
+        let (gen2, start2) = tracker.beginSession()
+        #expect(gen2 > gen1)
+        #expect(start2.peers.isEmpty)
+
+        let peer2 = LanDiscoveredPeer(
+            serviceKey: key,
+            serviceName: "mac",
+            deviceID: "dev-mac",
+            displayName: "Mac Studio v2",
+            port: 17420,
+            endpoints: []
+        )
+        let reconciled2 = tracker.reconcilePeers(generation: gen2, nextPeers: [key: peer2])
+        #expect(reconciled2?.snapshot.peers.map(\.displayName) == ["Mac Studio v2"])
+
+        #expect(
+            tracker.updatePeerEndpoints(
+                generation: gen1,
+                key: key,
+                endpoints: [LanEndpointSpec(host: "10.0.0.88", port: 17420, kind: "lan")]
+            ) == nil
+        )
+        #expect(tracker.removePeer(generation: gen1, key: key) == nil)
+        #expect(tracker.failSession(generation: gen1, availability: .unavailable, errorMessage: "stale") == nil)
+        #expect(tracker.isActive == true)
+        #expect(tracker.existingEndpoints(generation: gen2, key: key).isEmpty)
+
+        // Valid gen2 NetService resolve updates endpoints cleanly.
+        let resolved2 = tracker.updatePeerEndpoints(
+            generation: gen2,
+            key: key,
+            endpoints: [LanEndpointSpec(host: "192.168.1.50", port: 17420, kind: "lan")]
+        )
+        #expect(resolved2?.peers.first?.primaryAddressText == "192.168.1.50:17420")
+    }
+
+    @Test("6. AppRuntimeStateHub.close detaches watchers and rejects late network/lifecycle callbacks")
+    func appRuntimeStateHubCloseBlocksLateUpdates() async throws {
+        let appScope = Scope.root("runtime-close-test")
+        let childScope = try appScope.fork("live-child")
+        let hub = AppRuntimeStateHub(
+            initialLifecycle: .unknown,
+            initialNetwork: .unknown
+        )
+
+        let lifecycleEvents = LockedList<AppLifecycleState>()
+        let networkEvents = LockedList<NetworkConnectivityState>()
+        _ = hub.watchLifecycle(scope: childScope) { lifecycleEvents.append($0) }
+        _ = hub.watchNetwork(scope: childScope) { networkEvents.append($0) }
+        #expect(hub.activeWatcherCount == 2)
+        #expect(childScope.abortListenerCountForTest == 2)
+
+        hub.updateLifecycle(.foreground)
+        hub.updateNetwork(.wifi)
+        #expect(lifecycleEvents.snapshot == [.foreground])
+        #expect(networkEvents.snapshot == [.wifi])
+
+        // Closing hub (invoked by IOSAppRuntimeService.stop on appScope.dispose) cleans up and blocks late callbacks.
+        hub.close()
+        #expect(hub.isClosed == true)
+        #expect(hub.activeWatcherCount == 0)
+        #expect(childScope.abortListenerCountForTest == 0)
+
+        hub.updateLifecycle(.background)
+        hub.updateNetwork(.offline)
+        #expect(hub.snapshot.lifecycle == .foreground)
+        #expect(hub.snapshot.network == .wifi)
+        #expect(lifecycleEvents.snapshot.count == 1)
+        #expect(networkEvents.snapshot.count == 1)
+
+        // Subscribing after close is a safe no-op with zero leaked abort listeners.
+        _ = hub.watchNetwork(scope: childScope) { networkEvents.append($0) }
+        #expect(hub.activeWatcherCount == 0)
+        #expect(childScope.abortListenerCountForTest == 0)
+
+        await appScope.dispose()
+    }
 }

@@ -119,6 +119,7 @@ public class AppRuntimeStateHub(
 
     private val lock = Any()
     private val nextWatcherId = AtomicLong(1L)
+    private var closed: Boolean = false
     private var currentSnapshot = AppRuntimeSnapshot(
         lifecycle = initialLifecycle,
         network = initialNetwork,
@@ -130,6 +131,9 @@ public class AppRuntimeStateHub(
     override val snapshot: AppRuntimeSnapshot
         get() = synchronized(lock) { currentSnapshot }
 
+    public val isClosed: Boolean
+        get() = synchronized(lock) { closed }
+
     public val activeLifecycleWatcherCount: Int
         get() = synchronized(lock) { lifecycleWatchers.size }
 
@@ -139,9 +143,37 @@ public class AppRuntimeStateHub(
     public val activeWatcherCount: Int
         get() = synchronized(lock) { lifecycleWatchers.size + networkWatchers.size }
 
+    /**
+     * Permanently closes this hub (idempotent): detaches all watchers (releasing their
+     * `scope.onAbort` listeners outside the lock) and blocks all subsequent late updates
+     * from mutating [snapshot] or firing callbacks.
+     */
+    public fun close() {
+        val detaches = ArrayList<Disposable>()
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            for (entry in lifecycleWatchers.values) {
+                entry.active.set(false)
+                entry.detachAbort?.let(detaches::add)
+                entry.detachAbort = null
+            }
+            for (entry in networkWatchers.values) {
+                entry.active.set(false)
+                entry.detachAbort?.let(detaches::add)
+                entry.detachAbort = null
+            }
+            lifecycleWatchers.clear()
+            networkWatchers.clear()
+        }
+        for (detach in detaches) {
+            detach()
+        }
+    }
+
     public fun updateLifecycle(next: AppLifecycleState) {
         val deliveries: List<Pair<WatcherEntry<AppLifecycleState>, AppLifecycleState>> = synchronized(lock) {
-            if (currentSnapshot.lifecycle == next) return
+            if (closed || currentSnapshot.lifecycle == next) return
             currentSnapshot = currentSnapshot.copy(lifecycle = next)
             val targets = ArrayList<Pair<WatcherEntry<AppLifecycleState>, AppLifecycleState>>(lifecycleWatchers.size)
             for (entry in lifecycleWatchers.values) {
@@ -153,7 +185,7 @@ public class AppRuntimeStateHub(
             targets
         }
         for ((entry, value) in deliveries) {
-            if (!entry.active.get() || entry.scope.isDisposed) continue
+            if (isClosed || !entry.active.get() || entry.scope.isDisposed) continue
             try {
                 entry.callback(value)
             } catch (err: Throwable) {
@@ -164,7 +196,7 @@ public class AppRuntimeStateHub(
 
     public fun updateNetwork(next: NetworkConnectivityState) {
         val deliveries: List<Pair<WatcherEntry<NetworkConnectivityState>, NetworkConnectivityState>> = synchronized(lock) {
-            if (currentSnapshot.network == next) return
+            if (closed || currentSnapshot.network == next) return
             currentSnapshot = currentSnapshot.copy(network = next)
             val targets = ArrayList<Pair<WatcherEntry<NetworkConnectivityState>, NetworkConnectivityState>>(networkWatchers.size)
             for (entry in networkWatchers.values) {
@@ -176,7 +208,7 @@ public class AppRuntimeStateHub(
             targets
         }
         for ((entry, value) in deliveries) {
-            if (!entry.active.get() || entry.scope.isDisposed) continue
+            if (isClosed || !entry.active.get() || entry.scope.isDisposed) continue
             try {
                 entry.callback(value)
             } catch (err: Throwable) {
@@ -200,7 +232,7 @@ public class AppRuntimeStateHub(
         if (scope.isDisposed) return {}
         val id = nextWatcherId.getAndIncrement()
         val entry: WatcherEntry<T>? = synchronized(lock) {
-            if (scope.isDisposed) {
+            if (closed || scope.isDisposed) {
                 null
             } else {
                 WatcherEntry(
@@ -235,7 +267,7 @@ public class AppRuntimeStateHub(
         }
         var shouldDetachImmediately = false
         synchronized(lock) {
-            if (entry.active.get() && !scope.isDisposed) {
+            if (!closed && entry.active.get() && !scope.isDisposed) {
                 entry.detachAbort = abortHandle
             } else {
                 registry.remove(id)

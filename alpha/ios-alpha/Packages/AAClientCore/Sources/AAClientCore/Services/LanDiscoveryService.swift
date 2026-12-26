@@ -130,6 +130,178 @@ public extension LanDiscoveryService {
     }
 }
 
+/// Pure, thread-safe generation-guarded session state shared by native mDNS/Bonjour drivers
+/// (`LanBonjourBrowser` on iOS, `LanNsdDiscovery` on Android).
+///
+/// Guarantees:
+/// - Monotonic `currentGeneration` increments on every `beginSession()` and `endSession(emitIdle:)`.
+/// - `endSession(emitIdle:)` unconditionally clears cached peers so stopped sessions never retain
+///   stale records.
+/// - Any late OS callback carrying an older generation (or arriving after `endSession`) is ignored
+///   and produces zero snapshot emissions and zero state mutations.
+public final class LanDiscoverySessionTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private let deduplicateByDeviceOrAddress: Bool
+    private var browseGeneration: UInt64 = 0
+    private var active: Bool = false
+    private var availability: LanDiscoveryAvailability = .idle
+    private var errorMessage: String?
+    private var peersByKey: [String: LanDiscoveredPeer] = [:]
+
+    public init(deduplicateByDeviceOrAddress: Bool = false) {
+        self.deduplicateByDeviceOrAddress = deduplicateByDeviceOrAddress
+    }
+
+    public var isActive: Bool {
+        lock.withLock { active }
+    }
+
+    public var currentGeneration: UInt64 {
+        lock.withLock { browseGeneration }
+    }
+
+    public var cachedPeerCount: Int {
+        lock.withLock { peersByKey.count }
+    }
+
+    public func isCurrent(_ generation: UInt64) -> Bool {
+        lock.withLock { active && browseGeneration == generation }
+    }
+
+    public func beginSession() -> (generation: UInt64, snapshot: LanDiscoverySnapshot) {
+        lock.withLock {
+            browseGeneration &+= 1
+            active = true
+            peersByKey.removeAll(keepingCapacity: true)
+            availability = .active
+            errorMessage = nil
+            return (browseGeneration, buildSnapshotLocked())
+        }
+    }
+
+    @discardableResult
+    public func endSession(emitIdle: Bool) -> LanDiscoverySnapshot? {
+        lock.withLock {
+            browseGeneration &+= 1
+            active = false
+            peersByKey.removeAll(keepingCapacity: false)
+            guard emitIdle else { return nil }
+            availability = .idle
+            errorMessage = nil
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func failSession(
+        generation: UInt64,
+        availability: LanDiscoveryAvailability,
+        errorMessage: String?
+    ) -> LanDiscoverySnapshot? {
+        lock.withLock {
+            guard active, browseGeneration == generation else { return nil }
+            self.availability = availability
+            self.errorMessage = errorMessage
+            peersByKey.removeAll(keepingCapacity: false)
+            let snap = buildSnapshotLocked()
+            active = false
+            browseGeneration &+= 1
+            return snap
+        }
+    }
+
+    public func updateStatus(
+        generation: UInt64,
+        availability: LanDiscoveryAvailability,
+        errorMessage: String?
+    ) -> LanDiscoverySnapshot? {
+        lock.withLock {
+            guard active, browseGeneration == generation else { return nil }
+            self.availability = availability
+            self.errorMessage = errorMessage
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func upsertPeer(
+        generation: UInt64,
+        key: String,
+        peer: LanDiscoveredPeer
+    ) -> LanDiscoverySnapshot? {
+        lock.withLock {
+            guard active, browseGeneration == generation else { return nil }
+            peersByKey[key] = peer
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func updatePeerEndpoints(
+        generation: UInt64,
+        key: String,
+        endpoints: [LanEndpointSpec]
+    ) -> LanDiscoverySnapshot? {
+        lock.withLock {
+            guard active, browseGeneration == generation, !endpoints.isEmpty else { return nil }
+            guard var existing = peersByKey[key] else { return nil }
+            existing.endpoints = endpoints
+            peersByKey[key] = existing
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func removePeer(
+        generation: UInt64,
+        key: String
+    ) -> LanDiscoverySnapshot? {
+        lock.withLock {
+            guard active, browseGeneration == generation else { return nil }
+            guard peersByKey.removeValue(forKey: key) != nil else { return nil }
+            return buildSnapshotLocked()
+        }
+    }
+
+    public func existingEndpoints(generation: UInt64, key: String) -> [LanEndpointSpec] {
+        lock.withLock {
+            guard active, browseGeneration == generation else { return [] }
+            return peersByKey[key]?.endpoints ?? []
+        }
+    }
+
+    public func reconcilePeers(
+        generation: UInt64,
+        nextPeers: [String: LanDiscoveredPeer]
+    ) -> (removedKeys: [String], snapshot: LanDiscoverySnapshot)? {
+        lock.withLock {
+            guard active, browseGeneration == generation else { return nil }
+            let removed = peersByKey.keys.filter { nextPeers[$0] == nil }
+            peersByKey = nextPeers
+            return (removed, buildSnapshotLocked())
+        }
+    }
+
+    private func buildSnapshotLocked() -> LanDiscoverySnapshot {
+        let values: [LanDiscoveredPeer]
+        if deduplicateByDeviceOrAddress {
+            var seen = Set<String>()
+            var deduped: [LanDiscoveredPeer] = []
+            for item in peersByKey.values {
+                let dedupeKey = item.deviceID ?? item.primaryAddressText.lowercased()
+                if seen.insert(dedupeKey).inserted {
+                    deduped.append(item)
+                }
+            }
+            values = deduped
+        } else {
+            values = Array(peersByKey.values)
+        }
+        let sorted = values.sorted { lhs, rhs in
+            let cmp = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.serviceKey < rhs.serviceKey
+        }
+        return LanDiscoverySnapshot(availability: availability, peers: sorted, errorMessage: errorMessage)
+    }
+}
+
 /// Deterministic pure-memory test driver for `LanDiscoveryService`.
 public final class FakeLanDiscoveryService: LanDiscoveryService, @unchecked Sendable {
     private final class BrowseSession: @unchecked Sendable {

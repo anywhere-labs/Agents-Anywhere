@@ -13,6 +13,8 @@ final class IOSAppRuntimeService: AppRuntimeService, @unchecked Sendable {
     private let hub: AppRuntimeStateHub
     private let lock = NSLock()
     private var attached = false
+    private var stopped = false
+    private var monitorGeneration: UInt64 = 0
     private var pathMonitor: NWPathMonitor?
     private let monitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
 
@@ -49,38 +51,54 @@ final class IOSAppRuntimeService: AppRuntimeService, @unchecked Sendable {
 
     /// Feeds host foreground/background lifecycle updates (e.g. from SwiftUI `scenePhase`).
     func updateLifecycle(_ next: AppLifecycleState) {
+        guard !lock.withLock({ stopped }) else { return }
         hub.updateLifecycle(next)
+    }
+
+    private func isActiveMonitor(_ monitor: NWPathMonitor, generation: UInt64) -> Bool {
+        lock.withLock {
+            !stopped && pathMonitor === monitor && monitorGeneration == generation
+        }
     }
 
     /// Starts `NWPathMonitor` and binds cleanup (`pathMonitor.cancel()`) to `appScope.effect`.
     func attach(to appScope: Scope) {
         guard !appScope.isDisposed else { return }
-        let monitor: NWPathMonitor? = lock.withLock {
-            guard !attached else { return nil }
+        let started: (monitor: NWPathMonitor, generation: UInt64)? = lock.withLock {
+            guard !attached, !stopped else { return nil }
             attached = true
+            monitorGeneration &+= 1
             let next = NWPathMonitor()
             pathMonitor = next
-            return next
+            return (next, monitorGeneration)
         }
-        guard let monitor else { return }
+        guard let (monitor, generation) = started else { return }
 
         monitor.pathUpdateHandler = { [weak self] path in
+            guard let self, self.isActiveMonitor(monitor, generation: generation) else { return }
             let state = Self.mapNetworkPath(path)
-            self?.hub.updateNetwork(state)
+            guard self.isActiveMonitor(monitor, generation: generation) else { return }
+            self.hub.updateNetwork(state)
         }
-        monitor.start(queue: monitorQueue)
 
         _ = appScope.effect { [weak self] in
             self?.stop()
+        }
+
+        if isActiveMonitor(monitor, generation: generation) {
+            monitor.start(queue: monitorQueue)
         }
     }
 
     func stop() {
         let monitor: NWPathMonitor? = lock.withLock {
+            stopped = true
+            monitorGeneration &+= 1
             let existing = pathMonitor
             pathMonitor = nil
             return existing
         }
+        hub.close()
         monitor?.pathUpdateHandler = nil
         monitor?.cancel()
     }

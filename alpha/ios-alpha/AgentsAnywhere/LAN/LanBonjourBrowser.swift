@@ -16,9 +16,8 @@ final class LanBonjourBrowser: NSObject {
 
     nonisolated(unsafe) private var browser: NWBrowser?
     nonisolated(unsafe) private var activeResolvers: [String: NetService] = [:]
-    private var hostsByKey: [String: LanDiscoveredPeer] = [:]
-    private var availability: LanDiscoveryAvailability = .idle
-    private var statusError: String?
+    private var resolverGenerations: [ObjectIdentifier: UInt64] = [:]
+    private let tracker = LanDiscoverySessionTracker(deduplicateByDeviceOrAddress: false)
 
     init(
         serviceType: String = AppChannelConfig.current.lanBonjourServiceType,
@@ -35,10 +34,7 @@ final class LanBonjourBrowser: NSObject {
 
     func start() {
         stop(emitIdle: false)
-        hostsByKey.removeAll()
-        statusError = nil
-        availability = .active
-        publishSnapshot()
+        let (generation, initialSnapshot) = tracker.beginSession()
 
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(
             type: serviceType,
@@ -50,45 +46,68 @@ final class LanBonjourBrowser: NSObject {
         let next = NWBrowser(for: descriptor, using: params)
         next.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
-                guard let self, self.browser === next else { return }
+                guard let self, self.browser === next, self.tracker.isCurrent(generation) else { return }
+                let snap: LanDiscoverySnapshot?
                 switch state {
                 case .ready:
-                    self.availability = .active
-                    self.statusError = nil
+                    snap = self.tracker.updateStatus(
+                        generation: generation,
+                        availability: .active,
+                        errorMessage: nil
+                    )
                 case .waiting(let err):
                     if Self.isPolicyDenied(err) {
-                        self.availability = .permissionDenied
-                        self.statusError = "未获得本地网络权限，请在系统设置中允许访问本地网络，或改用扫码 / 手动输入地址连接。"
+                        snap = self.tracker.updateStatus(
+                            generation: generation,
+                            availability: .permissionDenied,
+                            errorMessage: "未获得本地网络权限，请在系统设置中允许访问本地网络，或改用扫码 / 手动输入地址连接。"
+                        )
                     } else {
-                        self.availability = .unavailable
-                        self.statusError = err.localizedDescription
+                        snap = self.tracker.updateStatus(
+                            generation: generation,
+                            availability: .unavailable,
+                            errorMessage: err.localizedDescription
+                        )
                     }
                 case .failed(let err):
                     if Self.isPolicyDenied(err) {
-                        self.availability = .permissionDenied
-                        self.statusError = "未获得本地网络权限，请在系统设置中允许访问本地网络，或改用扫码 / 手动输入地址连接。"
+                        snap = self.tracker.updateStatus(
+                            generation: generation,
+                            availability: .permissionDenied,
+                            errorMessage: "未获得本地网络权限，请在系统设置中允许访问本地网络，或改用扫码 / 手动输入地址连接。"
+                        )
                     } else {
-                        self.availability = .unavailable
-                        self.statusError = err.localizedDescription
+                        snap = self.tracker.updateStatus(
+                            generation: generation,
+                            availability: .unavailable,
+                            errorMessage: err.localizedDescription
+                        )
                     }
                 case .cancelled:
-                    self.availability = .idle
+                    snap = self.tracker.updateStatus(
+                        generation: generation,
+                        availability: .idle,
+                        errorMessage: nil
+                    )
                 default:
-                    break
+                    snap = nil
                 }
-                self.publishSnapshot()
+                if let snap {
+                    self.onSnapshot(snap)
+                }
             }
         }
 
         next.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.browser === next else { return }
-                self.reconcile(results: results)
+                guard let self, self.browser === next, self.tracker.isCurrent(generation) else { return }
+                self.reconcile(results: results, generation: generation)
             }
         }
 
         browser = next
         next.start(queue: .main)
+        onSnapshot(initialSnapshot)
     }
 
     func stop(emitIdle: Bool = true) {
@@ -101,9 +120,10 @@ final class LanBonjourBrowser: NSObject {
             resolver.stop()
         }
         activeResolvers.removeAll()
-        if emitIdle {
-            availability = .idle
-            publishSnapshot()
+        resolverGenerations.removeAll()
+        // Always bump browseGeneration and clear cached peers so late callbacks cannot leak or pollute.
+        if let idleSnapshot = tracker.endSession(emitIdle: emitIdle) {
+            onSnapshot(idleSnapshot)
         }
     }
 
@@ -117,15 +137,16 @@ final class LanBonjourBrowser: NSObject {
 
     // MARK: - Result Reconciliation
 
-    private func reconcile(results: Set<NWBrowser.Result>) {
-        var nextKeys = Set<String>()
+    private func reconcile(results: Set<NWBrowser.Result>, generation: UInt64) {
+        guard browser != nil, tracker.isCurrent(generation) else { return }
+        var nextPeers: [String: LanDiscoveredPeer] = [:]
+        var toResolve: [(key: String, name: String, type: String, domain: String)] = []
 
         for result in results {
             guard case .service(let name, let type, let domain, _) = result.endpoint else {
                 continue
             }
             let key = "\(name)|\(type)|\(domain)"
-            nextKeys.insert(key)
 
             let txt = Self.parseTXTRecord(result.metadata)
             let deviceID = txt["id"].flatMap { $0.isEmpty ? nil : $0 }
@@ -135,8 +156,8 @@ final class LanBonjourBrowser: NSObject {
             let platform = txt["plat"].flatMap { $0.isEmpty ? nil : $0 }
             let color = txt["c"].flatMap { $0.isEmpty ? nil : $0 }
 
-            let existingEndpoints = hostsByKey[key]?.endpoints ?? []
-            hostsByKey[key] = LanDiscoveredPeer(
+            let existingEndpoints = tracker.existingEndpoints(generation: generation, key: key)
+            nextPeers[key] = LanDiscoveredPeer(
                 serviceKey: key,
                 serviceName: name,
                 deviceID: deviceID,
@@ -149,41 +170,33 @@ final class LanBonjourBrowser: NSObject {
             )
 
             if activeResolvers[key] == nil && existingEndpoints.isEmpty {
-                resolveService(key: key, name: name, type: type, domain: domain)
+                toResolve.append((key: key, name: name, type: type, domain: domain))
             }
         }
 
-        for removed in hostsByKey.keys where !nextKeys.contains(removed) {
-            hostsByKey.removeValue(forKey: removed)
+        guard let (removedKeys, snapshot) = tracker.reconcilePeers(generation: generation, nextPeers: nextPeers) else {
+            return
+        }
+        for removed in removedKeys {
             if let resolver = activeResolvers.removeValue(forKey: removed) {
+                resolverGenerations.removeValue(forKey: ObjectIdentifier(resolver))
                 resolver.delegate = nil
                 resolver.stop()
             }
         }
-
-        publishSnapshot()
+        for item in toResolve {
+            resolveService(key: item.key, name: item.name, type: item.type, domain: item.domain, generation: generation)
+        }
+        onSnapshot(snapshot)
     }
 
-    private func resolveService(key: String, name: String, type: String, domain: String) {
+    private func resolveService(key: String, name: String, type: String, domain: String, generation: UInt64) {
+        guard browser != nil, tracker.isCurrent(generation) else { return }
         let service = NetService(domain: domain, type: type, name: name)
         service.delegate = self
         activeResolvers[key] = service
+        resolverGenerations[ObjectIdentifier(service)] = generation
         service.resolve(withTimeout: 3.5)
-    }
-
-    private func publishSnapshot() {
-        let sorted = hostsByKey.values.sorted { lhs, rhs in
-            let cmp = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
-            if cmp != .orderedSame { return cmp == .orderedAscending }
-            return lhs.serviceKey < rhs.serviceKey
-        }
-        onSnapshot(
-            LanDiscoverySnapshot(
-                availability: availability,
-                peers: sorted,
-                errorMessage: statusError
-            )
-        )
     }
 
     private static func parseTXTRecord(_ metadata: NWBrowser.Result.Metadata) -> [String: String] {
@@ -264,25 +277,43 @@ extension LanBonjourBrowser: NetServiceDelegate {
         let key = "\(sender.name)|\(sender.type)|\(sender.domain)"
         let resolvedPort = sender.port > 0 ? sender.port : LanConstants.defaultPort
         let resolved = Self.extractEndpoints(from: sender, fallbackPort: resolvedPort)
+        let senderID = ObjectIdentifier(sender)
         sender.delegate = nil
         sender.stop()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if var existing = self.hostsByKey[key], !resolved.isEmpty {
-                existing.endpoints = resolved
-                self.hostsByKey[key] = existing
-                self.publishSnapshot()
+            let resolverGen = self.resolverGenerations.removeValue(forKey: senderID)
+            guard self.browser != nil,
+                  let resolverGen,
+                  self.tracker.isCurrent(resolverGen),
+                  self.activeResolvers[key].map(ObjectIdentifier.init) == senderID else {
+                return
             }
             self.activeResolvers.removeValue(forKey: key)
+            if let snap = self.tracker.updatePeerEndpoints(
+                generation: resolverGen,
+                key: key,
+                endpoints: resolved
+            ) {
+                self.onSnapshot(snap)
+            }
         }
     }
 
     nonisolated func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         let key = "\(sender.name)|\(sender.type)|\(sender.domain)"
+        let senderID = ObjectIdentifier(sender)
         sender.delegate = nil
         sender.stop()
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let resolverGen = self.resolverGenerations.removeValue(forKey: senderID)
+            guard self.browser != nil,
+                  let resolverGen,
+                  self.tracker.isCurrent(resolverGen),
+                  self.activeResolvers[key].map(ObjectIdentifier.init) == senderID else {
+                return
+            }
             self.activeResolvers.removeValue(forKey: key)
         }
     }

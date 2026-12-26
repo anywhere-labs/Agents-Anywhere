@@ -8,11 +8,13 @@ import dev.agentsanywhere.v3.core.lan.LanAntiDetour
 import dev.agentsanywhere.v3.core.lan.LanAntiDetourDecision
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.AppLifecycleState
+import dev.agentsanywhere.v3.core.services.AppRuntimeStateHub
 import dev.agentsanywhere.v3.core.services.FakeAppRuntimeService
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.FakeLanDiscoveryService
 import dev.agentsanywhere.v3.core.services.LanDiscoveredPeer
 import dev.agentsanywhere.v3.core.services.LanDiscoveryAvailability
+import dev.agentsanywhere.v3.core.services.LanDiscoverySessionTracker
 import dev.agentsanywhere.v3.core.services.NetworkConnectivityState
 import dev.agentsanywhere.v3.core.services.PeripheralKeys
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
@@ -185,5 +187,65 @@ class AppRuntimeAndLanDiscoveryAppTest {
             directLanPeers = emptyList(),
         )
         assertTrue(decision is LanAntiDetourDecision.BlockedAlreadyInList)
+    }
+
+    @Test
+    fun appRuntimeHubCloseAndLanSessionTrackerBlockLateCallbacksAfterDispose() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = Scope.root("android-stale-guard", dispatcher = dispatcher)
+        val hub = AppRuntimeStateHub(
+            initialLifecycle = AppLifecycleState.FOREGROUND,
+            initialNetwork = NetworkConnectivityState.WIFI,
+        )
+        val clock = FakeClockService()
+        val recoverCount = AtomicInteger(0)
+
+        AppRuntimeWiring.attach(
+            appScope = appScope,
+            runtime = hub,
+            clock = clock,
+            dispatcher = dispatcher,
+            host = AppRuntimeLifecycleHost(
+                onForeground = {},
+                onBackground = {},
+                onNetworkAvailable = { recoverCount.incrementAndGet() },
+            ),
+        )
+        appScope.effect { hub.close() }
+
+        hub.updateNetwork(NetworkConnectivityState.OFFLINE)
+        hub.updateNetwork(NetworkConnectivityState.CELLULAR)
+        advanceUntilIdle()
+        assertEquals(1, recoverCount.get())
+
+        // Simulate appScope.dispose() -> AndroidAppRuntimeService.detach() -> hub.close() + late ConnectivityManager callback.
+        appScope.dispose()
+        assertTrue(hub.isClosed)
+        assertEquals(0, hub.activeWatcherCount)
+
+        hub.updateNetwork(NetworkConnectivityState.OFFLINE)
+        hub.updateNetwork(NetworkConnectivityState.WIFI)
+        advanceUntilIdle()
+        assertEquals(NetworkConnectivityState.CELLULAR, hub.snapshot.network)
+        assertEquals(1, recoverCount.get())
+
+        // Verify NSD deduplicating session tracker clears cache on stop and ignores late onServiceLost/onServiceResolved.
+        val tracker = LanDiscoverySessionTracker(deduplicateByDeviceOrAddress = true)
+        val (gen1, _) = tracker.beginSession()
+        val peer = LanDiscoveredPeer(
+            serviceKey = "mac|_agents-anywhere._tcp.",
+            serviceName = "mac",
+            deviceId = "dev-1",
+            displayName = "Mac",
+            port = 17420,
+            endpoints = listOf(LanEndpointSpec(host = "192.168.1.9", port = 17420L, kind = "lan")),
+        )
+        assertEquals(1, tracker.upsertPeer(gen1, "mac", peer)?.peers?.size)
+        val idle = tracker.endSession(emitIdle = true)
+        assertEquals(LanDiscoveryAvailability.IDLE, idle?.availability)
+        assertTrue(idle!!.peers.isEmpty())
+        assertEquals(0, tracker.cachedPeerCount)
+        assertEquals(null, tracker.removePeer(gen1, "mac"))
+        assertEquals(null, tracker.upsertPeer(gen1, "mac", peer))
     }
 }

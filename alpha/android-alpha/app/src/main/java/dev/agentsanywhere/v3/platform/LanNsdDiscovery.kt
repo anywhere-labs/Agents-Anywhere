@@ -13,6 +13,7 @@ import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.core.lan.LanEndpointKind
 import dev.agentsanywhere.v3.core.services.LanDiscoveredPeer
 import dev.agentsanywhere.v3.core.services.LanDiscoveryAvailability
+import dev.agentsanywhere.v3.core.services.LanDiscoverySessionTracker
 import dev.agentsanywhere.v3.core.services.LanDiscoverySnapshot
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -43,7 +44,7 @@ internal class LanNsdDiscovery(
 
     private val lock = Any()
     private val active = AtomicBoolean(false)
-    private val resolvedByServiceName = ConcurrentHashMap<String, LanDiscoveredPeer>()
+    private val tracker = LanDiscoverySessionTracker(deduplicateByDeviceOrAddress = true)
     private var callbackExecutor: ExecutorService? = null
 
     private var nsdManager: NsdManager? = null
@@ -54,37 +55,33 @@ internal class LanNsdDiscovery(
     // Serialized resolve queue for API 29..33
     private val legacyResolveQueue = ArrayDeque<NsdServiceInfo>()
     private var legacyResolveInFlight = false
-    private var availability: LanDiscoveryAvailability = LanDiscoveryAvailability.IDLE
-    private var errorMessage: String? = null
 
     fun start() {
         var immediateSnapshot: LanDiscoverySnapshot? = null
         synchronized(lock) {
             if (!active.compareAndSet(false, true)) return
-            resolvedByServiceName.clear()
-            errorMessage = null
+            val (gen, startedSnapshot) = tracker.beginSession()
 
             val manager = runCatching {
                 context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
             }.getOrElse { err ->
                 active.set(false)
                 val mapped = classifyFailure(err)
-                availability = mapped.first
-                errorMessage = mapped.second
-                immediateSnapshot = buildSnapshotLocked()
+                immediateSnapshot = tracker.failSession(gen, mapped.first, mapped.second)
                 return@synchronized
             }
 
             if (manager == null) {
                 active.set(false)
-                availability = LanDiscoveryAvailability.UNSUPPORTED
-                errorMessage = "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。"
-                immediateSnapshot = buildSnapshotLocked()
+                immediateSnapshot = tracker.failSession(
+                    generation = gen,
+                    availability = LanDiscoveryAvailability.UNSUPPORTED,
+                    errorMessage = "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。",
+                )
                 return@synchronized
             }
             nsdManager = manager
-            availability = LanDiscoveryAvailability.ACTIVE
-            immediateSnapshot = buildSnapshotLocked()
+            immediateSnapshot = startedSnapshot
 
             runCatching {
                 val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -100,12 +97,16 @@ internal class LanNsdDiscovery(
                 override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
                     Log.w(TAG, "NSD start discovery failed: code=$errorCode")
                     val snap = synchronized(lock) {
-                        availability = LanDiscoveryAvailability.UNAVAILABLE
-                        errorMessage = "无法启动局域网发现（错误码 $errorCode），请检查 Wi-Fi 连接。"
-                        buildSnapshotLocked()
+                        if (!isCurrentGenerationLocked(gen)) return
+                        val failedSnap = tracker.failSession(
+                            generation = gen,
+                            availability = LanDiscoveryAvailability.UNAVAILABLE,
+                            errorMessage = "无法启动局域网发现（错误码 $errorCode），请检查 Wi-Fi 连接。",
+                        )
+                        stopLocked(emitIdle = false)
+                        failedSnap
                     }
-                    stopInternal(emitIdle = false)
-                    onSnapshot(snap)
+                    snap?.let(onSnapshot)
                 }
 
                 override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {
@@ -114,37 +115,36 @@ internal class LanNsdDiscovery(
 
                 override fun onDiscoveryStarted(serviceType: String?) {
                     val snap = synchronized(lock) {
-                        if (!active.get()) return
-                        availability = LanDiscoveryAvailability.ACTIVE
-                        errorMessage = null
-                        buildSnapshotLocked()
+                        if (!isCurrentGenerationLocked(gen)) return
+                        tracker.updateStatus(gen, LanDiscoveryAvailability.ACTIVE, null)
                     }
-                    onSnapshot(snap)
+                    snap?.let(onSnapshot)
                 }
 
                 override fun onDiscoveryStopped(serviceType: String?) {
                     val snap = synchronized(lock) {
-                        if (!active.get()) return
-                        availability = LanDiscoveryAvailability.IDLE
-                        buildSnapshotLocked()
+                        if (!isCurrentGenerationLocked(gen)) return
+                        tracker.updateStatus(gen, LanDiscoveryAvailability.IDLE, null)
                     }
-                    onSnapshot(snap)
+                    snap?.let(onSnapshot)
                 }
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    if (!active.get()) return
+                    if (!isCurrentGeneration(gen)) return
                     if (!serviceInfo.serviceType.orEmpty().contains(serviceTypeToken, ignoreCase = true)) {
                         return
                     }
-                    resolveDiscovered(manager, serviceInfo)
+                    resolveDiscovered(manager, serviceInfo, gen)
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                     val key = serviceInfo.serviceName ?: return
-                    unregisterApi34Callback(manager, key)
-                    if (resolvedByServiceName.remove(key) != null) {
-                        publishSnapshot()
+                    val snap = synchronized(lock) {
+                        if (!isCurrentGenerationLocked(gen)) return
+                        unregisterApi34Callback(manager, key)
+                        tracker.removePeer(gen, key)
                     }
+                    snap?.let(onSnapshot)
                 }
             }
             discoveryListener = listener
@@ -153,9 +153,7 @@ internal class LanNsdDiscovery(
             }.onFailure { err ->
                 Log.w(TAG, "NSD discoverServices threw: ${err.message}")
                 val (mappedAvailability, mappedError) = classifyFailure(err)
-                availability = mappedAvailability
-                errorMessage = mappedError
-                immediateSnapshot = buildSnapshotLocked()
+                immediateSnapshot = tracker.failSession(gen, mappedAvailability, mappedError)
                 stopLocked(emitIdle = false)
             }
         }
@@ -175,7 +173,17 @@ internal class LanNsdDiscovery(
 
     private fun stopLocked(emitIdle: Boolean): LanDiscoverySnapshot? {
         val wasRunning = active.getAndSet(false)
-        if (!wasRunning && discoveryListener == null && multicastLock == null) return null
+        val hadResources = wasRunning ||
+            discoveryListener != null ||
+            multicastLock != null ||
+            api34Callbacks.isNotEmpty() ||
+            callbackExecutor != null ||
+            tracker.isActive ||
+            tracker.cachedPeerCount > 0
+        // Always bump browseGeneration and clear cached peers so late callbacks can never leak.
+        val idleSnapshot = tracker.endSession(emitIdle = emitIdle && hadResources)
+        if (!hadResources) return null
+
         val manager = nsdManager
         val listener = discoveryListener
         discoveryListener = null
@@ -186,6 +194,8 @@ internal class LanNsdDiscovery(
             for (name in api34Callbacks.keys.toList()) {
                 unregisterApi34Callback(manager, name)
             }
+        } else {
+            api34Callbacks.clear()
         }
         legacyResolveQueue.clear()
         legacyResolveInFlight = false
@@ -197,67 +207,79 @@ internal class LanNsdDiscovery(
             }
         }
         multicastLock = null
-        if (emitIdle) {
-            availability = LanDiscoveryAvailability.IDLE
-            return buildSnapshotLocked()
-        }
-        return null
+        return idleSnapshot
     }
 
-    private fun resolveDiscovered(manager: NsdManager, info: NsdServiceInfo) {
+    private fun isCurrentGeneration(gen: Long): Boolean =
+        active.get() && tracker.isCurrent(gen)
+
+    private fun isCurrentGenerationLocked(gen: Long): Boolean =
+        active.get() && tracker.isCurrent(gen)
+
+    private fun resolveDiscovered(manager: NsdManager, info: NsdServiceInfo, gen: Long) {
+        if (!isCurrentGeneration(gen)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val serviceKey = info.serviceName ?: return
-            unregisterApi34Callback(manager, serviceKey)
             val cb = object : NsdManager.ServiceInfoCallback {
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    api34Callbacks.remove(serviceKey)
+                    api34Callbacks.remove(serviceKey, this)
                 }
 
                 override fun onServiceUpdated(updated: NsdServiceInfo) {
-                    if (!active.get()) return
-                    parseServiceInfo(updated)?.let { parsed ->
-                        resolvedByServiceName[serviceKey] = parsed
-                        publishSnapshot()
+                    if (!isCurrentGeneration(gen)) return
+                    val parsed = parseServiceInfo(updated) ?: return
+                    val snap = synchronized(lock) {
+                        if (!isCurrentGenerationLocked(gen) || api34Callbacks[serviceKey] !== this) return
+                        tracker.upsertPeer(gen, serviceKey, parsed)
                     }
+                    snap?.let(onSnapshot)
                 }
 
                 override fun onServiceLost() {
-                    api34Callbacks.remove(serviceKey)
-                    if (resolvedByServiceName.remove(serviceKey) != null) {
-                        publishSnapshot()
+                    val snap = synchronized(lock) {
+                        val wasCurrentCallback = api34Callbacks.remove(serviceKey, this)
+                        if (!isCurrentGenerationLocked(gen) || !wasCurrentCallback) return
+                        tracker.removePeer(gen, serviceKey)
                     }
+                    snap?.let(onSnapshot)
                 }
 
                 override fun onServiceInfoCallbackUnregistered() {
-                    api34Callbacks.remove(serviceKey)
+                    api34Callbacks.remove(serviceKey, this)
                 }
             }
-            api34Callbacks[serviceKey] = cb
             val executor = synchronized(lock) {
-                if (!active.get()) {
-                    api34Callbacks.remove(serviceKey)
-                    return
-                }
+                if (!isCurrentGenerationLocked(gen)) return
+                unregisterApi34Callback(manager, serviceKey)
+                api34Callbacks[serviceKey] = cb
                 callbackExecutor ?: Executors.newSingleThreadExecutor { r ->
                     Thread(r, "aa-nsd-callback").apply { isDaemon = true }
                 }.also { callbackExecutor = it }
             }
-            runCatching {
+            val registered = runCatching {
                 manager.registerServiceInfoCallback(info, executor, cb)
-            }.onFailure {
-                api34Callbacks.remove(serviceKey)
+                true
+            }.getOrElse {
+                api34Callbacks.remove(serviceKey, cb)
+                false
+            }
+            if (registered && !isCurrentGeneration(gen)) {
+                if (api34Callbacks.remove(serviceKey, cb)) {
+                    runCatching { manager.unregisterServiceInfoCallback(cb) }
+                }
             }
         } else {
             synchronized(lock) {
+                if (!isCurrentGenerationLocked(gen)) return
                 legacyResolveQueue.addLast(info)
-                pumpLegacyResolveQueueLocked(manager)
+                pumpLegacyResolveQueueLocked(manager, gen)
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun pumpLegacyResolveQueueLocked(manager: NsdManager) {
-        if (!active.get() || legacyResolveInFlight) return
+    private fun pumpLegacyResolveQueueLocked(manager: NsdManager, gen: Long) {
+        if (!isCurrentGenerationLocked(gen) || legacyResolveInFlight) return
         val next = legacyResolveQueue.removeFirstOrNull() ?: return
         legacyResolveInFlight = true
         runCatching {
@@ -266,28 +288,35 @@ internal class LanNsdDiscovery(
                 object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                         synchronized(lock) {
+                            if (!isCurrentGenerationLocked(gen)) return
                             legacyResolveInFlight = false
-                            pumpLegacyResolveQueueLocked(manager)
+                            pumpLegacyResolveQueueLocked(manager, gen)
                         }
                     }
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        if (active.get()) {
-                            parseServiceInfo(serviceInfo)?.let { parsed ->
-                                resolvedByServiceName[serviceInfo.serviceName ?: parsed.serviceKey] = parsed
-                                publishSnapshot()
+                        if (!isCurrentGeneration(gen)) return
+                        val parsed = parseServiceInfo(serviceInfo)
+                        val snap = synchronized(lock) {
+                            if (!isCurrentGenerationLocked(gen)) return
+                            val nextSnap = if (parsed != null) {
+                                tracker.upsertPeer(gen, serviceInfo.serviceName ?: parsed.serviceKey, parsed)
+                            } else {
+                                null
                             }
-                        }
-                        synchronized(lock) {
                             legacyResolveInFlight = false
-                            pumpLegacyResolveQueueLocked(manager)
+                            pumpLegacyResolveQueueLocked(manager, gen)
+                            nextSnap
                         }
+                        snap?.let(onSnapshot)
                     }
                 },
             )
         }.onFailure {
-            legacyResolveInFlight = false
-            pumpLegacyResolveQueueLocked(manager)
+            if (isCurrentGenerationLocked(gen)) {
+                legacyResolveInFlight = false
+                pumpLegacyResolveQueueLocked(manager, gen)
+            }
         }
     }
 
@@ -350,30 +379,6 @@ internal class LanNsdDiscovery(
             seen.add(cleaned)
         }
         return seen.toList()
-    }
-
-    private fun buildSnapshotLocked(): LanDiscoverySnapshot {
-        val deduped = LinkedHashMap<String, LanDiscoveredPeer>()
-        for (item in resolvedByServiceName.values) {
-            val key = item.deviceId ?: item.primaryAddressText.lowercase()
-            deduped.putIfAbsent(key, item)
-        }
-        val sorted = deduped.values.sortedWith(
-            compareBy<LanDiscoveredPeer> { it.displayName.lowercase() }.thenBy { it.serviceKey },
-        )
-        return LanDiscoverySnapshot(
-            availability = availability,
-            peers = sorted,
-            errorMessage = errorMessage,
-        )
-    }
-
-    private fun publishSnapshot() {
-        val snap = synchronized(lock) {
-            if (!active.get()) return
-            buildSnapshotLocked()
-        }
-        onSnapshot(snap)
     }
 
     companion object {

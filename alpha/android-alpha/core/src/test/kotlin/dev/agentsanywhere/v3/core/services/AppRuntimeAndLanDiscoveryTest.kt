@@ -341,4 +341,130 @@ class AppRuntimeAndLanDiscoveryTest {
         assertEquals(0, runtimeB.activeWatcherCount)
         assertEquals(1, recoverCountB.get())
     }
+
+    @Test
+    fun `5 LanDiscoverySessionTracker clears peers on stop and drops stale-generation late callbacks`() {
+        val tracker = LanDiscoverySessionTracker(deduplicateByDeviceOrAddress = true)
+        val (gen1, start1) = tracker.beginSession()
+        assertTrue(tracker.isActive)
+        assertTrue(tracker.isCurrent(gen1))
+        assertEquals(LanDiscoveryAvailability.ACTIVE, start1.availability)
+        assertTrue(start1.peers.isEmpty())
+
+        val peer1 = LanDiscoveredPeer(
+            serviceKey = "mac|_agents-anywhere._tcp.",
+            serviceName = "mac",
+            deviceId = "dev-mac",
+            displayName = "MacBook",
+            port = 17420,
+            endpoints = listOf(LanEndpointSpec(host = "192.168.1.10", port = 17420L, kind = "lan")),
+        )
+        val upsert1 = tracker.upsertPeer(gen1, "mac", peer1)
+        assertEquals(1, upsert1?.peers?.size)
+        assertEquals(1, tracker.cachedPeerCount)
+
+        // Stopping clears cached peers and bumps generation.
+        val stopSnap = tracker.endSession(emitIdle = true)
+        assertFalse(tracker.isActive)
+        assertFalse(tracker.isCurrent(gen1))
+        assertEquals(0, tracker.cachedPeerCount)
+        assertEquals(LanDiscoveryAvailability.IDLE, stopSnap?.availability)
+        assertTrue(stopSnap!!.peers.isEmpty())
+
+        // Late callbacks from gen1 after stop MUST emit zero snapshots and leave cache empty.
+        assertEquals(null, tracker.upsertPeer(gen1, "mac", peer1))
+        assertEquals(null, tracker.removePeer(gen1, "mac"))
+        assertEquals(
+            null,
+            tracker.updatePeerEndpoints(
+                gen1,
+                "mac",
+                listOf(LanEndpointSpec(host = "192.168.1.99", port = 17420L, kind = "lan")),
+            ),
+        )
+        assertEquals(null, tracker.updateStatus(gen1, LanDiscoveryAvailability.ACTIVE, null))
+        assertEquals(null, tracker.failSession(gen1, LanDiscoveryAvailability.UNAVAILABLE, "stale"))
+        assertEquals(0, tracker.cachedPeerCount)
+
+        // Restarting starts gen2; late gen1 callbacks cannot pollute or delete gen2 peers.
+        val (gen2, start2) = tracker.beginSession()
+        assertTrue(gen2 > gen1)
+        assertTrue(start2.peers.isEmpty())
+
+        val freshPeer = LanDiscoveredPeer(
+            serviceKey = "mac|_agents-anywhere._tcp.",
+            serviceName = "mac",
+            deviceId = "dev-mac",
+            displayName = "MacBook Fresh",
+            port = 17420,
+            endpoints = emptyList(),
+        )
+        assertEquals(listOf("MacBook Fresh"), tracker.upsertPeer(gen2, "mac", freshPeer)?.peers?.map { it.displayName })
+
+        assertEquals(null, tracker.removePeer(gen1, "mac"))
+        assertEquals(
+            null,
+            tracker.updatePeerEndpoints(
+                gen1,
+                "mac",
+                listOf(LanEndpointSpec(host = "10.0.0.99", port = 17420L, kind = "lan")),
+            ),
+        )
+        assertEquals(null, tracker.upsertPeer(gen1, "stale", peer1))
+        assertEquals(null, tracker.failSession(gen1, LanDiscoveryAvailability.UNAVAILABLE, "stale"))
+        assertTrue(tracker.isActive)
+        assertEquals(1, tracker.cachedPeerCount)
+        assertTrue(tracker.existingEndpoints(gen2, "mac").isEmpty())
+
+        // Failure in current generation clears peers and blocks any further gen2 callbacks.
+        val failSnap = tracker.failSession(gen2, LanDiscoveryAvailability.UNAVAILABLE, "nsd error")
+        assertEquals(LanDiscoveryAvailability.UNAVAILABLE, failSnap?.availability)
+        assertEquals("nsd error", failSnap?.errorMessage)
+        assertFalse(tracker.isActive)
+        assertEquals(0, tracker.cachedPeerCount)
+        assertEquals(null, tracker.upsertPeer(gen2, "mac", freshPeer))
+    }
+
+    @Test
+    fun `6 AppRuntimeStateHub close detaches watchers and ignores late lifecycle and network updates`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = Scope.root("runtime-close-test", dispatcher = dispatcher)
+        val childScope = appScope.fork("live-child", dispatcher = dispatcher)
+        val hub = AppRuntimeStateHub(
+            initialLifecycle = AppLifecycleState.UNKNOWN,
+            initialNetwork = NetworkConnectivityState.UNKNOWN,
+        )
+
+        val lifecycleEvents = mutableListOf<AppLifecycleState>()
+        val networkEvents = mutableListOf<NetworkConnectivityState>()
+        hub.watchLifecycle(childScope) { lifecycleEvents.add(it) }
+        hub.watchNetwork(childScope) { networkEvents.add(it) }
+        assertEquals(2, hub.activeWatcherCount)
+        assertEquals(2, childScope.abortListenerCountForTest)
+
+        hub.updateLifecycle(AppLifecycleState.FOREGROUND)
+        hub.updateNetwork(NetworkConnectivityState.WIFI)
+        assertEquals(listOf(AppLifecycleState.FOREGROUND), lifecycleEvents)
+        assertEquals(listOf(NetworkConnectivityState.WIFI), networkEvents)
+
+        // Closing hub (on appScope dispose -> detach) cleans up watchers & abort listeners and blocks late callbacks.
+        hub.close()
+        assertTrue(hub.isClosed)
+        assertEquals(0, hub.activeWatcherCount)
+        assertEquals(0, childScope.abortListenerCountForTest)
+
+        hub.updateLifecycle(AppLifecycleState.BACKGROUND)
+        hub.updateNetwork(NetworkConnectivityState.OFFLINE)
+        assertEquals(AppLifecycleState.FOREGROUND, hub.snapshot.lifecycle)
+        assertEquals(NetworkConnectivityState.WIFI, hub.snapshot.network)
+        assertEquals(1, lifecycleEvents.size)
+        assertEquals(1, networkEvents.size)
+
+        // Registering new watchers on a closed hub is a safe no-op with zero leaked abort listeners.
+        hub.watchNetwork(childScope) { networkEvents.add(it) }
+        assertEquals(0, hub.activeWatcherCount)
+        assertEquals(0, childScope.abortListenerCountForTest)
+
+        appScope.dispose()
+    }
 }

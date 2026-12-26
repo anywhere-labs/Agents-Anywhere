@@ -136,6 +136,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
 
     private let lock = NSLock()
     private var nextWatcherID: UInt64 = 1
+    private var closed: Bool = false
     private var currentSnapshot: AppRuntimeSnapshot
     private var lifecycleWatchers: [UInt64: WatcherEntry<AppLifecycleState>] = [:]
     private var networkWatchers: [UInt64: WatcherEntry<NetworkConnectivityState>] = [:]
@@ -156,6 +157,10 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
         lock.withLock { currentSnapshot }
     }
 
+    public var isClosed: Bool {
+        lock.withLock { closed }
+    }
+
     public var activeLifecycleWatcherCount: Int {
         lock.withLock { lifecycleWatchers.count }
     }
@@ -168,9 +173,36 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
         lock.withLock { lifecycleWatchers.count + networkWatchers.count }
     }
 
+    /// Permanently closes this hub (idempotent): detaches all watchers (releasing their
+    /// `scope.onAbort` listeners outside the lock) and blocks all subsequent late updates
+    /// from mutating `snapshot` or firing callbacks.
+    public func close() {
+        let detaches: [Disposable] = lock.withLock {
+            guard !closed else { return [] }
+            closed = true
+            var handles: [Disposable] = []
+            for entry in lifecycleWatchers.values {
+                entry.active = false
+                if let d = entry.detachAbort { handles.append(d) }
+                entry.detachAbort = nil
+            }
+            for entry in networkWatchers.values {
+                entry.active = false
+                if let d = entry.detachAbort { handles.append(d) }
+                entry.detachAbort = nil
+            }
+            lifecycleWatchers.removeAll()
+            networkWatchers.removeAll()
+            return handles
+        }
+        for detach in detaches {
+            detach()
+        }
+    }
+
     public func updateLifecycle(_ next: AppLifecycleState) {
         let deliveries: [(WatcherEntry<AppLifecycleState>, AppLifecycleState)] = lock.withLock {
-            guard currentSnapshot.lifecycle != next else { return [] }
+            guard !closed, currentSnapshot.lifecycle != next else { return [] }
             currentSnapshot = AppRuntimeSnapshot(
                 lifecycle: next,
                 network: currentSnapshot.network,
@@ -184,7 +216,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
             return out
         }
         for (entry, value) in deliveries {
-            let stillActive = lock.withLock { entry.active }
+            let stillActive = lock.withLock { !closed && entry.active }
             guard stillActive, !entry.scope.isDisposed else { continue }
             entry.callback(value)
         }
@@ -192,7 +224,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
 
     public func updateNetwork(_ next: NetworkConnectivityState) {
         let deliveries: [(WatcherEntry<NetworkConnectivityState>, NetworkConnectivityState)] = lock.withLock {
-            guard currentSnapshot.network != next else { return [] }
+            guard !closed, currentSnapshot.network != next else { return [] }
             currentSnapshot = AppRuntimeSnapshot(
                 lifecycle: currentSnapshot.lifecycle,
                 network: next,
@@ -206,7 +238,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
             return out
         }
         for (entry, value) in deliveries {
-            let stillActive = lock.withLock { entry.active }
+            let stillActive = lock.withLock { !closed && entry.active }
             guard stillActive, !entry.scope.isDisposed else { continue }
             entry.callback(value)
         }
@@ -219,7 +251,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
     ) -> Disposable {
         if scope.isDisposed { return {} }
         let entry: WatcherEntry<AppLifecycleState>? = lock.withLock {
-            guard !scope.isDisposed else { return nil }
+            guard !closed, !scope.isDisposed else { return nil }
             let id = nextWatcherID
             nextWatcherID &+= 1
             let e = WatcherEntry(id: id, scope: scope, callback: onChange, lastDelivered: currentSnapshot.lifecycle)
@@ -238,7 +270,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
             }
         }
         let disposedEarly: Bool = lock.withLock {
-            if entry.active && !scope.isDisposed {
+            if !closed && entry.active && !scope.isDisposed {
                 entry.detachAbort = abortHandle
                 return false
             } else {
@@ -272,7 +304,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
     ) -> Disposable {
         if scope.isDisposed { return {} }
         let entry: WatcherEntry<NetworkConnectivityState>? = lock.withLock {
-            guard !scope.isDisposed else { return nil }
+            guard !closed, !scope.isDisposed else { return nil }
             let id = nextWatcherID
             nextWatcherID &+= 1
             let e = WatcherEntry(id: id, scope: scope, callback: onChange, lastDelivered: currentSnapshot.network)
@@ -291,7 +323,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
             }
         }
         let disposedEarly: Bool = lock.withLock {
-            if entry.active && !scope.isDisposed {
+            if !closed && entry.active && !scope.isDisposed {
                 entry.detachAbort = abortHandle
                 return false
             } else {
