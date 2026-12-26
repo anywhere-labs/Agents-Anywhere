@@ -813,20 +813,43 @@ export class MultiAgentAapHub implements AapHandler {
     return isTempCwd(cwd) || isWorktreeCwd(cwd);
   }
 
-  /** Prune auto-discovered (`manual = 0`, `pinned = 0`) project rows whose cwd sits inside any scratch directory. */
+  /**
+   * Prune auto-discovered (`manual = 0`, `pinned = 0`) project rows inside AA's global scratch root,
+   * throwaway directories (OS temp / worktree leaf), or scratch directories belonging to every agent
+   * that owns sessions in that directory (so one agent's scratch_dirs cannot prune another agent's project).
+   */
   pruneAutoScratchProjects(): number {
     const scratchRoot = this.scratchRootDir();
+    const scratchDirsByAgent = new Map<string, string[]>();
     const allAgentScratchDirs = new Set<string>();
     for (const id of this.knownAgentIds()) {
-      for (const dir of this.effectiveScratchDirs(id)) {
-        allAgentScratchDirs.add(dir);
-      }
+      const dirs = this.effectiveScratchDirs(id);
+      scratchDirsByAgent.set(id, dirs);
+      for (const dir of dirs) allAgentScratchDirs.add(dir);
     }
-    const dirs = [...allAgentScratchDirs];
-    return this.stateDb.pruneAutoProjectsMatching(
-      (cwd) =>
-        isPathWithinDir(cwd, scratchRoot) || this.isThrowawayCwd(cwd) || dirs.some((dir) => isPathWithinDir(cwd, dir)),
-    );
+    const allDirs = [...allAgentScratchDirs];
+    const agentsByCwd = new Map<string, Set<string>>();
+    for (const meta of this.stateDb.listSessionsMeta()) {
+      const norm = canonicalizePath(meta.cwd);
+      let agents = agentsByCwd.get(norm);
+      if (!agents) {
+        agents = new Set();
+        agentsByCwd.set(norm, agents);
+      }
+      agents.add(meta.agent_id);
+    }
+    return this.stateDb.pruneAutoProjectsMatching((cwd) => {
+      if (isPathWithinDir(cwd, scratchRoot) || this.isThrowawayCwd(cwd)) return true;
+      const owners = agentsByCwd.get(canonicalizePath(cwd));
+      if (!owners || owners.size === 0) {
+        return allDirs.some((dir) => isPathWithinDir(cwd, dir));
+      }
+      for (const agentId of owners) {
+        const dirs = scratchDirsByAgent.get(agentId) ?? this.effectiveScratchDirs(agentId);
+        if (!dirs.some((dir) => isPathWithinDir(cwd, dir))) return false;
+      }
+      return true;
+    });
   }
 
   /** Emit a runtime update on `aa.v3.Agents/watch` when non-process settings (such as `scratch_dirs`) change. */
