@@ -7,16 +7,18 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import dev.agentsanywhere.v3.core.AppChannelConfig
+import dev.agentsanywhere.v3.core.generated.LanEndpointSpec
 import dev.agentsanywhere.v3.core.lan.LanConstants
-import dev.agentsanywhere.v3.core.lan.LanDiscoveredService
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import dev.agentsanywhere.v3.core.lan.LanCrypto
+import dev.agentsanywhere.v3.core.lan.LanEndpointKind
+import dev.agentsanywhere.v3.core.services.LanDiscoveredPeer
+import dev.agentsanywhere.v3.core.services.LanDiscoveryAvailability
+import dev.agentsanywhere.v3.core.services.LanDiscoverySnapshot
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -24,26 +26,25 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Android `NsdManager` mDNS browser discovering `_agents-anywhere._tcp.` on the local Wi-Fi/LAN
  * (`docs/v3/lan-mode-spec.md` §2.3).
  *
+ * Consumed exclusively by [AndroidLanDiscoveryService]:
  * - Holds a `WifiManager.MulticastLock` strictly while active and releases it cleanly in [stop].
  * - Uses `registerServiceInfoCallback` on Android 14+ (API 34+) and a serialized `resolveService`
  *   queue on Android 10–13 (API 29–33) so concurrent discoveries never hit `FAILURE_ALREADY_ACTIVE`.
+ * - Maps missing `NsdManager` -> [LanDiscoveryAvailability.UNSUPPORTED], `SecurityException` ->
+ *   [LanDiscoveryAvailability.PERMISSION_DENIED], and NSD errors -> [LanDiscoveryAvailability.UNAVAILABLE].
  */
-class LanNsdDiscovery(
+internal class LanNsdDiscovery(
     private val context: Context,
+    rawServiceType: String = AppChannelConfig.current.normalizedLanServiceType,
+    private val onSnapshot: (LanDiscoverySnapshot) -> Unit,
 ) {
-    private val _services = MutableStateFlow<List<LanDiscoveredService>>(emptyList())
-    val services: StateFlow<List<LanDiscoveredService>> = _services.asStateFlow()
-
-    private val _scanning = MutableStateFlow(false)
-    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
-
-    private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
+    private val serviceType: String = normalizeServiceType(rawServiceType)
+    private val serviceTypeToken: String = serviceType.trimEnd('.')
 
     private val lock = Any()
     private val active = AtomicBoolean(false)
-    private val resolvedByServiceName = ConcurrentHashMap<String, LanDiscoveredService>()
-    private val callbackExecutor: Executor = Executors.newSingleThreadExecutor()
+    private val resolvedByServiceName = ConcurrentHashMap<String, LanDiscoveredPeer>()
+    private var callbackExecutor: ExecutorService? = null
 
     private var nsdManager: NsdManager? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -53,21 +54,37 @@ class LanNsdDiscovery(
     // Serialized resolve queue for API 29..33
     private val legacyResolveQueue = ArrayDeque<NsdServiceInfo>()
     private var legacyResolveInFlight = false
+    private var availability: LanDiscoveryAvailability = LanDiscoveryAvailability.IDLE
+    private var errorMessage: String? = null
 
     fun start() {
+        var immediateSnapshot: LanDiscoverySnapshot? = null
         synchronized(lock) {
             if (!active.compareAndSet(false, true)) return
             resolvedByServiceName.clear()
-            _services.value = emptyList()
-            _error.value = null
+            errorMessage = null
 
-            val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            val manager = runCatching {
+                context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            }.getOrElse { err ->
+                active.set(false)
+                val mapped = classifyFailure(err)
+                availability = mapped.first
+                errorMessage = mapped.second
+                immediateSnapshot = buildSnapshotLocked()
+                return@synchronized
+            }
+
             if (manager == null) {
                 active.set(false)
-                _error.value = "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。"
-                return
+                availability = LanDiscoveryAvailability.UNSUPPORTED
+                errorMessage = "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。"
+                immediateSnapshot = buildSnapshotLocked()
+                return@synchronized
             }
             nsdManager = manager
+            availability = LanDiscoveryAvailability.ACTIVE
+            immediateSnapshot = buildSnapshotLocked()
 
             runCatching {
                 val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -82,23 +99,36 @@ class LanNsdDiscovery(
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
                     Log.w(TAG, "NSD start discovery failed: code=$errorCode")
-                    _scanning.value = false
-                    _error.value = "无法启动局域网发现（错误码 $errorCode），请检查 Wi-Fi 连接。"
-                    stop()
+                    val snap = synchronized(lock) {
+                        availability = LanDiscoveryAvailability.UNAVAILABLE
+                        errorMessage = "无法启动局域网发现（错误码 $errorCode），请检查 Wi-Fi 连接。"
+                        buildSnapshotLocked()
+                    }
+                    stopInternal(emitIdle = false)
+                    onSnapshot(snap)
                 }
 
                 override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {
                     Log.d(TAG, "NSD stop discovery failed: code=$errorCode")
-                    _scanning.value = false
                 }
 
                 override fun onDiscoveryStarted(serviceType: String?) {
-                    _scanning.value = true
-                    _error.value = null
+                    val snap = synchronized(lock) {
+                        if (!active.get()) return
+                        availability = LanDiscoveryAvailability.ACTIVE
+                        errorMessage = null
+                        buildSnapshotLocked()
+                    }
+                    onSnapshot(snap)
                 }
 
                 override fun onDiscoveryStopped(serviceType: String?) {
-                    _scanning.value = false
+                    val snap = synchronized(lock) {
+                        if (!active.get()) return
+                        availability = LanDiscoveryAvailability.IDLE
+                        buildSnapshotLocked()
+                    }
+                    onSnapshot(snap)
                 }
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -122,37 +152,56 @@ class LanNsdDiscovery(
                 manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
             }.onFailure { err ->
                 Log.w(TAG, "NSD discoverServices threw: ${err.message}")
-                _scanning.value = false
-                _error.value = "局域网自动发现启动失败，请使用扫码或手动输入地址。"
-                stop()
+                val (mappedAvailability, mappedError) = classifyFailure(err)
+                availability = mappedAvailability
+                errorMessage = mappedError
+                immediateSnapshot = buildSnapshotLocked()
+                stopLocked(emitIdle = false)
             }
         }
+        immediateSnapshot?.let(onSnapshot)
     }
 
     fun stop() {
-        synchronized(lock) {
-            if (!active.getAndSet(false) && discoveryListener == null && multicastLock == null) return
-            val manager = nsdManager
-            val listener = discoveryListener
-            discoveryListener = null
-            if (manager != null && listener != null) {
-                runCatching { manager.stopServiceDiscovery(listener) }
-            }
-            if (manager != null) {
-                for (name in api34Callbacks.keys.toList()) {
-                    unregisterApi34Callback(manager, name)
-                }
-            }
-            legacyResolveQueue.clear()
-            legacyResolveInFlight = false
-            runCatching {
-                if (multicastLock?.isHeld == true) {
-                    multicastLock?.release()
-                }
-            }
-            multicastLock = null
-            _scanning.value = false
+        stopInternal(emitIdle = true)
+    }
+
+    private fun stopInternal(emitIdle: Boolean) {
+        val snap: LanDiscoverySnapshot? = synchronized(lock) {
+            stopLocked(emitIdle)
         }
+        snap?.let(onSnapshot)
+    }
+
+    private fun stopLocked(emitIdle: Boolean): LanDiscoverySnapshot? {
+        val wasRunning = active.getAndSet(false)
+        if (!wasRunning && discoveryListener == null && multicastLock == null) return null
+        val manager = nsdManager
+        val listener = discoveryListener
+        discoveryListener = null
+        if (manager != null && listener != null) {
+            runCatching { manager.stopServiceDiscovery(listener) }
+        }
+        if (manager != null) {
+            for (name in api34Callbacks.keys.toList()) {
+                unregisterApi34Callback(manager, name)
+            }
+        }
+        legacyResolveQueue.clear()
+        legacyResolveInFlight = false
+        callbackExecutor?.shutdownNow()
+        callbackExecutor = null
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
+        multicastLock = null
+        if (emitIdle) {
+            availability = LanDiscoveryAvailability.IDLE
+            return buildSnapshotLocked()
+        }
+        return null
     }
 
     private fun resolveDiscovered(manager: NsdManager, info: NsdServiceInfo) {
@@ -184,8 +233,17 @@ class LanNsdDiscovery(
                 }
             }
             api34Callbacks[serviceKey] = cb
+            val executor = synchronized(lock) {
+                if (!active.get()) {
+                    api34Callbacks.remove(serviceKey)
+                    return
+                }
+                callbackExecutor ?: Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "aa-nsd-callback").apply { isDaemon = true }
+                }.also { callbackExecutor = it }
+            }
             runCatching {
-                manager.registerServiceInfoCallback(info, callbackExecutor, cb)
+                manager.registerServiceInfoCallback(info, executor, cb)
             }.onFailure {
                 api34Callbacks.remove(serviceKey)
             }
@@ -216,7 +274,7 @@ class LanNsdDiscovery(
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                         if (active.get()) {
                             parseServiceInfo(serviceInfo)?.let { parsed ->
-                                resolvedByServiceName[serviceInfo.serviceName ?: parsed.endpointKey] = parsed
+                                resolvedByServiceName[serviceInfo.serviceName ?: parsed.serviceKey] = parsed
                                 publishSnapshot()
                             }
                         }
@@ -241,29 +299,42 @@ class LanNsdDiscovery(
         }
     }
 
-    private fun parseServiceInfo(info: NsdServiceInfo): LanDiscoveredService? {
+    private fun parseServiceInfo(info: NsdServiceInfo): LanDiscoveredPeer? {
         val attrs = info.attributes.orEmpty()
         fun txt(key: String): String? = attrs[key]?.toString(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
 
-        val hostAddr = selectBestAddress(info) ?: return null
         val txtPort = txt("p")?.toIntOrNull()?.takeIf { it in 1..65535 }
         val port = txtPort ?: info.port.takeIf { it in 1..65535 } ?: LanConstants.DEFAULT_PORT
+        val addresses = selectUsableAddresses(info)
+        if (addresses.isEmpty()) return null
+
+        val endpoints = addresses.map { host ->
+            LanEndpointSpec(
+                host = host,
+                port = port.toLong(),
+                kind = LanCrypto.classifyHostKind(host, defaultKind = LanEndpointKind.LAN).wire,
+                label = "局域网发现",
+            )
+        }
+        val serviceName = info.serviceName?.trim()?.takeIf { it.isNotEmpty() } ?: addresses.first()
         val deviceId = txt("id")
-        val displayName = txt("name") ?: info.serviceName?.trim()?.takeIf { it.isNotEmpty() } ?: hostAddr
-        return LanDiscoveredService(
-            serviceName = info.serviceName ?: displayName,
+        val displayName = txt("name") ?: serviceName
+        val serviceKey = "$serviceName|$serviceType"
+        return LanDiscoveredPeer(
+            serviceKey = serviceKey,
+            serviceName = serviceName,
             deviceId = deviceId,
             displayName = displayName,
-            host = hostAddr,
-            port = port,
             platform = txt("plat"),
-            deviceColor = txt("c"),
+            color = txt("c"),
+            port = port,
+            endpoints = endpoints,
             cloudDeviceId = txt("cid"),
         )
     }
 
     @Suppress("DEPRECATION")
-    private fun selectBestAddress(info: NsdServiceInfo): String? {
+    private fun selectUsableAddresses(info: NsdServiceInfo): List<String> {
         val candidates: List<InetAddress> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             info.hostAddresses
         } else {
@@ -272,28 +343,56 @@ class LanNsdDiscovery(
         val usable = candidates.filterNot { addr ->
             addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress || addr.isMulticastAddress
         }
-        val preferred = usable.firstOrNull { it is Inet4Address }
-            ?: usable.firstOrNull { it is Inet6Address }
-            ?: return null
-        return preferred.hostAddress?.substringBefore('%')?.trim()?.takeIf { it.isNotEmpty() }
+        val ordered = usable.filterIsInstance<Inet4Address>() + usable.filterIsInstance<Inet6Address>()
+        val seen = LinkedHashSet<String>()
+        for (addr in ordered) {
+            val cleaned = addr.hostAddress?.substringBefore('%')?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            seen.add(cleaned)
+        }
+        return seen.toList()
+    }
+
+    private fun buildSnapshotLocked(): LanDiscoverySnapshot {
+        val deduped = LinkedHashMap<String, LanDiscoveredPeer>()
+        for (item in resolvedByServiceName.values) {
+            val key = item.deviceId ?: item.primaryAddressText.lowercase()
+            deduped.putIfAbsent(key, item)
+        }
+        val sorted = deduped.values.sortedWith(
+            compareBy<LanDiscoveredPeer> { it.displayName.lowercase() }.thenBy { it.serviceKey },
+        )
+        return LanDiscoverySnapshot(
+            availability = availability,
+            peers = sorted,
+            errorMessage = errorMessage,
+        )
     }
 
     private fun publishSnapshot() {
-        val deduped = LinkedHashMap<String, LanDiscoveredService>()
-        for (item in resolvedByServiceName.values) {
-            val key = item.deviceId ?: item.endpointKey.lowercase()
-            deduped.putIfAbsent(key, item)
+        val snap = synchronized(lock) {
+            if (!active.get()) return
+            buildSnapshotLocked()
         }
-        _services.value = deduped.values.sortedWith(
-            compareBy<LanDiscoveredService> { it.displayName.lowercase() }.thenBy { it.endpointKey },
-        )
+        onSnapshot(snap)
     }
 
     companion object {
         private const val TAG = "AAv3LanNsd"
-        private val serviceType: String
-            get() = AppChannelConfig.current.normalizedLanServiceType
-        private val serviceTypeToken: String
-            get() = AppChannelConfig.current.lanServiceTypeToken
+
+        internal fun normalizeServiceType(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return AppChannelConfig.current.normalizedLanServiceType
+            return if (trimmed.endsWith(".")) trimmed else "$trimmed."
+        }
+
+        internal fun classifyFailure(err: Throwable): Pair<LanDiscoveryAvailability, String> =
+            when (err) {
+                is SecurityException -> LanDiscoveryAvailability.PERMISSION_DENIED to
+                    "未获得局域网访问权限，请在系统设置中允许网络权限，或改用扫码 / 手动输入地址连接。"
+                is UnsupportedOperationException -> LanDiscoveryAvailability.UNSUPPORTED to
+                    "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。"
+                else -> LanDiscoveryAvailability.UNAVAILABLE to
+                    "局域网自动发现启动失败，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。"
+            }
     }
 }

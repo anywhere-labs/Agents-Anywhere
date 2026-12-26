@@ -13,7 +13,7 @@ struct ArchitectureRatchetTests {
 
     private static let legacyCeilings: [String: Int] = [
         "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2820,
-        "AgentsAnywhere/App/AppModel.swift": 1850,
+        "AgentsAnywhere/App/AppModel.swift": 1810,
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": 2300,
         "Packages/AAClientCore/Sources/AAClientCore/Push/LiveActivityModels.swift": 2280,
         "AgentsAnywhere/Web/WebViewPool.swift": 2250,
@@ -686,6 +686,136 @@ struct ArchitectureRatchetTests {
         #expect(
             violations.isEmpty,
             "iOS Gate 4 (AAClientCore Unmanaged-Task Lifecycle Gate) violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    /// Wave A Boundary Gate: `AgentsAnywhere/App/AppModel*.swift`, `AgentsAnywhere/Views/**`, and
+    /// all non-driver app files must NEVER import `Network` or touch `NWPathMonitor`, `NWBrowser`,
+    /// or `LanBonjourBrowser` directly — route through Layer 2 `AppRuntimeService` & `LanDiscoveryService`.
+    @Test("Wave A: iOS AppRuntimeService & LanDiscoveryService boundary holds")
+    func appRuntimeAndLanDiscoveryBoundaryHolds() throws {
+        let root = Self.iosProjectRoot()
+        let fm = FileManager.default
+        let appDir = root.appendingPathComponent("AgentsAnywhere")
+        guard fm.fileExists(atPath: appDir.path),
+              let enumerator = fm.enumerator(
+                  at: appDir,
+                  includingPropertiesForKeys: [.isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            Issue.record("Missing AgentsAnywhere directory at \(appDir.path)")
+            return
+        }
+        let rootPrefix = root.standardizedFileURL.path.hasSuffix("/")
+            ? root.standardizedFileURL.path
+            : root.standardizedFileURL.path + "/"
+        var appFiles: [(rel: String, url: URL)] = []
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let fullPath = fileURL.standardizedFileURL.path
+            let rel = fullPath.hasPrefix(rootPrefix)
+                ? String(fullPath.dropFirst(rootPrefix.count))
+                : fileURL.lastPathComponent
+            appFiles.append((rel, fileURL))
+        }
+        appFiles.sort { $0.rel < $1.rel }
+        #expect(appFiles.count > 25, "Expected > 25 AgentsAnywhere Swift files, found \(appFiles.count)")
+
+        let allowedNetworkImportFiles: Set<String> = [
+            "AgentsAnywhere/App/IOSAppRuntimeService.swift",
+            "AgentsAnywhere/LAN/LanBonjourBrowser.swift",
+        ]
+        let allowedPathMonitorFiles: Set<String> = [
+            "AgentsAnywhere/App/IOSAppRuntimeService.swift",
+        ]
+        let allowedNWBrowserFiles: Set<String> = [
+            "AgentsAnywhere/LAN/LanBonjourBrowser.swift",
+        ]
+        let allowedBonjourBrowserFiles: Set<String> = [
+            "AgentsAnywhere/LAN/LanBonjourBrowser.swift",
+            "AgentsAnywhere/LAN/IOSLanDiscoveryService.swift",
+        ]
+
+        let importNetworkRegex = try NSRegularExpression(pattern: #"(?m)^\s*import\s+Network\b"#)
+        let pathMonitorRegex = try NSRegularExpression(pattern: #"\bNWPathMonitor\b"#)
+        let nwBrowserRegex = try NSRegularExpression(pattern: #"\bNWBrowser\b"#)
+        let bonjourBrowserRegex = try NSRegularExpression(pattern: #"\bLanBonjourBrowser\b"#)
+
+        func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+            let ns = text as NSString
+            return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+        }
+
+        var violations: [String] = []
+        var matchedNetworkImports: Set<String> = []
+        var matchedPathMonitors: Set<String> = []
+        var matchedNWBrowsers: Set<String> = []
+        var matchedBonjourBrowsers: Set<String> = []
+        var observedSheetDiscoveryUsage = false
+        var observedAppModelRuntimeBinding = false
+
+        for (rel, url) in appFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if rel == "AgentsAnywhere/Views/LanConnectSheet.swift" &&
+                stripped.contains("PeripheralKeys.lanDiscovery")
+            {
+                observedSheetDiscoveryUsage = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel+Runtime.swift" &&
+                stripped.contains("bindAppRuntimeTransitions")
+            {
+                observedAppModelRuntimeBinding = true
+            }
+            if matches(importNetworkRegex, in: stripped) {
+                matchedNetworkImports.insert(rel)
+                if !allowedNetworkImportFiles.contains(rel) {
+                    violations.append("\(rel): forbidden `import Network` outside runtime/discovery drivers")
+                }
+            }
+            if matches(pathMonitorRegex, in: stripped) {
+                matchedPathMonitors.insert(rel)
+                if !allowedPathMonitorFiles.contains(rel) {
+                    violations.append("\(rel): forbidden direct NWPathMonitor — route via PeripheralKeys.appRuntime")
+                }
+            }
+            if matches(nwBrowserRegex, in: stripped) {
+                matchedNWBrowsers.insert(rel)
+                if !allowedNWBrowserFiles.contains(rel) {
+                    violations.append("\(rel): forbidden direct NWBrowser — route via PeripheralKeys.lanDiscovery")
+                }
+            }
+            if matches(bonjourBrowserRegex, in: stripped) {
+                matchedBonjourBrowsers.insert(rel)
+                if !allowedBonjourBrowserFiles.contains(rel) {
+                    violations.append("\(rel): forbidden direct LanBonjourBrowser — resolve PeripheralKeys.lanDiscovery from appScope")
+                }
+            }
+        }
+
+        for stale in allowedNetworkImportFiles.subtracting(matchedNetworkImports) {
+            violations.append("\(stale): stale Network import allowlist entry")
+        }
+        for stale in allowedPathMonitorFiles.subtracting(matchedPathMonitors) {
+            violations.append("\(stale): stale NWPathMonitor allowlist entry")
+        }
+        for stale in allowedNWBrowserFiles.subtracting(matchedNWBrowsers) {
+            violations.append("\(stale): stale NWBrowser allowlist entry")
+        }
+        for stale in allowedBonjourBrowserFiles.subtracting(matchedBonjourBrowsers) {
+            violations.append("\(stale): stale LanBonjourBrowser allowlist entry")
+        }
+
+        #expect(
+            observedSheetDiscoveryUsage,
+            "Guard must observe LanConnectSheet.swift consuming PeripheralKeys.lanDiscovery (non-vacuous check)"
+        )
+        #expect(
+            observedAppModelRuntimeBinding,
+            "Guard must observe AppModel+Runtime.swift calling bindAppRuntimeTransitions (non-vacuous check)"
+        )
+        #expect(
+            violations.isEmpty,
+            "iOS Wave A AppRuntime/LanDiscovery boundary violated:\n\(violations.joined(separator: "\n"))"
         )
     }
 }

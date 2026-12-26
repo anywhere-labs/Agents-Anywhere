@@ -102,6 +102,8 @@ import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
+import dev.agentsanywhere.v3.core.services.AppRuntimeService
+import dev.agentsanywhere.v3.core.services.LanDiscoveryService
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -124,7 +126,12 @@ import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
 import dev.agentsanywhere.v3.debug.DebugDemoSeeder
+import dev.agentsanywhere.v3.platform.AndroidAppRuntimeService
+import dev.agentsanywhere.v3.platform.AndroidLanDiscoveryService
 import dev.agentsanywhere.v3.platform.AndroidTelemetryHost
+import dev.agentsanywhere.v3.platform.AppRuntimeController
+import dev.agentsanywhere.v3.platform.AppRuntimeLifecycleHost
+import dev.agentsanywhere.v3.platform.AppRuntimeWiring
 import dev.agentsanywhere.v3.platform.AppUpdateCoordinator
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.agentsanywhere.v3.security.AppStateDeviceTrustHost
@@ -178,6 +185,8 @@ class AppState(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     kvStorage: KvStorageService? = null,
+    appRuntime: AppRuntimeService? = null,
+    lanDiscovery: LanDiscoveryService? = null,
 ) {
     /** Root `cordis-lite` lifecycle tree: `appScope -> accountScope -> conversationScope`. */
     val appScope: Scope = Scope.root(
@@ -208,6 +217,8 @@ class AppState(
         secretStore = SecureStoreAdapter(secureStore, ioDispatcher = ioDispatcher),
         clock = SystemClockService(),
         kvStorage = kvStorage ?: AndroidConfigMigrations.defaultKvStorage(app, ioDispatcher),
+        appRuntime = appRuntime ?: AndroidAppRuntimeService(app),
+        lanDiscovery = lanDiscovery ?: AndroidLanDiscoveryService(app),
     )
     val localConfigService: LocalConfigDomain = AndroidConfigMigrations
         .createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
@@ -262,7 +273,7 @@ class AppState(
         host = AppStateDeviceTrustHost(this),
         ioDispatcher = ioDispatcher,
     )
-    private val workspaceSync: WorkspaceSyncController = WorkspaceSyncController(
+    internal val workspaceSync: WorkspaceSyncController = WorkspaceSyncController(
         host = AppStateWorkspaceSyncHost(this, ioDispatcher),
         ioDispatcher = ioDispatcher,
     )
@@ -276,7 +287,7 @@ class AppState(
     internal val notificationCoordinator: NotificationAndLiveUpdateCoordinator = NotificationAndLiveUpdateCoordinator(
         host = AppStateNotificationHost(this),
     )
-    private val keepAliveCoordinator: BackgroundKeepAliveCoordinator = BackgroundKeepAliveCoordinator(
+    internal val keepAliveCoordinator: BackgroundKeepAliveCoordinator = BackgroundKeepAliveCoordinator(
         state = this,
         ioDispatcher = ioDispatcher,
         onStopAllWatchersAndStreams = {
@@ -466,7 +477,7 @@ class AppState(
     var onboardingCompleted by mutableStateOf(localConfigService.get(ClientConfigKeys.appOnboardingSeen)); private set
     var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
-    var connectivityEpoch by mutableIntStateOf(0); private set
+    var connectivityEpoch by mutableIntStateOf(0); internal set
 
     // Active conversation AAP metadata + Tool context + Checklist Todo
     var activeSession by mutableStateOf<AapSession?>(null); internal set
@@ -543,13 +554,12 @@ class AppState(
     internal val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
     internal val manualInterrupts = ManualInterruptTracker(clock = peripheralServices.clock)
     internal val watchNotificationTracker = SessionWatchNotificationTracker()
-    private var backgroundedAtMs: Long? = null
+    internal val appRuntimeController: AppRuntimeController = AppRuntimeController(this)
     private var lastProfileSyncAccountKey: String? = null
     private var lastProfileSyncAtMs: Long = 0L
     internal var probedWebOriginServerUrl: String? = null
     var serverWebOrigin by mutableStateOf<String?>(null); internal set
     @Volatile internal var isAppForegrounded = true
-    @Volatile private var hasEnteredBackground = false
 
     private val conversationRuntime: ConversationRuntimeController = ConversationRuntimeController(
         host = AppStateConversationRuntimeHost(this),
@@ -740,6 +750,17 @@ class AppState(
         }
         telemetry.start()
         initAppUpdater()
+        AppRuntimeWiring.attach(
+            appScope = appScope,
+            runtime = peripheralServices.appRuntime,
+            clock = peripheralServices.clock,
+            dispatcher = mainDispatcher,
+            host = AppRuntimeLifecycleHost(
+                onForeground = { onForeground() },
+                onBackground = { onBackground() },
+                onNetworkAvailable = { onNetworkAvailable() },
+            ),
+        )
         accountLifecycleCoordinator.start()
         authResolved = true
         appScope.launch {
@@ -774,39 +795,9 @@ class AppState(
 
     internal fun evaluateBackgroundKeepAlive() = keepAliveCoordinator.evaluateBackgroundKeepAlive()
 
-    // ── Lifecycle (`8c18f8eca` + `e868433ff` + `a46cf8752`: seamless foreground resume & on-demand FGS keep-alive) ──
+    // ── Lifecycle (`AppRuntimeController` driven by Layer 2 `AppRuntimeService`) ──
 
-    fun onForeground() {
-        isAppForegrounded = true
-        publishPushRuntimeSnapshot()
-        keepAliveCoordinator.onForegroundReset()
-        if (debugDemoActive) return
-        telemetry.onForeground()
-        resumePendingApkInstallIfPermitted(webPool.currentActivityOrApp)
-        if (hasEnteredBackground) {
-            maybeRunPeriodicUpdateCheckOnForeground()
-        }
-        if (!canEnterWorkspace) return
-        // Match iOS `handleForegroundWake`: only recover connections when returning from background,
-        // never cancel the initial cold-start handshake that `onAuthStateChanged` just launched.
-        if (!hasEnteredBackground) {
-            evaluateBackgroundKeepAlive()
-            return
-        }
-        hasEnteredBackground = false
-        val awayDurationMs = backgroundedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L
-        backgroundedAtMs = null
-        // Surface Reconnecting / Syncing feedback IMMEDIATELY before the 4s tunnel health check starts.
-        prepareConversationForForegroundResume(awayDurationMs)
-        evaluateBackgroundKeepAlive()
-        if (isSignedInCloud) {
-            syncAccountProfile(force = false)
-            syncPushPreferencesFromServer(force = false)
-        }
-        launchInAccountScope {
-            recoverConnections(forceWatcherRestart = true, awayDurationMs = awayDurationMs)
-        }
-    }
+    fun onForeground() = appRuntimeController.onForeground()
 
     fun onActivityResumed(activityContext: Context) {
         if (debugDemoActive) return
@@ -814,73 +805,9 @@ class AppState(
     }
 
     /** Immediately wakes watch streams & refreshes projects on Android network recovery. */
-    fun onNetworkAvailable() {
-        if (!isAppForegrounded || debugDemoActive || !canEnterWorkspace) return
-        launchInAccountScope {
-            recoverConnections(forceWatcherRestart = true, awayDurationMs = 0L)
-        }
-    }
+    fun onNetworkAvailable() = appRuntimeController.onNetworkAvailable()
 
-    private suspend fun recoverConnections(forceWatcherRestart: Boolean, awayDurationMs: Long) {
-        val (alive, pruned) = coroutineScope {
-            val controlTask = async { if (isSignedInCloud) control.checkConnection(4_000L) else true }
-            val tunnelsTask = async { tunnelPool.checkAllConnections(4_000L) }
-            controlTask.await() to tunnelsTask.await()
-        }
-        if (isSignedInCloud && (!alive || !workspaceSync.isControlWatchActive || devicesError != null)) {
-            startControlPlaneSync()
-        } else {
-            if (isSignedInCloud && pruned.isNotEmpty()) {
-                scope.launch { refreshAllSessions() }
-            }
-            syncDeviceWatchers(forceRebuild = forceWatcherRestart || pruned.isNotEmpty())
-            refreshAllDeviceProjects()
-        }
-        // Re-probe any offline/pruned direct LAN peers and refresh jump host peer lists.
-        for (peer in lanDirectPeers) {
-            val runtime = lanRuntimeById[peer.peerDeviceId]
-            if (peer.peerDeviceId in pruned || runtime == null || runtime.status != LanPeerConnectionStatus.ONLINE) {
-                connectLanDirectPeer(peer.peerDeviceId, forceRefresh = peer.peerDeviceId in pruned)
-            } else {
-                scope.launch { refreshLanJumpPeers(peer.peerDeviceId) }
-            }
-        }
-        val current = destination
-        if (current is PrimaryDestination.Conversation) {
-            handleConversationConnectivityRecovery(
-                deviceId = current.deviceId,
-                sessionId = current.sessionId,
-                deviceTunnelPruned = current.deviceId in pruned,
-                awayDurationMs = awayDurationMs,
-            )
-        }
-        connectivityEpoch += 1
-        evaluateBackgroundKeepAlive()
-    }
-
-    fun onBackground() {
-        isAppForegrounded = false
-        publishPushRuntimeSnapshot()
-        hasEnteredBackground = true
-        backgroundedAtMs = System.currentTimeMillis()
-        if (debugDemoActive) return
-        telemetry.onBackground()
-        // Always stop low-priority device settings/projects watchers in background.
-        workspaceSync.stopDeviceSettingsWatchersOnly()
-
-        // If on-demand Foreground Service is active (running Agent, pending approval, or open remote terminal),
-        // keep active conversation watch, terminal duplex stream, and session status streams alive so the
-        // Live Update stays real-time and automatically steps down 60s after work finishes.
-        if (keepAliveCoordinator.shouldKeepSocketsAliveInBackground()) {
-            keepAliveCoordinator.cancelBackgroundIdleClose()
-            return
-        }
-
-        // Otherwise stop sidebar session watchers immediately and release idle sockets after the 30s grace window
-        // (keeps brief photo-picker / Custom Tabs / notification shade hops instantaneous).
-        workspaceSync.stopAllWatchLoopsForBackground()
-        keepAliveCoordinator.scheduleBackgroundIdleClose()
-    }
+    fun onBackground() = appRuntimeController.onBackground()
 
     // ── Authentication (single authoritative entry via `accountLifecycleCoordinator` -> `accountSessionService`) ──
 
@@ -1434,10 +1361,10 @@ class AppState(
     internal fun stopConversationWatch(clearState: Boolean) =
         conversationRuntime.stopWatch(clearState = clearState)
 
-    private fun prepareConversationForForegroundResume(awayDurationMs: Long) =
+    internal fun prepareConversationForForegroundResume(awayDurationMs: Long) =
         conversationRuntime.prepareForForegroundResume(awayDurationMs)
 
-    private fun handleConversationConnectivityRecovery(
+    internal fun handleConversationConnectivityRecovery(
         deviceId: String,
         sessionId: String,
         deviceTunnelPruned: Boolean,
@@ -1795,10 +1722,10 @@ class AppState(
 
     private fun initAppUpdater() = appUpdateCoordinator.start()
 
-    private fun resumePendingApkInstallIfPermitted(context: Context) =
+    internal fun resumePendingApkInstallIfPermitted(context: Context) =
         appUpdateCoordinator.resumePendingApkInstallIfPermitted(context)
 
-    private fun maybeRunPeriodicUpdateCheckOnForeground() =
+    internal fun maybeRunPeriodicUpdateCheckOnForeground() =
         appUpdateCoordinator.maybeRunPeriodicUpdateCheckOnForeground()
 
     fun checkForAppUpdates(manual: Boolean = true) = appUpdateCoordinator.checkForAppUpdates(manual)

@@ -18,7 +18,7 @@ class ArchitectureRatchetTest {
         private const val NEW_FILE_MAX_LINES = 1000
 
         private val LEGACY_CEILINGS: Map<String, Int> = mapOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1860,
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1810,
             "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt" to 2320,
             "app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt" to 2280,
             "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt" to 2120,
@@ -520,6 +520,102 @@ class ArchitectureRatchetTest {
         assertTrue(
             violations.isEmpty(),
             "Android Gate 4 (Core Unmanaged-Task Lifecycle Gate) violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    /**
+     * Wave A Boundary Gate: `App.kt`, `AppState.kt`, `ui/` views, and all non-driver `:app` files
+     * must NEVER touch `ConnectivityManager`, `ProcessLifecycleOwner`, `NsdManager`, or
+     * `LanNsdDiscovery` directly — route through Layer 2 `AppRuntimeService` & `LanDiscoveryService`.
+     */
+    @Test
+    fun appRuntimeAndLanDiscoveryBoundaryHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val appMainDir = File(androidRoot, "app/src/main")
+        assertTrue(appMainDir.isDirectory)
+        val appFiles = appMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .sortedBy { it.invariantSeparatorsPath }
+            .toList()
+        assertTrue(appFiles.size > 30, "Expected > 30 Android :app Kotlin files, found ${appFiles.size}")
+
+        val allowedRuntimeDriverFiles = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/platform/AndroidAppRuntimeService.kt",
+        )
+        val allowedNsdManagerFiles = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/platform/LanNsdDiscovery.kt",
+        )
+        val allowedLanNsdWrapperFiles = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/platform/LanNsdDiscovery.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/platform/AndroidLanDiscoveryService.kt",
+        )
+
+        val runtimeOsRegex = Regex("""\b(?:ConnectivityManager|ProcessLifecycleOwner)\b""")
+        val nsdManagerRegex = Regex("""\bNsdManager\b""")
+        val lanNsdClassRegex = Regex("""\bLanNsdDiscovery\b""")
+
+        val violations = mutableListOf<String>()
+        val matchedRuntimeDrivers = mutableSetOf<String>()
+        val matchedNsdDrivers = mutableSetOf<String>()
+        val matchedLanNsdWrappers = mutableSetOf<String>()
+        var observedPeripheralLanDiscoveryUsage = false
+        var observedAppRuntimeWiring = false
+
+        for (file in appFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/ui/AddLanDeviceSheet.kt" &&
+                stripped.contains("PeripheralKeys.lanDiscovery")
+            ) {
+                observedPeripheralLanDiscoveryUsage = true
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" &&
+                stripped.contains("AppRuntimeWiring.attach")
+            ) {
+                observedAppRuntimeWiring = true
+            }
+            if (runtimeOsRegex.containsMatchIn(stripped)) {
+                matchedRuntimeDrivers += rel
+                if (rel !in allowedRuntimeDriverFiles) {
+                    violations += "$rel: forbidden direct ConnectivityManager/ProcessLifecycleOwner — route via PeripheralKeys.appRuntime"
+                }
+            }
+            if (nsdManagerRegex.containsMatchIn(stripped)) {
+                matchedNsdDrivers += rel
+                if (rel !in allowedNsdManagerFiles) {
+                    violations += "$rel: forbidden direct NsdManager — route via PeripheralKeys.lanDiscovery"
+                }
+            }
+            if (lanNsdClassRegex.containsMatchIn(stripped)) {
+                matchedLanNsdWrappers += rel
+                if (rel !in allowedLanNsdWrapperFiles) {
+                    violations += "$rel: forbidden direct LanNsdDiscovery — resolve PeripheralKeys.lanDiscovery from appScope"
+                }
+            }
+        }
+
+        for (stale in allowedRuntimeDriverFiles - matchedRuntimeDrivers) {
+            violations += "$stale: stale runtime driver allowlist entry"
+        }
+        for (stale in allowedNsdManagerFiles - matchedNsdDrivers) {
+            violations += "$stale: stale NsdManager driver allowlist entry"
+        }
+        for (stale in allowedLanNsdWrapperFiles - matchedLanNsdWrappers) {
+            violations += "$stale: stale LanNsdDiscovery allowlist entry"
+        }
+
+        assertTrue(
+            observedPeripheralLanDiscoveryUsage,
+            "Guard must observe AddLanDeviceSheet.kt consuming PeripheralKeys.lanDiscovery (non-vacuous check)",
+        )
+        assertTrue(
+            observedAppRuntimeWiring,
+            "Guard must observe AppState.kt wiring AppRuntimeWiring.attach (non-vacuous check)",
+        )
+        assertTrue(
+            violations.isEmpty(),
+            "Android Wave A AppRuntime/LanDiscovery boundary violated:\n${violations.joinToString("\n")}",
         )
     }
 
