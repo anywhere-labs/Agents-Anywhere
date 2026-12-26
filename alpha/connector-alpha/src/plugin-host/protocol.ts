@@ -131,6 +131,7 @@ export interface PluginHostBootstrapMessage {
   readonly instance_id: string;
   readonly safe_mode: boolean;
   readonly data_dir: string;
+  readonly load_default_builtins?: boolean;
   readonly builtin_plugin_dirs?: readonly string[];
   readonly user_plugin_dirs?: readonly string[];
   readonly disabled_plugin_ids?: readonly string[];

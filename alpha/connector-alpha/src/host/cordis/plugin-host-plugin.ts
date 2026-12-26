@@ -21,6 +21,7 @@ export interface PluginHostServiceConfig {
   readonly instanceNonce: string;
   readonly enabled?: boolean;
   readonly initialSafeMode?: boolean;
+  readonly loadDefaultBuiltins?: boolean;
   readonly builtinPluginDirs?: readonly string[];
   readonly userPluginDirs?: readonly string[];
   readonly disabledPluginIds?: readonly string[];
@@ -87,6 +88,7 @@ export class PluginHostService extends Service {
       ...(this._config.initialSafeMode !== undefined
         ? { initialSafeMode: this._config.initialSafeMode }
         : {}),
+      loadDefaultBuiltins: this._config.loadDefaultBuiltins ?? true,
       ...(this._config.builtinPluginDirs !== undefined
         ? { builtinPluginDirs: this._config.builtinPluginDirs }
         : {}),

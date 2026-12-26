@@ -26,6 +26,7 @@ export * from "./host/cloud-client.js";
 export * from "./host/local-router-host.js";
 export * from "./plugin-sdk/index.js";
 export * from "./plugin-host/index.js";
+export * from "./plugins/index.js";
 export * from "./services/device-admin-service.js";
 export * from "./services/local-admin-service.js";
 export * from "./runtime/agents/agent-catalog.js";

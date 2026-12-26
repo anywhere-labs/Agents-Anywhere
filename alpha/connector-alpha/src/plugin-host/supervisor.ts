@@ -48,6 +48,7 @@ export interface PluginHostSupervisorOptions {
   readonly logStore?: LogStore;
   readonly stateDb?: StateDb;
   readonly initialSafeMode?: boolean;
+  readonly loadDefaultBuiltins?: boolean;
   readonly builtinPluginDirs?: readonly string[];
   readonly userPluginDirs?: readonly string[];
   readonly disabledPluginIds?: readonly string[];
@@ -308,6 +309,7 @@ export class PluginHostSupervisor {
       instance_id: this._options.instanceId,
       safe_mode: this._safeMode,
       data_dir: this._options.dataDir,
+      load_default_builtins: this._options.loadDefaultBuiltins ?? false,
       ...(this._options.builtinPluginDirs ? { builtin_plugin_dirs: this._options.builtinPluginDirs } : {}),
       ...(this._options.userPluginDirs ? { user_plugin_dirs: this._options.userPluginDirs } : {}),
       ...(this._options.disabledPluginIds ? { disabled_plugin_ids: this._options.disabledPluginIds } : {}),

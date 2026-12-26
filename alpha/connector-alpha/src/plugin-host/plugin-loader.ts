@@ -17,13 +17,24 @@ import { MeshCallError } from "meshcall";
 import {
   compileSvgToAgentMark,
   PLUGIN_SDK_API_VERSION,
+  validateAgentMark,
+  type AgentMark,
   type CompiledAgentMark,
   type PluginPackageManifest,
 } from "../plugin-sdk/index.js";
 import "./agent-platform-service.js";
 import type { PluginSummary } from "./protocol.js";
 
+/** Pre-packaged Cordis plugin module loaded through the exact same lifecycle as on-disk plugins. */
+export interface BuiltinPluginPackage {
+  readonly manifest: PluginPackageManifest;
+  readonly icon?: AgentMark;
+  readonly iconSvg?: string;
+  readonly plugin: unknown;
+}
+
 export interface PluginLoaderConfig {
+  readonly builtinModules?: readonly BuiltinPluginPackage[];
   readonly builtinDirs?: readonly string[];
   readonly userDirs?: readonly string[];
   readonly safeMode?: boolean;
@@ -36,6 +47,9 @@ interface DiscoveredPlugin {
   readonly dir: string;
   readonly entryPath: string;
   readonly iconPath: string | null;
+  readonly inlinePlugin?: unknown;
+  readonly inlineIcon?: AgentMark;
+  readonly inlineIconSvg?: string;
   readonly source: "builtin" | "user";
 }
 
@@ -229,6 +243,20 @@ export class PluginLoaderService extends Service {
       }
     };
 
+    for (const mod of this._config.builtinModules ?? []) {
+      const id = mod.manifest.id.trim().toLowerCase();
+      if (!id) continue;
+      discovered.set(id, {
+        manifest: { ...mod.manifest, id },
+        dir: "",
+        entryPath: "",
+        iconPath: null,
+        inlinePlugin: mod.plugin,
+        ...(mod.icon ? { inlineIcon: mod.icon } : {}),
+        ...(mod.iconSvg ? { inlineIconSvg: mod.iconSvg } : {}),
+        source: "builtin",
+      });
+    }
     for (const dir of this._config.builtinDirs ?? []) {
       scanRoot(dir, "builtin");
     }
@@ -321,18 +349,28 @@ export class PluginLoaderService extends Service {
   }
 
   private async _mountRecord(rec: LoadedPluginRecord): Promise<void> {
-    const { manifest, entryPath, iconPath } = rec.discovered;
+    const { manifest, entryPath, iconPath, inlinePlugin, inlineIcon, inlineIconSvg } = rec.discovered;
     try {
       let compiledIcon: CompiledAgentMark | null = null;
       if (iconPath) {
         compiledIcon = compileSvgToAgentMark(readFileSync(iconPath, "utf8"));
+      } else if (inlineIconSvg) {
+        compiledIcon = compileSvgToAgentMark(inlineIconSvg);
+      } else if (inlineIcon) {
+        compiledIcon = validateAgentMark(inlineIcon);
       }
-      const modUrl =
-        rec.reloadCounter > 0
-          ? `${pathToFileURL(entryPath).href}?reload=${rec.reloadCounter}-${Date.now()}`
-          : pathToFileURL(entryPath).href;
-      const imported = (await import(modUrl)) as Record<string, unknown>;
-      const pluginExport = (imported.default ?? imported.plugin ?? imported) as Record<string, unknown>;
+
+      let pluginExport: Record<string, unknown>;
+      if (inlinePlugin !== undefined) {
+        pluginExport = inlinePlugin as Record<string, unknown>;
+      } else {
+        const modUrl =
+          rec.reloadCounter > 0
+            ? `${pathToFileURL(entryPath).href}?reload=${rec.reloadCounter}-${Date.now()}`
+            : pathToFileURL(entryPath).href;
+        const imported = (await import(modUrl)) as Record<string, unknown>;
+        pluginExport = (imported.default ?? imported.plugin ?? imported) as Record<string, unknown>;
+      }
       if (!pluginExport || (typeof pluginExport !== "function" && typeof pluginExport.apply !== "function")) {
         throw new Error(`Plugin "${manifest.id}" entry must export a Cordis plugin (apply function or default function)`);
       }

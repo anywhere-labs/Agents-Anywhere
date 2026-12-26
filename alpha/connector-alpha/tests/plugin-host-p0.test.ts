@@ -284,7 +284,9 @@ test(
     assert.equal(initialHealth.ok, true);
     assert.notEqual(initialHealth.pid, process.pid);
     assert.equal(initialHealth.safe_mode, false);
-    assert.deepEqual(await host.pluginHost!.listPlugins(), []);
+    const loadedBuiltins = await host.pluginHost!.listPlugins();
+    assert.ok(loadedBuiltins.length >= 15, "ConnectorHost must pre-load built-in plugins in Plugin Host");
+    assert.ok(loadedBuiltins.every((p) => p.source === "builtin" && p.status === "loaded"));
 
     // Crash #1: SIGKILL worker -> Supervisor restarts into a new PID while LocalAdmin stays reachable
     const pid1 = initialHealth.pid;

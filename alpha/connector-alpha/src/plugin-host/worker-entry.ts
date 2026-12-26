@@ -14,6 +14,12 @@ import { Context } from "cordis";
 import { Mesh, Router, RouterCredentials, type RunningServer } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE } from "../host/local-router-host.js";
+import {
+  AapStdioPluginService,
+  AcpRuntimePluginService,
+  ConfigUtilsPluginService,
+  createDefaultBuiltinPlugins,
+} from "../plugins/index.js";
 import { dispatchAapStream, dispatchAapUnary, serializeAapError } from "./aap-proxy.js";
 import { AgentPlatformService } from "./agent-platform-service.js";
 import { PluginLoaderService } from "./plugin-loader.js";
@@ -179,7 +185,15 @@ async function main(): Promise<void> {
     }
   });
 
+  // Mount pre-installed support Cordis plugins shared by built-in & third-party Agent plugins.
+  await cordisRoot.use(AcpRuntimePluginService);
+  await cordisRoot.use(ConfigUtilsPluginService, { dataDir: bootstrap.data_dir });
+  await cordisRoot.use(AapStdioPluginService);
+
   const pluginLoader = await cordisRoot.use(PluginLoaderService, {
+    ...(bootstrap.load_default_builtins !== false
+      ? { builtinModules: createDefaultBuiltinPlugins() }
+      : {}),
     ...(bootstrap.builtin_plugin_dirs ? { builtinDirs: bootstrap.builtin_plugin_dirs } : {}),
     ...(bootstrap.user_plugin_dirs ? { userDirs: bootstrap.user_plugin_dirs } : {}),
     safeMode: bootstrap.safe_mode,
