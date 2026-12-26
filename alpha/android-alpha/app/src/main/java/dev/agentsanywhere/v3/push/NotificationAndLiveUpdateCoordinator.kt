@@ -15,6 +15,8 @@ import dev.agentsanywhere.v3.core.push.NotificationPolicy
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.LiveActivitySyncState
+import dev.agentsanywhere.v3.core.services.LocalNotificationEvent
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,15 +55,16 @@ internal class NotificationAndLiveUpdateCoordinator(
     }
 
     fun wirePushRuntimeBridge() {
+        val rootScope = host.appScope()
+        host.notificationService.watchPushToken(rootScope) { update ->
+            launchOn(rootScope) {
+                host.onPushRegistrationIdReceived(update.token)
+                syncPush()
+            }
+        }
         host.attachPushRuntimeBridge(
-            onRegistrationId = { regId ->
-                launchOn(host.appScope()) {
-                    host.onPushRegistrationIdReceived(regId)
-                    syncPush()
-                }
-            },
             onDestinationOpened = { dest ->
-                launchOn(host.appScope()) { host.handlePushDestination(dest) }
+                launchOn(rootScope) { host.handlePushDestination(dest) }
             },
         )
         publishPushRuntimeSnapshot()
@@ -339,29 +342,26 @@ internal class NotificationAndLiveUpdateCoordinator(
                     } else {
                         null
                     }
-                    if (!host.claimNotificationDedup(
-                            eventId = candidate.eventId,
-                            fallbackKey = fallbackKey,
-                            secondaryTurnKey = secondaryTurnKey,
-                        )
-                    ) {
-                        continue
-                    }
-
-                    host.notifySessionEvent(
+                    val event = LocalNotificationEvent(
+                        eventId = candidate.eventId,
+                        dedupFallbackKey = fallbackKey,
+                        secondaryTurnKey = secondaryTurnKey,
                         deviceId = deviceId,
                         deviceName = deviceName,
                         deviceColor = deviceColor,
                         sessionId = session.id,
                         agentId = session.agent.id,
                         agentName = session.agent.title,
-                        encrypted = encrypted,
-                        kind = kind,
-                        rawTitle = title,
+                        eventType = candidate.eventType.wire,
+                        title = title,
+                        encryptedDevice = encrypted,
                         interactionId = candidate.interactionId,
                         interactionTitle = candidate.interactionTitle,
                         playSound = decision.playSound,
                     )
+                    launchOn(host.appScope()) {
+                        host.notificationService.deliverLocal(event)
+                    }
                 }
             }
         }
@@ -432,10 +432,14 @@ internal class NotificationAndLiveUpdateCoordinator(
 
     fun syncLiveUpdateFromMerged() {
         if (!host.liveUpdatesEnabled) {
-            host.dismissLiveUpdates(
-                keepForegroundNotification = host.keepAliveServiceActive && host.hasActiveTerminal,
-                hasActiveTerminal = host.hasActiveTerminal,
-            )
+            val keepFg = host.keepAliveServiceActive && host.hasActiveTerminal
+            val activeTerminal = host.hasActiveTerminal
+            launchOn(host.appScope()) {
+                host.notificationService.dismissLiveActivity(
+                    keepForegroundNotification = keepFg,
+                    hasActiveTerminal = activeTerminal,
+                )
+            }
             host.evaluateBackgroundKeepAlive()
             return
         }
@@ -560,11 +564,14 @@ internal class NotificationAndLiveUpdateCoordinator(
             sessions = entriesByKey.values.toList(),
             pinnedKeyOverride = effectivePinnedKey,
         )
-        host.updateLiveUpdatesMulti(
+        val syncState = LiveActivitySyncState.fromMultiState(
             state = multiState,
             keepForegroundNotification = host.keepAliveServiceActive,
             hasActiveTerminal = host.hasActiveTerminal,
         )
+        launchOn(host.appScope()) {
+            host.notificationService.syncLiveActivity(syncState)
+        }
         host.evaluateBackgroundKeepAlive()
     }
 

@@ -107,6 +107,7 @@ import dev.agentsanywhere.v3.core.services.AppRuntimeService
 import dev.agentsanywhere.v3.core.services.CacheStorageKeyValidator
 import dev.agentsanywhere.v3.core.services.CacheStorageService
 import dev.agentsanywhere.v3.core.services.LanDiscoveryService
+import dev.agentsanywhere.v3.core.services.NotificationService
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -155,6 +156,7 @@ import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.agentsanywhere.v3.topology.LanTopologyController
 import dev.agentsanywhere.v3.topology.ScopedLanDeviceRouteResolver
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
+import dev.agentsanywhere.v3.push.AndroidNotificationService
 import dev.agentsanywhere.v3.push.AppStateNotificationHost
 import dev.agentsanywhere.v3.push.BackgroundKeepAliveCoordinator
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
@@ -191,6 +193,7 @@ class AppState(
     appRuntime: AppRuntimeService? = null,
     lanDiscovery: LanDiscoveryService? = null,
     cacheStorage: CacheStorageService? = null,
+    notificationService: NotificationService? = null,
 ) {
     /** Root `cordis-lite` lifecycle tree: `appScope -> accountScope -> conversationScope`. */
     val appScope: Scope = Scope.root(
@@ -215,6 +218,7 @@ class AppState(
     internal var cacheHydrationJob: Job? = null
 
     val secureStore = KeystoreSecureStore(app)
+    val liveUpdates = LiveUpdateManager(app)
     val peripheralServices = mountPeripheralServices(
         scope = appScope,
         http = OkHttpService(ioDispatcher = ioDispatcher),
@@ -224,7 +228,12 @@ class AppState(
         appRuntime = appRuntime ?: AndroidAppRuntimeService(app),
         lanDiscovery = lanDiscovery ?: AndroidLanDiscoveryService(app),
         cacheStorage = cacheStorage ?: AndroidFileCacheStorageService(app),
+        notification = notificationService ?: AndroidNotificationService(app, liveUpdates).also { driver ->
+            appScope.effect { driver.close() }
+        },
     )
+    val notificationService: NotificationService
+        get() = peripheralServices.notification
     val localConfigService: LocalConfigDomain = AndroidConfigMigrations
         .createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
         .also { AndroidConfigMigrations.migrateLegacyDraftsIfNeeded(app, it) }
@@ -235,7 +244,6 @@ class AppState(
     val identityStore = ClientIdentityStore(secureStore)
     val auth = AuthSession.fromScope(appScope, fallbackSecureStore = secureStore)
     val accountSessionService = AccountSessionService(appScope, auth, peripheralServices.clock)
-    val liveUpdates = LiveUpdateManager(app)
 
     val telemetry = AndroidTelemetryHost(
         app = app,
@@ -1258,7 +1266,7 @@ class AppState(
     fun openConversation(deviceId: String, sessionId: String) {
         activeMenu = null
         drawerOpen = false
-        liveUpdates.cancelSessionEvent(deviceId, sessionId)
+        appScope.launch { notificationService.dismiss(listOf("$deviceId::$sessionId")) }
         notificationCoordinator.recordSessionOpened(deviceId, sessionId)
         activateEncryptedDevice(deviceId)
         val dest = PrimaryDestination.Conversation(deviceId, sessionId)

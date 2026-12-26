@@ -9,6 +9,7 @@ let package = Package(
     ],
     products: [
         .library(name: "AAClientCore", targets: ["AAClientCore"]),
+        .library(name: "AAAppleNotificationSupport", targets: ["AAAppleNotificationSupport"]),
     ],
     dependencies: [
         .package(name: "MeshCall", path: "../../Vendor/meshcall-swift"),
@@ -23,9 +24,18 @@ let package = Package(
                 .copy("PrivacyInfo.xcprivacy"),
             ]
         ),
+        .target(
+            name: "AAAppleNotificationSupport",
+            dependencies: [
+                "AAClientCore",
+            ]
+        ),
         .testTarget(
             name: "AAClientCoreTests",
-            dependencies: ["AAClientCore"]
+            dependencies: [
+                "AAClientCore",
+                "AAAppleNotificationSupport",
+            ]
         ),
     ]
 )

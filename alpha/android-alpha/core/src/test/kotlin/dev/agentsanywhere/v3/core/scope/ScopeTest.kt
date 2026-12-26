@@ -526,5 +526,47 @@ class ScopeTest {
         root.effect { lateEffectDone.complete(Unit) }
         advanceUntilIdle()
         assertTrue(lateEffectDone.isCompleted)
+        root.awaitLateCleanupsForTest()
+        assertEquals(0, root.activeLateCleanupCountForTest)
+        assertFalse(root.hasActivePostDisposeScopeForTest)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `17 late effect on disposed root scope runs strictly once and closes bounded cleanup scope with zero lingering coroutines`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val root = Scope.root("disposed-root-late-effect", dispatcher = dispatcher)
+        root.dispose()
+        advanceUntilIdle()
+
+        assertFalse(root.isInternalRunnerActiveForTest)
+        assertEquals(0, root.activeLateCleanupCountForTest)
+        assertFalse(root.hasActivePostDisposeScopeForTest)
+
+        val runs = AtomicInteger(0)
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val manualDisposer = root.effect {
+            runs.incrementAndGet()
+            entered.complete(Unit)
+            gate.await()
+        }
+
+        // Calling returned no-op disposer must not re-run the late effect.
+        manualDisposer()
+        advanceUntilIdle()
+        assertTrue(entered.isCompleted)
+        assertEquals(1, runs.get())
+        assertEquals(1, root.activeLateCleanupCountForTest, "In-flight late cleanup must be tracked")
+        assertTrue(root.hasActivePostDisposeScopeForTest)
+
+        // Release late cleanup -> bounded postDisposeScope closes immediately with zero residual jobs.
+        gate.complete(Unit)
+        advanceUntilIdle()
+        root.awaitLateCleanupsForTest()
+        assertEquals(1, runs.get())
+        assertEquals(0, root.activeLateCleanupCountForTest, "Zero lingering late cleanup jobs allowed")
+        assertFalse(root.hasActivePostDisposeScopeForTest, "Bounded post-dispose scope must cancel & release once drained")
+        assertFalse(root.isInternalRunnerActiveForTest)
     }
 }

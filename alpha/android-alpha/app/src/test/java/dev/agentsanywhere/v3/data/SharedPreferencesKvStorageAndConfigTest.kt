@@ -37,6 +37,7 @@ class SharedPreferencesKvStorageAndConfigTest {
     private class FakeSharedPreferences(
         initial: Map<String, Any?> = emptyMap(),
         sharedBacking: ConcurrentHashMap<String, Any>? = null,
+        var failCommit: Boolean = false,
     ) : SharedPreferences {
         private val store = sharedBacking ?: ConcurrentHashMap<String, Any>()
 
@@ -74,6 +75,7 @@ class SharedPreferencesKvStorageAndConfigTest {
             override fun remove(key: String?) = apply { if (key != null) updates[key] = null }
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean {
+                if (failCommit) return false
                 if (clearAll) store.clear()
                 for ((k, v) in updates) {
                     if (v == null) store.remove(k) else store[k] = v
@@ -346,5 +348,17 @@ class SharedPreferencesKvStorageAndConfigTest {
         assertEquals(expected, coldLoadedLatest)
 
         mainScope.dispose()
+    }
+
+    @Test
+    fun sharedPreferencesKvStorageFlushThrowsIOExceptionWhenCommitReturnsFalse() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val prefs = FakeSharedPreferences(failCommit = true)
+        val storage = SharedPreferencesKvStorage(prefs, ioDispatcher = dispatcher)
+        val failure = runCatching { storage.flush(null) }.exceptionOrNull()
+        assertTrue("Expected IOException when SharedPreferences.Editor.commit() returns false, got $failure", failure is java.io.IOException)
+
+        prefs.failCommit = false
+        storage.flush(null)
     }
 }

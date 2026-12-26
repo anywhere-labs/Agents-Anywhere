@@ -9,16 +9,16 @@ import SwiftUI
 extension AppModel {
     func reportScenePhase(_ phase: ScenePhase) {
         liveActivity.setAppForeground(phase == .active, destination: destination)
-        guard let iosRuntime = appRuntime as? IOSAppRuntimeService else { return }
+        guard let lifecycleReporter = appRuntime as? any AppRuntimeLifecycleReporting else { return }
         switch phase {
         case .active:
-            iosRuntime.updateLifecycle(.foreground)
+            lifecycleReporter.reportLifecycleState(.foreground)
         case .background:
-            iosRuntime.updateLifecycle(.background)
+            lifecycleReporter.reportLifecycleState(.background)
         case .inactive:
             break
         @unknown default:
-            iosRuntime.updateLifecycle(.unknown)
+            lifecycleReporter.reportLifecycleState(.unknown)
         }
     }
 

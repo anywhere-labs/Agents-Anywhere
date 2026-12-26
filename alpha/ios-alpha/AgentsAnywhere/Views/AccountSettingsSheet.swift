@@ -11,7 +11,6 @@ import CryptoKit
 import MeshCall
 import SwiftUI
 import UIKit
-import UserNotifications
 import WebKit
 
 // MARK: - V2 Settings Chrome Primitives

@@ -27,7 +27,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.push.PushAvailability
+import dev.agentsanywhere.v3.core.services.NotificationPermissionState
 import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedNavigationRow
@@ -87,15 +90,18 @@ internal fun NotificationsSettingsPage(state: AppState) {
     val c = UIKit.colors
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var notifPermissionGranted by remember { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
+    val uiScope = rememberCoroutineScope()
+    var notifPermissionState by remember { mutableStateOf(NotificationPermissionState.UNKNOWN) }
+    val notifPermissionGranted = notifPermissionState.canDeliverAlerts
     var ignoringBatteryOpt by remember { mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notifPermissionGranted = granted
+        notifPermissionState = if (granted) NotificationPermissionState.AUTHORIZED else NotificationPermissionState.DENIED
         if (granted) state.updatePushEnabled(true)
     }
 
-    // Hydrate synced notification preferences from server whenever this page opens while signed in.
+    // Hydrate synced notification preferences & OS permission state whenever this page opens.
     LaunchedEffect(Unit) {
+        notifPermissionState = state.notificationService.permissionState()
         state.syncPushPreferencesFromServer(force = true)
     }
 
@@ -103,7 +109,9 @@ internal fun NotificationsSettingsPage(state: AppState) {
     DisposableEffect(lifecycleOwner, ctx) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                notifPermissionGranted = state.liveUpdates.hasNotificationPermission()
+                uiScope.launch {
+                    notifPermissionState = state.notificationService.permissionState()
+                }
                 ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
             }
         }

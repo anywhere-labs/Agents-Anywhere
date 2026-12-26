@@ -13,8 +13,6 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
 import dev.agentsanywhere.v3.core.push.LiveUpdatePlanner
-import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
-import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PushCoordinator
@@ -23,6 +21,11 @@ import dev.agentsanywhere.v3.core.push.PushTokenProvider
 import dev.agentsanywhere.v3.core.push.PushTokenRegistrar
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.FakeNotificationService
+import dev.agentsanywhere.v3.core.services.LocalNotificationEvent
+import dev.agentsanywhere.v3.core.services.PushTokenProviderKind
+import dev.agentsanywhere.v3.core.services.PushTokenUpdate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,15 +52,6 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotificationAndLiveUpdateCoordinatorTest {
-
-    private data class RecordedBanner(
-        val deviceId: String,
-        val sessionId: String,
-        val encrypted: Boolean,
-        val kind: LocalSessionNotificationKind,
-        val rawTitle: String,
-        val playSound: Boolean,
-    )
 
     private class FakePushTokenProvider(
         override val isConfigured: Boolean = true,
@@ -113,6 +107,7 @@ class NotificationAndLiveUpdateCoordinatorTest {
     ) : NotificationAndLiveUpdateHost {
         val rootScope: Scope = Scope.root("app", dispatcher = dispatcher)
         var currentAccountScope: Scope = rootScope.fork("account:acct-a")
+        override val notificationService = FakeNotificationService(clock = FakeClockService())
 
         override fun appScope(): Scope = rootScope
         override fun accountScope(): Scope = currentAccountScope
@@ -154,10 +149,10 @@ class NotificationAndLiveUpdateCoordinatorTest {
         val e2eeDeviceIds = mutableSetOf<String>()
         val persistedPrefs = mutableListOf<Pair<String, NotificationPreferences>>()
         val toasts = mutableListOf<Pair<String, String>>()
-        val banners = mutableListOf<RecordedBanner>()
-        val liveUpdateStates = mutableListOf<LiveUpdateMultiState>()
+        val banners: List<LocalNotificationEvent> get() = notificationService.deliveredEvents
+        val liveUpdateStates: List<LiveUpdateMultiState>
+            get() = notificationService.liveActivityStates.mapNotNull { it.multiState }
         var privacyConsentPersistedCount: Int = 0
-        var dismissLiveUpdatesCount: Int = 0
         var keepAliveEvalCount: Int = 0
 
         override fun resolveDeviceName(deviceId: String): String =
@@ -181,45 +176,9 @@ class NotificationAndLiveUpdateCoordinatorTest {
         override fun persistPrivacyConsented() { privacyConsentPersistedCount += 1 }
         override fun updatePushRuntimeSnapshot(snapshot: PushRuntimeSnapshot) = Unit
         override fun attachPushRuntimeBridge(
-            onRegistrationId: (String) -> Unit,
             onDestinationOpened: (PushNotificationDestination) -> Unit,
         ) = Unit
         override fun handlePushDestination(dest: PushNotificationDestination) = Unit
-
-        override fun claimNotificationDedup(
-            eventId: String?,
-            fallbackKey: String,
-            secondaryTurnKey: String?,
-        ): Boolean = true
-
-        override fun dismissLiveUpdates(keepForegroundNotification: Boolean, hasActiveTerminal: Boolean) {
-            dismissLiveUpdatesCount += 1
-        }
-
-        override fun updateLiveUpdatesMulti(
-            state: LiveUpdateMultiState,
-            keepForegroundNotification: Boolean,
-            hasActiveTerminal: Boolean,
-        ) {
-            liveUpdateStates += state
-        }
-
-        override fun notifySessionEvent(
-            deviceId: String,
-            deviceName: String,
-            deviceColor: String?,
-            sessionId: String,
-            agentId: String?,
-            agentName: String?,
-            encrypted: Boolean,
-            kind: LocalSessionNotificationKind,
-            rawTitle: String,
-            interactionId: String?,
-            interactionTitle: String?,
-            playSound: Boolean,
-        ) {
-            banners += RecordedBanner(deviceId, sessionId, encrypted, kind, rawTitle, playSound)
-        }
 
         override suspend fun onPushRegistrationIdReceived(regId: String) =
             pushCoordinator.onRegistrationIdReceived(regId)
@@ -440,6 +399,7 @@ class NotificationAndLiveUpdateCoordinatorTest {
 
         // Multi-task Live Updates filters out collaborator & shared-device sessions, keeping only user-me's own task.
         coordinator.syncLiveUpdateFromMerged()
+        runCurrent()
         val multiOff = host.liveUpdateStates.last()
         assertEquals(listOf("sess-mine"), multiOff.visibleSessions.map { it.sessionId })
 
@@ -482,6 +442,7 @@ class NotificationAndLiveUpdateCoordinatorTest {
                 session = sampleAapSession("sess-mine", "idle", "owner", "user-me"),
             ),
         )
+        runCurrent()
         assertEquals(listOf("sess-mine"), host.banners.map { it.sessionId })
 
         // Enabling notifySharedActivity immediately surfaces all shared sessions in unread & Live Updates.
@@ -489,6 +450,7 @@ class NotificationAndLiveUpdateCoordinatorTest {
         assertTrue(coordinator.isSessionUnreadVisible(collaboratorOnOwned))
         assertTrue(coordinator.isSessionUnreadVisible(sharedDeviceSession))
         coordinator.syncLiveUpdateFromMerged()
+        runCurrent()
         val multiOn = host.liveUpdateStates.last()
         assertEquals(
             setOf("sess-collab", "sess-mine", "sess-shared-dev"),
@@ -530,6 +492,7 @@ class NotificationAndLiveUpdateCoordinatorTest {
 
         // Pin the E2EE session -> Live Updates orders it as primary with encrypted = true and redacted key.
         coordinator.togglePinLiveUpdate("dev-e2ee", "sess-secret")
+        runCurrent()
         assertTrue(coordinator.isLiveUpdatePinned("dev-e2ee", "sess-secret"))
         val multi = host.liveUpdateStates.last()
         val primary = multi.primary
@@ -562,14 +525,42 @@ class NotificationAndLiveUpdateCoordinatorTest {
             "dev-lan",
             AapSessionsWatchEvent(type = "session_upsert", session = sampleAapSession("sess-lan", "idle")),
         )
+        runCurrent()
 
         val e2eeBanner = host.banners.first { it.deviceId == "dev-e2ee" }
         val lanBanner = host.banners.first { it.deviceId == "dev-lan" }
-        assertTrue("Cloud E2EE banner must enforce redaction", e2eeBanner.encrypted)
-        assertFalse("LAN banner keeps real details", lanBanner.encrypted)
+        assertTrue("Cloud E2EE banner must enforce redaction", e2eeBanner.encryptedDevice)
+        assertFalse("LAN banner keeps real details", lanBanner.encryptedDevice)
 
         host.rootScope.disposeAsync()
         advanceUntilIdle()
+    }
+
+    @Test
+    fun wirePushRuntimeBridgeSubscribesToNotificationServicePushTokenAndDetachesOnScopeDispose() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val registrar = FakePushTokenRegistrar()
+        val provider = FakePushTokenProvider(isConfigured = true, regId = "jpush-initial")
+        val pushCoordinator = PushCoordinator(registrar = registrar, tokenProvider = provider)
+        val host = FakeNotificationHost(dispatcher, pushCoordinator)
+        host.privacyConsented = true
+        val coordinator = NotificationAndLiveUpdateCoordinator(host)
+
+        coordinator.wirePushRuntimeBridge()
+        assertEquals(1, host.notificationService.activePushTokenWatcherCount)
+
+        host.notificationService.emitPushToken(PushTokenUpdate(PushTokenProviderKind.JPUSH, "jpush-live-token-1"))
+        runCurrent()
+        assertEquals(1, registrar.putTokenCalls.size)
+        assertEquals("jpush-live-token-1", registrar.putTokenCalls.last().second)
+
+        // Disposing rootScope detaches push-token watcher automatically with zero late deliveries.
+        host.rootScope.dispose()
+        advanceUntilIdle()
+        assertEquals(0, host.notificationService.activePushTokenWatcherCount)
+        host.notificationService.emitPushToken(PushTokenUpdate(PushTokenProviderKind.JPUSH, "jpush-late-after-dispose"))
+        runCurrent()
+        assertEquals(1, registrar.putTokenCalls.size)
     }
 
     private fun sampleDevice(id: String, ownership: String) = ListDevicesResponseDeviceRecord(

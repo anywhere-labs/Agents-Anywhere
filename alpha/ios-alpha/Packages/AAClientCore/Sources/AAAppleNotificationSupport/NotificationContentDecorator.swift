@@ -6,6 +6,7 @@
 // and automatically falls back to `UNNotificationAttachment` PNG thumbnails when Communication Notifications
 // are unavailable or disabled by code-signing / entitlements restrictions.
 
+import AAClientCore
 import Foundation
 import UniformTypeIdentifiers
 #if canImport(UserNotifications)

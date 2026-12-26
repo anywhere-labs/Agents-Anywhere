@@ -557,7 +557,10 @@ private fun SettingsRootPage(
     val c = UIKit.colors
     val context = LocalContext.current
     val trustedCount = remember(state.trustStoreRevision) { state.trustStore.all().size }
-    val notifGranted = remember(state.pushState) { state.liveUpdates.hasNotificationPermission() }
+    var notifGranted by remember { mutableStateOf(true) }
+    LaunchedEffect(state.pushState) {
+        notifGranted = state.notificationService.permissionState().canDeliverAlerts
+    }
     val availability = state.pushState.availability(
         userEnabled = state.pushEnabled && state.privacyConsented,
         osPermissionGranted = notifGranted,

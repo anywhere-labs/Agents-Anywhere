@@ -10,6 +10,7 @@
 // - `AA_DEBUG_APPEARANCE`: `light` | `dark` | `system`
 
 #if DEBUG
+import AAAppleNotificationSupport
 import AAClientCore
 import Foundation
 

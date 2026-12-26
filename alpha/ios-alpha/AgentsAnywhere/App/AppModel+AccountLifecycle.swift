@@ -11,7 +11,6 @@
 
 import AAClientCore
 import Foundation
-import UserNotifications
 
 @MainActor
 extension AppModel {
@@ -331,7 +330,8 @@ extension AppModel {
         self.notificationDedup.removeAll()
         self.lastPublishedBadgeCount = nil
         self.hasRecordedPushTelemetryThisSession = false
-        Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
+        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
+        Task { await notifService.setBadgeCount(0) }
         self.destination = .newSession()
         self.devicesLoaded = false
         self.devicesError = nil

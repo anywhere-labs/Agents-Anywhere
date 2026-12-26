@@ -3,7 +3,6 @@
 
 import AAClientCore
 import Foundation
-import UserNotifications
 
 @MainActor
 extension AppModel {
@@ -14,7 +13,7 @@ extension AppModel {
         isLanOnlyMode || isLanDirectDevice(deviceID)
     }
 
-    /// True when local-only `UNUserNotificationCenter` banners and local Live Activities must redact content.
+    /// True when local-only notification banners and local Live Activities must redact content.
     /// - Cloud E2EE device (`modeHint == "encrypted"` && not LAN-direct): `true` (strict E2EE redline).
     /// - Local LAN direct device: `false` (shows real titles, details, agent icon, and session deep links!).
     func shouldRedactLocalNotification(for deviceID: String) -> Bool {
@@ -77,6 +76,11 @@ extension AppModel {
 
     func handleAPNsDeviceToken(_ tokenData: Data) async {
         await push.setAPNsDeviceToken(tokenData)
+        await syncPushRegistration()
+    }
+
+    func handleAPNsHexToken(_ hexToken: String) async {
+        await push.setAPNsHexToken(hexToken)
         await syncPushRegistration()
     }
 
@@ -261,8 +265,9 @@ extension AppModel {
         )
         guard lastPublishedBadgeCount != count else { return }
         lastPublishedBadgeCount = count
+        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
         Task {
-            try? await UNUserNotificationCenter.current().setBadgeCount(count)
+            await notifService.setBadgeCount(count)
         }
     }
 
@@ -417,35 +422,30 @@ extension AppModel {
                 title: title,
                 body: bodySubject
             )
-            guard notificationDedup.claim(eventID: alert.eventID, legacyKey: legacyKey) else {
-                continue
-            }
-            if alert.kind == .complete || alert.kind == .error {
-                _ = notificationDedup.claimTurnCompletionBridge(
-                    deviceID: deviceID,
-                    sessionID: localEncrypted ? nil : session.sessionID,
-                    eventType: alert.kind.pushEventType
-                )
-            }
-
             let playSound = SessionNotificationPolicy.shouldPlaySound(kind: alert.kind, prefs: prefs)
+            let event = LocalNotificationEvent(
+                eventID: alert.eventID,
+                dedupFallbackKey: legacyKey,
+                deviceID: deviceID,
+                deviceName: deviceName,
+                deviceColor: resolvedColor,
+                sessionID: localEncrypted ? nil : session.sessionID,
+                agentID: localEncrypted ? nil : session.agent,
+                agentName: localEncrypted ? nil : agentDisplay,
+                eventType: alert.kind.pushEventType,
+                title: title,
+                body: bodySubject,
+                encryptedDevice: localEncrypted,
+                interactionID: localEncrypted ? nil : alert.interactionID,
+                interactionTitle: localEncrypted ? nil : alert.interactionTitle,
+                interactionRole: localEncrypted ? nil : alert.interactionRole,
+                blocking: localEncrypted ? nil : alert.blocking,
+                playSound: playSound,
+                forceForegroundBanner: false
+            )
+            let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
             Task {
-                try? await LocalNotificationDispatcher.postSessionAlert(
-                    title: title,
-                    body: bodySubject,
-                    deviceID: deviceID,
-                    sessionID: localEncrypted ? nil : session.sessionID,
-                    eventType: alert.kind.pushEventType,
-                    encryptedDevice: localEncrypted,
-                    agentID: localEncrypted ? nil : session.agent,
-                    deviceColor: resolvedColor,
-                    eventID: alert.eventID,
-                    interactionID: localEncrypted ? nil : alert.interactionID,
-                    interactionRole: localEncrypted ? nil : alert.interactionRole,
-                    blocking: localEncrypted ? nil : alert.blocking,
-                    soundEnabled: playSound,
-                    forceForegroundBanner: false
-                )
+                _ = await notifService.deliverLocal(event)
             }
         }
         return true
@@ -472,5 +472,13 @@ extension AppModel {
             },
             explicitInteractionAlerts: explicitInteractionAlerts
         )
+        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
+        let summaryState = LiveActivitySyncState(
+            enabled: liveActivitiesEnabled,
+            activeSessionCount: mergedSessions.count
+        )
+        Task {
+            _ = await notifService.syncLiveActivity(summaryState)
+        }
     }
 }

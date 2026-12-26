@@ -5,7 +5,6 @@
 import AAClientCore
 import SwiftUI
 import UIKit
-import UserNotifications
 
 struct NotificationsSettingsPage: View {
     @Bindable var model: AppModel
@@ -13,7 +12,7 @@ struct NotificationsSettingsPage: View {
 
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
-    @State private var authStatus: UNAuthorizationStatus = .notDetermined
+    @State private var authStatus: NotificationPermissionState = .notDetermined
 
     private var anyAlertChannelEnabled: Bool {
         model.pushEnabledByUser || model.liveActivitiesEnabled
@@ -300,10 +299,11 @@ struct NotificationsSettingsPage: View {
 
     private var systemPermissionText: String {
         switch authStatus {
-        case .authorized, .provisional, .ephemeral: return "已允许"
+        case .authorized, .provisional: return "已允许"
         case .denied: return "已在系统设置关闭"
         case .notDetermined: return "尚未请求"
-        @unknown default: return "未知"
+        case .unsupported: return "当前设备不支持"
+        case .unknown: return "未知"
         }
     }
 
@@ -319,7 +319,6 @@ struct NotificationsSettingsPage: View {
     }
 
     private func refreshAuthorizationStatus() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        authStatus = settings.authorizationStatus
+        authStatus = await model.notificationService.permissionState()
     }
 }

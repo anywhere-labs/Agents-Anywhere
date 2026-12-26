@@ -9,7 +9,7 @@ import Foundation
 import Network
 import UIKit
 
-final class IOSAppRuntimeService: AppRuntimeService, @unchecked Sendable {
+final class IOSAppRuntimeService: AppRuntimeService, AppRuntimeLifecycleReporting, @unchecked Sendable {
     private let hub: AppRuntimeStateHub
     private let lock = NSLock()
     private var attached = false
@@ -53,6 +53,10 @@ final class IOSAppRuntimeService: AppRuntimeService, @unchecked Sendable {
     func updateLifecycle(_ next: AppLifecycleState) {
         guard !lock.withLock({ stopped }) else { return }
         hub.updateLifecycle(next)
+    }
+
+    func reportLifecycleState(_ state: AppLifecycleState) {
+        updateLifecycle(state)
     }
 
     private func isActiveMonitor(_ monitor: NWPathMonitor, generation: UInt64) -> Bool {
