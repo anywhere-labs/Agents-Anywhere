@@ -41,46 +41,38 @@ extension AppModel {
 
     func installWorkspaceSyncObserver() {
         let weakBox = WeakAppModelBox(self)
-        kernel.workspaceSyncEngine.setSuspendedProvider {
-            guard Thread.isMainThread else { return false }
-            return MainActor.assumeIsolated { weakBox.value?.isDebugLifecyclePreview == true }
-        }
-        kernel.workspaceSyncEngine.setForegroundProvider {
-            guard Thread.isMainThread else { return true }
-            return MainActor.assumeIsolated { weakBox.value?.isAppInForeground ?? true }
-        }
+        let rootScope = appScope
+        kernel.workspaceSyncEngine.setSuspended(isDebugLifecyclePreview)
+        kernel.workspaceSyncEngine.setLocalSharedDeviceColors(localSharedDeviceColors)
         #if DEBUG
-        kernel.workspaceSyncEngine.setAccessibilityOverride { device in
-            guard Thread.isMainThread else { return nil }
-            return MainActor.assumeIsolated {
-                weakBox.value?.debugDowngradedDeviceID == device.id ? false : nil
-            }
-        }
+        kernel.workspaceSyncEngine.setDeniedAccessibilityDeviceIDs(
+            debugDowngradedDeviceID.map { [$0] } ?? []
+        )
         #endif
-        kernel.workspaceSyncEngine.setCloudDeviceTransform { device in
-            guard Thread.isMainThread else { return device }
-            return MainActor.assumeIsolated { weakBox.value?.applyingLocalSharedColor(device) ?? device }
-        }
-        kernel.workspaceSyncEngine.setEffectiveColorResolver { device, remoteColor in
-            guard Thread.isMainThread else { return remoteColor }
-            return MainActor.assumeIsolated {
-                guard let model = weakBox.value, device.isShared else { return remoteColor }
-                model.remoteSharedDeviceColors[device.id] = remoteColor
-                return model.localSharedDeviceColors[device.id] ?? remoteColor
+        _ = kernel.workspaceSyncEngine.watch(scope: rootScope, emitCurrent: true) { snap in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyWorkspaceSyncSnapshot(snap)
+                }
+            } else {
+                _ = try? rootScope.launchMainActor {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyWorkspaceSyncSnapshot(snap)
+                }
             }
         }
-        _ = kernel.workspaceSyncEngine.watch(scope: appScope, emitCurrent: true) { snap in
+        _ = kernel.workspaceSyncEngine.watchEvents(scope: rootScope) { event in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { weakBox.value?.applyWorkspaceSyncSnapshot(snap) }
+                MainActor.assumeIsolated {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.handleWorkspaceSyncEvent(event)
+                }
             } else {
-                Task { @MainActor in weakBox.value?.applyWorkspaceSyncSnapshot(snap) }
-            }
-        }
-        _ = kernel.workspaceSyncEngine.watchEvents(scope: appScope) { event in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { weakBox.value?.handleWorkspaceSyncEvent(event) }
-            } else {
-                Task { @MainActor in weakBox.value?.handleWorkspaceSyncEvent(event) }
+                _ = try? rootScope.launchMainActor {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.handleWorkspaceSyncEvent(event)
+                }
             }
         }
     }
@@ -102,6 +94,7 @@ extension AppModel {
         if deviceAgentMetadataLoaded != snap.deviceAgentMetadataLoaded {
             deviceAgentMetadataLoaded = snap.deviceAgentMetadataLoaded
         }
+        remoteSharedDeviceColors = snap.remoteSharedDeviceColors
         if devicesLoaded != snap.devicesLoaded { devicesLoaded = snap.devicesLoaded }
         if devicesError != snap.devicesError { devicesError = snap.devicesError }
         workspaceSyncRevision = snap.revision
@@ -133,6 +126,7 @@ extension AppModel {
             if wasShared {
                 localSharedDeviceColors.removeValue(forKey: deviceID)
                 remoteSharedDeviceColors.removeValue(forKey: deviceID)
+                kernel.workspaceSyncEngine.removeSharedDeviceColorState(for: deviceID)
                 currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
             }
             localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope).clearScoped()

@@ -246,7 +246,12 @@ final class AppModel {
     @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
     @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
-    @ObservationIgnored var isDebugLifecyclePreview = false
+    @ObservationIgnored var isDebugLifecyclePreview = false {
+        didSet {
+            kernel.workspaceSyncEngine.setSuspended(isDebugLifecyclePreview)
+            kernel.lanTopology.setSuspended(isDebugLifecyclePreview)
+        }
+    }
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
     private var hasStartedUpdateChecks = false
     var isAppInForeground = true
@@ -414,7 +419,11 @@ final class AppModel {
     /// Preserved across explicit account switch so re-authenticating immediately resumes acceptance.
     var pendingShareInvite: ShareInviteDeepLink?
     /// Collaborator-local color overrides for shared devices (account-scoped, never mutates remote owner settings).
-    var localSharedDeviceColors: [String: String] = [:]
+    var localSharedDeviceColors: [String: String] = [:] {
+        didSet {
+            kernel.workspaceSyncEngine.setLocalSharedDeviceColors(localSharedDeviceColors)
+        }
+    }
     @ObservationIgnored var remoteSharedDeviceColors: [String: String?] = [:]
     /// Incremented whenever the local E2EE `TrustStore` changes so all `@Observable` SwiftUI views
     /// reading `isDevicePaired` / `isDeviceDowngraded` / `normalModeDowngradeDevices` refresh immediately.
@@ -429,7 +438,13 @@ final class AppModel {
     var dismissedNormalFallbackDeviceIDs: Set<String> = []
     var isConfirmingNormalFallback = false
     #if DEBUG
-    var debugDowngradedDeviceID: String?
+    var debugDowngradedDeviceID: String? {
+        didSet {
+            kernel.workspaceSyncEngine.setDeniedAccessibilityDeviceIDs(
+                debugDowngradedDeviceID.map { [$0] } ?? []
+            )
+        }
+    }
     #endif
     @ObservationIgnored private var revokingDeviceIDs: Set<String> = []
     var pushState = PushSyncState()
@@ -1097,7 +1112,9 @@ final class AppModel {
         }
         currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
         if let dev = devices.first(where: { $0.id == deviceID && $0.isShared }) {
-            let nextColor = localSharedDeviceColors[deviceID] ?? (remoteSharedDeviceColors[deviceID] ?? nil)
+            let nextColor = localSharedDeviceColors[deviceID]
+                ?? kernel.workspaceSyncEngine.remoteSharedDeviceColor(for: deviceID)
+                ?? (remoteSharedDeviceColors[deviceID] ?? nil)
             if dev.color != nextColor {
                 let snap = kernel.lanTopology.patchCloudDeviceAppearance(
                     deviceID: deviceID,
@@ -1116,6 +1133,7 @@ final class AppModel {
         await removeLocalDeviceTrust(deviceID)
         localSharedDeviceColors.removeValue(forKey: deviceID)
         remoteSharedDeviceColors.removeValue(forKey: deviceID)
+        kernel.workspaceSyncEngine.removeSharedDeviceColorState(for: deviceID)
         currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
         localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope).clearScoped()
         let res = await kernel.lanTopology.removeCloudDevice(deviceID)

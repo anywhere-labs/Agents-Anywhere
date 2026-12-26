@@ -15,6 +15,7 @@ public struct WorkspaceSyncSnapshot: Sendable, Equatable {
     public let deviceUsageSupportedAgents: [String: Set<String>]
     public let deviceAgentsByID: [String: [AgentsListResponseAgentInfo]]
     public let deviceAgentMetadataLoaded: Set<String>
+    public let remoteSharedDeviceColors: [String: String?]
     public let devicesLoaded: Bool
     public let devicesError: String?
     public let revision: UInt64
@@ -29,6 +30,7 @@ public struct WorkspaceSyncSnapshot: Sendable, Equatable {
         deviceUsageSupportedAgents: [String: Set<String>] = [:],
         deviceAgentsByID: [String: [AgentsListResponseAgentInfo]] = [:],
         deviceAgentMetadataLoaded: Set<String> = [],
+        remoteSharedDeviceColors: [String: String?] = [:],
         devicesLoaded: Bool = false,
         devicesError: String? = nil,
         revision: UInt64 = 0
@@ -42,6 +44,7 @@ public struct WorkspaceSyncSnapshot: Sendable, Equatable {
         self.deviceUsageSupportedAgents = deviceUsageSupportedAgents
         self.deviceAgentsByID = deviceAgentsByID
         self.deviceAgentMetadataLoaded = deviceAgentMetadataLoaded
+        self.remoteSharedDeviceColors = remoteSharedDeviceColors
         self.devicesLoaded = devicesLoaded
         self.devicesError = devicesError
         self.revision = revision

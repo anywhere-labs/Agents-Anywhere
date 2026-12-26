@@ -13,11 +13,10 @@ public extension WorkspaceSyncEngine {
         if snapshot.devicesError != nil {
             setDevicesError(nil)
         }
-        let transform = lock.withLock { cloudDeviceTransform }
         switch event.type {
         case "snapshot":
             guard let rawList = event.devices else { return }
-            let list = rawList.map { transform?($0) ?? $0 }
+            let list = rawList.map { transformCloudDevice($0) }
             let prevMap = Dictionary(uniqueKeysWithValues: lanTopology.snapshot.cloudDevices.map { ($0.id, $0) })
             let validCloudIDs = Set(list.map(\.id))
 
@@ -69,7 +68,7 @@ public extension WorkspaceSyncEngine {
 
         case "upsert":
             guard let rawUpdated = event.device else { return }
-            let updated = transform?(rawUpdated) ?? rawUpdated
+            let updated = transformCloudDevice(rawUpdated)
             let previous = lanTopology.snapshot.cloudDevices.first(where: { $0.id == updated.id })
             let deviceRecordChanged = (previous != updated)
             let upsertRes = await lanTopology.upsertCloudDevice(updated)
@@ -430,8 +429,7 @@ public extension WorkspaceSyncEngine {
             let resolvedName = (explicitName?.isEmpty == false ? explicitName : nil)
                 ?? (!info.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? info.deviceName : nil)
             let remoteColor = info.deviceColor ?? info.settings.deviceColor
-            let colorResolver = lock.withLock { effectiveColorResolver }
-            let effectiveColor = colorResolver?(existing, remoteColor) ?? remoteColor
+            let effectiveColor = resolveEffectiveColor(device: existing, remoteColor: remoteColor)
             if existing.name != (resolvedName ?? existing.name) || existing.color != effectiveColor {
                 if lanSnap.isLanRelayedDevice(deviceID) {
                     _ = lanTopology.patchRelayedPeerAppearance(

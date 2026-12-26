@@ -14,19 +14,31 @@ extension AppModel {
 
     func installLanTopologyObserver() {
         let weakBox = WeakAppModelBox(self)
+        let rootScope = appScope
+        let kernelRef = kernel
+        kernel.lanTopology.setSuspended(isDebugLifecyclePreview)
         kernel.lanTopology.setDisplayNameResolver { deviceID in
-            guard Thread.isMainThread else { return nil }
-            return MainActor.assumeIsolated { weakBox.value?.resolveDeviceDisplayName(deviceID: deviceID) }
+            let dev = kernelRef.lanTopology.snapshot.unifiedDevices.first(where: { $0.id == deviceID })
+            let info = kernelRef.workspaceSyncEngine.snapshot.deviceInfoByID[deviceID]
+            return DeviceSync.resolveDeviceDisplayName(
+                settingsName: info?.settings.deviceName,
+                deviceName: dev?.name,
+                statusName: info?.deviceName,
+                hostname: info?.hostname,
+                deviceID: deviceID
+            )
         }
-        kernel.lanTopology.setSuspendedProvider {
-            guard Thread.isMainThread else { return false }
-            return MainActor.assumeIsolated { weakBox.value?.isDebugLifecyclePreview == true }
-        }
-        _ = kernel.lanTopology.watch(scope: appScope, emitCurrent: true) { snap in
+        _ = kernel.lanTopology.watch(scope: rootScope, emitCurrent: true) { snap in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { weakBox.value?.applyLanTopologySnapshot(snap) }
+                MainActor.assumeIsolated {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyLanTopologySnapshot(snap)
+                }
             } else {
-                Task { @MainActor in weakBox.value?.applyLanTopologySnapshot(snap) }
+                _ = try? rootScope.launchMainActor {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyLanTopologySnapshot(snap)
+                }
             }
         }
     }

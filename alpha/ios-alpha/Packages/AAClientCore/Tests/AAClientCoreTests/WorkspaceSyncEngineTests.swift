@@ -54,6 +54,10 @@ private final class SyncTestSignal: @unchecked Sendable {
     }
 }
 
+private nonisolated func isRunningOnMainThread() -> Bool {
+    Thread.isMainThread
+}
+
 private struct SyncTestError: Error, LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -92,6 +96,7 @@ private final class FakeWorkspaceSyncTransport: WorkspaceSyncTransport, @uncheck
     var onSetSessionPinned: (@Sendable (String, String, Bool) async throws -> Void)?
     var onRenameSession: (@Sendable (String, String, String) async throws -> Void)?
     var onListProjects: (@Sendable (String) async throws -> [ProjectsListResponseProjectRecord])?
+    var onLoadCachedDevices: (@Sendable () async -> [ListDevicesResponseDeviceRecord])?
 
     private var _savedSlices: [(String, DeviceSessionSlice)] = []
     private var _deletedSlices: [String] = []
@@ -223,7 +228,12 @@ private final class FakeWorkspaceSyncTransport: WorkspaceSyncTransport, @uncheck
     }
 
     func pruneCachedSessionSlices(keeping validDeviceIDs: Set<String>) async {}
-    func loadCachedDevices() async -> [ListDevicesResponseDeviceRecord] { [] }
+    func loadCachedDevices() async -> [ListDevicesResponseDeviceRecord] {
+        if let fn = lock.withLock({ onLoadCachedDevices }) {
+            return await fn()
+        }
+        return []
+    }
     func loadCachedSessionSlices(deviceIDs: [String]) async -> [String: DeviceSessionSlice] { [:] }
     func clearConversationSnapshots() async {}
 }
@@ -238,6 +248,7 @@ struct WorkspaceSyncEngineTests {
     private struct Harness {
         let kernel: AppKernel
         let clock: FakeClockService
+        let appRuntime: FakeAppRuntimeService
         let transport: FakeWorkspaceSyncTransport
 
         var engine: WorkspaceSyncEngine { kernel.workspaceSyncEngine }
@@ -249,6 +260,7 @@ struct WorkspaceSyncEngineTests {
 
     private func makeHarness() throws -> Harness {
         let clock = FakeClockService(initialNowMs: 1_700_000_000_000)
+        let appRuntime = FakeAppRuntimeService(initialLifecycle: .foreground, initialNetwork: .wifi)
         let transport = FakeWorkspaceSyncTransport()
         let drivers = AppKernelDrivers(
             http: MockHttpService(),
@@ -256,7 +268,7 @@ struct WorkspaceSyncEngineTests {
             legacySecrets: MemorySecretStore(),
             clock: clock,
             kvStorage: InMemoryKvStorage(),
-            appRuntime: FakeAppRuntimeService(initialLifecycle: .foreground, initialNetwork: .wifi),
+            appRuntime: appRuntime,
             lanDiscovery: FakeLanDiscoveryService(),
             cacheStorage: InMemoryCacheStorage(),
             notification: FakeNotificationService(clock: clock),
@@ -264,7 +276,7 @@ struct WorkspaceSyncEngineTests {
         )
         let kernel = try AppKernel(drivers: drivers)
         _ = kernel.accountSession.rotateAccountScope("cloud:acct-1")
-        return Harness(kernel: kernel, clock: clock, transport: transport)
+        return Harness(kernel: kernel, clock: clock, appRuntime: appRuntime, transport: transport)
     }
 
     private func sampleDevice(
@@ -749,5 +761,102 @@ struct WorkspaceSyncEngineTests {
         #expect(hub.activeCount == 0)
 
         await appScope.dispose()
+    }
+
+    @Test("9. Detached background thread applies shared device local colors, tracks remote colors, and honors appRuntime background/suspended state")
+    func backgroundThreadSharedColorsAndAppRuntimeLifecycleHold() async throws {
+        let h = try makeHarness()
+        let sharedDev = ListDevicesResponseDeviceRecord(
+            id: "shared-1",
+            name: "Colleague Mac",
+            color: "blue",
+            platform: "darwin",
+            connectorVersion: "3.0.1",
+            modeHint: "normal",
+            presence: "online",
+            createdAt: "2026-12-25T00:00:00Z",
+            lastSeenAt: "2026-12-25T00:00:00Z",
+            ownership: "shared"
+        )
+        h.transport.onLoadCachedDevices = { [sharedDev] }
+        h.engine.setLocalSharedDeviceColors(["shared-1": "crimson"])
+
+        let sessionsWatchCount = SyncTestCounter()
+        let sessionsWatchStarted = SyncTestSignal()
+        let sessionsWatchCancelled = SyncTestSignal()
+        let holdStream = SyncTestSignal()
+        h.transport.onStreamDeviceSessions = { _, _, onOpened, _ in
+            sessionsWatchCount.increment()
+            onOpened(OpenedSessionsStreamContext(tunnelID: UUID(), wasEncrypted: false))
+            sessionsWatchStarted.signal()
+            await withTaskCancellationHandler {
+                await holdStream.wait()
+            } onCancel: {
+                sessionsWatchCancelled.signal()
+                holdStream.signal()
+            }
+        }
+
+        // Run all engine operations from an explicitly detached non-main thread.
+        let result = await Task.detached(priority: .utility) { () -> (
+            offMain: Bool,
+            hydratedColor: String?,
+            remoteAfterHydrate: String?,
+            updatedColor: String?,
+            remoteAfterInfoUpdate: String?,
+            isForegroundInBg: Bool,
+            isSuspendedAfterSet: Bool
+        ) in
+            let offMain = !isRunningOnMainThread()
+            await h.engine.hydrateOfflineCache(includeCloudDevices: true)
+            let hydratedColor = h.lanTopology.snapshot.unifiedDevices.first(where: { $0.id == "shared-1" })?.color
+            let remoteAfterHydrate = h.engine.remoteSharedDeviceColor(for: "shared-1")
+
+            // Device/watch info update carrying new remote owner color "emerald" must keep local "crimson"
+            // while updating tracked remote color to "emerald".
+            var info = self.sampleWatchDeviceInfo(deviceID: "shared-1", telemetryEnabled: true)
+            info.deviceColor = "emerald"
+            h.engine.applyDeviceInfoUpdate(deviceID: "shared-1", info: info, propagateAppearanceToDeviceList: true)
+            let updatedColor = h.lanTopology.snapshot.unifiedDevices.first(where: { $0.id == "shared-1" })?.color
+            let remoteAfterInfoUpdate = h.engine.remoteSharedDeviceColor(for: "shared-1")
+
+            // Start watchers in foreground first, then transition appRuntime to background off-main:
+            // isForegrounded() must read false and syncDeviceWatchers() must cancel active watch loops.
+            h.engine.syncDeviceWatchers()
+            await sessionsWatchStarted.wait()
+
+            h.appRuntime.setLifecycle(.background)
+            let isForegroundInBg = h.engine.isForegrounded()
+            h.engine.syncDeviceWatchers()
+            await sessionsWatchCancelled.wait()
+
+            // Return to foreground while suspended == true: syncDeviceWatchers() must stay suppressed off-main.
+            h.appRuntime.setLifecycle(.foreground)
+            h.engine.setSuspended(true)
+            let isSuspendedAfterSet = h.engine.isSuspended()
+            h.engine.syncDeviceWatchers()
+
+            return (
+                offMain,
+                hydratedColor,
+                remoteAfterHydrate,
+                updatedColor,
+                remoteAfterInfoUpdate,
+                isForegroundInBg,
+                isSuspendedAfterSet
+            )
+        }.value
+
+        #expect(result.offMain, "Regression test must execute off the main thread")
+        #expect(result.hydratedColor == "crimson", "Local shared device color override must apply on background thread")
+        #expect(result.remoteAfterHydrate == "blue", "Remote shared device color must be recorded during hydrate")
+        #expect(result.updatedColor == "crimson", "Local shared device color override must hold across Device/watch info updates")
+        #expect(result.remoteAfterInfoUpdate == "emerald", "Updated remote shared color must be tracked on background thread")
+        #expect(h.engine.snapshot.remoteSharedDeviceColors["shared-1"] == "emerald")
+        #expect(!result.isForegroundInBg, "isForegrounded() must reflect appRuntime.background off the main thread")
+        #expect(result.isSuspendedAfterSet, "setSuspended(true) must be visible off the main thread")
+        #expect(sessionsWatchCount.value == 1, "Watchers must not restart while backgrounded or suspended off-main")
+
+        await h.appScope.dispose()
     }
 }

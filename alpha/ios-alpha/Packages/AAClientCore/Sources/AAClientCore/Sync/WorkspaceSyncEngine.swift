@@ -70,6 +70,10 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
     private var lastAccountEpoch: Int64
     private var deviceWatchUnsupported: Set<String> = []
 
+    private var suspendedState: Bool = false
+    private var deniedAccessibilityDeviceIDsState: Set<String> = []
+    private var localSharedDeviceColorsState: [String: String] = [:]
+    internal var remoteSharedDeviceColorsState: [String: String?] = [:]
     private var suspendedProvider: @Sendable () -> Bool = { false }
     private var foregroundProvider: (@Sendable () -> Bool)?
     private var accessibilityOverride: (@Sendable (ListDevicesResponseDeviceRecord) -> Bool?)?
@@ -156,6 +160,30 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
         eventHub.watch(scope: scope, initialValue: nil, callback: onEvent)
     }
 
+    public func setSuspended(_ suspended: Bool) {
+        lock.withLock { suspendedState = suspended }
+    }
+
+    public func setDeniedAccessibilityDeviceIDs(_ ids: Set<String>) {
+        lock.withLock { deniedAccessibilityDeviceIDsState = ids }
+    }
+
+    public func setLocalSharedDeviceColors(_ colors: [String: String]) {
+        lock.withLock { localSharedDeviceColorsState = colors }
+    }
+
+    public func removeSharedDeviceColorState(for deviceID: String) {
+        let changed: Bool = lock.withLock {
+            localSharedDeviceColorsState.removeValue(forKey: deviceID)
+            return remoteSharedDeviceColorsState.removeValue(forKey: deviceID) != nil
+        }
+        if changed { publishCurrentSnapshot() }
+    }
+
+    public func remoteSharedDeviceColor(for deviceID: String) -> String? {
+        lock.withLock { remoteSharedDeviceColorsState[deviceID] ?? nil }
+    }
+
     public func setSuspendedProvider(_ provider: @escaping @Sendable () -> Bool) {
         lock.withLock { suspendedProvider = provider }
     }
@@ -193,7 +221,7 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
     }
 
     internal func isSuspended() -> Bool {
-        lock.withLock { suspendedProvider() }
+        lock.withLock { suspendedState || suspendedProvider() }
     }
 
     internal func isForegrounded() -> Bool {
@@ -201,7 +229,61 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
         return custom?() ?? appRuntime.snapshot.isForeground
     }
 
+    internal func transformCloudDevice(
+        _ device: ListDevicesResponseDeviceRecord
+    ) -> ListDevicesResponseDeviceRecord {
+        let custom = lock.withLock { cloudDeviceTransform }
+        var resolved = custom?(device) ?? device
+        guard resolved.isShared else { return resolved }
+        let (localOverride, remoteChanged): (String?, Bool) = lock.withLock {
+            let prevRemote = remoteSharedDeviceColorsState[resolved.id]
+            let nextRemote: String? = resolved.color
+            let changed: Bool
+            if let prevRemote {
+                changed = (prevRemote != nextRemote)
+            } else {
+                changed = true
+            }
+            remoteSharedDeviceColorsState[resolved.id] = nextRemote
+            return (localSharedDeviceColorsState[resolved.id], changed)
+        }
+        if remoteChanged { publishCurrentSnapshot() }
+        if let localOverride, !localOverride.isEmpty {
+            resolved.color = localOverride
+        }
+        return resolved
+    }
+
+    internal func resolveEffectiveColor(
+        device: ListDevicesResponseDeviceRecord,
+        remoteColor: String?
+    ) -> String? {
+        if let custom = lock.withLock({ effectiveColorResolver }) {
+            return custom(device, remoteColor)
+        }
+        guard device.isShared else { return remoteColor }
+        let (localOverride, remoteChanged): (String?, Bool) = lock.withLock {
+            let prevRemote = remoteSharedDeviceColorsState[device.id]
+            let changed: Bool
+            if let prevRemote {
+                changed = (prevRemote != remoteColor)
+            } else {
+                changed = true
+            }
+            remoteSharedDeviceColorsState[device.id] = remoteColor
+            return (localSharedDeviceColorsState[device.id], changed)
+        }
+        if remoteChanged { publishCurrentSnapshot() }
+        if let localOverride, !localOverride.isEmpty {
+            return localOverride
+        }
+        return remoteColor
+    }
+
     public func isDeviceAccessible(_ device: ListDevicesResponseDeviceRecord) -> Bool {
+        if lock.withLock({ deniedAccessibilityDeviceIDsState.contains(device.id) }) {
+            return false
+        }
         if let override = lock.withLock({ accessibilityOverride })?(device) {
             return override
         }
@@ -255,6 +337,8 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
             deviceUsageSupportedAgentsState = [:]
             deviceAgentsByIDState = [:]
             deviceAgentMetadataLoadedState = []
+            localSharedDeviceColorsState = [:]
+            remoteSharedDeviceColorsState = [:]
             devicesLoadedState = false
             devicesErrorState = nil
             lastSidebarProjectsRefreshMs = Int64.min
@@ -270,8 +354,7 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
         if includeCloudDevices {
             let cachedRaw = await transport.loadCachedDevices()
             guard !activeAccount.isDisposed else { return }
-            let transform = lock.withLock { cloudDeviceTransform }
-            let cachedDevices = cachedRaw.map { transform?($0) ?? $0 }
+            let cachedDevices = cachedRaw.map { transformCloudDevice($0) }
             if !cachedDevices.isEmpty {
                 let lanSnap = lanTopology.snapshot
                 _ = lanTopology.setCloudDevicesSync(cachedDevices.filter { !lanSnap.isLanDevice($0.id) })
@@ -315,6 +398,7 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
             deviceUsageSupportedAgentsState.removeValue(forKey: deviceID)
             deviceAgentsByIDState.removeValue(forKey: deviceID)
             deviceAgentMetadataLoadedState.remove(deviceID)
+            remoteSharedDeviceColorsState.removeValue(forKey: deviceID)
             mergerState.removeDevice(deviceID)
         }
     }
@@ -824,6 +908,7 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
             deviceUsageSupportedAgents: deviceUsageSupportedAgentsState,
             deviceAgentsByID: deviceAgentsByIDState,
             deviceAgentMetadataLoaded: deviceAgentMetadataLoadedState,
+            remoteSharedDeviceColors: remoteSharedDeviceColorsState,
             devicesLoaded: devicesLoadedState,
             devicesError: devicesErrorState,
             revision: revisionState
