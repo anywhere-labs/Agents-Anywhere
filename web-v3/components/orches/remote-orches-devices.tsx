@@ -20,13 +20,13 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { isDeviceEncrypted, resolveDeviceColor } from "@/components/workbench/device-status"
 import { inspectRpcError, isMethodNotFound } from "@/lib/errors/rpc-error"
+import { shallowEqual, useHostMirror, useHostTunnelManager } from "@/lib/kernel"
 import type { OrchesSetupStatus } from "@/lib/mesh/tunnel/device-api"
 import { PairingError } from "@/lib/mesh/pairing"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import {
   isLanDevice,
   isSharedDevice,
-  type ClientDeviceTrustRecord,
   type DeviceRecord,
 } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -91,11 +91,8 @@ export function classifyRemoteOrchesError(err: unknown): "unsupported" | "unpair
   return "error"
 }
 
-function isDeviceUnpairedForRemote(
-  device: DeviceRecord,
-  trust?: ClientDeviceTrustRecord | null
-): boolean {
-  return isDeviceEncrypted(device, trust) && !trust && !isLanDevice(device)
+function isDeviceUnpairedForRemote(device: DeviceRecord, paired: boolean): boolean {
+  return (device.mode_hint === "encrypted" || paired) && !paired && !isLanDevice(device)
 }
 
 export interface UseRemoteOrchesDevicesOptions {
@@ -125,11 +122,37 @@ export function useRemoteOrchesDevices({
   enabled = true,
 }: UseRemoteOrchesDevicesOptions = {}): UseRemoteOrchesDevicesResult {
   const { t } = useI18n()
-  const { devices, deviceTrusts, isLocalDevice, tunnelManager } = useWorkbench()
+  const { devices, pairedDeviceIds, localDeviceId } = useHostMirror(
+    (s) => ({
+      devices: s.devices,
+      pairedDeviceIds: s.pairedDeviceIds,
+      localDeviceId: s.localDeviceId,
+    }),
+    shallowEqual
+  )
+  const tunnelManager = useHostTunnelManager()
+  const optionalWorkbench = useOptionalWorkbench()
+  const deviceTrusts = optionalWorkbench?.deviceTrusts
+  const workbenchIsLocalDevice = optionalWorkbench?.isLocalDevice
+
+  const isLocalDeviceId = useCallback(
+    (deviceId: string) =>
+      Boolean(
+        (localDeviceId && deviceId === localDeviceId) ||
+          workbenchIsLocalDevice?.(deviceId) ||
+          devices.find((d) => d.id === deviceId)?.is_local
+      ),
+    [devices, localDeviceId, workbenchIsLocalDevice]
+  )
+
+  const isDevicePaired = useCallback(
+    (deviceId: string) => Boolean(deviceTrusts?.[deviceId] || pairedDeviceIds.has(deviceId)),
+    [deviceTrusts, pairedDeviceIds]
+  )
 
   const remoteDevices = useMemo(() => {
     const owned = devices.filter(
-      (d) => !isSharedDevice(d) && (!excludeLocalDevice || !isLocalDevice(d.id))
+      (d) => !isSharedDevice(d) && (!excludeLocalDevice || !isLocalDeviceId(d.id))
     )
     // Online devices first, then alphabetical by display name for stable visual order.
     return [...owned].sort((a, b) => {
@@ -137,7 +160,7 @@ export function useRemoteOrchesDevices({
       if (onlineDiff !== 0) return onlineDiff
       return (a.name || a.id).localeCompare(b.name || b.id)
     })
-  }, [devices, excludeLocalDevice, isLocalDevice])
+  }, [devices, excludeLocalDevice, isLocalDeviceId])
 
   const [states, setStates] = useState<Record<string, RemoteOrchesDeviceState>>({})
   const [refreshing, setRefreshing] = useState(false)
@@ -167,7 +190,7 @@ export function useRemoteOrchesDevices({
     async (device: DeviceRecord) => {
       if (!enabled || !tunnelManager) return
       const id = device.id
-      const trust = deviceTrusts[id]
+      const paired = isDevicePaired(id)
       if (device.presence !== "online") {
         bumpDeviceSeq(id)
         setStates((prev) => ({
@@ -176,7 +199,7 @@ export function useRemoteOrchesDevices({
         }))
         return
       }
-      if (isDeviceUnpairedForRemote(device, trust)) {
+      if (isDeviceUnpairedForRemote(device, paired)) {
         bumpDeviceSeq(id)
         setStates((prev) => ({
           ...prev,
@@ -226,7 +249,7 @@ export function useRemoteOrchesDevices({
         }))
       }
     },
-    [bumpDeviceSeq, deviceTrusts, enabled, tunnelManager]
+    [bumpDeviceSeq, enabled, isDevicePaired, tunnelManager]
   )
 
   // Automatically probe whenever the set of devices, presence, or trust state changes.
@@ -254,14 +277,14 @@ export function useRemoteOrchesDevices({
     })
 
     for (const dev of remoteDevices) {
-      const trust = deviceTrusts[dev.id]
-      const sig = `${Boolean(tunnelManager)}:${dev.presence}:${dev.mode_hint}:${Boolean(trust)}:${Boolean(isLanDevice(dev))}`
+      const paired = isDevicePaired(dev.id)
+      const sig = `${Boolean(tunnelManager)}:${dev.presence}:${dev.mode_hint}:${paired}:${Boolean(isLanDevice(dev))}`
       if (lastProbeSigRef.current[dev.id] !== sig) {
         lastProbeSigRef.current[dev.id] = sig
         void probeOne(dev)
       }
     }
-  }, [bumpDeviceSeq, deviceTrusts, enabled, probeOne, remoteDevices, tunnelManager])
+  }, [bumpDeviceSeq, enabled, isDevicePaired, probeOne, remoteDevices, tunnelManager])
 
   const refreshAll = useCallback(async () => {
     if (!enabled || remoteDevices.length === 0) return
@@ -577,7 +600,8 @@ export function RemoteOrchesDevicesSection({
   onPairDevice?: (deviceId: string) => void
 }) {
   const { t } = useI18n()
-  const { deviceTrusts } = useWorkbench()
+  const pairedDeviceIds = useHostMirror((s) => s.pairedDeviceIds)
+  const deviceTrusts = useOptionalWorkbench()?.deviceTrusts
   const [confirmUninstallDeviceId, setConfirmUninstallDeviceId] = useState<string | null>(null)
 
   const confirmUninstallDevice = useMemo(() => {
@@ -647,7 +671,8 @@ export function RemoteOrchesDevicesSection({
               busy: null,
               actionError: null,
             }
-            const encrypted = isDeviceEncrypted(device, deviceTrusts[device.id])
+            const encrypted =
+              isDeviceEncrypted(device, deviceTrusts?.[device.id]) || pairedDeviceIds.has(device.id)
             const swatch = resolveDeviceColor(device.id, device.color)
             const status = st.status
             const actionMode = status ? classifyRemoteOrchesActionMode(status) : null

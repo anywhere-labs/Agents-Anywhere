@@ -149,18 +149,32 @@ func register(t *testing.T, srv *httptest.Server, b *bridge, route, server, inst
 	return body
 }
 
-func dialPeer(t *testing.T, ctx context.Context, srv *httptest.Server, path, token string) *websocket.Conn {
+func dialPeerHeaders(t *testing.T, ctx context.Context, srv *httptest.Server, path string, headers http.Header) *websocket.Conn {
 	t.Helper()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+path, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}})
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+path, &websocket.DialOptions{HTTPHeader: headers})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.CloseNow() })
 	return conn
 }
-func adapterPeer(t *testing.T, ctx context.Context, srv *httptest.Server, b *bridge, host *websocket.Conn) envelope {
+
+func dialPeer(t *testing.T, ctx context.Context, srv *httptest.Server, path, token string) *websocket.Conn {
 	t.Helper()
-	c := dialPeer(t, ctx, srv, "/aa/app-server", "")
+	headers := http.Header{}
+	if token != "" {
+		headers.Set("Authorization", "Bearer "+token)
+	}
+	return dialPeerHeaders(t, ctx, srv, path, headers)
+}
+
+func adapterPeerWithInstance(t *testing.T, ctx context.Context, srv *httptest.Server, b *bridge, host *websocket.Conn, instance string) (*websocket.Conn, envelope) {
+	t.Helper()
+	headers := http.Header{}
+	if instance != "" {
+		headers.Set("X-AA-Client-Instance", instance)
+	}
+	c := dialPeerHeaders(t, ctx, srv, "/aa/app-server", headers)
 	var auth map[string]string
 	if read(c, &auth) != nil {
 		t.Fatal("missing challenge")
@@ -192,6 +206,12 @@ func adapterPeer(t *testing.T, ctx context.Context, srv *httptest.Server, b *bri
 	if read(host, &ack) != nil || ack.Type != "ack" || ack.Client != e.Client {
 		t.Fatal("missing ack")
 	}
+	return c, e
+}
+
+func adapterPeer(t *testing.T, ctx context.Context, srv *httptest.Server, b *bridge, host *websocket.Conn) envelope {
+	t.Helper()
+	_, e := adapterPeerWithInstance(t, ctx, srv, b, host, "default-instance")
 	return e
 }
 
@@ -204,8 +224,10 @@ func TestAdapterReconnectAndHostRenewal(t *testing.T) {
 	reg := register(t, srv, b, "enroll", "", "test", 200)
 	host := dialPeer(t, ctx, srv, b.prefix+control, reg["remote_control_token"])
 	first := adapterPeer(t, ctx, srv, b, host)
-	register(t, srv, b, "enroll", "", "test", 409)
-	register(t, srv, b, "refresh", "unknown", "test", 403)
+	// Same installation may re-enroll to obtain a fresh reconnect token; a different installation is forbidden.
+	register(t, srv, b, "enroll", "", "other", 403)
+	// Unknown server_id returns 404 so Codex Desktop automatically replaces stale enrollments.
+	register(t, srv, b, "refresh", "unknown", "test", 404)
 	register(t, srv, b, "refresh", reg["server_id"], "wrong", 403)
 	refreshed := register(t, srv, b, "refresh", reg["server_id"], "test", 200)
 	if refreshed["remote_control_token"] == reg["remote_control_token"] || refreshed["environment_id"] != reg["environment_id"] || refreshed["server_id"] != reg["server_id"] {
@@ -236,8 +258,11 @@ func TestAdapterReconnectAndHostRenewal(t *testing.T) {
 		t.Fatal("stale stream")
 	}
 	b.mu.Lock()
-	active := b.client
+	active := b.clients[second.Client]
 	b.mu.Unlock()
+	if active == nil {
+		t.Fatal("missing active stream")
+	}
 	active.conn.CloseNow()
 	// Frames already in flight are still acknowledged after adapter close.
 	second.Seq++
@@ -295,16 +320,16 @@ func TestAuthenticatedReplacement(t *testing.T) {
 	defer cancel()
 	reg := register(t, srv, b, "enroll", "", "test", 200)
 	host := dialPeer(t, ctx, srv, b.prefix+control, reg["remote_control_token"])
-	first := adapterPeer(t, ctx, srv, b, host)
-	next := dialPeer(t, ctx, srv, "/aa/app-server", "")
+	_, first := adapterPeerWithInstance(t, ctx, srv, b, host, "same-instance")
+	next := dialPeerHeaders(t, ctx, srv, "/aa/app-server", http.Header{"X-AA-Client-Instance": []string{"same-instance"}})
 	var auth map[string]string
 	if read(next, &auth) != nil {
 		t.Fatal("missing challenge")
 	}
 	b.mu.Lock()
-	same := b.client.id == first.Client
+	_, stillPresent := b.clients[first.Client]
 	b.mu.Unlock()
-	if !same {
+	if !stillPresent {
 		t.Fatal("unauthenticated replacement")
 	}
 	nonce := auth["nonce"]
@@ -317,6 +342,154 @@ func TestAuthenticatedReplacement(t *testing.T) {
 	}
 	if send(next, map[string]any{"id": 1, "method": "initialize"}) != nil || read(host, &event) != nil || event.Client == first.Client || event.Type != "client_message" {
 		t.Fatal("replacement unavailable")
+	}
+}
+
+func TestMultiClientConcurrentAdapters(t *testing.T) {
+	b := newBridge()
+	srv := httptest.NewServer(b)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reg := register(t, srv, b, "enroll", "", "test", 200)
+	host := dialPeer(t, ctx, srv, b.prefix+control, reg["remote_control_token"])
+
+	c1, e1 := adapterPeerWithInstance(t, ctx, srv, b, host, "")
+	c2, e2 := adapterPeerWithInstance(t, ctx, srv, b, host, "alpha-connector")
+	if e1.Client == e2.Client {
+		t.Fatal("distinct adapters shared stream id")
+	}
+
+	// Both adapters must be active concurrently without kicking each other.
+	b.mu.Lock()
+	count := len(b.clients)
+	b.mu.Unlock()
+	if count != 2 {
+		t.Fatalf("expected 2 concurrent clients, got %d", count)
+	}
+
+	// Independent responses route cleanly to their own client.
+	e1.Seq++
+	e1.Message = json.RawMessage(`{"id":10,"result":{"for":"c1"}}`)
+	e2.Seq++
+	e2.Message = json.RawMessage(`{"id":20,"result":{"for":"c2"}}`)
+	if send(host, e1) != nil || send(host, e2) != nil {
+		t.Fatal("host send failed")
+	}
+	var ack1, ack2 envelope
+	if read(host, &ack1) != nil || read(host, &ack2) != nil || ack1.Type != "ack" || ack2.Type != "ack" {
+		t.Fatal("missing acks")
+	}
+	var r1, r2 map[string]any
+	if read(c1, &r1) != nil || r1["id"] != float64(10) {
+		t.Fatalf("c1 bad reply: %+v", r1)
+	}
+	if read(c2, &r2) != nil || r2["id"] != float64(20) {
+		t.Fatalf("c2 bad reply: %+v", r2)
+	}
+
+	// Closing c1 detaches only c1; c2 remains usable.
+	c1.CloseNow()
+	var closed envelope
+	if read(host, &closed) != nil || closed.Type != "client_closed" || closed.Client != e1.Client {
+		t.Fatalf("expected client_closed for c1, got %+v", closed)
+	}
+	if send(c2, map[string]any{"id": 21, "method": "thread/list"}) != nil {
+		t.Fatal("c2 send failed after c1 closed")
+	}
+	var fwd envelope
+	if read(host, &fwd) != nil || fwd.Type != "client_message" || fwd.Client != e2.Client {
+		t.Fatalf("expected c2 message, got %+v", fwd)
+	}
+}
+
+func TestHostReconnectReplacesStaleHost(t *testing.T) {
+	b := newBridge()
+	b.pingInterval = time.Minute // Ensure replacement does NOT wait for heartbeat timeout.
+	srv := httptest.NewServer(b)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	reg1 := register(t, srv, b, "enroll", "", "test", 200)
+	host1 := dialPeer(t, ctx, srv, b.prefix+control, reg1["remote_control_token"])
+	c1, _ := adapterPeerWithInstance(t, ctx, srv, b, host1, "alpha")
+
+	// Simulate sleep/wake or Desktop restart while host1 is still half-open.
+	reg2 := register(t, srv, b, "refresh", reg1["server_id"], "test", 200)
+	host2 := dialPeer(t, ctx, srv, b.prefix+control, reg2["remote_control_token"])
+
+	// Old adapter stream bound to host1 must close so the adapter reconnects cleanly.
+	var dummy map[string]any
+	if read(c1, &dummy) == nil {
+		t.Fatal("expected old adapter disconnected on host replacement")
+	}
+
+	// New adapter works immediately over host2 without waiting for host1 ping timeout.
+	adapterPeer(t, ctx, srv, b, host2)
+
+	// Closing host1 explicitly must NOT clobber b.host (which is now host2).
+	host1.CloseNow()
+	time.Sleep(50 * time.Millisecond)
+	b.mu.Lock()
+	stillHost2 := b.host != nil
+	b.mu.Unlock()
+	if !stillHost2 {
+		t.Fatal("closing replaced host clobbered active host2")
+	}
+}
+
+func TestSlowAdapterEvictedWithoutBlockingHost(t *testing.T) {
+	b := newBridge()
+	srv := httptest.NewServer(b)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	reg := register(t, srv, b, "enroll", "", "test", 200)
+	host := dialPeer(t, ctx, srv, b.prefix+control, reg["remote_control_token"])
+	slowConn, slowEnv := adapterPeerWithInstance(t, ctx, srv, b, host, "slow")
+	defer slowConn.CloseNow()
+	_, healthyEnv := adapterPeerWithInstance(t, ctx, srv, b, host, "healthy")
+
+	// Flood large messages to slowConn without reading from it until loopback TCP + bounded outbox saturate.
+	bigPayload := json.RawMessage(`{"method":"item/agentMessage/delta","params":{"delta":"` + strings.Repeat("x", 64*1024) + `"}}`)
+	evicted := false
+	for i := 0; i < streamOutboxSize+128; i++ {
+		slowEnv.Seq++
+		slowEnv.Type = "server_message"
+		slowEnv.Message = bigPayload
+		if err := send(host, slowEnv); err != nil {
+			t.Fatalf("host send failed at %d: %v", i, err)
+		}
+		var ev envelope
+		if err := read(host, &ev); err != nil {
+			t.Fatalf("host read failed at %d: %v", i, err)
+		}
+		if ev.Type == "client_closed" && ev.Client == slowEnv.Client {
+			evicted = true
+			// Drain the paired ack.
+			if err := read(host, &ev); err != nil {
+				t.Fatalf("drain ack failed: %v", err)
+			}
+			break
+		}
+		b.mu.Lock()
+		_, stillSlow := b.clients[slowEnv.Client]
+		b.mu.Unlock()
+		if !stillSlow {
+			evicted = true
+			break
+		}
+	}
+	if !evicted {
+		t.Fatal("expected slow adapter to be evicted once outbox saturated")
+	}
+	b.mu.Lock()
+	_, healthyAlive := b.clients[healthyEnv.Client]
+	b.mu.Unlock()
+	if !healthyAlive {
+		t.Fatal("evicting slow adapter unexpectedly affected healthy adapter")
 	}
 }
 
@@ -599,6 +772,22 @@ func TestHealthAndPersistentServiceDir(t *testing.T) {
 	}
 	hRes.Body.Close()
 
+	// Enroll a host on daemon1 so installation/account hash is persisted in config.json.
+	enrollURL := strings.TrimSuffix(desc1.ChatgptBaseURL, "/") + "/wham/remote/control/server/enroll"
+	eReq, _ := http.NewRequest("POST", enrollURL, strings.NewReader(`{"installation_id":"inst-persist","server_id":""}`))
+	eReq.Header.Set("Authorization", "Bearer acct-auth")
+	eReq.Header.Set("x-codex-installation-id", "inst-persist")
+	eReq.Header.Set("chatgpt-account-id", "acct-1")
+	eRes, err := http.DefaultClient.Do(eReq)
+	if err != nil || eRes.StatusCode != 200 {
+		t.Fatalf("daemon1 enroll failed: %v %v", err, eRes)
+	}
+	var enrolled map[string]string
+	if err := json.NewDecoder(eRes.Body).Decode(&enrolled); err != nil {
+		t.Fatal(err)
+	}
+	eRes.Body.Close()
+
 	_ = cmd1.Process.Signal(syscall.SIGTERM)
 	if err := cmd1.Wait(); err != nil {
 		t.Fatalf("daemon1 exit error: %v", err)
@@ -607,7 +796,7 @@ func TestHealthAndPersistentServiceDir(t *testing.T) {
 		t.Fatalf("expected service.json removed on clean SIGTERM, got %v", err)
 	}
 
-	// Second launch must keep the exact same port, key, and chatgptBaseUrl!
+	// Second launch must keep the exact same port, key, chatgptBaseUrl, AND enrollment binding!
 	cmd2, desc2 := startService()
 	defer func() {
 		_ = cmd2.Process.Signal(syscall.SIGTERM)
@@ -616,4 +805,15 @@ func TestHealthAndPersistentServiceDir(t *testing.T) {
 	if desc2.Port != desc1.Port || desc2.Key != desc1.Key || desc2.ChatgptBaseURL != desc1.ChatgptBaseURL {
 		t.Fatalf("persistent service rotated identity across restart: first=%+v second=%+v", desc1, desc2)
 	}
+	// Refresh on daemon2 with the saved server_id must succeed immediately (200 OK), not 403!
+	refreshURL := strings.TrimSuffix(desc2.ChatgptBaseURL, "/") + "/wham/remote/control/server/refresh"
+	rReq, _ := http.NewRequest("POST", refreshURL, strings.NewReader(`{"installation_id":"inst-persist","server_id":"`+enrolled["server_id"]+`"}`))
+	rReq.Header.Set("Authorization", "Bearer acct-auth")
+	rReq.Header.Set("x-codex-installation-id", "inst-persist")
+	rReq.Header.Set("chatgpt-account-id", "acct-1")
+	rRes, err := http.DefaultClient.Do(rReq)
+	if err != nil || rRes.StatusCode != 200 {
+		t.Fatalf("daemon2 refresh after restart failed: %v %v", err, rRes)
+	}
+	rRes.Body.Close()
 }

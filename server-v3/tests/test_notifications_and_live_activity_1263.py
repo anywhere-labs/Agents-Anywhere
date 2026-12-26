@@ -5,7 +5,6 @@ iOS 17.2+ Push-to-Start, per-category preference sync, E2EE redaction, and legac
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +40,6 @@ from aa_control.core.push import (
     sanitize_encrypted_event_id,
     sanitize_encrypted_push_job,
 )
-from aa_control.infra.db.repositories import UserPushPreferencesRow
 from aa_control.infra.push import (
     ApnsSender,
     PushDeliveryEnvelope,
@@ -58,6 +56,9 @@ from aa_control.infra.push.payload import (
 )
 from aa_control.infra.redis_store import RedisControlStore
 from aa_control.services.push_service import PushService
+from tests.fakes import FakePushClient as _StubClient
+from tests.fakes import FakePushDevice as _StubDevice
+from tests.fakes import FakePushRepo as _StubRepo
 
 CONTRACT_PATH = Path(__file__).resolve().parents[2] / "contracts" / "aa-v3" / "notifications-and-live-activity.json"
 
@@ -73,67 +74,6 @@ def _generate_p8_pem() -> str:
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     ).decode("utf-8")
-
-
-@dataclass
-class _StubDevice:
-    id: str
-    user_id: str
-    name: str
-    mode_hint: str = "normal"
-    color: str | None = "blue"
-
-
-@dataclass
-class _StubClient:
-    id: str
-    platform: str
-    push_token: str | None
-    user_id: str = "u1"
-
-
-class _StubRepo:
-    def __init__(
-        self,
-        devices: dict[str, _StubDevice],
-        clients: list[_StubClient] | None = None,
-        prefs: UserPushPreferencesRow | None = None,
-    ) -> None:
-        self._devices = devices
-        self._clients = list(clients or [])
-        self._prefs = prefs or UserPushPreferencesRow()
-
-    async def get_device(self, device_id: str) -> _StubDevice | None:
-        return self._devices.get(device_id)
-
-    async def get_client(self, client_id: str) -> _StubClient | None:
-        for c in self._clients:
-            if c.id == client_id:
-                return c
-        return None
-
-    async def list_push_clients_for_user(self, user_id: str) -> list[_StubClient]:
-        return [c for c in self._clients if c.user_id == user_id]
-
-    async def get_user_push_preferences(self, user_id: str) -> UserPushPreferencesRow:
-        del user_id
-        return self._prefs
-
-    async def set_user_push_preferences(self, user_id: str, **kwargs: Any) -> UserPushPreferencesRow:
-        del user_id
-        data = {
-            "notify_shared_activity": self._prefs.notify_shared_activity,
-            "notify_on_approval": self._prefs.notify_on_approval,
-            "notify_on_question": self._prefs.notify_on_question,
-            "notify_on_complete": self._prefs.notify_on_complete,
-            "notify_on_error": self._prefs.notify_on_error,
-            "notify_sound": self._prefs.notify_sound,
-        }
-        for k, v in kwargs.items():
-            if v is not None and k in data:
-                data[k] = bool(v)
-        self._prefs = UserPushPreferencesRow(**data)
-        return self._prefs
 
 
 # ---------------------------------------------------------------------------

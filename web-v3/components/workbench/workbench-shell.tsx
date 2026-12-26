@@ -2,10 +2,9 @@
 
 // The workbench frame, mounted once for every workbench page (app/(workbench)/layout.tsx):
 //   - Local-First on Desktop (`isDesktopApp()`): works offline with zero account; never forces `/sign-in`.
-//   - Left sidebar (folds away with ⌘B, dragged to resize) with symmetric drill-down between Classic and Orches modes.
-//   - ⌘J navigates to `/orches` (and returns to the previous route when pressed again, spec §6.2).
-//   - Global Desktop SAS pairing approval modal (`<SasApprovalDialog />`) plus command palette, shortcuts, settings,
-//     device registration, and cross-device SAS pairing dialog.
+//   - Left sidebar (folds away with ⌘B, dragged to resize) with drill-down for isolated encrypted/shared devices & admin.
+//   - Host-contributed modals via `<Slot name="shell.overlays" />` (e.g. Desktop SAS approval & enrollment) plus
+//     command palette, shortcuts, settings, device registration, and cross-device SAS pairing dialog.
 
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
@@ -16,24 +15,12 @@ import { toast } from "sonner"
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
 import { CollapsedNavBar } from "@/components/console/collapsed-nav-bar"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
-import { DeviceEnrollmentDialog } from "@/components/desktop/device-enrollment-dialog"
 import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provider"
-import { SasApprovalDialog } from "@/components/desktop/sas-approval-dialog"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
-import { OrchesSheet } from "@/components/orches/orches-sheet"
-import { AddLanDeviceDialog } from "@/components/workbench/add-lan-device-dialog"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { ClientTelemetryMonitor } from "@/components/workbench/client-telemetry-monitor"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
@@ -43,7 +30,6 @@ import { StatusCapsuleScope } from "@/components/workbench/status-capsule-contex
 import { MobileSingleHistoryGuard, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { NotificationMonitor } from "@/components/workbench/notification-monitor"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
-import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { RegisterDeviceDialog, type RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
 import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
@@ -54,11 +40,10 @@ import { WorkbenchUiContext, type TopbarFullscreenExitAction, type WorkbenchUi }
 import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
+import { Slot } from "@/lib/kernel"
 import { appNavRouteToWebHref, type AppNavRoute } from "@/lib/nav-links"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { trackFeatureUsed } from "@/lib/telemetry/client-telemetry"
-import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { resolveEffectiveHeaderBlur } from "@/lib/ui/header-blur"
@@ -183,12 +168,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const shellRef = useRef<HTMLDivElement | null>(null)
   useMobileViewportLock(shellRef, canRenderWorkbench && isMobileWeb)
 
-  const {
-    conflict,
-    resolveConflictKeepLocal,
-    resolveConflictUseCloud,
-  } = useAssistant()
-
   const [registerOpen, setRegisterOpen] = useState(false)
   const [registerMethod, setRegisterMethod] = useState<RegisterDeviceMethod>("choose")
   const [addLanDeviceOpen, setAddLanDeviceOpen] = useState(false)
@@ -202,7 +181,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [mobileLoginQrOpen, setMobileLoginQrOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [onboardingConfiguredIdentity, setOnboardingConfiguredIdentity] = useState(false)
-  const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
   const [manualFallbackDeviceId, setManualFallbackDeviceId] = useState<string | null>(null)
   const [dismissedFallbackIds, setDismissedFallbackIds] = useState<Set<string>>(() => new Set())
   const [clearingFallbackPin, setClearingFallbackPin] = useState(false)
@@ -227,43 +205,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     setManualFallbackDeviceId(deviceId)
   }, [])
 
-  const lastNonOrchesPathRef = useRef<string>("/")
   const orchesEnabled = preferences.orchesEnabled !== false
-  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
-  const assistantPrimary = orchesAssistantEnabled && preferences.assistantPrimary
-  const onOrchesRoute =
-    pathname === "/orches" ||
-    pathname.startsWith("/orches/") ||
-    pathname === "/assistant" ||
-    (assistantPrimary && pathname === "/")
-  const isNewConversationRoute =
-    pathname === "/new" || (pathname === "/" && !assistantPrimary)
+  const isNewConversationRoute = pathname === "/new" || pathname === "/"
   const singleDesktopDevice = getDesktopSingleDevice({ desktopMode, devicesLoaded, devices })
   const newConvTopDevice = isNewConversationRoute ? singleDesktopDevice : null
-  const hideMobileBar =
-    pathname.startsWith("/sessions/") ||
-    (onOrchesRoute && orchesAssistantEnabled)
-  useEffect(() => {
-    if (!onOrchesRoute) {
-      lastNonOrchesPathRef.current = pathname || "/"
-    }
-  }, [onOrchesRoute, pathname])
-
-  // Close the floating Orches sheet when entering a dedicated Orches or new-conversation route, or when assistant is disabled.
-  const [lastOrchesResetPath, setLastOrchesResetPath] = useState(pathname)
-  if (pathname !== lastOrchesResetPath) {
-    setLastOrchesResetPath(pathname)
-    if (orchesSheetOpen && (onOrchesRoute || isNewConversationRoute)) {
-      setOrchesSheetOpen(false)
-    }
-  }
-  const [prevOrchesAssistantEnabled, setPrevOrchesAssistantEnabled] = useState(orchesAssistantEnabled)
-  if (orchesAssistantEnabled !== prevOrchesAssistantEnabled) {
-    setPrevOrchesAssistantEnabled(orchesAssistantEnabled)
-    if (!orchesAssistantEnabled && orchesSheetOpen) {
-      setOrchesSheetOpen(false)
-    }
-  }
+  const hideMobileBar = pathname.startsWith("/sessions/")
 
   // Dismiss open workbench modals/sheets when a Desktop notification click or deep link navigates to a conversation/device.
   useEffect(() => {
@@ -273,7 +219,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       if (!route || route === "/settings" || route.startsWith("/settings#")) return
       setSettingsOpen(false)
       setPaletteOpen(false)
-      setOrchesSheetOpen(false)
       setRegisterOpen(false)
       setAddLanDeviceOpen(false)
       setMobileLoginQrOpen(false)
@@ -289,23 +234,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       router.replace("/")
     }
   }, [orchesEnabled, pathname, router])
-
-  const toggleOrches = useCallback(() => {
-    if (!orchesAssistantEnabled) return
-    if (onOrchesRoute) {
-      setOrchesSheetOpen(false)
-      router.push(lastNonOrchesPathRef.current || "/")
-    } else if (isNewConversationRoute) {
-      trackFeatureUsed(activeAccount ? "orches_cloud" : "orches_local")
-      setOrchesSheetOpen(false)
-      router.push("/orches")
-    } else {
-      setOrchesSheetOpen((open) => {
-        if (!open) trackFeatureUsed(activeAccount ? "orches_cloud" : "orches_local")
-        return !open
-      })
-    }
-  }, [activeAccount, isNewConversationRoute, onOrchesRoute, orchesAssistantEnabled, router])
 
   const onSettingsRoute = pathname === "/settings"
   const [wasOnSettingsRoute, setWasOnSettingsRoute] = useState(false)
@@ -375,7 +303,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setShortcutsOpen(false)
       setRegisterOpen(false)
       setOnboardingOpen(false)
-      setOrchesSheetOpen(false)
       setSignInAddAccount(false)
       setSignInNextPath(null)
       setSignInOpen(true)
@@ -399,6 +326,18 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const viewport = useViewportWidth()
   const sidebarMax = Math.max(SIDEBAR_WIDTH.min, Math.min(420, Math.round(viewport * 0.32)))
   const sidebarShown = Math.min(sidebarWidth.width, sidebarMax)
+  const sidebarResize = useMemo(
+    () => ({
+      width: sidebarShown,
+      min: SIDEBAR_WIDTH.min,
+      max: sidebarMax,
+      preview: sidebarWidth.preview,
+      commit: sidebarWidth.commit,
+      reset: sidebarWidth.reset,
+      onResizing: setSidebarResizing,
+    }),
+    [sidebarMax, sidebarShown, sidebarWidth.commit, sidebarWidth.preview, sidebarWidth.reset],
+  )
 
   // Web browser requires an active account; Desktop works Local-First offline without sign-in.
   useEffect(() => {
@@ -417,7 +356,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  // Workbench-wide keys: ⌘K search, ⌘J jump to /orches (or back), ⌘⇧O new conversation, ⌘/ shortcuts, ⌘, settings.
+  // Workbench-wide keys: ⌘K search, ⌘⇧O new conversation, ⌘/ shortcuts, ⌘, settings.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return
@@ -426,9 +365,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       if (key === "k" && !e.shiftKey) {
         e.preventDefault()
         setPaletteOpen((v) => !v)
-      } else if (key === "j" && !e.shiftKey && orchesAssistantEnabled) {
-        e.preventDefault()
-        toggleOrches()
       } else if (key === "o" && e.shiftKey) {
         e.preventDefault()
         router.push("/new")
@@ -443,7 +379,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [orchesAssistantEnabled, router, toggleOrches])
+  }, [router])
 
   const ui = useMemo<WorkbenchUi>(
     () => ({
@@ -460,7 +396,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSettingsOpen(true)
       },
       navigateAppRoute: (route: AppNavRoute) => {
-        setOrchesSheetOpen(false)
         if (route.kind === "settings") {
           setSettingsSection(route.section ?? "general")
           setSettingsOpen(true)
@@ -482,13 +417,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       requestNormalFallbackConfirm,
       setFullscreenExit,
       orchesEnabled,
-      orchesAssistantEnabled,
-      orchesSheetOpen: orchesAssistantEnabled && orchesSheetOpen,
       headerBlur,
-      toggleOrches,
-      closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, router, toggleOrches]
+    [headerBlur, orchesEnabled, requestNormalFallbackConfirm, router]
   )
 
   return (
@@ -509,17 +440,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         style={{ "--sidebar-width": `${sidebarShown}px` } as CSSProperties}
         className="relative h-dvh min-h-0 overflow-hidden"
       >
-        <WorkbenchSidebar
-          resize={{
-            width: sidebarShown,
-            min: SIDEBAR_WIDTH.min,
-            max: sidebarMax,
-            preview: sidebarWidth.preview,
-            commit: sidebarWidth.commit,
-            reset: sidebarWidth.reset,
-            onResizing: setSidebarResizing,
-          }}
-        />
+        <WorkbenchSidebar resize={sidebarResize} />
 
         <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <StatusCapsuleScope>
@@ -560,23 +481,12 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                         >
                           <SearchIcon className="size-4" />
                         </Button>
-                        {orchesAssistantEnabled && (
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t("shell.quickAssistant")}
-                            aria-pressed={onOrchesRoute || orchesSheetOpen}
-                            onClick={toggleOrches}
-                          >
-                            <OrchesIcon className="size-4" />
-                          </Button>
-                        )}
                       </GlassPillGroup>
                     }
                   />
                   <FloatingTopLeftControls singleDevice={newConvTopDevice} />
                   <GlassPillGroup
-                    aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
+                    aria-label={t("wb.search")}
                     className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                   >
                     {fullscreenExit && (
@@ -598,17 +508,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     >
                       <SearchIcon className="size-4" />
                     </Button>
-                    {orchesAssistantEnabled && (
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t("shell.quickAssistant")}
-                        aria-pressed={onOrchesRoute || orchesSheetOpen}
-                        onClick={toggleOrches}
-                      >
-                        <OrchesIcon className="size-4" />
-                      </Button>
-                    )}
                   </GlassPillGroup>
                 </>
               )}
@@ -616,8 +515,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
             </div>
           </StatusCapsuleScope>
         </SidebarInset>
-
-        {orchesAssistantEnabled && <OrchesSheet open={orchesSheetOpen} onOpenChange={setOrchesSheetOpen} />}
 
         <CommandPalette
           open={paletteOpen}
@@ -663,46 +560,18 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           }}
         />
 
-        {/* Global Desktop Post-Login Remote Access Enrollment & Lock-Conflict Modals */}
-        {desktopMode && (
-          <DeviceEnrollmentDialog
-            suppressed={onboardingOpen || signInOpen || settingsOpen}
-            skipIdentityRow={onboardingConfiguredIdentity}
-          />
-        )}
-
-        {/* Global Desktop SAS Pairing Approval Modal */}
-        {desktopMode && <SasApprovalDialog />}
-
-        {/* Global Dual-Fingerprint Assistant Sync Conflict Dialog */}
-        <Dialog open={orchesAssistantEnabled && Boolean(conflict)} onOpenChange={() => undefined}>
-          <DialogContent showCloseButton={false} className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>{t("assistant.conflictTitle")}</DialogTitle>
-              <DialogDescription>{t("assistant.conflictDesc")}</DialogDescription>
-            </DialogHeader>
-            {conflict && (
-              <div className="space-y-1.5 rounded-xl bg-background p-4 text-xs">
-                <div>
-                  <span className="text-muted-foreground">{t("assistant.conflictLocal")}: </span>
-                  <span className="font-medium text-foreground">{conflict.localTitle}</span>
-                </div>
-                <div>
-                  <span className="text-muted-foreground">{t("assistant.conflictCloud")}: </span>
-                  <span className="font-medium text-foreground">{conflict.cloudTitle}</span>
-                </div>
-              </div>
-            )}
-            <DialogFooter>
-              <Button variant="outline" onClick={() => void resolveConflictUseCloud()}>
-                {t("assistant.conflictUseCloud")}
-              </Button>
-              <Button onClick={() => void resolveConflictKeepLocal()}>
-                {t("assistant.conflictKeepLocal")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {/* Host-contributed global modals (e.g. Desktop enrollment, SAS approval, LAN pairing via DesktopHostPlugin) */}
+        <Slot
+          name="shell.overlays"
+          props={{
+            onboardingOpen,
+            signInOpen,
+            settingsOpen,
+            onboardingConfiguredIdentity,
+            addLanDeviceOpen,
+            onAddLanDeviceOpenChange: setAddLanDeviceOpen,
+          }}
+        />
 
         {/* Conservative confirmation when a pinned E2EE device switches back to normal mode */}
         <ConfirmDialog
@@ -746,9 +615,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           onOpenChange={setRegisterOpen}
           initialMethod={registerMethod}
         />
-        {desktopMode && (
-          <AddLanDeviceDialog open={addLanDeviceOpen} onOpenChange={setAddLanDeviceOpen} />
-        )}
         <MobileLoginQrDialog open={mobileLoginQrOpen} onOpenChange={setMobileLoginQrOpen} />
         <AnnouncementGate
           serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}

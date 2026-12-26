@@ -15,9 +15,10 @@ import { useI18n } from "@/components/i18n-provider"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { TelemetryLearnMoreLink } from "@/components/workbench/telemetry-disclosure"
+import { useHostMirror, useHostTunnelManager } from "@/lib/kernel"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import {
   readWebTelemetryEnabled,
   subscribeWebTelemetryEnabled,
@@ -61,7 +62,9 @@ export function DeviceTelemetryGroup({
   onNavigatePrivacy?: () => void
 }) {
   const { t } = useI18n()
-  const { desktopState, refreshDesktopState } = useWorkbench()
+  const optionalWorkbench = useOptionalWorkbench()
+  const desktopState = optionalWorkbench?.desktopState ?? null
+  const refreshDesktopState = optionalWorkbench?.refreshDesktopState
   const [optimistic, setOptimistic] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -85,7 +88,7 @@ export function DeviceTelemetryGroup({
     try {
       if (canSaveLocal && bridge?.connector.setTelemetry) {
         const res = await bridge.connector.setTelemetry(next)
-        await refreshDesktopState().catch(() => undefined)
+        await refreshDesktopState?.().catch(() => undefined)
         if (settings) {
           onSettings({
             ...settings,
@@ -144,7 +147,11 @@ export function AppTelemetryGroup({
   onNavigatePrivacy?: () => void
 }) {
   const { t } = useI18n()
-  const { desktopState, tunnelManager, refreshDesktopState } = useWorkbench()
+  const tunnelManager = useHostTunnelManager()
+  const mirrorLocalDeviceId = useHostMirror((s) => s.localDeviceId)
+  const optionalWorkbench = useOptionalWorkbench()
+  const desktopState = optionalWorkbench?.desktopState ?? null
+  const refreshDesktopState = optionalWorkbench?.refreshDesktopState
   const desktop = isDesktopApp()
   const bridge = desktop ? getDesktopBridge() : null
   const webEnabled = useSyncExternalStore(
@@ -177,8 +184,9 @@ export function AppTelemetryGroup({
     setBusy(true)
     try {
       const res = await bridge.connector.setTelemetry(next)
-      await refreshDesktopState().catch(() => undefined)
-      const localDeviceId = desktopState?.localConnection?.deviceId ?? localStatus?.device_id
+      await refreshDesktopState?.().catch(() => undefined)
+      const localDeviceId =
+        mirrorLocalDeviceId ?? desktopState?.localConnection?.deviceId ?? localStatus?.device_id
       if (tunnelManager && localDeviceId) {
         const cached = deviceInfoCache.get(tunnelManager, localDeviceId)
         if (cached.settings) {

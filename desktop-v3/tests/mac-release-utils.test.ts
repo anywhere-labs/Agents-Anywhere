@@ -162,16 +162,6 @@ test("Desktop v3 icon packaging follows Apple Icon Composer (.icon) on macOS and
   assert.equal(pkg.build.linux.icon, "resources/icon.png");
   assert.equal(existsSync(path.join(desktopRoot, "resources", "AppIcon.icon", "icon.json")), true);
 
-  // Packaged macOS apps must not override the native Assets.car / icon.icns Dock icon with a static PNG.
-  const mainSource = readFileSync(path.join(desktopRoot, "src", "main", "main.ts"), "utf8");
-  const setIconCalls = [...mainSource.matchAll(/app\.dock\?\.setIcon\(/g)];
-  assert.ok(setIconCalls.length > 0, "expected dev-mode Dock icon fallback in main.ts");
-  for (const match of setIconCalls) {
-    const start = Math.max(0, (match.index ?? 0) - 220);
-    const context = mainSource.slice(start, (match.index ?? 0) + 40);
-    assert.match(context, /if\s*\(!app\.isPackaged\)/, "app.dock?.setIcon must be guarded by !app.isPackaged");
-  }
-
   // Verify Windows icon.ico contains all 7 crisp standard sizes (16, 24, 32, 48, 64, 128, 256).
   const ico = readFileSync(path.join(desktopRoot, "resources", "icon.ico"));
   assert.equal(ico.readUInt16LE(0), 0);

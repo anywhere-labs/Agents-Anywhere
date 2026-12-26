@@ -45,7 +45,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
 import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import dev.agentsanywhere.v3.core.update.AppUpdateVersion
@@ -94,12 +95,13 @@ private val NOTES_BODY_FONT = UIKitFont(size = 14f, lineHeight = 21f, weight = 4
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppUpdateSheet(
-    state: AppState,
     visible: Boolean,
 ) {
-    val update = state.appUpdateState
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val update = assembly.appUpdateCoordinator.appUpdateState
     val onDismiss = {
-        state.updateSheetOpen = false
+        navigation.updateSheetOpen = false
     }
 
     ModalSheet(
@@ -285,7 +287,7 @@ fun AppUpdateSheet(
                                 .padding(top = 2.dp)
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.installAppUpdate(context)
+                                    assembly.appUpdateCoordinator.installAppUpdate(context)
                                 },
                         )
                     }
@@ -340,8 +342,8 @@ fun AppUpdateSheet(
                             Row(
                                 Modifier.pressable(Press.Dim) {
                                     if (!SystemBrowserLauncher.open(context, releaseUrl)) {
-                                        state.copyToClipboard(releaseUrl)
-                                        state.showToast("已复制版本发布页链接")
+                                        assembly.bridgeCoordinator.copyToClipboard(releaseUrl)
+                                        navigation.showToast("已复制版本发布页链接")
                                     }
                                 },
                                 verticalAlignment = Alignment.CenterVertically,
@@ -387,7 +389,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.openStoreUpdatePage(context)
+                            assembly.appUpdateCoordinator.openStoreUpdatePage(context)
                         },
                     )
                 }
@@ -400,7 +402,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.installAppUpdate(context)
+                            assembly.appUpdateCoordinator.installAppUpdate(context)
                         },
                     )
                 }
@@ -435,7 +437,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.cancelAppUpdateDownload()
+                            assembly.appUpdateCoordinator.cancelAppUpdateDownload()
                         },
                     )
                 }
@@ -451,8 +453,8 @@ fun AppUpdateSheet(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (!SystemBrowserLauncher.open(context, releaseUrl)) {
-                                state.copyToClipboard(releaseUrl)
-                                state.showToast("未找到可用浏览器，已复制版本发布页链接")
+                                assembly.bridgeCoordinator.copyToClipboard(releaseUrl)
+                                navigation.showToast("未找到可用浏览器，已复制版本发布页链接")
                             }
                         },
                     )
@@ -467,7 +469,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.downloadAppUpdate()
+                            assembly.appUpdateCoordinator.downloadAppUpdate()
                         },
                     )
                 }
@@ -482,7 +484,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.checkForAppUpdates(manual = true)
+                            assembly.appUpdateCoordinator.checkForAppUpdates(manual = true)
                         },
                     )
                 }
@@ -504,7 +506,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.ignoreAppUpdate()
+                            assembly.appUpdateCoordinator.ignoreAppUpdate()
                         },
                     )
                     GlassButton(
@@ -530,7 +532,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.checkForAppUpdates(manual = true)
+                            assembly.appUpdateCoordinator.checkForAppUpdates(manual = true)
                         },
                     )
                     GlassButton(

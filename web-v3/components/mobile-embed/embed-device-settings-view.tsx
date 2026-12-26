@@ -12,8 +12,8 @@ import type { DetailItem } from "@/components/console/detail-list"
 import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
+import { useHostWorkspace } from "@/lib/kernel"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
-import { useWorkbench } from "@/lib/state/workbench-context"
 import { isLanDevice, isSharedDevice, type DeviceRecord } from "@/lib/types/v3"
 import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
@@ -42,7 +42,7 @@ function formatPlatform(platform: string): string {
 export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, registerDeviceRecord } = useMobileEmbed()
-  const { updateDeviceAppearance } = useWorkbench()
+  const { updateDeviceAppearance } = useHostWorkspace()
 
   const deviceId = route.device_id ?? ""
   const encrypted = Boolean(route.encrypted)

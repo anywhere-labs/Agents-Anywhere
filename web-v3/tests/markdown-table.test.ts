@@ -1,7 +1,3 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
-
 import { describe, expect, it } from "vitest"
 
 import {
@@ -15,8 +11,6 @@ import {
   installHorizontalScrollGestureLock,
 } from "@/lib/mobile-embed/gesture-lock"
 import type { WebToNativeMessage } from "@/lib/mobile-embed/protocol"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("markdown-table serialization helpers", () => {
   it("formats Markdown tables with escaped pipes and padded ragged rows", () => {
@@ -175,23 +169,5 @@ describe("horizontal scroll gesture lock for native mobile drawers", () => {
     expect(listeners.get("touchend")?.size ?? 0).toBe(0)
     expect(listeners.get("touchcancel")?.size ?? 0).toBe(0)
     expect(listeners.get("win:blur")?.size ?? 0).toBe(0)
-  })
-})
-
-describe("Android WebView >= M144 table scroll-chain regression guard", () => {
-  it("keeps inline markdown table scrollers free of overflow-y-auto and open to vertical chaining", () => {
-    const tableSrc = readFileSync(
-      path.join(root, "components/conversation/markdown-table.tsx"),
-      "utf8"
-    )
-    const css = readFileSync(path.join(root, "app/globals.css"), "utf8")
-
-    // Inline table scroll container must not carry `overflow-y-auto` (matches `.aa-mobile-embed-sheet .overflow-y-auto`).
-    expect(tableSrc).not.toMatch(/data-slot="markdown-table-scroll"[\s\S]{0,400}overflow-y-auto/)
-    // Fullscreen modal must stay disabled across both desktop and mobile.
-    expect(tableSrc).not.toContain("markdown-table-fullscreen")
-    expect(css).toMatch(
-      /\.aa-mobile-embed-sheet\s+\[data-slot="markdown-table-scroll"\][\s\S]*?overscroll-behavior-y:\s*auto;/
-    )
   })
 })

@@ -104,7 +104,7 @@ private sealed interface PendingProjectMutation {
 
 /**
  * Pure JVM, thread-safe coordinator for `projectsByDevice` (single source of truth shared between
- * `AppState` and `:core` unit tests).
+ * `WorkspaceSyncEngine` and `:core` unit tests).
  */
 class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
     private val lock = Any()

@@ -12,6 +12,12 @@ import MeshCall
 public enum NativeBridgeProtocol {
     public static let version = 3
     public static let identifier = "aa.native/3"
+    public static let defaultHostCapabilities: [String] = [
+        "nav.open_route",
+        "nav.export_context",
+        "rpc.unary.cancel",
+        "http.cancel",
+    ]
 }
 
 // MARK: - Shared Types
@@ -176,7 +182,8 @@ public struct NativeMenuOption: Codable, Sendable, Hashable, Identifiable {
 // MARK: - Native → Web Messages
 
 public enum NativeToWebMessage: Sendable, Hashable {
-    case chromeTheme(BridgeTheme)
+    case hello(hostCapabilities: [String] = NativeBridgeProtocol.defaultHostCapabilities)
+    case chromeTheme(BridgeTheme, hostCapabilities: [String] = NativeBridgeProtocol.defaultHostCapabilities)
     case chromeLocale(String)
     case chromePrefs([String: JSONValue])
     case chromeRoute(BridgeRoute)
@@ -197,7 +204,11 @@ public enum NativeToWebMessage: Sendable, Hashable {
     public func toJSONValue() -> JSONValue {
         var obj: [String: JSONValue] = ["v": .int(Int64(NativeBridgeProtocol.version))]
         switch self {
-        case .chromeTheme(let theme):
+        case .hello(let hostCapabilities):
+            obj["type"] = .string("hello")
+            obj["host_capabilities"] = .array(hostCapabilities.map { .string($0) })
+
+        case .chromeTheme(let theme, let hostCapabilities):
             obj["type"] = .string("chrome.theme")
             obj["scheme"] = .string(theme.scheme)
             obj["insets"] = .object([
@@ -209,7 +220,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             obj["font_scale"] = .double(theme.fontScale)
             obj["reduce_motion"] = .bool(theme.reduceMotion)
             obj["high_contrast"] = .bool(theme.highContrast)
-            obj["host_capabilities"] = .array([.string("nav.open_route"), .string("nav.export_context")])
+            obj["host_capabilities"] = .array(hostCapabilities.map { .string($0) })
 
         case .chromeLocale(let locale):
             obj["type"] = .string("chrome.locale")
@@ -352,9 +363,11 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case uiToast(message: String, tone: String)
     case uiImageViewer(title: String?, dataBase64: String?, path: String?, deviceID: String?)
     case rpcUnary(reqID: String, deviceID: String, service: String, method: String, payload: JSONValue)
+    case rpcUnaryCancel(id: String)
     case rpcStreamOpen(streamID: String, deviceID: String, service: String, method: String, payload: JSONValue)
     case rpcStreamCancel(streamID: String)
     case httpRequest(reqID: String, method: String, path: String, headers: [String: String], bodyBase64: String?)
+    case httpCancel(id: String)
     case termRaw(type: String, raw: JSONValue)
     case unknown(type: String, raw: JSONValue)
 
@@ -544,6 +557,10 @@ public enum WebToNativeMessage: Sendable, Hashable {
             else { return nil }
             return .rpcUnary(reqID: reqID, deviceID: deviceID, service: service, method: method, payload: raw["payload"] ?? .object([:]))
 
+        case "rpc.unary.cancel":
+            guard let id = Self.parseCancelID(raw) else { return nil }
+            return .rpcUnaryCancel(id: id)
+
         case "rpc.stream.open":
             guard let streamID = raw["stream_id"]?.stringValue,
                   let deviceID = raw["device_id"]?.stringValue,
@@ -569,12 +586,26 @@ public enum WebToNativeMessage: Sendable, Hashable {
             }
             return .httpRequest(reqID: reqID, method: method, path: path, headers: headers, bodyBase64: raw["body_base64"]?.stringValue)
 
+        case "http.cancel":
+            guard let id = Self.parseCancelID(raw) else { return nil }
+            return .httpCancel(id: id)
+
         default:
             if type.hasPrefix("term.") {
                 return .termRaw(type: type, raw: raw)
             }
             return .unknown(type: type, raw: raw)
         }
+    }
+
+    private static func parseCancelID(_ raw: JSONValue) -> String? {
+        for key in ["id", "req_id"] {
+            if let value = raw[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 
     private static func parseAnchorRect(_ value: JSONValue?) -> BridgeAnchorRect? {

@@ -1,3 +1,4 @@
+import type { Context } from "cordis";
 import type { AapHandler, SlotSummary, SlotsWatchEvent } from "@anywhere-labs/aap";
 
 export const DEFAULT_PROGRESS_PUSH_THROTTLE_MS = 1_000;
@@ -90,6 +91,7 @@ function progressSignature(progress: ChecklistProgressSnapshot): string {
 interface TrackedSession {
   agentId: string;
   abort: AbortController;
+  disposeEffect?: (() => void) | undefined;
   slots: Map<string, SlotSummary>;
   suppressInitialSnapshot: boolean;
   lastEmittedKey: string | null;
@@ -99,6 +101,8 @@ interface TrackedSession {
 }
 
 export interface SessionProgressWatcherOptions {
+  /** Optional Cordis `Context`: binds every tracked session stream & timer as a Fiber effect. */
+  cordis?: Context;
   /** Minimum interval (ms) between emitted checklist progress events per session (default `1000`; `0` disables throttling). */
   throttleMs?: number;
   now?: () => number;
@@ -115,6 +119,7 @@ export interface SessionProgressWatcherOptions {
  *   server-pushed iOS Live Activities stay up to date without spamming APNs.
  */
 export class SessionProgressWatcher {
+  private readonly cordis: Context | undefined;
   private readonly throttleMs: number;
   private readonly now: () => number;
   private readonly onProgress: (compositeSessionId: string, progress: ChecklistProgressSnapshot) => void;
@@ -122,6 +127,7 @@ export class SessionProgressWatcher {
   private readonly tracked = new Map<string, TrackedSession>();
 
   constructor(options: SessionProgressWatcherOptions) {
+    this.cordis = options.cordis;
     this.throttleMs = Math.max(0, options.throttleMs ?? DEFAULT_PROGRESS_PUSH_THROTTLE_MS);
     this.now = options.now ?? (() => Date.now());
     this.onProgress = options.onProgress;
@@ -148,6 +154,19 @@ export class SessionProgressWatcher {
       timer: null,
     };
     this.tracked.set(compositeSessionId, entry);
+    if (this.cordis && !this.cordis.fiber.isDisposed) {
+      entry.disposeEffect = this.cordis.fiber.effect(() => {
+        return () => {
+          if (this.tracked.get(compositeSessionId) === entry) {
+            this.tracked.delete(compositeSessionId);
+          }
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.timer = null;
+          entry.pending = null;
+          entry.abort.abort();
+        };
+      }, `progress-watcher(${compositeSessionId})`);
+    }
 
     void (async () => {
       try {
@@ -171,6 +190,9 @@ export class SessionProgressWatcher {
           if (entry.timer) clearTimeout(entry.timer);
           entry.timer = null;
           this.tracked.delete(compositeSessionId);
+          const detach = entry.disposeEffect;
+          entry.disposeEffect = undefined;
+          detach?.();
         }
       }
     })();
@@ -184,6 +206,9 @@ export class SessionProgressWatcher {
     entry.timer = null;
     entry.pending = null;
     entry.abort.abort();
+    const detach = entry.disposeEffect;
+    entry.disposeEffect = undefined;
+    detach?.();
   }
 
   untrackAgent(agentId: string): void {

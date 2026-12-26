@@ -3,6 +3,8 @@
 // Never queues overlapping requests and never breaks the underlying S3 PUT if the control plane hiccups.
 
 import { reportDriveUploadProgress } from "@/lib/api/control-http"
+import { createHostDriveTransfersClient } from "@/lib/api/host-http-client"
+import type { HostHttpService } from "@/lib/kernel"
 import type { DriveTransferProgressPhase } from "@/lib/types/v3"
 
 export interface DriveProgressReportPayload {
@@ -109,20 +111,39 @@ export function createThrottledDriveProgressReporter(opts: {
   }
 }
 
-/** Convenience wrapper bound directly to `POST /drive/uploads/:fileId/progress`. */
-export function createServerDriveProgressReporter(opts: {
-  serverUrl: string
-  getToken: () => Promise<string>
+export type ServerDriveProgressReporterOptions = (
+  | {
+      hostHttp: HostHttpService
+      serverUrl?: string
+      getToken?: () => Promise<string>
+    }
+  | {
+      hostHttp?: undefined
+      serverUrl: string
+      getToken: () => Promise<string>
+    }
+) & {
   fileId: string
   totalBytes: number
   intervalMs?: number
   signal?: AbortSignal
-}): ThrottledDriveProgressReporter {
+}
+
+/** Convenience wrapper bound directly to `POST /drive/uploads/:fileId/progress`. */
+export function createServerDriveProgressReporter(
+  opts: ServerDriveProgressReporterOptions
+): ThrottledDriveProgressReporter {
+  const hostTransfers = opts.hostHttp ? createHostDriveTransfersClient(opts.hostHttp) : null
   return createThrottledDriveProgressReporter({
     totalBytes: opts.totalBytes,
     intervalMs: opts.intervalMs,
     signal: opts.signal,
     send: async (payload) => {
+      if (hostTransfers) {
+        await hostTransfers.reportDriveUploadProgress(opts.fileId, payload, opts.signal)
+        return
+      }
+      if (!opts.serverUrl || !opts.getToken) return
       const token = await opts.getToken()
       await reportDriveUploadProgress(opts.serverUrl, token, opts.fileId, payload, opts.signal)
     },

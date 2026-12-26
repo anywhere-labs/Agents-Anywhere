@@ -48,7 +48,7 @@ import {
   type LocalAdminLanPairingQr,
 } from "@/lib/platform/desktop"
 import { buildQrSvgPath, encodeQrMatrix } from "@/lib/qr/qr-svg"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -380,7 +380,15 @@ export function DeviceLanSettings({
   onNavigateHelp?: () => void
 }) {
   const { t } = useI18n()
-  const { refreshDesktopState, refreshLanPeers } = useWorkbench()
+  const optionalWorkbench = useOptionalWorkbench()
+  const refreshDesktopState = useCallback(
+    () => optionalWorkbench?.refreshDesktopState() ?? Promise.resolve(),
+    [optionalWorkbench]
+  )
+  const refreshLanPeers = useCallback(
+    () => optionalWorkbench?.refreshLanPeers() ?? Promise.resolve(),
+    [optionalWorkbench]
+  )
   const { openAddLanDevice } = useWorkbenchUi()
   const bridge = getDesktopBridge()
 
@@ -962,7 +970,12 @@ export function RemoteHostLanSettings({
   unpaired: boolean
 }) {
   const { t } = useI18n()
-  const { refreshCloudRelayedPeers } = useWorkbench()
+  const optionalWorkbench = useOptionalWorkbench()
+  const refreshCloudRelayedPeers = useCallback(
+    (hostDeviceId?: string) =>
+      optionalWorkbench?.refreshCloudRelayedPeers(hostDeviceId) ?? Promise.resolve(),
+    [optionalWorkbench]
+  )
   const [peers, setPeers] = useState<LanRelayedPeerInfo[]>([])
   const [supported, setSupported] = useState(true)
   const [loading, setLoading] = useState(true)
@@ -1110,10 +1123,15 @@ export function LanPeerConnectionSection({
   onRemoved?: () => void
 }) {
   const { t } = useI18n()
-  const { lanPeers, refreshLanPeers } = useWorkbench()
+  const optionalWorkbench = useOptionalWorkbench()
+  const lanPeers = optionalWorkbench?.lanPeers
+  const refreshLanPeers = useCallback(
+    () => optionalWorkbench?.refreshLanPeers() ?? Promise.resolve(),
+    [optionalWorkbench]
+  )
   const bridge = getDesktopBridge()
   const peer = useMemo(
-    () => lanPeers.find((p) => p.peer_device_id === device.id) ?? null,
+    () => lanPeers?.find((p) => p.peer_device_id === device.id) ?? null,
     [lanPeers, device.id]
   )
   const [busy, setBusy] = useState(false)

@@ -618,110 +618,107 @@ func TestShortHandlesImplicitLastIdempotencyAndWriteSafety(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 
-	// 1. `sessions` assigns s1/s2/s3, prints shortened 8-char IDs and canonical aa:// links, while `--json` keeps full IDs
-	code, out, stderr := runWithStdin("", "sessions")
-	if code != 0 || stderr != "" {
-		t.Fatalf("sessions failed: code=%d stderr=%q", code, stderr)
-	}
-	wantLink1 := "aa://sessions/" + devMac + "/antigravity%3Ad916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
-	if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "(antigravity:d916ffa1)") || !strings.Contains(out, wantLink1) {
-		t.Fatalf("expected slim sessions list with s1 handle, 8-char prefix, and canonical aa:// link:\n%s", out)
-	}
-	if strings.Contains(out, "("+sid1+")") {
-		t.Fatalf("expected shortened display ID in parens, got full ID:\n%s", out)
-	}
-	code, jsonOut, _ := runWithStdin("", "sessions", "--json")
-	if code != 0 || !strings.Contains(jsonOut, sid1) || !strings.Contains(jsonOut, `"handle":"s1"`) {
-		t.Fatalf("expected --json to preserve full ID and include handle:\n%s", jsonOut)
-	}
-
-	// 2. List index `1` -> read s1, sets implicit last_session
-	code, out, stderr = runWithStdin("", "sessions", "read", "1")
-	if code != 0 || !strings.Contains(out, "session: s1 (antigravity:d916ffa1), device: mac") {
-		t.Fatalf("read by list index failed: code=%d stderr=%q out=%s", code, stderr, out)
-	}
-
-	// 3. 0-arg `sessions read` targets implicit last_session
-	code, out, stderr = runWithStdin("", "sessions", "read")
-	if code != 0 || !strings.Contains(out, "aa 全站") {
-		t.Fatalf("implicit last_session read failed: code=%d stderr=%q out=%s", code, stderr, out)
-	}
-
-	// 4. Prefix (`antigravity:d916ffa1` and bare `d916ffa1`) and unique title (`aa 全站`) resolve cleanly
-	for _, ref := range []string{"s1", "antigravity:d916ffa1", "d916ffa1", "aa 全站"} {
-		code, out, stderr = runWithStdin("", "sessions", "read", ref)
-		if code != 0 || !strings.Contains(out, "aa 全站") {
-			t.Fatalf("read by %q failed: code=%d stderr=%q out=%s", ref, code, stderr, out)
+	t.Run("sessions list assigns short handles and preserves full IDs in json", func(t *testing.T) {
+		code, out, stderr := runWithStdin("", "sessions")
+		if code != 0 || stderr != "" {
+			t.Fatalf("sessions failed: code=%d stderr=%q", code, stderr)
 		}
-	}
+		wantLink1 := "aa://sessions/" + devMac + "/antigravity%3Ad916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+		if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "(antigravity:d916ffa1)") || !strings.Contains(out, wantLink1) {
+			t.Fatalf("expected slim sessions list with s1 handle, 8-char prefix, and canonical aa:// link:\n%s", out)
+		}
+		if strings.Contains(out, "("+sid1+")") {
+			t.Fatalf("expected shortened display ID in parens, got full ID:\n%s", out)
+		}
+		code, jsonOut, _ := runWithStdin("", "sessions", "--json")
+		if code != 0 || !strings.Contains(jsonOut, sid1) || !strings.Contains(jsonOut, `"handle":"s1"`) {
+			t.Fatalf("expected --json to preserve full ID and include handle:\n%s", jsonOut)
+		}
+	})
 
-	// 5. Implicit last session send via `-` (stdin with trailing newline) -> strips trailing newline, auto-generates client_msg_id, echoes full target!
-	code, out, stderr = runWithStdin("line 1\nline 2 with `backticks`\n", "sessions", "send", "-")
-	if code != 0 || stderr != "" {
-		t.Fatalf("implicit stdin send failed: code=%d stderr=%q", code, stderr)
-	}
-	if lastSendArgs["text"] != "line 1\nline 2 with `backticks`" {
-		t.Fatalf("expected trailing newline stripped, got %q", lastSendArgs["text"])
-	}
-	if !strings.Contains(out, `Sent message to "aa 全站" (s1 · antigravity:d916ffa1) on mac (client_msg_id: msg_`) {
-		t.Fatalf("expected full resolved target + client_msg_id echo:\n%s", out)
-	}
+	t.Run("index, implicit last, prefix, and unique title resolution", func(t *testing.T) {
+		code, out, stderr := runWithStdin("", "sessions", "read", "1")
+		if code != 0 || !strings.Contains(out, "session: s1 (antigravity:d916ffa1), device: mac") {
+			t.Fatalf("read by list index failed: code=%d stderr=%q out=%s", code, stderr, out)
+		}
+		code, out, stderr = runWithStdin("", "sessions", "read")
+		if code != 0 || !strings.Contains(out, "aa 全站") {
+			t.Fatalf("implicit last_session read failed: code=%d stderr=%q out=%s", code, stderr, out)
+		}
+		for _, ref := range []string{"s1", "antigravity:d916ffa1", "d916ffa1", "aa 全站"} {
+			code, out, stderr = runWithStdin("", "sessions", "read", ref)
+			if code != 0 || !strings.Contains(out, "aa 全站") {
+				t.Fatalf("read by %q failed: code=%d stderr=%q out=%s", ref, code, stderr, out)
+			}
+		}
+	})
 
-	// 6. Guard: `sessions send s1` (missing text) MUST NOT send "s1" as prose to last_session!
-	code, _, stderr = runWithStdin("", "sessions", "send", "s1")
-	if code != mcp.ExitUsage || !strings.Contains(stderr, "Missing message text") {
-		t.Fatalf("expected usage error when passing bare handle without text, got code=%d stderr=%q", code, stderr)
-	}
+	t.Run("implicit last send via stdin, missing text guard, and 1-arg prose", func(t *testing.T) {
+		code, out, stderr := runWithStdin("line 1\nline 2 with `backticks`\n", "sessions", "send", "-")
+		if code != 0 || stderr != "" {
+			t.Fatalf("implicit stdin send failed: code=%d stderr=%q", code, stderr)
+		}
+		if lastSendArgs["text"] != "line 1\nline 2 with `backticks`" {
+			t.Fatalf("expected trailing newline stripped, got %q", lastSendArgs["text"])
+		}
+		if !strings.Contains(out, `Sent message to "aa 全站" (s1 · antigravity:d916ffa1) on mac (client_msg_id: msg_`) {
+			t.Fatalf("expected full resolved target + client_msg_id echo:\n%s", out)
+		}
 
-	// 7. 1-arg prose targets implicit last_session cleanly
-	code, out, stderr = runWithStdin("", "sessions", "send", "Continue checking tests")
-	if code != 0 || !strings.Contains(out, `Sent message to "aa 全站" (s1 · antigravity:d916ffa1) on mac`) {
-		t.Fatalf("1-arg prose send failed: code=%d stderr=%q out=%s", code, stderr, out)
-	}
+		code, _, stderr = runWithStdin("", "sessions", "send", "s1")
+		if code != mcp.ExitUsage || !strings.Contains(stderr, "Missing message text") {
+			t.Fatalf("expected usage error when passing bare handle without text, got code=%d stderr=%q", code, stderr)
+		}
 
-	// 8. Explicit --client-msg-id deduplicates on retry & failure prints retry hint
-	failNextSend.Store(true)
-	code, _, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
-	if code == 0 || !strings.Contains(stderr, "--client-msg-id msg_retry_1") {
-		t.Fatalf("expected retry hint with --client-msg-id on send failure, got code=%d stderr=%q", code, stderr)
-	}
-	beforeSendCount := sendCalls.Load()
-	code, out, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
-	if code != 0 || sendCalls.Load() != beforeSendCount+1 {
-		t.Fatalf("first retry send failed: code=%d stderr=%q", code, stderr)
-	}
-	code, out, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
-	if code != 0 || sendCalls.Load() != beforeSendCount+1 || !strings.Contains(out, "already delivered (deduplicated)") {
-		t.Fatalf("second retry should deduplicate: code=%d calls=%d out=%s stderr=%q", code, sendCalls.Load(), out, stderr)
-	}
+		code, out, stderr = runWithStdin("", "sessions", "send", "Continue checking tests")
+		if code != 0 || !strings.Contains(out, `Sent message to "aa 全站" (s1 · antigravity:d916ffa1) on mac`) {
+			t.Fatalf("1-arg prose send failed: code=%d stderr=%q out=%s", code, stderr, out)
+		}
+	})
 
-	// 9. `sessions create` idempotency key deduplicates and echoes handle + key
-	code, out, stderr = runWithStdin("", "sessions", "create", "mac", "codex", "-t", "CI Fix", "-p", "Fix CI", "--idempotency-key", "req_ci_1")
-	if code != 0 || createCalls.Load() != 1 || !strings.Contains(out, `(idempotency_key: req_ci_1)`) || !strings.Contains(out, `"CI Fix"`) {
-		t.Fatalf("first create failed: code=%d stderr=%q out=%s", code, stderr, out)
-	}
-	code, out, stderr = runWithStdin("", "sessions", "create", "mac", "codex", "-t", "CI Fix", "-p", "Fix CI", "--idempotency-key", "req_ci_1")
-	if code != 0 || createCalls.Load() != 1 || !strings.Contains(out, "deduplicated, idempotency_key: req_ci_1") {
-		t.Fatalf("second create should deduplicate: code=%d calls=%d out=%s stderr=%q", code, createCalls.Load(), out, stderr)
-	}
+	t.Run("explicit idempotency keys deduplicate retries and remain backward compatible", func(t *testing.T) {
+		failNextSend.Store(true)
+		code, _, stderr := runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
+		if code == 0 || !strings.Contains(stderr, "--client-msg-id msg_retry_1") {
+			t.Fatalf("expected retry hint with --client-msg-id on send failure, got code=%d stderr=%q", code, stderr)
+		}
+		beforeSendCount := sendCalls.Load()
+		code, out, stderr := runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
+		if code != 0 || sendCalls.Load() != beforeSendCount+1 {
+			t.Fatalf("first retry send failed: code=%d stderr=%q", code, stderr)
+		}
+		code, out, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
+		if code != 0 || sendCalls.Load() != beforeSendCount+1 || !strings.Contains(out, "already delivered (deduplicated)") {
+			t.Fatalf("second retry should deduplicate: code=%d calls=%d out=%s stderr=%q", code, sendCalls.Load(), out, stderr)
+		}
 
-	// 10. Write safety: ambiguous title AND ambiguous prefix MUST fail with ExitUsage and list candidates!
-	callsBeforeAmbig := sendCalls.Load()
-	code, _, stderr = runWithStdin("", "sessions", "send", "Dup Build", "hello")
-	if code != mcp.ExitUsage || sendCalls.Load() != callsBeforeAmbig || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "[s2]") || !strings.Contains(stderr, "[s3]") {
-		t.Fatalf("ambiguous title write should fail with candidates: code=%d calls=%d stderr=%q", code, sendCalls.Load(), stderr)
-	}
-	code, _, stderr = runWithStdin("", "sessions", "send", "antigravity:d916ff", "hello")
-	if code != mcp.ExitUsage || sendCalls.Load() != callsBeforeAmbig || !strings.Contains(stderr, "ambiguous") {
-		t.Fatalf("ambiguous prefix write should fail: code=%d calls=%d stderr=%q", code, sendCalls.Load(), stderr)
-	}
+		code, out, stderr = runWithStdin("", "sessions", "create", "mac", "codex", "-t", "CI Fix", "-p", "Fix CI", "--idempotency-key", "req_ci_1")
+		if code != 0 || createCalls.Load() != 1 || !strings.Contains(out, `(idempotency_key: req_ci_1)`) || !strings.Contains(out, `"CI Fix"`) {
+			t.Fatalf("first create failed: code=%d stderr=%q out=%s", code, stderr, out)
+		}
+		code, out, stderr = runWithStdin("", "sessions", "create", "mac", "codex", "-t", "CI Fix", "-p", "Fix CI", "--idempotency-key", "req_ci_1")
+		if code != 0 || createCalls.Load() != 1 || !strings.Contains(out, "deduplicated, idempotency_key: req_ci_1") {
+			t.Fatalf("second create should deduplicate: code=%d calls=%d out=%s stderr=%q", code, createCalls.Load(), out, stderr)
+		}
 
-	// 11. Backward compatibility: older server omitting client_msg_id in response still works & exposes key in --json
-	omitKeyInResponse.Store(true)
-	code, jsonOut, stderr = runWithStdin("", "sessions", "send", "s1", "legacy server test", "--client-msg-id", "msg_legacy_1", "--json")
-	if code != 0 || !strings.Contains(jsonOut, `"client_msg_id":"msg_legacy_1"`) {
-		t.Fatalf("legacy server backward compat failed: code=%d stderr=%q out=%s", code, stderr, jsonOut)
-	}
+		omitKeyInResponse.Store(true)
+		code, jsonOut, stderr := runWithStdin("", "sessions", "send", "s1", "legacy server test", "--client-msg-id", "msg_legacy_1", "--json")
+		if code != 0 || !strings.Contains(jsonOut, `"client_msg_id":"msg_legacy_1"`) {
+			t.Fatalf("legacy server backward compat failed: code=%d stderr=%q out=%s", code, stderr, jsonOut)
+		}
+	})
+
+	t.Run("write safety rejects ambiguous title and prefix", func(t *testing.T) {
+		callsBeforeAmbig := sendCalls.Load()
+		code, _, stderr := runWithStdin("", "sessions", "send", "Dup Build", "hello")
+		if code != mcp.ExitUsage || sendCalls.Load() != callsBeforeAmbig || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "[s2]") || !strings.Contains(stderr, "[s3]") {
+			t.Fatalf("ambiguous title write should fail with candidates: code=%d calls=%d stderr=%q", code, sendCalls.Load(), stderr)
+		}
+		code, _, stderr = runWithStdin("", "sessions", "send", "antigravity:d916ff", "hello")
+		if code != mcp.ExitUsage || sendCalls.Load() != callsBeforeAmbig || !strings.Contains(stderr, "ambiguous") {
+			t.Fatalf("ambiguous prefix write should fail: code=%d calls=%d stderr=%q", code, sendCalls.Load(), stderr)
+		}
+	})
 }
 
 func TestMutatingCommandsValidateFlagsBeforeDispatchingRPC(t *testing.T) {
@@ -1023,27 +1020,17 @@ func TestCrossDeviceSameSessionIDHandlesLastIndexAndAmbiguity(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 
-	// 1. Cold-cache bare ambiguous sessionId (live list_sessions returns codex:copy on both mac & gpu-box)
-	// MUST reject for both read and write with candidate devices & handles.
-	code, _, stderr := runCLI("sessions", "read", sharedSID)
-	if code != mcp.ExitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "mac") || !strings.Contains(stderr, "gpu-box") || !strings.Contains(stderr, "[s1]") || !strings.Contains(stderr, "[s2]") {
-		t.Fatalf("expected cold-cache bare read ambiguity error listing both devices and handles, got code=%d stderr=%q", code, stderr)
-	}
-	if len(calls) != 0 {
-		t.Fatalf("expected 0 read_session RPCs on ambiguous bare ID, got %+v", calls)
-	}
+	t.Run("cold-cache bare ambiguous ID rejects with candidates and 0 RPCs", func(t *testing.T) {
+		code, _, stderr := runCLI("sessions", "read", sharedSID)
+		if code != mcp.ExitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "mac") || !strings.Contains(stderr, "gpu-box") || !strings.Contains(stderr, "[s1]") || !strings.Contains(stderr, "[s2]") {
+			t.Fatalf("expected cold-cache bare read ambiguity error listing both devices and handles, got code=%d stderr=%q", code, stderr)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("expected 0 read_session RPCs on ambiguous bare ID, got %+v", calls)
+		}
+	})
 
-	// 2. `sessions` list assigns distinct handles s1 (mac) and s2 (gpu-box) and s3 (unique).
-	code, out, stderr := runCLI("sessions")
-	if code != 0 || stderr != "" {
-		t.Fatalf("sessions list failed: code=%d stderr=%q", code, stderr)
-	}
-	if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "2. [s2]") || !strings.Contains(out, "3. [s3]") {
-		t.Fatalf("expected distinct handles s1/s2/s3 in sessions list:\n%s", out)
-	}
-
-	// 3. Short handles route read/send/stop to the EXACT bound device!
-	expectRoute := func(label string, wantTool, wantDev, wantSID string, argv ...string) {
+	expectRoute := func(t *testing.T, label string, wantTool, wantDev, wantSID string, argv ...string) {
 		t.Helper()
 		before := len(calls)
 		c, o, e := runCLI(argv...)
@@ -1059,59 +1046,66 @@ func TestCrossDeviceSameSessionIDHandlesLastIndexAndAmbiguity(t *testing.T) {
 		}
 	}
 
-	expectRoute("read s1", "read_session", devA, sharedSID, "sessions", "read", "s1")
-	expectRoute("send s1", "send_message", devA, sharedSID, "sessions", "send", "s1", "hello mac")
-	expectRoute("stop s1", "stop_session", devA, sharedSID, "sessions", "stop", "s1")
-
-	expectRoute("read s2", "read_session", devB, sharedSID, "sessions", "read", "s2")
-	expectRoute("send s2", "send_message", devB, sharedSID, "sessions", "send", "s2", "hello gpu")
-	expectRoute("stop s2", "stop_session", devB, sharedSID, "sessions", "stop", "s2")
-
-	// 4. Implicit `last` targets devB (s2), then switches cleanly to devA (s1).
-	expectRoute("implicit last read (devB)", "read_session", devB, sharedSID, "sessions", "read")
-	expectRoute("read list index 1 (devA)", "read_session", devA, sharedSID, "sessions", "read", "1")
-	expectRoute("implicit last send (devA)", "send_message", devA, sharedSID, "sessions", "send", "follow up on mac")
-	expectRoute("read list index 2 (devB)", "read_session", devB, sharedSID, "sessions", "read", "2")
-
-	// 5. Explicit device + bare codex:copy resolves cleanly to the requested device.
-	expectRoute("explicit -d mac codex:copy", "read_session", devA, sharedSID, "sessions", "read", "-d", "mac", sharedSID)
-	expectRoute("explicit positional gpu-box codex:copy", "read_session", devB, sharedSID, "sessions", "read", "gpu-box", sharedSID)
-	expectRoute("explicit -d gpu-box send", "send_message", devB, sharedSID, "sessions", "send", "-d", "gpu-box", sharedSID, "targeted B")
-
-	// 6. Cached bare codex:copy WITHOUT device rejects on read, send, and stop with 0 RPC calls.
-	callsBefore := len(calls)
-	for _, argv := range [][]string{
-		{"sessions", "read", sharedSID},
-		{"sessions", "send", sharedSID, "ambiguous msg"},
-		{"sessions", "stop", sharedSID},
-	} {
-		c, _, e := runCLI(argv...)
-		if c != mcp.ExitUsage || !strings.Contains(e, "ambiguous") || !strings.Contains(e, "mac") || !strings.Contains(e, "gpu-box") {
-			t.Fatalf("expected ambiguity error for %v, got code=%d stderr=%q", argv, c, e)
+	t.Run("handles, list indices, implicit last, and explicit device route accurately", func(t *testing.T) {
+		code, out, stderr := runCLI("sessions")
+		if code != 0 || stderr != "" {
+			t.Fatalf("sessions list failed: code=%d stderr=%q", code, stderr)
 		}
-	}
-	if len(calls) != callsBefore {
-		t.Fatalf("expected 0 RPC calls on cached bare ambiguity, got %+v", calls[callsBefore:])
-	}
+		if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "2. [s2]") || !strings.Contains(out, "3. [s3]") {
+			t.Fatalf("expected distinct handles s1/s2/s3 in sessions list:\n%s", out)
+		}
 
-	// 7. Partial cache (only devA cached) + bare write STILL verifies live list_sessions and rejects ambiguity!
-	config.ClearLookupCache(dataDir)
-	code, _, stderr = runCLI("sessions", "-d", "mac")
-	if code != 0 {
-		t.Fatalf("scoped sessions -d mac failed: code=%d stderr=%q", code, stderr)
-	}
-	callsBefore = len(calls)
-	code, _, stderr = runCLI("sessions", "send", sharedSID, "should catch live devB too")
-	if code != mcp.ExitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "gpu-box") {
-		t.Fatalf("expected live ambiguity check on bare write with partial cache, got code=%d stderr=%q", code, stderr)
-	}
-	if len(calls) != callsBefore {
-		t.Fatalf("expected 0 send_message RPCs when live write ambiguity detected")
-	}
+		expectRoute(t, "read s1", "read_session", devA, sharedSID, "sessions", "read", "s1")
+		expectRoute(t, "send s1", "send_message", devA, sharedSID, "sessions", "send", "s1", "hello mac")
+		expectRoute(t, "stop s1", "stop_session", devA, sharedSID, "sessions", "stop", "s1")
 
-	// 8. Unambiguous bare sessionId still resolves cleanly without -d!
-	expectRoute("unambiguous bare read", "read_session", devA, uniqueSID, "sessions", "read", uniqueSID)
-	expectRoute("unambiguous bare send", "send_message", devA, uniqueSID, "sessions", "send", uniqueSID, "ping unique")
+		expectRoute(t, "read s2", "read_session", devB, sharedSID, "sessions", "read", "s2")
+		expectRoute(t, "send s2", "send_message", devB, sharedSID, "sessions", "send", "s2", "hello gpu")
+		expectRoute(t, "stop s2", "stop_session", devB, sharedSID, "sessions", "stop", "s2")
+
+		expectRoute(t, "implicit last read (devB)", "read_session", devB, sharedSID, "sessions", "read")
+		expectRoute(t, "read list index 1 (devA)", "read_session", devA, sharedSID, "sessions", "read", "1")
+		expectRoute(t, "implicit last send (devA)", "send_message", devA, sharedSID, "sessions", "send", "follow up on mac")
+		expectRoute(t, "read list index 2 (devB)", "read_session", devB, sharedSID, "sessions", "read", "2")
+
+		expectRoute(t, "explicit -d mac codex:copy", "read_session", devA, sharedSID, "sessions", "read", "-d", "mac", sharedSID)
+		expectRoute(t, "explicit positional gpu-box codex:copy", "read_session", devB, sharedSID, "sessions", "read", "gpu-box", sharedSID)
+		expectRoute(t, "explicit -d gpu-box send", "send_message", devB, sharedSID, "sessions", "send", "-d", "gpu-box", sharedSID, "targeted B")
+	})
+
+	t.Run("cached, partial-cache ambiguity rejection and unambiguous bare resolution", func(t *testing.T) {
+		callsBefore := len(calls)
+		for _, argv := range [][]string{
+			{"sessions", "read", sharedSID},
+			{"sessions", "send", sharedSID, "ambiguous msg"},
+			{"sessions", "stop", sharedSID},
+		} {
+			c, _, e := runCLI(argv...)
+			if c != mcp.ExitUsage || !strings.Contains(e, "ambiguous") || !strings.Contains(e, "mac") || !strings.Contains(e, "gpu-box") {
+				t.Fatalf("expected ambiguity error for %v, got code=%d stderr=%q", argv, c, e)
+			}
+		}
+		if len(calls) != callsBefore {
+			t.Fatalf("expected 0 RPC calls on cached bare ambiguity, got %+v", calls[callsBefore:])
+		}
+
+		config.ClearLookupCache(dataDir)
+		code, _, stderr := runCLI("sessions", "-d", "mac")
+		if code != 0 {
+			t.Fatalf("scoped sessions -d mac failed: code=%d stderr=%q", code, stderr)
+		}
+		callsBefore = len(calls)
+		code, _, stderr = runCLI("sessions", "send", sharedSID, "should catch live devB too")
+		if code != mcp.ExitUsage || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "gpu-box") {
+			t.Fatalf("expected live ambiguity check on bare write with partial cache, got code=%d stderr=%q", code, stderr)
+		}
+		if len(calls) != callsBefore {
+			t.Fatalf("expected 0 send_message RPCs when live write ambiguity detected")
+		}
+
+		expectRoute(t, "unambiguous bare read", "read_session", devA, uniqueSID, "sessions", "read", uniqueSID)
+		expectRoute(t, "unambiguous bare send", "send_message", devA, uniqueSID, "sessions", "send", uniqueSID, "ping unique")
+	})
 }
 
 func TestCachePersistenceFailureFallsBackToFullIDInCLI(t *testing.T) {

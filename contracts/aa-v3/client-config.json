@@ -1,0 +1,683 @@
+{
+  "schema_version": 1,
+  "description": "Cross-platform SSOT contract for non-sensitive client local configuration keys, defaults, enum normalization, legacy migration mappings, sensitive-key denylist, and deterministic golden vectors shared across Android, iOS, Web, and Desktop.",
+  "sensitive_key_denylist": [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "private_key",
+    "privatekey",
+    "device_pin",
+    "devicepin",
+    "credential",
+    "refresh_token",
+    "access_token",
+    "cookie",
+    "session_id",
+    "api_key",
+    "apikey"
+  ],
+  "keys": [
+    {
+      "id": "ui.appearance",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "system",
+      "allowed_values": ["system", "light", "dark"],
+      "aliases": {},
+      "chrome_pref": true,
+      "legacy_keys": {
+        "android": ["appearance"],
+        "ios": ["aa.v3.appearance"]
+      }
+    },
+    {
+      "id": "ui.sort_mode",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "recent",
+      "allowed_values": ["recent", "manual"],
+      "aliases": {},
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["sort_mode"],
+        "ios": []
+      }
+    },
+    {
+      "id": "ui.chat_font_size",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "standard",
+      "allowed_values": ["small", "standard", "large", "extraLarge", "huge"],
+      "aliases": {
+        "xl": "extraLarge"
+      },
+      "chrome_pref": true,
+      "legacy_keys": {
+        "android": ["chat_font_size"],
+        "ios": ["aa.v3.chatFontSize"]
+      }
+    },
+    {
+      "id": "chat.detail",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "normal",
+      "allowed_values": ["minimal", "compact", "normal", "verbose"],
+      "aliases": {},
+      "chrome_pref": true,
+      "legacy_keys": {
+        "android": ["chat_detail"],
+        "ios": ["aa.v3.chatDetail"]
+      }
+    },
+    {
+      "id": "chat.subagent_detail",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "verbose",
+      "allowed_values": ["minimal", "compact", "normal", "verbose"],
+      "aliases": {},
+      "chrome_pref": true,
+      "legacy_keys": {
+        "android": ["subagent_detail"],
+        "ios": ["aa.v3.subagentDetail"]
+      }
+    },
+    {
+      "id": "chat.send_while_running",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "queue",
+      "allowed_values": ["queue", "steer"],
+      "aliases": {},
+      "chrome_pref": true,
+      "legacy_keys": {
+        "android": ["send_while_running"],
+        "ios": ["aa.v3.sendWhileRunning"]
+      }
+    },
+    {
+      "id": "composer.placement",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "auto",
+      "allowed_values": ["auto", "center", "bottom"],
+      "aliases": {
+        "automatic": "auto",
+        "centered": "center"
+      },
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["composer_placement"],
+        "ios": ["aa.v3.newSessionComposerPlacement"]
+      }
+    },
+    {
+      "id": "chat.auto_reorder_session_on_send",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": [],
+        "ios": ["aa.v3.autoReorderSessionOnSend"]
+      }
+    },
+    {
+      "id": "chat.auto_reorder_project_on_send",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": [],
+        "ios": ["aa.v3.autoReorderProjectOnSend"]
+      }
+    },
+    {
+      "id": "notifications.push_enabled",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["push_enabled"],
+        "ios": ["aa.v3.pushEnabled"]
+      }
+    },
+    {
+      "id": "notifications.on_approval",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["notify_on_approval"],
+        "ios": ["aa.v3.notifyOnApproval"]
+      }
+    },
+    {
+      "id": "notifications.on_question",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["notify_on_question"],
+        "ios": ["aa.v3.notifyOnQuestion"]
+      }
+    },
+    {
+      "id": "notifications.question_sound",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": false,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["question_sound_enabled"],
+        "ios": ["aa.v3.notifyQuestionSound"]
+      }
+    },
+    {
+      "id": "notifications.on_complete",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["notify_on_complete"],
+        "ios": ["aa.v3.notifyOnComplete"]
+      }
+    },
+    {
+      "id": "notifications.on_error",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["notify_on_error"],
+        "ios": ["aa.v3.notifyOnError"]
+      }
+    },
+    {
+      "id": "notifications.sound",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["notify_sound"],
+        "ios": ["aa.v3.notifySound"]
+      }
+    },
+    {
+      "id": "notifications.only_when_background",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "platform_defaults": {
+        "android": false
+      },
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["only_when_background"],
+        "ios": ["aa.v3.notifyOnlyWhenBackground"]
+      }
+    },
+    {
+      "id": "notifications.shared_activity",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "account",
+      "default": false,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["notify_shared_activity:<scope>", "notify_shared_activity_latest"],
+        "ios": ["aa.v3.notifySharedActivity"]
+      }
+    },
+    {
+      "id": "workspace.shared_device_colors",
+      "type": "string_map",
+      "nullable": false,
+      "scope": "account",
+      "default": {},
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["shared_device_colors_<scope_hash>"],
+        "ios": ["aa.v3.localSharedDeviceColors"]
+      }
+    },
+    {
+      "id": "connection.server_url",
+      "type": "string",
+      "nullable": false,
+      "scope": "device",
+      "default": "",
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": [],
+        "ios": ["aa.v3.serverURL"]
+      }
+    },
+    {
+      "id": "connection.web_origin",
+      "type": "string",
+      "nullable": true,
+      "scope": "device",
+      "default": null,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": [],
+        "ios": ["aa.v3.webOrigin"]
+      }
+    },
+    {
+      "id": "connection.lan_only_mode",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": false,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["lan_only_mode"],
+        "ios": ["aa.v3.lanWorkbenchActive"]
+      }
+    },
+    {
+      "id": "app.privacy_consented",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": false,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["privacy_consented"],
+        "ios": []
+      }
+    },
+    {
+      "id": "app.onboarding_seen",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": false,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["onboarding_v3_seen"],
+        "ios": []
+      }
+    },
+    {
+      "id": "telemetry.enabled",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["aa_telemetry_enabled"],
+        "ios": ["aa.telemetry.enabled"]
+      }
+    },
+    {
+      "id": "telemetry.anon_id",
+      "type": "string",
+      "nullable": true,
+      "scope": "device",
+      "default": null,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["aa_telemetry_anon_id"],
+        "ios": ["aa.telemetry.anon_id"]
+      }
+    },
+    {
+      "id": "telemetry.anon_id_month",
+      "type": "string",
+      "nullable": true,
+      "scope": "device",
+      "default": null,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["aa_telemetry_anon_month"],
+        "ios": ["aa.telemetry.anon_id_month"]
+      }
+    },
+    {
+      "id": "updates.allow_prerelease",
+      "type": "boolean",
+      "nullable": true,
+      "scope": "device",
+      "default": null,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["update_allow_prerelease"],
+        "ios": ["aa.v3.updates.allowPrerelease"]
+      }
+    },
+    {
+      "id": "updates.auto_download",
+      "type": "boolean",
+      "nullable": false,
+      "scope": "device",
+      "default": true,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["update_auto_download"],
+        "ios": []
+      }
+    },
+    {
+      "id": "updates.ignored_versions",
+      "type": "string_list",
+      "nullable": false,
+      "scope": "device",
+      "default": [],
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["update_ignored_version"],
+        "ios": ["aa.v3.updates.ignoredVersions"]
+      }
+    },
+    {
+      "id": "updates.last_checked_at_ms",
+      "type": "int64",
+      "nullable": true,
+      "scope": "device",
+      "default": null,
+      "chrome_pref": false,
+      "legacy_keys": {
+        "android": ["update_last_checked_ms"],
+        "ios": ["aa.v3.updates.lastCheckedAt"]
+      }
+    }
+  ],
+  "vectors": {
+    "defaults": [
+      { "key": "ui.appearance", "platform": "default", "expect": "system" },
+      { "key": "ui.sort_mode", "platform": "default", "expect": "recent" },
+      { "key": "ui.chat_font_size", "platform": "default", "expect": "standard" },
+      { "key": "chat.detail", "platform": "default", "expect": "normal" },
+      { "key": "chat.subagent_detail", "platform": "default", "expect": "verbose" },
+      { "key": "chat.send_while_running", "platform": "default", "expect": "queue" },
+      { "key": "composer.placement", "platform": "default", "expect": "auto" },
+      { "key": "notifications.push_enabled", "platform": "default", "expect": true },
+      { "key": "notifications.question_sound", "platform": "default", "expect": false },
+      { "key": "notifications.only_when_background", "platform": "ios", "expect": true },
+      { "key": "notifications.only_when_background", "platform": "android", "expect": false },
+      { "key": "notifications.shared_activity", "platform": "default", "expect": false },
+      { "key": "workspace.shared_device_colors", "platform": "default", "expect": {} },
+      { "key": "connection.lan_only_mode", "platform": "default", "expect": false },
+      { "key": "telemetry.enabled", "platform": "default", "expect": true },
+      { "key": "updates.allow_prerelease", "platform": "default", "expect": null },
+      { "key": "updates.auto_download", "platform": "default", "expect": true },
+      { "key": "updates.ignored_versions", "platform": "default", "expect": [] },
+      { "key": "updates.last_checked_at_ms", "platform": "default", "expect": null }
+    ],
+    "normalization": [
+      { "key": "ui.appearance", "raw_type": "string", "raw": "dark", "expect": "dark" },
+      { "key": "ui.appearance", "raw_type": "string", "raw": "sepia", "expect": "system" },
+      { "key": "ui.sort_mode", "raw_type": "string", "raw": "manual", "expect": "manual" },
+      { "key": "ui.sort_mode", "raw_type": "string", "raw": "alphabetical", "expect": "recent" },
+      { "key": "ui.chat_font_size", "raw_type": "string", "raw": "xl", "expect": "extraLarge" },
+      { "key": "ui.chat_font_size", "raw_type": "string", "raw": "huge", "expect": "huge" },
+      { "key": "ui.chat_font_size", "raw_type": "string", "raw": "gigantic", "expect": "standard" },
+      { "key": "chat.detail", "raw_type": "string", "raw": "minimal", "expect": "minimal" },
+      { "key": "chat.detail", "raw_type": "string", "raw": "bogus", "expect": "normal" },
+      { "key": "chat.subagent_detail", "raw_type": "string", "raw": "compact", "expect": "compact" },
+      { "key": "chat.subagent_detail", "raw_type": "string", "raw": "bogus", "expect": "verbose" },
+      { "key": "chat.send_while_running", "raw_type": "string", "raw": "steer", "expect": "steer" },
+      { "key": "chat.send_while_running", "raw_type": "string", "raw": "cancel", "expect": "queue" },
+      { "key": "composer.placement", "raw_type": "string", "raw": "automatic", "expect": "auto" },
+      { "key": "composer.placement", "raw_type": "string", "raw": "centered", "expect": "center" },
+      { "key": "composer.placement", "raw_type": "string", "raw": "bottom", "expect": "bottom" },
+      { "key": "composer.placement", "raw_type": "string", "raw": "floating", "expect": "auto" },
+      { "key": "updates.ignored_versions", "raw_type": "string_list", "raw": ["v3.0.2", "v3.0.1", "v3.0.2", ""], "expect": ["v3.0.1", "v3.0.2"] },
+      { "key": "updates.ignored_versions", "raw_type": "string", "raw": "v3.0.5", "expect": ["v3.0.5"] },
+      { "key": "updates.last_checked_at_ms", "raw_type": "int64", "raw": 1735200000000, "expect": 1735200000000 },
+      { "key": "updates.last_checked_at_ms", "raw_type": "double", "raw": 1735200000.5, "expect": 1735200000500 },
+      { "key": "updates.last_checked_at_ms", "raw_type": "int64", "raw": 0, "expect": null },
+      { "key": "updates.last_checked_at_ms", "raw_type": "double", "raw": -10.0, "expect": null }
+    ],
+    "legacy_migration": [
+      {
+        "name": "android_chat_detail_legacy_backfills_canonical_and_preserves_legacy",
+        "key": "chat.detail",
+        "seed": {
+          "chat_detail": { "type": "string", "value": "compact" }
+        },
+        "expect": "compact",
+        "expect_canonical_persisted": true,
+        "expect_legacy_preserved": "chat_detail"
+      },
+      {
+        "name": "ios_composer_placement_alias_migrates_to_canonical_center",
+        "key": "composer.placement",
+        "seed": {
+          "aa.v3.newSessionComposerPlacement": { "type": "string", "value": "centered" }
+        },
+        "expect": "center",
+        "expect_canonical_persisted": true,
+        "expect_legacy_preserved": "aa.v3.newSessionComposerPlacement"
+      },
+      {
+        "name": "android_font_size_xl_alias_migrates_to_extraLarge",
+        "key": "ui.chat_font_size",
+        "seed": {
+          "chat_font_size": { "type": "string", "value": "xl" }
+        },
+        "expect": "extraLarge",
+        "expect_canonical_persisted": true,
+        "expect_legacy_preserved": "chat_font_size"
+      },
+      {
+        "name": "canonical_key_wins_over_legacy_key",
+        "key": "chat.detail",
+        "seed": {
+          "chat.detail": { "type": "string", "value": "minimal" },
+          "chat_detail": { "type": "string", "value": "verbose" }
+        },
+        "expect": "minimal",
+        "expect_canonical_persisted": true,
+        "expect_legacy_preserved": "chat_detail"
+      },
+      {
+        "name": "ios_updates_last_checked_seconds_migrates_to_ms",
+        "key": "updates.last_checked_at_ms",
+        "seed": {
+          "aa.v3.updates.lastCheckedAt": { "type": "double", "value": 1735200000.0 }
+        },
+        "expect": 1735200000000,
+        "expect_canonical_persisted": true,
+        "expect_legacy_preserved": "aa.v3.updates.lastCheckedAt"
+      },
+      {
+        "name": "android_ignored_single_version_migrates_to_string_list",
+        "key": "updates.ignored_versions",
+        "seed": {
+          "update_ignored_version": { "type": "string", "value": "v3.0.4" }
+        },
+        "expect": ["v3.0.4"],
+        "expect_canonical_persisted": true,
+        "expect_legacy_preserved": "update_ignored_version"
+      }
+    ],
+    "account_isolation": [
+      {
+        "name": "account_scoped_keys_isolated_across_accounts_while_device_keys_persist",
+        "steps": [
+          { "op": "get_bool", "key": "notifications.shared_activity", "expect": false },
+          { "op": "get_string_map", "key": "workspace.shared_device_colors", "expect": {} },
+          { "op": "set_string", "key": "chat.detail", "value": "compact" },
+          { "op": "bind_account", "account_id": "https://a.example::u1" },
+          { "op": "set_bool", "key": "notifications.shared_activity", "value": true },
+          { "op": "set_string_map", "key": "workspace.shared_device_colors", "value": { "dev-1": "coral" } },
+          { "op": "get_bool", "key": "notifications.shared_activity", "expect": true },
+          { "op": "get_string_map", "key": "workspace.shared_device_colors", "expect": { "dev-1": "coral" } },
+          { "op": "bind_account", "account_id": "https://a.example::u2" },
+          { "op": "get_string", "key": "chat.detail", "expect": "compact" },
+          { "op": "get_bool", "key": "notifications.shared_activity", "expect": false },
+          { "op": "get_string_map", "key": "workspace.shared_device_colors", "expect": {} },
+          { "op": "set_string_map", "key": "workspace.shared_device_colors", "value": { "dev-1": "teal" } },
+          { "op": "bind_account", "account_id": "https://a.example::u1" },
+          { "op": "get_bool", "key": "notifications.shared_activity", "expect": true },
+          { "op": "get_string_map", "key": "workspace.shared_device_colors", "expect": { "dev-1": "coral" } },
+          { "op": "unbind_account" },
+          { "op": "get_bool", "key": "notifications.shared_activity", "expect": false },
+          { "op": "get_string_map", "key": "workspace.shared_device_colors", "expect": {} },
+          { "op": "get_string", "key": "chat.detail", "expect": "compact" }
+        ]
+      }
+    ],
+    "sensitive_keys": {
+      "rejected": [
+        "auth.access_token",
+        "auth.refresh_token",
+        "device.secret",
+        "user.password",
+        "user.passwd",
+        "e2ee.private_key",
+        "e2ee.privateKey",
+        "sync.device_pin",
+        "sync.devicePin",
+        "oauth.credential",
+        "http.cookie",
+        "auth.session_id",
+        "provider.api_key",
+        "provider.apikey",
+        "custom.myToken"
+      ],
+      "allowed": [
+        "ui.appearance",
+        "chat.detail",
+        "notifications.push_enabled",
+        "telemetry.anon_id",
+        "updates.allow_prerelease",
+        "workspace.shared_device_colors"
+      ]
+    },
+    "migration_vectors": [
+      {
+        "name": "v0_to_v1_initial_migration_advances_schema_version",
+        "kind": "initial_v0_to_v1",
+        "device_seed": {
+          "chat_detail": { "type": "string", "value": "compact" },
+          "aa.v3.newSessionComposerPlacement": { "type": "string", "value": "centered" },
+          "aa.v3.updates.lastCheckedAt": { "type": "double", "value": 1735200000.0 },
+          "update_ignored_version": { "type": "string", "value": "v3.0.4" }
+        },
+        "expect_device_version": 1,
+        "expect_values": {
+          "chat.detail": { "type": "string", "value": "compact" },
+          "composer.placement": { "type": "string", "value": "center" },
+          "updates.last_checked_at_ms": { "type": "int64", "value": 1735200000000 },
+          "updates.ignored_versions": { "type": "string_list", "value": ["v3.0.4"] }
+        },
+        "expect_legacy_preserved": [
+          "chat_detail",
+          "aa.v3.newSessionComposerPlacement",
+          "aa.v3.updates.lastCheckedAt",
+          "update_ignored_version"
+        ]
+      },
+      {
+        "name": "idempotent_rehydrate_at_v1_does_not_overwrite_user_changes",
+        "kind": "idempotent_v1",
+        "device_seed": {
+          "__config.schema_version": { "type": "int64", "value": 1 },
+          "chat.detail": { "type": "string", "value": "minimal" },
+          "chat_detail": { "type": "string", "value": "verbose" }
+        },
+        "expect_device_version": 1,
+        "expect_values": {
+          "chat.detail": { "type": "string", "value": "minimal" }
+        }
+      },
+      {
+        "name": "set_if_absent_preserves_existing_canonical_value",
+        "kind": "set_if_absent",
+        "device_seed": {
+          "chat.detail": { "type": "string", "value": "minimal" },
+          "chat_detail": { "type": "string", "value": "verbose" }
+        },
+        "expect_device_version": 1,
+        "expect_values": {
+          "chat.detail": { "type": "string", "value": "minimal" }
+        }
+      },
+      {
+        "name": "device_to_account_single_claim_prevents_cross_account_bleed",
+        "kind": "device_to_account_single_claim",
+        "device_seed": {
+          "aa.v3.localSharedDeviceColors": { "type": "string_map", "value": { "dev-1": "coral" } },
+          "aa.v3.notifySharedActivity": { "type": "bool", "value": true }
+        },
+        "first_account": "https://a.example::u1",
+        "second_account": "https://a.example::u2",
+        "expect_first_account_colors": { "dev-1": "coral" },
+        "expect_first_account_shared_activity": true,
+        "expect_second_account_colors": {},
+        "expect_second_account_shared_activity": false,
+        "expect_claimed_keys": [
+          "__config.claimed.aa.v3.localSharedDeviceColors",
+          "__config.claimed.aa.v3.notifySharedActivity"
+        ],
+        "expect_legacy_preserved": [
+          "aa.v3.localSharedDeviceColors",
+          "aa.v3.notifySharedActivity"
+        ]
+      },
+      {
+        "name": "downgrade_safety_skips_migration_and_preserves_future_keys",
+        "kind": "downgrade_safety",
+        "device_seed": {
+          "__config.schema_version": { "type": "int64", "value": 99 },
+          "chat.detail": { "type": "string", "value": "minimal" },
+          "chat_detail": { "type": "string", "value": "verbose" },
+          "future.experimental_flag": { "type": "bool", "value": true }
+        },
+        "expect_device_version": 99,
+        "expect_values": {
+          "chat.detail": { "type": "string", "value": "minimal" }
+        },
+        "expect_raw_preserved": {
+          "future.experimental_flag": { "type": "bool", "value": true }
+        }
+      },
+      {
+        "name": "failed_migration_does_not_advance_version_and_retries_idempotently",
+        "kind": "failed_migration_retry",
+        "device_seed": {
+          "chat_detail": { "type": "string", "value": "compact" }
+        },
+        "expect_version_after_failure": 0,
+        "expect_version_after_retry": 1,
+        "expect_values_after_retry": {
+          "chat.detail": { "type": "string", "value": "compact" }
+        }
+      }
+    ]
+  }
+}

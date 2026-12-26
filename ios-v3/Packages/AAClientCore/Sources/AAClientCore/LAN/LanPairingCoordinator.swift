@@ -29,19 +29,43 @@ public actor LanPairingCoordinator {
     private let identity: ClientIdentityStore
     private let trust: TrustStore
     private let lanStore: LanDeviceStore
+    private let clock: any ClockService
 
     public init(
-        transport: any LanHTTPTransport = URLSessionLanHTTPTransport(),
+        transport: any LanHTTPTransport,
+        clock: any ClockService,
         identity: ClientIdentityStore,
         trust: TrustStore,
         lanStore: LanDeviceStore
     ) {
-        let http = LanHTTPClient(transport: transport)
+        let http = LanHTTPClient(transport: transport, clock: clock)
         self.http = http
         self.prober = LanEndpointProber(client: http)
         self.identity = identity
         self.trust = trust
         self.lanStore = lanStore
+        self.clock = clock
+    }
+
+    public init(
+        httpService: any HttpService,
+        clock: any ClockService,
+        identity: ClientIdentityStore,
+        trust: TrustStore,
+        lanStore: LanDeviceStore
+    ) {
+        self.init(
+            transport: HttpServiceLanHTTPTransport(httpService: httpService, clock: clock),
+            clock: clock,
+            identity: identity,
+            trust: trust,
+            lanStore: lanStore
+        )
+    }
+
+    private static func durationMs(_ duration: Duration) -> Int64 {
+        let comps = duration.components
+        return max(0, comps.seconds * 1_000 + comps.attoseconds / 1_000_000_000_000_000)
     }
 
     /// Starts pairing from either an `aa-lan://v1?...` URI or one or more manual/Bonjour endpoints.
@@ -151,17 +175,19 @@ public actor LanPairingCoordinator {
             throw LanError(.deviceIDMismatch, "目标设备身份发生变化，已取消配对。")
         }
 
-        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let timeoutMs = Self.durationMs(timeout)
+        let pollIntervalMs = Self.durationMs(pollInterval)
+        let deadlineMs = clock.monotonicMs() + timeoutMs
         var status = started.status
         var dPub: String?
         var nonceD: String?
         var expiresAt = started.expiresAt
 
         while status == "awaiting_allow" {
-            if ContinuousClock.now >= deadline {
+            if clock.monotonicMs() >= deadlineMs {
                 throw PairingError(.pairingExpired, "等待电脑端允许配对超时，请在电脑上确认后重试。")
             }
-            try await Task.sleep(for: pollInterval)
+            try await clock.sleep(ms: pollIntervalMs)
             let polled = try await http.pairStatus(endpoint: match.endpoint, pairingID: pairingID)
             status = polled.status
             dPub = polled.dPub
@@ -229,7 +255,9 @@ public actor LanPairingCoordinator {
         pollInterval: Duration = .milliseconds(800),
         timeout: Duration = .seconds(120)
     ) async throws -> LanDirectDeviceRecord {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let timeoutMs = Self.durationMs(timeout)
+        let pollIntervalMs = Self.durationMs(pollInterval)
+        let deadlineMs = clock.monotonicMs() + timeoutMs
         while true {
             let polled = try await http.pairStatus(
                 endpoint: challenge.endpoint,
@@ -243,10 +271,10 @@ public actor LanPairingCoordinator {
                     initialCandidates: challenge.initialEndpoints
                 )
             case "awaiting_approval", "pending_reveal", "awaiting_allow":
-                if ContinuousClock.now >= deadline {
+                if clock.monotonicMs() >= deadlineMs {
                     throw PairingError(.pairingExpired, "等待电脑端最终确认超时，请重试。")
                 }
-                try await Task.sleep(for: pollInterval)
+                try await clock.sleep(ms: pollIntervalMs)
             case "rejected":
                 throw PairingError(.pairingRejected, "电脑端已拒绝此次配对请求。")
             case "expired":
@@ -264,7 +292,7 @@ public actor LanPairingCoordinator {
         winningEndpoint: LanEndpointSpec,
         initialCandidates: [LanEndpointSpec]
     ) throws -> LanDirectDeviceRecord {
-        let nowISO = ISO8601DateFormatter().string(from: Date())
+        let nowISO = clock.nowISO8601()
         let mergedEndpoints = LanCrypto.mergeEndpoints(
             existing: initialCandidates,
             discovered: hello.endpoints,

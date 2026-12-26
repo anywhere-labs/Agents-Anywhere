@@ -44,21 +44,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AATheme
+import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassCircleButton
 import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.GlassSlider
+import dev.anywherelabs.uikit.GlassStage
+import dev.anywherelabs.uikit.GlassStyle
 import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalWebBackdrop
-import dev.anywherelabs.uikit.OnGlass
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
@@ -83,11 +82,9 @@ fun GlassLabScreen(plate: String, dark: Boolean, frost: Float) {
         return
     }
     AATheme(dark) {
-        val backdrop = rememberLayerBackdrop()
         CompositionLocalProvider(
             LocalGlassMode provides GlassMode.Blur,
             LocalGlassFrost provides frost,
-            LocalWebBackdrop provides backdrop,
         ) {
             val surround = if (dark) Color(0xFF141417) else Color(0xFFE5E5EB)
             Box(
@@ -97,8 +94,27 @@ fun GlassLabScreen(plate: String, dark: Boolean, frost: Float) {
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.size(900.dp, 600.dp)) {
-                    // Backdrop layer (recorded for all glass widgets on stage)
-                    Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+                    GlassStage(
+                        backdrop = BackdropPolicy.Live,
+                        background = surround,
+                        floatingOverlay = {
+                            // Foreground glass widgets at EXACT same (x, y, w, h) dp coordinates as iOS 27.2 GlassProbe!
+                            when (plate) {
+                                "plate1_solids" -> Plate1Glass()
+                                "plate1b_large" -> Plate1bGlass()
+                                "plate2_blur" -> Plate2Glass()
+                                "plate3_refraction" -> Plate3Glass()
+                                "plate4_adaptive" -> Plate4Glass()
+                                "plate5_chat" -> Plate5Glass()
+                                else -> Plate1Glass()
+                            }
+                            // 4 crisp 6x6dp corner fiducials: TL=#FF00FF, TR=#00FFFF, BL=#FFFF00, BR=#00FF00
+                            Box(Modifier.offset(0.dp, 0.dp).size(6.dp).background(Color(0xFFFF00FF)))
+                            Box(Modifier.offset(894.dp, 0.dp).size(6.dp).background(Color(0xFF00FFFF)))
+                            Box(Modifier.offset(0.dp, 594.dp).size(6.dp).background(Color(0xFFFFFF00)))
+                            Box(Modifier.offset(894.dp, 594.dp).size(6.dp).background(Color(0xFF00FF00)))
+                        },
+                    ) {
                         when (plate) {
                             "plate1_solids" -> Plate1Backdrop()
                             "plate1b_large" -> Plate1bBackdrop()
@@ -109,23 +125,6 @@ fun GlassLabScreen(plate: String, dark: Boolean, frost: Float) {
                             else -> Plate1Backdrop()
                         }
                     }
-
-                    // Foreground glass widgets at EXACT same (x, y, w, h) dp coordinates as iOS 27.2 GlassProbe!
-                    when (plate) {
-                        "plate1_solids" -> Plate1Glass()
-                        "plate1b_large" -> Plate1bGlass()
-                        "plate2_blur" -> Plate2Glass()
-                        "plate3_refraction" -> Plate3Glass()
-                        "plate4_adaptive" -> Plate4Glass()
-                        "plate5_chat" -> Plate5Glass()
-                        else -> Plate1Glass()
-                    }
-
-                    // 4 crisp 6x6dp corner fiducials: TL=#FF00FF, TR=#00FFFF, BL=#FFFF00, BR=#00FF00
-                    Box(Modifier.offset(0.dp, 0.dp).size(6.dp).background(Color(0xFFFF00FF)))
-                    Box(Modifier.offset(894.dp, 0.dp).size(6.dp).background(Color(0xFF00FFFF)))
-                    Box(Modifier.offset(0.dp, 594.dp).size(6.dp).background(Color(0xFFFFFF00)))
-                    Box(Modifier.offset(894.dp, 594.dp).size(6.dp).background(Color(0xFF00FF00)))
                 }
             }
         }
@@ -179,22 +178,19 @@ private fun Plate1bGlass() {
         CompositionLocalProvider(LocalGlassFrost provides 0f) {
             Box(Modifier.offset(24.dp, (y0 + 114f).dp).size(340.dp, 48.dp).glass(pill))
         }
-        val panelExport = rememberLayerBackdrop()
         Box(
             Modifier
                 .offset(396.dp, (y0 + 26f).dp)
                 .size(320.dp, 148.dp)
-                .glass(pill, exportTo = panelExport),
+                .glass(pill),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            OnGlass(panelExport) {
-                Row(
-                    Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    GlassButton(title = "Cancel", modifier = Modifier.weight(1f), onClick = {})
-                    GlassButton(title = "Allow", prominent = true, modifier = Modifier.weight(1f), onClick = {})
-                }
+            Row(
+                Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                GlassButton(title = "Cancel", style = GlassStyle.Subtle, modifier = Modifier.weight(1f), onClick = {})
+                GlassButton(title = "Allow", prominent = true, modifier = Modifier.weight(1f), onClick = {})
             }
         }
         GlassButton(
@@ -444,12 +440,11 @@ private fun Plate5Glass() {
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { UIKitSymbol("Search", size = 18.dp, tint = c.label) }
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { UIKitSymbol("Ellipsis", size = 18.dp, tint = c.label) }
     }
-    val dockBackdrop = rememberLayerBackdrop()
     Column(
         Modifier
             .offset(280.dp, 204.dp)
             .size(340.dp, 156.dp)
-            .glass(rect, exportTo = dockBackdrop)
+            .glass(rect)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -459,11 +454,9 @@ private fun Plate5Glass() {
         }
         UIKitText("swiftc -sdk iphonesimulator GlassProbeApp.swift", font = UIKitFonts.footnote, color = c.secondaryLabel, mono = true, maxLines = 1)
         Spacer(Modifier.weight(1f))
-        OnGlass(dockBackdrop) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(title = "Deny", modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
-                GlassButton(title = "Allow", prominent = true, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassButton(title = "Deny", style = GlassStyle.Subtle, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
+            GlassButton(title = "Allow", prominent = true, modifier = Modifier.weight(1f), height = 44.dp, onClick = {})
         }
     }
     Box(Modifier.offset(224.dp, 508.dp).size(48.dp).glass(CircleShape), contentAlignment = Alignment.Center) {
@@ -515,12 +508,10 @@ private fun TextScrollAcceptanceStage(initialDark: Boolean, initialFrost: Float)
 
     AATheme(dark) {
         val c = UIKit.colors
-        val backdrop = rememberLayerBackdrop()
         val listState = rememberLazyListState()
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val effectiveMode = if (glassEnabled) GlassMode.Blur else GlassMode.Off
-        val liveBackdrop = if (glassEnabled) backdrop else null
         val keepK = max(0.10f, 0.325f - 0.45f * frost)
         val restrictedDetail = (1f - frost) * keepK
 
@@ -528,14 +519,151 @@ private fun TextScrollAcceptanceStage(initialDark: Boolean, initialFrost: Float)
             LocalGlassMode provides effectiveMode,
             LocalGlassFrost provides frost,
         ) {
-            Box(Modifier.fillMaxSize().background(c.background)) {
-                // Full-bleed scrollable text list recorded into real `LayerBackdrop`
+            GlassStage(
+                backdrop = if (glassEnabled) BackdropPolicy.Live else BackdropPolicy.Static,
+                background = c.background,
+                topBar = {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassCircleButton(
+                            symbol = "Sparkles",
+                            label = "切换玻璃开关",
+                            onClick = { glassEnabled = !glassEnabled },
+                        )
+                        GlassToolbarGroup { interaction ->
+                            GlassToolbarAction(
+                                symbol = if (dark) "Sun" else "Moon",
+                                label = if (dark) "浅色模式" else "深色模式",
+                                interaction = interaction,
+                                onClick = { dark = !dark },
+                            )
+                            GlassToolbarAction(
+                                symbol = "RotateCcw",
+                                label = "恢复 50%",
+                                interaction = interaction,
+                                onClick = { frost = GlassSettings.DEFAULT_FROST },
+                            )
+                        }
+                    }
+                },
+                floatingOverlay = {
+                    // Unobstructed 300x48dp calibration glass pill floating directly over scrolling CJK text
+                    Box(
+                        Modifier
+                            .align(Alignment.Center)
+                            .offset(y = (-82).dp)
+                            .size(width = 300.dp, height = 48.dp)
+                            .glass(ContinuousCapsule),
+                    )
+
+                    // Real labeled GlassButton + 48dp circle floating over scrolling text (interactive press!)
+                    Row(
+                        Modifier
+                            .align(Alignment.Center)
+                            .offset(y = 26.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassCircleButton(
+                            symbol = "Plus",
+                            label = "添加",
+                            size = 48.dp,
+                            iconSize = 20.dp,
+                            onClick = {},
+                        )
+                        GlassButton(
+                            title = "整理项目说明 · 液态玻璃",
+                            height = 48.dp,
+                            modifier = Modifier.width(240.dp),
+                            onClick = {},
+                        )
+                    }
+
+                    // Bottom control deck (outside backdrop capture): live 0%..100% intensity slider + theme switch
+                    Column(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = navBottom + 12.dp)
+                            .clip(continuousRect(24.dp))
+                            .background(c.sheetCard)
+                            .border(0.5.dp, c.separator, continuousRect(24.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            UIKitText(
+                                text = "液态玻璃强度 ${(frost * 100).roundToInt()}%",
+                                font = UIKitFonts.subheadline,
+                                weight = 600,
+                                color = c.label,
+                                tabularNums = true,
+                            )
+                            UIKitText(
+                                text = "k=${"%.2f".format(keepK)} · 细节 ${"%.2f".format(restrictedDetail)}",
+                                font = UIKitFonts.caption,
+                                color = c.secondaryLabel,
+                                mono = true,
+                                tabularNums = true,
+                            )
+                        }
+                        GlassSlider(
+                            value = frost,
+                            defaultTick = GlassSettings.DEFAULT_FROST,
+                            onValueChange = { frost = it },
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0f, 0.25f, 0.50f, 0.75f, 1.0f).forEach { stop ->
+                                    val active = kotlin.math.abs(frost - stop) < 0.02f
+                                    UIKitText(
+                                        text = "${(stop * 100).roundToInt()}%",
+                                        font = UIKitFonts.caption,
+                                        weight = if (active) 600 else 400,
+                                        color = if (active) c.primaryControlForeground else c.label,
+                                        tabularNums = true,
+                                        modifier = Modifier
+                                            .clip(ContinuousCapsule)
+                                            .background(if (active) c.primaryControlBackground else c.groupedFill)
+                                            .pressable(Press.Dim) { frost = stop }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            UIKitText(
+                                text = if (dark) "切浅色" else "切深色",
+                                font = UIKitFonts.caption,
+                                weight = 600,
+                                color = c.label,
+                                modifier = Modifier
+                                    .clip(ContinuousCapsule)
+                                    .background(c.groupedFill)
+                                    .pressable(Press.Dim) { dark = !dark }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                },
+            ) {
+                // Full-bleed scrollable text list inside `GlassStage(Live)` shared pyramid
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(if (glassEnabled) Modifier.layerBackdrop(backdrop) else Modifier)
-                        .background(c.background),
+                    modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         top = statusTop + 12.dp,
                         bottom = navBottom + 196.dp,
@@ -606,146 +734,6 @@ private fun TextScrollAcceptanceStage(initialDark: Boolean, initialFrost: Float)
                                     .background(c.separator),
                             )
                         }
-                    }
-                }
-
-                // Floating `:ui-kit` Liquid Glass controls directly over scrolling text (zero SoftEdge pre-blur)
-                CompositionLocalProvider(LocalWebBackdrop provides liveBackdrop) {
-                    // Top floating toolbar buttons (44dp circle + 96x44 toolbar group)
-                    Row(
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlassCircleButton(
-                            symbol = "Sparkles",
-                            label = "切换玻璃开关",
-                            onClick = { glassEnabled = !glassEnabled },
-                        )
-                        GlassToolbarGroup { interaction ->
-                            GlassToolbarAction(
-                                symbol = if (dark) "Sun" else "Moon",
-                                label = if (dark) "浅色模式" else "深色模式",
-                                interaction = interaction,
-                                onClick = { dark = !dark },
-                            )
-                            GlassToolbarAction(
-                                symbol = "RotateCcw",
-                                label = "恢复 50%",
-                                interaction = interaction,
-                                onClick = { frost = GlassSettings.DEFAULT_FROST },
-                            )
-                        }
-                    }
-
-                    // Unobstructed 300x48dp calibration glass pill floating directly over scrolling CJK text
-                    Box(
-                        Modifier
-                            .align(Alignment.Center)
-                            .offset(y = (-82).dp)
-                            .size(width = 300.dp, height = 48.dp)
-                            .glass(ContinuousCapsule),
-                    )
-
-                    // Real labeled GlassButton + 48dp circle floating over scrolling text (interactive press!)
-                    Row(
-                        Modifier
-                            .align(Alignment.Center)
-                            .offset(y = 26.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlassCircleButton(
-                            symbol = "Plus",
-                            label = "添加",
-                            size = 48.dp,
-                            iconSize = 20.dp,
-                            onClick = {},
-                        )
-                        GlassButton(
-                            title = "整理项目说明 · 液态玻璃",
-                            height = 48.dp,
-                            modifier = Modifier.width(240.dp),
-                            onClick = {},
-                        )
-                    }
-                }
-
-                // Bottom control deck (outside backdrop capture): live 0%..100% intensity slider + theme switch
-                Column(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .padding(bottom = navBottom + 12.dp)
-                        .clip(continuousRect(24.dp))
-                        .background(c.sheetCard)
-                        .border(0.5.dp, c.separator, continuousRect(24.dp))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        UIKitText(
-                            text = "液态玻璃强度 ${(frost * 100).roundToInt()}%",
-                            font = UIKitFonts.subheadline,
-                            weight = 600,
-                            color = c.label,
-                            tabularNums = true,
-                        )
-                        UIKitText(
-                            text = "k=${"%.2f".format(keepK)} · 细节 ${"%.2f".format(restrictedDetail)}",
-                            font = UIKitFonts.caption,
-                            color = c.secondaryLabel,
-                            mono = true,
-                            tabularNums = true,
-                        )
-                    }
-                    GlassSlider(
-                        value = frost,
-                        defaultTick = GlassSettings.DEFAULT_FROST,
-                        onValueChange = { frost = it },
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0f, 0.25f, 0.50f, 0.75f, 1.0f).forEach { stop ->
-                                val active = kotlin.math.abs(frost - stop) < 0.02f
-                                UIKitText(
-                                    text = "${(stop * 100).roundToInt()}%",
-                                    font = UIKitFonts.caption,
-                                    weight = if (active) 600 else 400,
-                                    color = if (active) c.primaryControlForeground else c.label,
-                                    tabularNums = true,
-                                    modifier = Modifier
-                                        .clip(ContinuousCapsule)
-                                        .background(if (active) c.primaryControlBackground else c.groupedFill)
-                                        .pressable(Press.Dim) { frost = stop }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        UIKitText(
-                            text = if (dark) "切浅色" else "切深色",
-                            font = UIKitFonts.caption,
-                            weight = 600,
-                            color = c.label,
-                            modifier = Modifier
-                                .clip(ContinuousCapsule)
-                                .background(c.groupedFill)
-                                .pressable(Press.Dim) { dark = !dark }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
                     }
                 }
             }

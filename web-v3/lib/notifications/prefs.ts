@@ -1,3 +1,4 @@
+import { CLIENT_CONFIG_DEFAULTS } from "@/lib/config/client-config-contract"
 import type { PushPreferencesView, PutPushPreferencesRequest } from "@/lib/types/v3"
 import type { WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 
@@ -14,17 +15,24 @@ export interface NotificationPrefs {
   webPushEnabled: boolean
 }
 
+function resolveBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback
+}
+
 export function resolveNotificationPrefs(prefs: Partial<WorkbenchLocalPrefs> | null | undefined): NotificationPrefs {
   return {
-    enabled: prefs?.notificationsEnabled !== false,
-    onApproval: prefs?.notifyOnApproval !== false,
-    onQuestion: prefs?.notifyOnQuestion !== false,
-    onComplete: prefs?.notifyOnComplete !== false,
-    onError: prefs?.notifyOnError !== false,
-    notifySharedActivity: prefs?.notifySharedActivity === true,
-    sound: prefs?.notifySound !== false,
-    questionSound: prefs?.notifyQuestionSound === true,
-    onlyWhenBackground: prefs?.notifyOnlyWhenBackground !== false,
+    enabled: resolveBool(prefs?.notificationsEnabled, CLIENT_CONFIG_DEFAULTS["notifications.push_enabled"]),
+    onApproval: resolveBool(prefs?.notifyOnApproval, CLIENT_CONFIG_DEFAULTS["notifications.on_approval"]),
+    onQuestion: resolveBool(prefs?.notifyOnQuestion, CLIENT_CONFIG_DEFAULTS["notifications.on_question"]),
+    onComplete: resolveBool(prefs?.notifyOnComplete, CLIENT_CONFIG_DEFAULTS["notifications.on_complete"]),
+    onError: resolveBool(prefs?.notifyOnError, CLIENT_CONFIG_DEFAULTS["notifications.on_error"]),
+    notifySharedActivity: resolveBool(prefs?.notifySharedActivity, CLIENT_CONFIG_DEFAULTS["notifications.shared_activity"]),
+    sound: resolveBool(prefs?.notifySound, CLIENT_CONFIG_DEFAULTS["notifications.sound"]),
+    questionSound: resolveBool(prefs?.notifyQuestionSound, CLIENT_CONFIG_DEFAULTS["notifications.question_sound"]),
+    onlyWhenBackground: resolveBool(
+      prefs?.notifyOnlyWhenBackground,
+      CLIENT_CONFIG_DEFAULTS["notifications.only_when_background"],
+    ),
     webPushEnabled: prefs?.webPushEnabled === true,
   }
 }

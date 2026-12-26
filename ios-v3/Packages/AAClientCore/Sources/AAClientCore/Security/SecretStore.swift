@@ -1,10 +1,9 @@
 // Secrets: refresh tokens, client installation ID, X25519 private key and encrypted-device trust records.
-// The app uses KeychainStore (`AfterFirstUnlockThisDeviceOnly`, never synced via iCloud Keychain);
-// unit tests use MemorySecretStore.
+// Platform targets supply the production Keychain implementation (`AgentsAnywhere/Data/KeychainStore.swift`);
+// unit tests use `MemorySecretStore`.
 
 import Foundation
 import MeshCall
-import Security
 
 public protocol SecretStore: Sendable {
     func data(for key: String) throws -> Data?
@@ -28,65 +27,6 @@ extension SecretStore {
 
     public func setValue<T: Encodable>(_ value: T, for key: String) throws {
         try set(JSONEncoder().encode(value), for: key)
-    }
-}
-
-public struct KeychainError: Error, CustomStringConvertible, Sendable {
-    public let status: OSStatus
-    public var description: String { "Keychain error \(status)" }
-
-    public init(status: OSStatus) {
-        self.status = status
-    }
-}
-
-/// Generic-password Keychain items under one service, readable after first unlock on this device only
-/// (never synced through iCloud Keychain so the client's X25519 key stays bound to this installation).
-public struct KeychainStore: SecretStore {
-    public let service: String
-
-    // Intentionally distinct from legacy v2 Keychain service so v2 -> v3 in-place upgrades never read legacy items.
-    public init(service: String = "dev.agentsanywhere.v3") {
-        self.service = service
-    }
-
-    private func query(_ key: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
-        ]
-    }
-
-    public func data(for key: String) throws -> Data? {
-        var q = query(key)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-        return result as? Data
-    }
-
-    public func set(_ data: Data, for key: String) throws {
-        let base = query(key)
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        var status = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            var add = base
-            add.merge(attributes) { _, new in new }
-            status = SecItemAdd(add as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-    }
-
-    public func remove(_ key: String) throws {
-        let status = SecItemDelete(query(key) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
     }
 }
 

@@ -15,19 +15,35 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         let token: RouterTokenEntry
         let expiry: Date?
 
-        func isFresh(margin: TimeInterval = 60, now: Date = Date()) -> Bool {
+        func isFresh(margin: TimeInterval = 60, now: Date) -> Bool {
             guard let expiry else { return true }
             return expiry.timeIntervalSince(now) > margin
         }
     }
 
     private let auth: AuthSession
+    private let clock: any ClockService
+    private let ownerScope: Scope
+    private let connectScope: Scope
+    private let accessTokenProvider: (@Sendable (Bool) async throws -> String)?
     private var active: ActiveConnection?
     private var opening: (id: UUID, task: Task<ActiveConnection, Error>)?
     private var lifecycleGeneration: UInt64 = 0
 
-    public init(auth: AuthSession) {
+    public init(
+        ownerScope: Scope,
+        auth: AuthSession,
+        clock: any ClockService,
+        accessTokenProvider: (@Sendable (Bool) async throws -> String)? = nil
+    ) {
         self.auth = auth
+        self.clock = clock
+        self.ownerScope = ownerScope
+        self.connectScope = (try? ownerScope.fork("control-plane")) ?? ownerScope
+        self.accessTokenProvider = accessTokenProvider
+        _ = ownerScope.effect { [weak self] in
+            await self?.close()
+        }
     }
 
     private static let isoLock = NSLock()
@@ -50,9 +66,18 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
 
     private func openConnection() async throws -> ActiveConnection {
         let http = try await auth.httpClient()
-        let accessToken = try await auth.validAccessToken()
+        let fetchToken: @Sendable (Bool) async throws -> String = accessTokenProvider ?? { [auth] force in
+            try await auth.validAccessToken(forceRefresh: force)
+        }
+        let accessToken = try await fetchToken(false)
         let clientID = try await auth.clientID()
-        let tokenResponse = try await http.issueRouterToken(accessToken: accessToken, clientID: clientID, platform: "ios")
+        let tokenResponse: ClientRouterTokenResponse
+        do {
+            tokenResponse = try await http.issueRouterToken(accessToken: accessToken, clientID: clientID, platform: "ios")
+        } catch let err as ControlHTTPError where err.isAuthFailure {
+            let refreshed = try await fetchToken(true)
+            tokenResponse = try await http.issueRouterToken(accessToken: refreshed, clientID: clientID, platform: "ios")
+        }
         guard let first = tokenResponse.tokens.first else {
             throw ControlHTTPError.serverError(status: 503, code: "no_router_token", message: "服务器暂未返回可用连接节点，请稍后重试。")
         }
@@ -69,13 +94,17 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     }
 
     private func acquireConnection() async throws -> ActiveConnection {
-        if let active, active.isFresh() {
+        if connectScope.isDisposed {
+            throw CancellationError()
+        }
+        let now = clock.nowDate()
+        if let active, active.isFresh(now: now) {
             return active
         }
-        if let existing = active, !existing.isFresh() {
+        if let existing = active, !existing.isFresh(now: now) {
             // Detach expired connection; retire asynchronously so concurrent callers still finish or cleanly retry.
             self.active = nil
-            Task { await existing.mesh.close() }
+            connectScope.scheduleCleanup { await existing.mesh.close() }
         }
         if let inFlight = opening {
             return try await inFlight.task.value
@@ -83,8 +112,10 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
 
         let opID = UUID()
         let startGen = lifecycleGeneration
-        let task = Task<ActiveConnection, Error> {
+        guard let task = try? connectScope.launchThrowing({
             try await self.openConnection()
+        }) else {
+            throw CancellationError()
         }
         opening = (id: opID, task: task)
         defer {
@@ -93,12 +124,12 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
             }
         }
         let opened = try await task.value
-        if lifecycleGeneration != startGen {
+        if lifecycleGeneration != startGen || connectScope.isDisposed {
             await opened.mesh.close()
             throw MeshCallError(.unavailable, "Client is closed")
         }
         if let previous = active, previous.id != opened.id {
-            Task { await previous.mesh.close() }
+            connectScope.scheduleCleanup { await previous.mesh.close() }
         }
         active = opened
         return opened
@@ -214,7 +245,7 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     @discardableResult
     public func checkConnection(timeout: Duration = .seconds(3)) async -> Bool {
         guard let current = active else { return false }
-        if !current.isFresh() {
+        if !current.isFresh(now: clock.nowDate()) {
             await invalidate(ifMatching: current.id)
             return false
         }

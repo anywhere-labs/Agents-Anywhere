@@ -28,6 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -40,49 +42,40 @@ import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.App
 import dev.agentsanywhere.v3.DeviceSettingsRequest
 import dev.agentsanywhere.v3.DeviceSettingsSection
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalConversationStore
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.agentsanywhere.v3.design.AARoot
+import dev.agentsanywhere.v3.design.AAWordmark
+import dev.anywherelabs.uikit.AdaptiveSplitShell
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
+import dev.anywherelabs.uikit.LocalSurfaceState
+import dev.anywherelabs.uikit.MenuHost
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SurfacePhase
+import dev.anywherelabs.uikit.SurfaceState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
-import dev.anywherelabs.uikit.MenuHost
 import dev.anywherelabs.uikit.UIKitMetrics
-import dev.anywherelabs.uikit.ModalPortalHost
-import dev.anywherelabs.uikit.ModalPortalState
-import dev.anywherelabs.uikit.SheetPortalHost
-import dev.anywherelabs.uikit.SheetPortalState
 import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
-import dev.agentsanywhere.v3.design.AATheme
-import dev.agentsanywhere.v3.design.AAWordmark
-import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassCircleButton
-import dev.anywherelabs.uikit.GlassMode
-import dev.anywherelabs.uikit.GlassOverlayCount
-import dev.anywherelabs.uikit.GlassToolbarAction
-import dev.anywherelabs.uikit.GlassToolbarGroup
-import dev.anywherelabs.uikit.LocalGlassFrost
-import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalGlassOverlayCount
-import dev.anywherelabs.uikit.LocalGlassSoftEdge
-import dev.anywherelabs.uikit.LocalModalPortal
-import dev.anywherelabs.uikit.LocalNestedGlass
-import dev.anywherelabs.uikit.LocalOverlayCount
-import dev.anywherelabs.uikit.LocalSheetPortal
-import dev.anywherelabs.uikit.LocalWebBackdrop
-import dev.anywherelabs.uikit.MenuItem
-import dev.anywherelabs.uikit.MenuRequest
-import dev.anywherelabs.uikit.OverlayCount
-import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.glass
-import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.pressable
-import dev.anywherelabs.uikit.AdaptiveSplitShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,8 +97,12 @@ fun Root(
     isUnfoldedPosture: Boolean = false,
     debugDemoScreen: String? = null,
 ) {
-    val state = app.state
-    val dark = darkOverride ?: when (state.appearance) {
+    val assembly = app.assembly
+    val workspace = assembly.workspace
+    val navigation = assembly.navigation
+    val settings = assembly.settings
+    val conversation = assembly.conversation
+    val dark = darkOverride ?: when (settings.appearance) {
         "dark" -> true
         "light" -> false
         else -> isSystemInDarkTheme()
@@ -113,11 +110,6 @@ fun Root(
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val overlays = remember { OverlayCount() }
-    val glassOverlays = remember { GlassOverlayCount() }
-    val sheetPortal = remember { SheetPortalState() }
-    val modalPortal = remember { ModalPortalState() }
-    val rootOverlayBackdrop = rememberLayerBackdrop()
 
     LaunchedEffect(config.locales[0]) {
         val tag = config.locales[0].toLanguageTag()
@@ -140,9 +132,9 @@ fun Root(
             }
             if (loaded.isNotEmpty()) {
                 if (driveTarget != null) {
-                    state.uploadFilesToDrive(loaded, driveTarget)
+                    assembly.deviceRpcActions.uploadFilesToDrive(loaded, driveTarget)
                 } else {
-                    state.pendingPickedAttachments = state.pendingPickedAttachments + loaded
+                    conversation.pendingPickedAttachments = conversation.pendingPickedAttachments + loaded
                 }
             }
         }
@@ -155,59 +147,78 @@ fun Root(
         ingestPickedUris(uris)
     }
 
-    val recordRootForOverlays = app.glass.mode == GlassMode.Blur &&
-        app.glass.sheetGlass &&
-        glassOverlays.value > 0
-    val activeOverlayBackdrop = if (recordRootForOverlays) rootOverlayBackdrop else null
-
-    AATheme(dark, rubberBandOverscroll = app.glass.overscrollBounce) {
-        CompositionLocalProvider(
-            LocalGlassMode provides app.glass.mode,
-            LocalGlassFrost provides app.glass.frost,
-            LocalGlassSoftEdge provides app.glass.softEdge,
-            LocalWebBackdrop provides null,
-            LocalOverlayCount provides overlays,
-            LocalGlassOverlayCount provides glassOverlays,
-            LocalSheetPortal provides sheetPortal,
-            LocalModalPortal provides modalPortal,
-        ) {
-            Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
-                // Record the underlying workspace & sheets into `rootOverlayBackdrop` ONLY while at least one
-                // translucent Liquid Glass alert, context menu, or toast (`glassOverlays.value > 0`) is visible.
-                // Floating modals/menus render strictly OUTSIDE this Box so no cyclic RenderNode loop can form.
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .let { if (recordRootForOverlays) it.layerBackdrop(rootOverlayBackdrop) else it }
-                        .background(UIKit.colors.background),
-                ) {
-                if (!state.canEnterWorkspace) {
-                    SignInScreen(state = state, glass = app.glass, debugInitialSheet = debugDemoScreen)
-                } else {
+    CompositionLocalProvider(
+        LocalAppShell provides assembly,
+        LocalAppKernel provides assembly.kernel,
+        LocalNavigationStore provides navigation,
+        LocalWorkspaceStore provides workspace,
+        LocalSettingsStore provides settings,
+        LocalConversationStore provides conversation,
+    ) {
+    AARoot(
+        dark = dark,
+        glass = app.glass,
+        overlays = {
+            RootFloatingMenuHost(app = app)
+            NativeOverlaysHost()
+        },
+    ) {
+        if (!workspace.canEnterWorkspace) {
+            SignInScreen(glass = app.glass, debugInitialSheet = debugDemoScreen)
+        } else {
                     val drawerEdgeEnabled = !app.webPool.main.chromeModalOpen && !app.webPool.main.canGoBack
 
-                    val stableSidebar = remember(state) { @Composable { Sidebar(state) } }
+                    // Propagate modal sheet occlusion synchronously on Frame 0 (without subscribing Root
+                    // to sheet-open recompositions) so an underlying ConversationScreen/WebView never
+                    // allocates live pyramid FBOs when a full-screen sheet is already covering it.
+                    val rootSurface = LocalSurfaceState.current
+                    fun isWorkspaceOccludedNow(): Boolean =
+                        navigation.settingsOpen ||
+                            navigation.updateSheetOpen ||
+                            navigation.deviceSettingsRequest != null ||
+                            navigation.complexWebSheet != null ||
+                            navigation.sessionDetailsOpen ||
+                            navigation.exportContextOpen ||
+                            navigation.newConversationOpen ||
+                            navigation.addLanDeviceSheetOpen ||
+                            navigation.sasPairingSheet != null ||
+                            navigation.shareAcceptToken != null
+                    val workspaceSurface = remember(rootSurface) {
+                        val initiallyOccluded = Snapshot.withoutReadObservation { isWorkspaceOccludedNow() }
+                        SurfaceState(
+                            initialOwnPhase = if (initiallyOccluded) SurfacePhase.Occluded else SurfacePhase.Active,
+                            parent = rootSurface,
+                        )
+                    }
+                    LaunchedEffect(workspaceSurface) {
+                        snapshotFlow { isWorkspaceOccludedNow() }.collect { occluded ->
+                            workspaceSurface.ownPhase = if (occluded) SurfacePhase.Occluded else SurfacePhase.Active
+                        }
+                    }
+
+                    val stableSidebar = remember(assembly) { @Composable { Sidebar() } }
+                    CompositionLocalProvider(LocalSurfaceState provides workspaceSurface) {
                     AdaptiveSplitShell(
-                        open = state.drawerOpen,
-                        splitSidebarOpen = state.splitSidebarOpen,
+                        open = navigation.drawerOpen,
+                        splitSidebarOpen = navigation.splitSidebarOpen,
                         gestureEnabled = drawerEdgeEnabled,
                         gestureAllowed = {
-                            state.panelSheet == null &&
-                                state.complexWebSheet == null &&
-                                state.deviceSettingsRequest == null &&
-                                !state.settingsOpen &&
-                                !state.updateSheetOpen &&
-                                !state.sessionDetailsOpen &&
-                                !state.exportContextOpen &&
-                                !state.newConversationOpen &&
-                                !state.addLanDeviceSheetOpen &&
-                                state.sasPairingSheet == null &&
-                                state.shareAcceptToken == null &&
-                                state.renameSessionPrompt == null &&
-                                state.activeNormalFallbackDevice == null &&
-                                state.unpairConfirmDeviceId == null &&
-                                state.activeMenu == null &&
-                                state.activeOverlay == null &&
+                            navigation.panelSheet == null &&
+                                navigation.complexWebSheet == null &&
+                                navigation.deviceSettingsRequest == null &&
+                                !navigation.settingsOpen &&
+                                !navigation.updateSheetOpen &&
+                                !navigation.sessionDetailsOpen &&
+                                !navigation.exportContextOpen &&
+                                !navigation.newConversationOpen &&
+                                !navigation.addLanDeviceSheetOpen &&
+                                navigation.sasPairingSheet == null &&
+                                navigation.shareAcceptToken == null &&
+                                navigation.renameSessionPrompt == null &&
+                                navigation.activeNormalFallbackDevice(workspace) == null &&
+                                navigation.unpairConfirmDeviceId == null &&
+                                navigation.activeMenu == null &&
+                                navigation.activeOverlay == null &&
                                 !app.webPool.main.chromeModalOpen &&
                                 !app.webPool.main.canGoBack
                         },
@@ -217,22 +228,21 @@ fun Root(
                         isUnfoldedPosture = isUnfoldedPosture,
                         openSidebarOnBack = true,
                         backAllowed = !app.webPool.main.chromeModalOpen,
-                        backResetKey = state.destination,
-                        onExitBackHint = { state.showToast("再按一次返回退出应用", "info") },
-                        onOpenChange = { state.drawerOpen = it },
-                        onSplitSidebarOpenChange = { state.splitSidebarOpen = it },
+                        backResetKey = navigation.destination,
+                        onExitBackHint = { navigation.showToast("再按一次返回退出应用", "info") },
+                        onOpenChange = { navigation.drawerOpen = it },
+                        onSplitSidebarOpenChange = { navigation.splitSidebarOpen = it },
                         sidebar = stableSidebar,
                     ) { isSplitLayout ->
                         val toggleSidebar = {
                             if (isSplitLayout) {
-                                state.splitSidebarOpen = !state.splitSidebarOpen
+                                navigation.splitSidebarOpen = !navigation.splitSidebarOpen
                             } else {
-                                state.drawerOpen = true
+                                navigation.drawerOpen = true
                             }
                         }
-                        when (val dest = state.destination) {
+                        when (val dest = navigation.destination) {
                             is PrimaryDestination.NewSession -> NewSessionScreen(
-                                state = state,
                                 presetDeviceId = dest.deviceId,
                                 presetAgentId = dest.agentId,
                                 presetCwd = dest.cwd,
@@ -247,7 +257,6 @@ fun Root(
                             )
 
                             is PrimaryDestination.Conversation -> ConversationScreen(
-                                state = state,
                                 deviceId = dest.deviceId,
                                 sessionId = dest.sessionId,
                                 isSplitLayout = isSplitLayout,
@@ -261,10 +270,10 @@ fun Root(
                             )
 
                             is PrimaryDestination.Device -> {
-                                val dev = state.devices.firstOrNull { it.id == dest.deviceId }
-                                val isNormalDowngraded = dev != null && state.isDeviceNormalDowngraded(dev)
-                                val lanMeta = state.lanDeviceMeta(dest.deviceId)
-                                val canCreateSession = dev == null || (dev.presence == "online" && state.isDeviceAccessible(dev))
+                                val dev = workspace.devices.firstOrNull { it.id == dest.deviceId }
+                                val isNormalDowngraded = dev != null && assembly.deviceTopology.isDeviceNormalDowngraded(dev)
+                                val lanMeta = workspace.lanDeviceMeta(dest.deviceId)
+                                val canCreateSession = dev == null || (dev.presence == "online" && assembly.deviceTopology.isDeviceAccessible(dev))
                                 val deviceTopBanner: (@Composable () -> Unit)? = when {
                                     isNormalDowngraded -> {
                                         {
@@ -293,7 +302,7 @@ fun Root(
                                                     color = c.orange,
                                                     maxLines = 1,
                                                     modifier = Modifier.pressable(Press.Dim) {
-                                                        state.requestNormalFallbackConfirm(dest.deviceId)
+                                                        assembly.deviceTrust.requestNormalFallbackConfirm(dest.deviceId)
                                                     },
                                                 )
                                             }
@@ -343,12 +352,12 @@ fun Root(
                                                     maxLines = 1,
                                                     modifier = Modifier.pressable(Press.Dim) {
                                                         if (entry.viaCloud) {
-                                                            state.openDeviceSettings(
+                                                            navigation.openDeviceSettings(
                                                                 entry.relayHostDeviceId,
                                                                 DeviceSettingsSection.LAN_CONNECTION,
                                                             )
                                                         } else {
-                                                            state.openDeviceSettings(
+                                                            navigation.openDeviceSettings(
                                                                 dest.deviceId,
                                                                 DeviceSettingsSection.LAN_CONNECTION,
                                                             )
@@ -413,7 +422,7 @@ fun Root(
                                                         color = c.orange,
                                                         maxLines = 1,
                                                         modifier = Modifier.pressable(Press.Dim) {
-                                                            state.openAddLanDeviceSheet()
+                                                            assembly.lanUiActions.openAddLanDeviceSheet()
                                                         },
                                                     )
                                                 } else if (runtime.status != LanPeerConnectionStatus.CONNECTING) {
@@ -424,7 +433,7 @@ fun Root(
                                                         color = c.label,
                                                         maxLines = 1,
                                                         modifier = Modifier.pressable(Press.Dim) {
-                                                            state.reconnectLanPeer(dest.deviceId)
+                                                            workspace.reconnectLanPeer(dest.deviceId)
                                                         },
                                                     )
                                                 }
@@ -435,7 +444,7 @@ fun Root(
                                                     color = c.secondaryLabel,
                                                     maxLines = 1,
                                                     modifier = Modifier.pressable(Press.Dim) {
-                                                        state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.GENERAL)
+                                                        navigation.openDeviceSettings(dest.deviceId, DeviceSettingsSection.GENERAL)
                                                     },
                                                 )
                                             }
@@ -444,7 +453,6 @@ fun Root(
                                     else -> null
                                 }
                                 EmbeddedWebPage(
-                                    state = state,
                                     ownerKey = "device:${dest.deviceId}",
                                     showTitle = false,
                                     isSplitLayout = isSplitLayout,
@@ -460,10 +468,10 @@ fun Root(
                                                 iconSize = 20.dp,
                                                 enabled = canCreateSession,
                                             ) {
-                                                state.openNewConversation(deviceId = dest.deviceId)
+                                                navigation.openNewConversation(deviceId = dest.deviceId)
                                             }
                                             GlassToolbarAction("Settings2", "设备设置", interaction, iconSize = 19.dp) {
-                                                state.deviceSettingsRequest = DeviceSettingsRequest(dest.deviceId, null)
+                                                navigation.deviceSettingsRequest = DeviceSettingsRequest(dest.deviceId, null)
                                             }
                                         }
                                     },
@@ -477,7 +485,6 @@ fun Root(
                                 val newFolderEnabled = barActions.firstOrNull { it.id == "drive.new_folder" }?.let { it.disabled != true } ?: false
                                 val uploadEnabled = barActions.firstOrNull { it.id == "drive.upload" }?.let { it.disabled != true } ?: false
                                 EmbeddedWebPage(
-                                    state = state,
                                     ownerKey = "drive",
                                     showTitle = false,
                                     isSplitLayout = isSplitLayout,
@@ -502,7 +509,7 @@ fun Root(
                                                 enabled = uploadEnabled,
                                                 modifier = Modifier.onGloballyPositioned { uploadAnchor = it.boundsInRoot() },
                                             ) {
-                                                state.activeMenu = MenuRequest(
+                                                navigation.activeMenu = MenuRequest(
                                                     anchor = uploadAnchor,
                                                     alignEnd = true,
                                                     items = listOf(
@@ -526,7 +533,6 @@ fun Root(
 
                             PrimaryDestination.Orches -> {
                                 EmbeddedWebPage(
-                                    state = state,
                                     ownerKey = "orches",
                                     defaultTitle = "Orches",
                                     showTitle = true,
@@ -536,102 +542,90 @@ fun Root(
                             }
                         }
                     }
+                    }
 
-                    // Native Liquid Glass Sheets isolated in their own restartable scope so opening
-                    // or closing any sheet NEVER recomposes `Root`, `AdaptiveSplitShell`, or `Sidebar`.
-                    RootWorkspaceSheets(app = app)
-                }
-
-                    RootGlobalSheets(app = app)
-
-                    // Root-level portal for all `ModalSheet` overlays (keeps bottom Composer/Queue layout rock-solid)
-                    SheetPortalHost(sheetPortal)
-                }
-
-                // Native Liquid Glass modal alerts (`ModalPortalHost`), anchored popover menus (`MenuHost`),
-                // WebView overlays & floating Undo Toast — provided with `activeOverlayBackdrop` for live refraction.
-                CompositionLocalProvider(
-                    LocalWebBackdrop provides activeOverlayBackdrop,
-                    LocalNestedGlass provides false,
-                ) {
-                    ModalPortalHost(modalPortal)
-                    RootFloatingMenuHost(app = app)
-                    NativeOverlaysHost(state)
-                }
-            }
+            // Native Liquid Glass Sheets isolated in their own restartable scope so opening
+            // or closing any sheet NEVER recomposes `Root`, `AdaptiveSplitShell`, or `Sidebar`.
+            RootWorkspaceSheets(app = app)
         }
+
+        RootGlobalSheets(app = app)
+    }
     }
 }
 
 @Composable
 private fun RootWorkspaceSheets(app: App) {
-    val state = app.state
-    ConversationPanelSheet(state = state, panel = state.panelSheet)
-    DeviceSettingsSheet(state = state, request = state.deviceSettingsRequest)
-    SettingsSheet(state = state, glass = app.glass, visible = state.settingsOpen)
-    SasPairingSheet(state = state, pairing = state.sasPairingSheet)
-    ShareAcceptSheet(state = state, token = state.shareAcceptToken)
-    val conv = state.destination as? PrimaryDestination.Conversation
+    val assembly = app.assembly
+    val nav = assembly.navigation
+    val ws = assembly.workspace
+    val convStore = assembly.conversation
+    ConversationPanelSheet(panel = nav.panelSheet)
+    DeviceSettingsSheet(request = nav.deviceSettingsRequest)
+    SettingsSheet(glass = app.glass, visible = nav.settingsOpen)
+    SasPairingSheet(pairing = nav.sasPairingSheet)
+    ShareAcceptSheet(token = nav.shareAcceptToken)
+    val conv = nav.destination as? PrimaryDestination.Conversation
     val convSummaryTitle = conv?.let { c ->
-        state.mergedSessions.firstOrNull { it.deviceId == c.deviceId && it.id == c.sessionId }?.title
+        ws.mergedSessions.firstOrNull { it.deviceId == c.deviceId && it.id == c.sessionId }?.title
     }
     SessionDetailsSheet(
-        visible = state.sessionDetailsOpen && conv != null,
-        deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) }.orEmpty(),
+        visible = nav.sessionDetailsOpen && conv != null,
+        deviceName = conv?.deviceId?.let { assembly.deviceTopology.resolveDeviceName(it) }.orEmpty(),
         sessionId = conv?.sessionId.orEmpty(),
-        session = state.activeSession,
+        session = convStore.activeSession,
         summaryTitle = convSummaryTitle,
         onCopy = { label, value ->
-            state.copyToClipboard(value)
-            state.showToast("已复制$label", "success")
+            assembly.bridgeCoordinator.copyToClipboard(value)
+            nav.showToast("已复制$label", "success")
         },
-        onDismiss = { state.sessionDetailsOpen = false },
+        onDismiss = { nav.sessionDetailsOpen = false },
     )
     ExportContextSheet(
-        visible = state.exportContextOpen && conv != null,
+        visible = nav.exportContextOpen && conv != null,
         deviceId = conv?.deviceId,
         sessionId = conv?.sessionId,
         onExportRequest = { devId, sessId, maxTurns, filters ->
-            state.exportSessionContext(devId, sessId, maxTurns, filters)
+            assembly.conversationActions.exportSessionContext(devId, sessId, maxTurns, filters)
         },
-        onHandoffNewSession = { state.handoffContextToNewSession(it) },
+        onHandoffNewSession = { assembly.conversationActions.handoffContextToNewSession(it) },
         onCopyMarkdown = {
-            state.copyToClipboard(it.content)
-            state.showToast("已复制上下文（约 ${it.estimatedTokens} tokens）", "success")
+            assembly.bridgeCoordinator.copyToClipboard(it.content)
+            nav.showToast("已复制上下文（约 ${it.estimatedTokens} tokens）", "success")
         },
-        onShareFile = { state.shareExportArtifact(it, "text/markdown") },
-        onDismiss = { state.exportContextOpen = false },
+        onShareFile = { assembly.conversationActions.shareExportArtifact(it, "text/markdown") },
+        onDismiss = { nav.exportContextOpen = false },
     )
-    state.renameSessionPrompt?.let { (devId, sessId, curTitle) ->
+    nav.renameSessionPrompt?.let { (devId, sessId, curTitle) ->
         NativeRenameDialog(
             title = "重命名对话",
             initialValue = curTitle,
             onConfirm = { next ->
-                state.renameSessionPrompt = null
-                state.renameSession(devId, sessId, next)
+                nav.renameSessionPrompt = null
+                assembly.sidebarProjection.renameSession(devId, sessId, next)
             },
-            onDismiss = { state.renameSessionPrompt = null },
+            onDismiss = { nav.renameSessionPrompt = null },
         )
     }
 }
 
 @Composable
 private fun RootGlobalSheets(app: App) {
-    val state = app.state
-    AppUpdateSheet(state = state, visible = state.updateSheetOpen)
+    val assembly = app.assembly
+    val nav = assembly.navigation
+    AppUpdateSheet(visible = nav.updateSheetOpen)
     AddLanDeviceSheet(
-        state = state,
-        visible = state.addLanDeviceSheetOpen,
-        initialUri = state.pendingLanPairingUri,
-        fromSignIn = state.addLanFromSignIn,
-        onDismiss = { state.closeAddLanDeviceSheet() },
+        visible = nav.addLanDeviceSheetOpen,
+        initialUri = nav.pendingLanPairingUri,
+        fromSignIn = nav.addLanFromSignIn,
+        onDismiss = { assembly.lanUiActions.closeAddLanDeviceSheet() },
     )
 }
 
 @Composable
 private fun RootFloatingMenuHost(app: App) {
-    val state = app.state
-    MenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
+    val nav = app.assembly.navigation
+    MenuHost(request = nav.activeMenu, onDismiss = { nav.activeMenu = null })
 }
 
 private fun readAttachmentFromUri(context: Context, uri: Uri): LocalDraftAttachment? = runCatching {

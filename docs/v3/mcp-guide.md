@@ -93,4 +93,4 @@ npx skills add anywhere-labs/Agents-Anywhere --skill agents-anywhere
 ln -s /path/to/Agents-Anywhere/skills/agents-anywhere ~/.agents/skills/agents-anywhere
 ```
 
-内置编排助手 **Orches** 已在 [`web-v3/lib/assistant/system-prompt.ts`](../../web-v3/lib/assistant/system-prompt.ts) 自动装配了与本指南一致的动态系统提示词，会根据当前是否挂载本机/云端 MCP、Cloud VFS、`js_run` 与审批模式自动调整行为。
+旧版内置实验性 Orches 聊天助手已下线，多 Agent 编排统一通过 `orches` CLI、MCP 端点与上述官方 Agent Skill 完成。

@@ -41,7 +41,7 @@ struct ChatComposer: View {
     var isLoadingSelections: Bool = false
     var canReferenceDeviceFile: Bool = false
     var canCompact: Bool = false
-    var mentionAppModel: AppModel? = nil
+    var mentionWorkspace: WorkspaceStore? = nil
     var mentionContext: MentionContextInfo = .init()
 
     let onSend: (_ delivery: String) -> Void
@@ -113,7 +113,7 @@ struct ChatComposer: View {
 
     private var isMentionPickerOpen: Bool {
         canSend
-            && mentionAppModel != nil
+            && mentionWorkspace != nil
             && activeSlashCommands.isEmpty
             && draft.activeAtTrigger != nil
             && !mentionDismissed
@@ -179,9 +179,9 @@ struct ChatComposer: View {
                 .padding(.horizontal, expandedHorizontalInset)
                 .chromeRegion(ChromeRegion.composerPopover)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if isMentionPickerOpen, let appModel = mentionAppModel, let trigger = draft.activeAtTrigger {
+            } else if isMentionPickerOpen, let workspace = mentionWorkspace, let trigger = draft.activeAtTrigger {
                 MentionPickerPopover(
-                    appModel: appModel,
+                    workspace: workspace,
                     context: mentionContext,
                     query: trigger.query,
                     onPick: { mention in
@@ -382,7 +382,7 @@ struct ChatComposer: View {
                 }
             }
 
-            if mentionAppModel != nil {
+            if mentionWorkspace != nil {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     slashMenuForced = false

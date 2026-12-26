@@ -3,7 +3,6 @@
 
 import CryptoKit
 import Foundation
-import Security
 
 public enum PairingErrorCode: String, Codable, Sendable, Hashable {
     case e2eNotPaired = "e2e_not_paired"
@@ -230,20 +229,12 @@ public enum SASProtocol {
     }
 
     private static func randomBytes(count: Int) -> Data {
-        var data = Data(count: count)
-        let status = data.withUnsafeMutableBytes { ptr in
-            SecRandomCopyBytes(kSecRandomDefault, count, ptr.baseAddress!)
-        }
-        if status == errSecSuccess {
-            return data
-        }
-        // Fallback using Swift's SystemRandomNumberGenerator if SecRandomCopyBytes ever fails.
         var rng = SystemRandomNumberGenerator()
-        var fallback = Data(capacity: count)
+        var data = Data(capacity: count)
         for _ in 0..<count {
-            fallback.append(UInt8.random(in: 0...255, using: &rng))
+            data.append(UInt8.random(in: 0...255, using: &rng))
         }
-        return fallback
+        return data
     }
 }
 
@@ -287,11 +278,18 @@ public actor SASPairingCoordinator {
     private let relay: any SASRelayClient
     private let identity: ClientIdentityStore
     private let trust: TrustStore
+    private let clock: any ClockService
 
-    public init(relay: any SASRelayClient, identity: ClientIdentityStore, trust: TrustStore) {
+    public init(
+        relay: any SASRelayClient,
+        identity: ClientIdentityStore,
+        trust: TrustStore,
+        clock: any ClockService
+    ) {
         self.relay = relay
         self.identity = identity
         self.trust = trust
+        self.clock = clock
     }
 
     /// Runs Step 1 (`pairing_start`), polls Step 2 until `pending_reveal`, then runs Step 3 (`pairing_reveal`)
@@ -382,6 +380,7 @@ public actor SASPairingCoordinator {
             devicePub: challenge.devicePub,
             requireE2EE: true,
             trustTier: .verifiedApp,
+            pairedAt: clock.nowISO8601(),
             deviceNameHint: deviceNameHint
         )
         try trust.pin(record)

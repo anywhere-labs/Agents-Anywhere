@@ -135,11 +135,17 @@ public actor LiveActivityPushToStartCoordinator {
     private var nextWaiterID: UInt64 = 1
     private var waiters: [Waiter] = []
 
+    private let ownerScope: Scope
+
     /// Internal revision counter exposed for deterministic concurrency tests.
     internal var currentDesiredRevision: UInt64 { desiredRevision }
 
-    public init(registrar: any LiveActivityPushToStartRegistrar) {
+    public init(ownerScope: Scope, registrar: any LiveActivityPushToStartRegistrar) {
         self.registrar = registrar
+        self.ownerScope = ownerScope
+        _ = ownerScope.effect { [weak self] in
+            await self?.cancelAllWaiters()
+        }
     }
 
     /// Records a newly issued or rotated Push-to-Start token from `Activity.pushToStartTokenUpdates`.
@@ -248,7 +254,7 @@ public actor LiveActivityPushToStartCoordinator {
         desiredRevision &+= 1
         let target = desiredRevision
         if reconcileTask == nil {
-            reconcileTask = Task {
+            reconcileTask = try? ownerScope.launch {
                 await self.runReconcileLoop()
             }
         }
@@ -256,14 +262,15 @@ public actor LiveActivityPushToStartCoordinator {
     }
 
     private func waitForRevision(_ targetRevision: UInt64) async {
-        if settledRevision >= targetRevision || Task.isCancelled {
+        if settledRevision >= targetRevision || Task.isCancelled || ownerScope.isDisposed || reconcileTask == nil {
             return
         }
         let waiterID = nextWaiterID
         nextWaiterID &+= 1
+        let scope = ownerScope
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if settledRevision >= targetRevision || Task.isCancelled {
+                if settledRevision >= targetRevision || Task.isCancelled || ownerScope.isDisposed || reconcileTask == nil {
                     continuation.resume()
                 } else {
                     waiters.append(Waiter(
@@ -274,7 +281,17 @@ public actor LiveActivityPushToStartCoordinator {
                 }
             }
         } onCancel: {
-            Task { await self.cancelWaiter(id: waiterID) }
+            scope.scheduleCleanup { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelAllWaiters() {
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.continuation.resume()
         }
     }
 

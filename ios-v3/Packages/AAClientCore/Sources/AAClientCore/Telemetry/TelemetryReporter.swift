@@ -4,10 +4,10 @@
 // - Strict allowlists for event names, built-in agent IDs, error codes, features, and dimensions.
 // - Privacy by construction: NEVER sends `Authorization` headers, cookies, credentials, `user_id`,
 //   `device_id`, `device_name`, `hostname`, paths, prompts, titles, or custom agent names.
-// - Monthly UTC rotating 32-hex `anon_id` stored in `UserDefaults` (`aa.telemetry.anon_id`),
+// - Monthly UTC rotating 32-hex `anon_id` stored via `LocalConfigDomain` (`telemetry.anon_id`),
 //   completely independent of any user or device identity.
-// - Sends ONLY to the currently configured control server (`${serverUrl}/telemetry/batch`) using an
-//   ephemeral `URLSessionConfiguration`, and silently swallows 404/422/5xx/offline failures.
+// - Sends ONLY to the currently configured control server (`${serverUrl}/telemetry/batch`) via an
+//   injected anonymous `HttpService` / `TelemetryHTTPTransport`, silently swallowing failures.
 
 import CryptoKit
 import Foundation
@@ -241,50 +241,38 @@ public protocol TelemetryPreferencesStore: Sendable {
     func getOrRotateAnonID(now: Date) -> String
 }
 
-/// `UserDefaults`-backed store for local telemetry preference (`aa.telemetry.enabled`, default `true`)
-/// and monthly UTC rotating 32-hex anonymous identifier (`aa.telemetry.anon_id`).
-public final class UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, @unchecked Sendable {
+/// `LocalConfigDomain`-backed store for local telemetry preference (`telemetry.enabled`, default
+/// `true`) and monthly UTC rotating 32-hex anonymous identifier (`telemetry.anon_id`).
+public final class LocalConfigTelemetryPreferencesStore: TelemetryPreferencesStore, @unchecked Sendable {
     private let lock = NSLock()
-    private let defaults: UserDefaults
-    private let enabledKey: String
-    private let anonIDKey: String
-    private let anonIDMonthKey: String
+    private let config: any LocalConfigDomain
     private let idGenerator: @Sendable () -> String
 
     public init(
-        defaults: UserDefaults = .standard,
-        enabledKey: String = TelemetryContract.enabledUserDefaultsKey,
-        anonIDKey: String = TelemetryContract.anonIDUserDefaultsKey,
-        anonIDMonthKey: String = TelemetryContract.anonIDMonthUserDefaultsKey,
+        config: any LocalConfigDomain = LocalConfigService(storage: InMemoryKvStorage()),
         idGenerator: @escaping @Sendable () -> String = TelemetryReporter.generateAnonID
     ) {
-        self.defaults = defaults
-        self.enabledKey = enabledKey
-        self.anonIDKey = anonIDKey
-        self.anonIDMonthKey = anonIDMonthKey
+        self.config = config
         self.idGenerator = idGenerator
     }
 
     public func isEnabled() -> Bool {
         lock.withLock {
-            guard let stored = defaults.object(forKey: enabledKey) as? Bool else {
-                return TelemetryContract.defaultEnabled
-            }
-            return stored
+            config.get(ClientConfigKeys.telemetryEnabled)
         }
     }
 
     public func setEnabled(_ enabled: Bool) {
         lock.withLock {
-            defaults.set(enabled, forKey: enabledKey)
+            config.set(ClientConfigKeys.telemetryEnabled, enabled)
         }
     }
 
-    public func getOrRotateAnonID(now: Date = Date()) -> String {
+    public func getOrRotateAnonID(now: Date) -> String {
         let currentMonth = TelemetryReporter.utcYearMonth(from: now)
         return lock.withLock {
-            let storedID = defaults.string(forKey: anonIDKey)
-            let storedMonth = defaults.string(forKey: anonIDMonthKey)
+            let storedID = config.get(ClientConfigKeys.telemetryAnonID)
+            let storedMonth = config.get(ClientConfigKeys.telemetryAnonIDMonth)
             if storedMonth == currentMonth, let storedID, TelemetryReporter.isValidAnonID(storedID) {
                 return storedID
             }
@@ -292,8 +280,8 @@ public final class UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesSt
             let freshID = TelemetryReporter.isValidAnonID(generated)
                 ? generated
                 : TelemetryReporter.generateAnonID()
-            defaults.set(freshID, forKey: anonIDKey)
-            defaults.set(currentMonth, forKey: anonIDMonthKey)
+            config.set(ClientConfigKeys.telemetryAnonID, freshID)
+            config.set(ClientConfigKeys.telemetryAnonIDMonth, currentMonth)
             return freshID
         }
     }
@@ -303,30 +291,46 @@ public protocol TelemetryHTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, URLResponse)
 }
 
-/// Ephemeral `URLSession` transport with cookies, credential storage, and caching completely disabled.
-public final class EphemeralTelemetryHTTPTransport: TelemetryHTTPTransport, @unchecked Sendable {
-    private let session: URLSession
+/// `HttpService`-backed telemetry transport.
+/// Platform roots compose this with `URLSessionHttpService.ephemeralAnonymous(...)`.
+public final class HttpServiceTelemetryTransport: TelemetryHTTPTransport, Sendable {
+    private let httpService: any HttpService
+    private let scope: Scope?
 
-    public init(timeoutSeconds: TimeInterval = TelemetryContract.defaultRequestTimeoutSeconds) {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.timeoutIntervalForRequest = max(1, timeoutSeconds)
-        config.timeoutIntervalForResource = max(2, timeoutSeconds + 2)
-        config.httpAdditionalHeaders = nil
-        self.session = URLSession(configuration: config)
-    }
-
-    deinit {
-        session.invalidateAndCancel()
+    public init(httpService: any HttpService, scope: Scope? = nil) {
+        self.httpService = httpService
+        self.scope = scope
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        try await session.data(for: request)
+        guard let url = request.url else {
+            throw URLError(.badURL)
+        }
+        var headers = request.allHTTPHeaderFields ?? [:]
+        // Defense in depth: strip auth/cookie headers before leaving telemetry transport.
+        headers = headers.filter { key, _ in
+            let lower = key.lowercased()
+            return lower != "authorization" && lower != "cookie"
+        }
+        let timeoutMs: Int64? = request.timeoutInterval > 0
+            ? Int64((request.timeoutInterval * 1000.0).rounded())
+            : nil
+        let httpReq = HttpRequest(
+            method: request.httpMethod ?? "POST",
+            url: url.absoluteString,
+            headers: headers,
+            body: request.httpBody,
+            timeoutMs: timeoutMs,
+            followRedirects: false
+        )
+        let response = try await httpService.request(httpReq, scope: scope)
+        let urlResp = HTTPURLResponse(
+            url: url,
+            statusCode: response.status,
+            httpVersion: "HTTP/1.1",
+            headerFields: response.headers
+        ) ?? URLResponse(url: url, mimeType: nil, expectedContentLength: response.body.count, textEncodingName: nil)
+        return (response.body, urlResp)
     }
 }
 
@@ -334,6 +338,8 @@ public actor TelemetryReporter {
     private let preferences: any TelemetryPreferencesStore
     private let getServerURL: @Sendable () async -> String?
     private let transport: any TelemetryHTTPTransport
+    private let ownerScope: Scope
+    private let clock: (any ClockService)?
     private let channel: String
     private let platform: String
     private let appVersion: String
@@ -348,21 +354,60 @@ public actor TelemetryReporter {
 
     private var buffer: [String: TelemetryEventItem] = [:]
     private var lastActiveRecordedAt: Date?
-    private var periodicTask: Task<Void, Never>?
+    private let periodicSlot = ScopedTaskSlot()
     private var isFlushing = false
 
     public init(
-        preferences: any TelemetryPreferencesStore = UserDefaultsTelemetryPreferencesStore(),
+        ownerScope: Scope,
+        preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
         getServerURL: @escaping @Sendable () async -> String?,
-        transport: (any TelemetryHTTPTransport)? = nil,
+        httpService: any HttpService,
+        clock: any ClockService,
         channel: String = AppChannelConfig.current.channel,
         platform: String = "ios",
         appVersion: String = "unknown",
-        osVersion: String = TelemetryReporter.defaultOSVersion(),
+        osVersion: String = "unknown",
         webviewMajor: Int? = nil,
         formFactor: TelemetryFormFactor = .unknown,
-        envProvider: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment },
-        nowProvider: @escaping @Sendable () -> Date = { Date() },
+        envProvider: @escaping @Sendable () -> [String: String] = { [:] },
+        flushIntervalSeconds: TimeInterval = TelemetryContract.defaultFlushIntervalSeconds,
+        requestTimeoutSeconds: TimeInterval = TelemetryContract.defaultRequestTimeoutSeconds,
+        activeDedupIntervalSeconds: TimeInterval = TelemetryContract.defaultActiveDedupIntervalSeconds
+    ) {
+        self.init(
+            ownerScope: ownerScope,
+            preferences: preferences,
+            getServerURL: getServerURL,
+            transport: HttpServiceTelemetryTransport(httpService: httpService, scope: ownerScope),
+            clock: clock,
+            channel: channel,
+            platform: platform,
+            appVersion: appVersion,
+            osVersion: osVersion,
+            webviewMajor: webviewMajor,
+            formFactor: formFactor,
+            envProvider: envProvider,
+            nowProvider: { clock.nowDate() },
+            flushIntervalSeconds: flushIntervalSeconds,
+            requestTimeoutSeconds: requestTimeoutSeconds,
+            activeDedupIntervalSeconds: activeDedupIntervalSeconds
+        )
+    }
+
+    public init(
+        ownerScope: Scope,
+        preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
+        getServerURL: @escaping @Sendable () async -> String?,
+        transport: any TelemetryHTTPTransport,
+        clock: (any ClockService)? = nil,
+        channel: String = AppChannelConfig.current.channel,
+        platform: String = "ios",
+        appVersion: String = "unknown",
+        osVersion: String = "unknown",
+        webviewMajor: Int? = nil,
+        formFactor: TelemetryFormFactor = .unknown,
+        envProvider: @escaping @Sendable () -> [String: String] = { [:] },
+        nowProvider: @escaping @Sendable () -> Date,
         flushIntervalSeconds: TimeInterval = TelemetryContract.defaultFlushIntervalSeconds,
         requestTimeoutSeconds: TimeInterval = TelemetryContract.defaultRequestTimeoutSeconds,
         activeDedupIntervalSeconds: TimeInterval = TelemetryContract.defaultActiveDedupIntervalSeconds
@@ -370,7 +415,9 @@ public actor TelemetryReporter {
         self.preferences = preferences
         self.getServerURL = getServerURL
         let clampedTimeout = max(0.5, requestTimeoutSeconds)
-        self.transport = transport ?? EphemeralTelemetryHTTPTransport(timeoutSeconds: clampedTimeout)
+        self.transport = transport
+        self.ownerScope = ownerScope
+        self.clock = clock
         self.channel = Self.normalizeChannel(channel)
         self.platform = platform
         self.appVersion = Self.sanitizeShortVersion(appVersion)
@@ -382,6 +429,10 @@ public actor TelemetryReporter {
         self.flushIntervalSeconds = max(0, flushIntervalSeconds)
         self.requestTimeoutSeconds = clampedTimeout
         self.activeDedupIntervalSeconds = max(0, activeDedupIntervalSeconds)
+        let slot = self.periodicSlot
+        _ = ownerScope.onAbort {
+            slot.clear()
+        }
     }
 
     // MARK: - Pure SSOT Helpers (1:1 with `contracts/aa-v3/telemetry.json`)
@@ -423,7 +474,7 @@ public actor TelemetryReporter {
     }
 
     public static func isTelemetryDisabledByEnv(
-        _ env: [String: String] = ProcessInfo.processInfo.environment
+        _ env: [String: String]
     ) -> Bool {
         if let aaRaw = env["AA_TELEMETRY"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !aaRaw.isEmpty,
@@ -461,7 +512,7 @@ public actor TelemetryReporter {
 
     public static func defaultOSVersion(
         systemName: String = "iOS",
-        majorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        majorVersion: Int
     ) -> String {
         let safePrefix = sanitizeShortVersion(systemName)
         guard majorVersion > 0 else { return safePrefix }
@@ -663,27 +714,42 @@ public actor TelemetryReporter {
     }
 
     public func start() {
-        guard periodicTask == nil, flushIntervalSeconds > 0 else { return }
+        guard !periodicSlot.isActive, !ownerScope.isDisposed, flushIntervalSeconds > 0 else { return }
         let interval = flushIntervalSeconds
-        periodicTask = Task { [weak self] in
-            while !Task.isCancelled {
+        let intervalMs = Int64(max(1.0, (interval * 1000.0).rounded()))
+        let clock = self.clock
+        periodicSlot.replace(under: ownerScope, name: "telemetry-flush") { [weak self] slotScope in
+            while !Task.isCancelled && !slotScope.isDisposed {
                 guard let self else { return }
-                let targetDate = await self.currentDate().addingTimeInterval(interval)
-                while !Task.isCancelled {
-                    let remaining = targetDate.timeIntervalSince(await self.currentDate())
-                    if remaining <= 0 { break }
-                    let sleepNs = UInt64(max(0.05, remaining) * 1_000_000_000)
-                    try? await Task.sleep(nanoseconds: sleepNs)
+                if let clock {
+                    do {
+                        try await clock.sleep(ms: intervalMs, scope: slotScope)
+                    } catch {
+                        return
+                    }
+                } else {
+                    let targetDate = await self.currentDate().addingTimeInterval(interval)
+                    while !Task.isCancelled && !slotScope.isDisposed {
+                        let remaining = targetDate.timeIntervalSince(await self.currentDate())
+                        if remaining <= 0 { break }
+                        let sleepMs = Int64(max(50.0, remaining * 1000.0))
+                        do {
+                            try await slotScope.runCancellable {
+                                try await Task.sleep(for: .milliseconds(sleepMs))
+                            }
+                        } catch {
+                            return
+                        }
+                    }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled && !slotScope.isDisposed else { return }
                 await self.flushNow()
             }
         }
     }
 
     public func stop() {
-        periodicTask?.cancel()
-        periodicTask = nil
+        periodicSlot.clear()
     }
 
     private func currentDate() -> Date {
@@ -803,6 +869,10 @@ public actor TelemetryReporter {
     /// Flushes all aggregated events anonymously to `${serverUrl}/telemetry/batch`.
     /// Silently swallows missing server URL, opt-out, HTTP 404/422/5xx, and offline/network errors.
     public func flushNow() async {
+        guard !ownerScope.isDisposed else {
+            buffer.removeAll()
+            return
+        }
         guard !isFlushing else { return }
         guard isEffectivelyEnabled() else {
             buffer.removeAll()

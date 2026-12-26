@@ -1,10 +1,13 @@
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.services.ClockService
+
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.cache.CacheStore
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
-import kotlinx.coroutines.CoroutineScope
+import dev.agentsanywhere.v3.core.scope.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,11 +65,12 @@ private data class PersistedUsageRecord(
 )
 
 class SubscriptionUsageStore(
-    private val scope: CoroutineScope,
+    private val ownerScope: Scope,
     private val cacheStore: CacheStore,
+    private val clockService: ClockService,
     private val fetcher: suspend (deviceId: String, agentId: String, refresh: Boolean) -> SubscriptionUsageResponse,
-    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
+    private fun clock(): Long = clockService.nowMs()
     private data class InflightTask(
         val job: Job,
         @Volatile var forced: Boolean,
@@ -97,10 +101,11 @@ class SubscriptionUsageStore(
      * Callers should NOT tie the returned [Job] to UI cancellation; closing UI leaves the RPC running.
      */
     fun load(deviceId: String, agentId: String, force: Boolean = false): Job? {
-        if (deviceId.isBlank() || agentId.isBlank()) return null
+        if (deviceId.isBlank() || agentId.isBlank() || ownerScope.isDisposed) return null
         val k = memKey(deviceId, agentId)
         val now = clock()
         synchronized(lock) {
+            if (ownerScope.isDisposed) return null
             val cur = entries[k] ?: run {
                 ensurePersistedLoadedLocked()
                 persisted[storageKey(deviceId, agentId)]
@@ -124,7 +129,7 @@ class SubscriptionUsageStore(
             bumpVersionLocked()
 
             lateinit var task: InflightTask
-            val job = scope.launch(start = CoroutineStart.LAZY) {
+            val job = ownerScope.coroutineScope.launch(start = CoroutineStart.LAZY) {
                 runLoad(deviceId, agentId, k, gen, force) { task }
             }
             task = InflightTask(job = job, forced = force, generation = gen)
@@ -265,6 +270,8 @@ class SubscriptionUsageStore(
                         }
                         bumpVersionLocked()
                     }
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (_: Throwable) {
                     if (!isCurrent()) return
                     synchronized(lock) {
@@ -316,6 +323,8 @@ class SubscriptionUsageStore(
                 )
                 bumpVersionLocked()
             }
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: Throwable) {
             if (!isCurrent()) return
             synchronized(lock) {

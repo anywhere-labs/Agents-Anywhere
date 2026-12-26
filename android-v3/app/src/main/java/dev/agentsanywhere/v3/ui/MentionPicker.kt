@@ -34,7 +34,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.core.composer.ComposerMention
 import dev.agentsanywhere.v3.core.composer.MentionCandidateFilter
 import dev.agentsanywhere.v3.core.composer.MentionKind
@@ -160,7 +162,6 @@ private fun isImageFile(name: String): Boolean = IMAGE_FILE_EXT_REGEX.containsMa
  */
 @Composable
 private fun MentionPickerBody(
-    state: AppState,
     query: String,
     activeDeviceId: String?,
     activeCwd: String?,
@@ -170,18 +171,21 @@ private fun MentionPickerBody(
     onPick: (ComposerMention) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val assembly = LocalAppShell.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
     val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
 
     // Online reachable devices (normal online + paired encrypted online), current device first.
-    val reachableDevices = remember(state.devices, activeDeviceId, state.trustStoreRevision) {
-        state.devices
-            .filter { it.presence == "online" && state.isDeviceAccessible(it) }
+    val reachableDevices = remember(workspace.devices, activeDeviceId, workspace.trustStoreRevision) {
+        workspace.devices
+            .filter { it.presence == "online" && assembly.deviceTopology.isDeviceAccessible(it) }
             .sortedWith(
                 compareByDescending<ListDevicesResponseDeviceRecord> { it.id == activeDeviceId }
-                    .thenBy { state.resolveDeviceName(it.id).lowercase() },
+                    .thenBy { assembly.deviceTopology.resolveDeviceName(it.id).lowercase() },
             )
     }
 
@@ -192,14 +196,14 @@ private fun MentionPickerBody(
             ?: reachableDevices.firstOrNull()
     }
 
-    val defaultFileCwd = remember(activeFileDevice, activeDeviceId, activeCwd, state.projectsByDevice, state.deviceInfoById) {
+    val defaultFileCwd = remember(activeFileDevice, activeDeviceId, activeCwd, workspace.projectsByDevice, workspace.deviceInfoById) {
         val dev = activeFileDevice ?: return@remember "~"
         if (dev.id == activeDeviceId && !activeCwd.isNullOrBlank()) {
             return@remember activeCwd.trim()
         }
-        val firstProj = state.projectsByDevice[dev.id]?.firstOrNull { !it.archived && it.cwd.isNotBlank() }?.cwd
+        val firstProj = workspace.projectsByDevice[dev.id]?.firstOrNull { !it.archived && it.cwd.isNotBlank() }?.cwd
         if (!firstProj.isNullOrBlank()) return@remember firstProj
-        state.deviceInfoById[dev.id]?.status?.cwd?.takeIf { it.isNotBlank() } ?: "~"
+        workspace.deviceInfoById[dev.id]?.status?.cwd?.takeIf { it.isNotBlank() } ?: "~"
     }
 
     var browseDirOverride by remember(activeFileDevice?.id) { mutableStateOf<String?>(null) }
@@ -215,8 +219,8 @@ private fun MentionPickerBody(
     // Lazily populate device runtime metadata so Agent mentions are fresh.
     LaunchedEffect(reachableDevices) {
         for (dev in reachableDevices.take(6)) {
-            if (state.deviceInfoById[dev.id] == null) {
-                state.ensureAgentUsageCapabilities(dev.id)
+            if (workspace.deviceInfoById[dev.id] == null) {
+                workspace.ensureAgentUsageCapabilities(dev.id)
             }
         }
     }
@@ -239,7 +243,7 @@ private fun MentionPickerBody(
                 return@LaunchedEffect
             }
             fileLoading = true
-            runCatching { state.listDeviceDirectory(dev.id, effectiveFileCwd) }
+            runCatching { assembly.deviceRpcActions.listDeviceDirectory(dev.id, effectiveFileCwd) }
                 .onSuccess { res ->
                     val sorted = res.entries
                         .sortedWith(compareBy<FsEntry> { it.isDir }.thenBy { it.name.lowercase() })
@@ -256,7 +260,7 @@ private fun MentionPickerBody(
         } else {
             fileLoading = true
             delay(160L)
-            runCatching { state.searchDeviceFileEntries(dev.id, effectiveFileCwd, trimmedQuery, maxResults = 30L) }
+            runCatching { assembly.deviceRpcActions.searchDeviceFileEntries(dev.id, effectiveFileCwd, trimmedQuery, maxResults = 30L) }
                 .onSuccess { entries ->
                     fileEntries = entries.take(30)
                     fileLoading = false
@@ -272,22 +276,22 @@ private fun MentionPickerBody(
     // Layer 1: Slow data snapshot (recomputed ONLY when underlying device/session/project data changes,
     // NEVER on keystrokes, category switches, or async file listing updates).
     val dataSnapshot = remember(
-        state.devices,
-        state.mergeState,
-        state.projectsByDevice,
-        state.deviceInfoById,
-        state.sharedDeviceColors,
-        state.trustStoreRevision,
-        state.sortMode,
-        state.sortModeByDevice,
+        workspace.devices,
+        workspace.mergeState,
+        workspace.projectsByDevice,
+        workspace.deviceInfoById,
+        workspace.sharedDeviceColors,
+        workspace.trustStoreRevision,
+        settings.sortMode,
+        workspace.sortModeByDevice,
     ) {
-        val deviceMetas = ArrayList<MentionDeviceMeta>(state.devices.size)
-        val deviceMetaById = HashMap<String, MentionDeviceMeta>(state.devices.size * 2)
-        for (d in state.devices) {
+        val deviceMetas = ArrayList<MentionDeviceMeta>(workspace.devices.size)
+        val deviceMetaById = HashMap<String, MentionDeviceMeta>(workspace.devices.size * 2)
+        for (d in workspace.devices) {
             val meta = MentionDeviceMeta(
                 record = d,
-                name = state.resolveDeviceName(d.id),
-                color = state.resolveDeviceColor(d.id),
+                name = assembly.deviceTopology.resolveDeviceName(d.id),
+                color = assembly.deviceTopology.resolveDeviceColor(d.id),
                 encrypted = d.modeHint == "encrypted",
                 online = d.presence == "online",
             )
@@ -295,11 +299,11 @@ private fun MentionPickerBody(
             deviceMetaById[d.id] = meta
         }
 
-        val visibleSessions = state.visibleMergedSessions
+        val visibleSessions = workspace.visibleMergedSessions
 
         // Single-pass project aggregation across all devices (avoids O(devices) sidebar rebuilds per keystroke).
-        val allDeviceIds = state.devices.map { it.id }
-        val allSidebar = if (allDeviceIds.isEmpty()) null else state.sidebarSections(deviceIds = allDeviceIds)
+        val allDeviceIds = workspace.devices.map { it.id }
+        val allSidebar = if (allDeviceIds.isEmpty()) null else assembly.sidebarProjection.sidebarSections(deviceIds = allDeviceIds)
         val projectCandidates = ArrayList<MentionProjectCandidate>()
         if (allSidebar != null) {
             var ord = 0
@@ -341,7 +345,7 @@ private fun MentionPickerBody(
         val multiDevice = deviceMetas.size > 1
         val agentCandidates = ArrayList<MentionAgentCandidate>()
         for (meta in deviceMetas) {
-            val runtimes = state.deviceInfoById[meta.record.id]?.status?.runtimes.orEmpty()
+            val runtimes = workspace.deviceInfoById[meta.record.id]?.status?.runtimes.orEmpty()
             val runtimeNames = HashMap<String, String>(runtimes.size * 2)
             val orderedIds = LinkedHashSet<String>()
             for (rt in runtimes) {
@@ -401,7 +405,7 @@ private fun MentionPickerBody(
                 currentSessionId = currentSessionId,
                 parsedQuery = parsedQuery,
                 limit = limitFor(MentionKind.SESSION),
-                deviceNameOf = { id -> dataSnapshot.deviceMetaById[id]?.name ?: state.resolveDeviceName(id) },
+                deviceNameOf = { id -> dataSnapshot.deviceMetaById[id]?.name ?: assembly.deviceTopology.resolveDeviceName(id) },
                 agentNameOf = { aid -> agentDisplayName(aid, null) },
                 projectDisplayNameOf = { cwd -> SidebarTree.formatProjectDisplayName(cwd, null, "主目录") },
             )
@@ -409,8 +413,8 @@ private fun MentionPickerBody(
                 val nowInstant = Instant.now()
                 val items = topSessions.map { s ->
                     val meta = dataSnapshot.deviceMetaById[s.deviceId]
-                    val devName = meta?.name ?: state.resolveDeviceName(s.deviceId)
-                    val devColor = meta?.color ?: state.resolveDeviceColor(s.deviceId)
+                    val devName = meta?.name ?: assembly.deviceTopology.resolveDeviceName(s.deviceId)
+                    val devColor = meta?.color ?: assembly.deviceTopology.resolveDeviceColor(s.deviceId)
                     val encrypted = meta?.encrypted == true
                     val aName = agentDisplayName(s.agent, null)
                     val title = s.title.ifBlank { "未命名对话" }
@@ -578,8 +582,8 @@ private fun MentionPickerBody(
         }
         val dev = activeFileDevice
         val meta = dataSnapshot.deviceMetaById[dev.id]
-        val devName = meta?.name ?: state.resolveDeviceName(dev.id)
-        val devColor = meta?.color ?: state.resolveDeviceColor(dev.id)
+        val devName = meta?.name ?: assembly.deviceTopology.resolveDeviceName(dev.id)
+        val devColor = meta?.color ?: assembly.deviceTopology.resolveDeviceColor(dev.id)
         val encrypted = meta?.encrypted ?: (dev.modeHint == "encrypted")
         val files = fileEntries.take(limit).map { entry ->
             val rel = relativeDisplayPath(entry.path, effectiveFileCwd)
@@ -678,9 +682,9 @@ private fun MentionPickerBody(
                                     Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(semanticDeviceColor(dev.id, state.resolveDeviceColor(dev.id))),
+                                        .background(semanticDeviceColor(dev.id, assembly.deviceTopology.resolveDeviceColor(dev.id))),
                                 )
-                                UIKitText(state.resolveDeviceName(dev.id), font = UIKitFonts.caption2, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
+                                UIKitText(assembly.deviceTopology.resolveDeviceName(dev.id), font = UIKitFonts.caption2, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
                             }
                         }
                     }
@@ -767,7 +771,6 @@ private fun MentionPickerBody(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             MentionResourceIcon(
-                                state = state,
                                 mention = m,
                                 deviceRecord = dataSnapshot.deviceMetaById[m.deviceId]?.record,
                             )
@@ -836,10 +839,11 @@ private fun MentionPickerBody(
 
 @Composable
 private fun MentionResourceIcon(
-    state: AppState,
     mention: ComposerMention,
     deviceRecord: ListDevicesResponseDeviceRecord? = null,
 ) {
+    val assembly = LocalAppShell.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val dotColor = semanticDeviceColor(mention.deviceId, mention.deviceColor)
     when (mention) {
@@ -889,16 +893,16 @@ private fun MentionResourceIcon(
             }
         }
         is ComposerMention.Device -> {
-            val dev = deviceRecord ?: state.devices.firstOrNull { it.id == mention.deviceId }
+            val dev = deviceRecord ?: workspace.devices.firstOrNull { it.id == mention.deviceId }
             if (dev != null) {
                 DeviceStatusDotWithLock(
                     device = dev,
-                    isPaired = state.isDevicePaired(dev.id),
-                    isDowngraded = state.isDeviceDowngraded(dev),
-                    resolvedColor = state.resolveDeviceColor(dev.id),
+                    isPaired = assembly.deviceTopology.isDevicePaired(dev.id),
+                    isDowngraded = assembly.deviceTopology.isDeviceDowngraded(dev),
+                    resolvedColor = assembly.deviceTopology.resolveDeviceColor(dev.id),
                     ringColorOverride = c.sheetCard,
-                    isLanDevice = state.isLanDevice(dev.id),
-                    isCloudRelayed = state.isCloudRelayedLanDevice(dev.id),
+                    isLanDevice = workspace.isLanDevice(dev.id),
+                    isCloudRelayed = workspace.isCloudRelayedLanDevice(dev.id),
                 )
             } else {
                 Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
@@ -932,7 +936,6 @@ private fun MentionResourceIcon(
 /** Floating Liquid Glass docked `@` popover directly above the Composer while typing `@query`. */
 @Composable
 fun DockedMentionPopover(
-    state: AppState,
     query: String,
     activeDeviceId: String?,
     activeCwd: String?,
@@ -951,7 +954,6 @@ fun DockedMentionPopover(
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         MentionPickerBody(
-            state = state,
             query = query,
             activeDeviceId = activeDeviceId,
             activeCwd = activeCwd,
@@ -967,7 +969,6 @@ fun DockedMentionPopover(
 @Composable
 fun MentionPickerSheet(
     visible: Boolean,
-    state: AppState,
     activeDeviceId: String?,
     activeCwd: String?,
     currentSessionId: String?,
@@ -1027,7 +1028,6 @@ fun MentionPickerSheet(
         }
 
         MentionPickerBody(
-            state = state,
             query = committedSearch,
             activeDeviceId = activeDeviceId,
             activeCwd = activeCwd,

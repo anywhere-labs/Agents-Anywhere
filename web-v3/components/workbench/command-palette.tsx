@@ -31,7 +31,6 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
 import { isDeviceEncrypted } from "@/components/workbench/device-status"
 import { isPreviewServiceEnabled } from "@/components/workbench/settings-cloud-services"
-import { useAssistant } from "@/lib/state/assistant-context"
 import { visibleSettingsSections } from "@/components/workbench/settings-dialog"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
@@ -89,7 +88,6 @@ export function CommandPalette({
   const router = useRouter()
   const { activeAccount, desktopState, devices: liveDevices, deviceProjectsMap: liveDeviceProjectsMap, deviceTrusts: liveDeviceTrusts, preferences, sessions: liveSessions, tunnelManager } = useWorkbench()
   const orchesEnabled = preferences.orchesEnabled !== false
-  const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
   const driveQuota = useDriveQuota()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
   const previewEnabled = Boolean(activeAccount && isPreviewServiceEnabled(activeAccount.user))
@@ -138,8 +136,7 @@ export function CommandPalette({
     () => filterVisibleSessions(sessions, deviceProjectsMap, { tempContext, localPins }),
     [deviceProjectsMap, localPins, sessions, tempContext]
   )
-  const { conversations, selectConversation } = useAssistant()
-  const { openOnboarding, openSettings, openSignIn, toggleOrches } = useWorkbenchUi()
+  const { openOnboarding, openSettings, openSignIn } = useWorkbenchUi()
   const isMobileWeb = useIsMobileWeb()
   const showMobileConnect = shouldShowMobileConnectNav({
     isMobileWeb,
@@ -165,7 +162,6 @@ export function CommandPalette({
     const deviceName = (id: string) => devices.find((d) => d.id === id)?.name ?? id
     const gActions = t("palette.groupActions")
     const gConv = t("palette.groupConversations")
-    const gAssistant = t("palette.groupAssistant")
     const gDevices = t("palette.groupDevices")
     const gAgents = t("palette.groupAgents")
     const gProjects = t("palette.groupProjects")
@@ -187,22 +183,9 @@ export function CommandPalette({
               key: "act:orches-cli",
               group: gActions,
               icon: <OrchesIcon />,
-              label: orchesAssistantEnabled ? t("palette.openOrchesPage") : t("orches.cliTitle"),
+              label: t("orches.cliTitle"),
               haystack: `${t("palette.openOrchesPage")} ${t("orches.cliTitle")} orches cli skill mcp`,
               run: () => router.push("/orches"),
-            },
-          ]
-        : []),
-      ...(orchesAssistantEnabled
-        ? [
-            {
-              key: "act:assistant",
-              group: gActions,
-              icon: <OrchesIcon />,
-              label: t("palette.toggleOrchesSidebar"),
-              hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
-              haystack: `${t("palette.toggleOrchesSidebar")} ${t("shell.quickAssistant")} orches assistant pi`,
-              run: () => toggleOrches(),
             },
           ]
         : []),
@@ -321,23 +304,6 @@ export function CommandPalette({
         haystack: `${s.title} ${meta} ${projectCwd ?? s.cwd}`,
         run: () => router.push(sessionHref(s.device_id, s.id)),
       })
-    }
-
-    if (orchesAssistantEnabled) {
-      for (const c of conversations) {
-        out.push({
-          key: `asst:${c.id}`,
-          group: gAssistant,
-          icon: <OrchesIcon />,
-          label: c.title || t("wb.untitled"),
-          hint: shortAgo(c.updatedAt, locale),
-          haystack: `${c.title} orches assistant`,
-          run: () => {
-            selectConversation(c.id)
-            router.push(`/orches/${encodeURIComponent(c.id)}`)
-          },
-        })
-      }
     }
 
     for (const d of devices) {
@@ -470,7 +436,6 @@ export function CommandPalette({
   }, [
     open,
     activeAccount,
-    conversations,
     desktopState,
     deviceInfoVersion,
     deviceProjectsMap,
@@ -482,14 +447,11 @@ export function CommandPalette({
     openSettings,
     openSignIn,
     orchesEnabled,
-    orchesAssistantEnabled,
     showMobileConnect,
     previewEnabled,
-    toggleOrches,
     onRegisterDevice,
     onShortcuts,
     router,
-    selectConversation,
     visibleSessions,
     t,
     tempContext,

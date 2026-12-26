@@ -251,6 +251,7 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     private let totalBytes: Int
     private let intervalMs: Int64
     private let nowMs: Clock
+    private let ownerScope: Scope
     private let send: SendHandler
     private let startedAtMs: Int64
 
@@ -262,20 +263,46 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     private var inFlight: Bool = false
     private var stopped: Bool = false
     private var activeTask: Task<Void, Never>?
+    private var detachAbort: Disposable?
+
+    public convenience init(
+        ownerScope: Scope,
+        totalBytes: Int,
+        clock: any ClockService,
+        intervalMs: Int64 = 1000,
+        send: @escaping SendHandler
+    ) {
+        self.init(
+            ownerScope: ownerScope,
+            totalBytes: totalBytes,
+            intervalMs: intervalMs,
+            nowMs: { clock.monotonicMs() },
+            send: send
+        )
+    }
 
     public init(
+        ownerScope: Scope,
         totalBytes: Int,
         intervalMs: Int64 = 1000,
-        nowMs: @escaping Clock = { Int64(Date().timeIntervalSince1970 * 1000) },
+        nowMs: @escaping Clock,
         send: @escaping SendHandler
     ) {
         self.totalBytes = max(0, totalBytes)
+        self.ownerScope = ownerScope
         self.intervalMs = max(50, intervalMs)
         self.nowMs = nowMs
         self.send = send
         let start = nowMs()
         self.startedAtMs = start
         self.lastEmitAtMs = start
+        self.detachAbort = ownerScope.onAbort { [weak self] in
+            self?.stop()
+        }
+    }
+
+    deinit {
+        detachAbort?()
     }
 
     @discardableResult
@@ -309,7 +336,10 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
         stopped = true
         let task = activeTask
         activeTask = nil
+        let detach = detachAbort
+        detachAbort = nil
         lock.unlock()
+        detach?()
         task?.cancel()
     }
 
@@ -355,13 +385,17 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
         inFlight = true
         let send = self.send
 
-        let task = Task { [weak self] in
+        guard let task = try? ownerScope.launch({ [weak self] in
             defer { self?.finishSend() }
             do {
                 try await send(payload)
             } catch {
                 // Progress reporting errors are silently ignored and never break the upload.
             }
+        }) else {
+            inFlight = false
+            lock.unlock()
+            return false
         }
         activeTask = task
         lock.unlock()
@@ -373,24 +407,6 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
         inFlight = false
         activeTask = nil
         lock.unlock()
-    }
-}
-
-private final class UploadProgressTaskDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let reporter: ThrottledDriveUploadProgressReporter
-
-    init(reporter: ThrottledDriveUploadProgressReporter) {
-        self.reporter = reporter
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        reporter.report(sentBytes: Int(max(0, totalBytesSent)), phase: .uploading)
     }
 }
 
@@ -442,19 +458,25 @@ public actor AttachmentTransferService {
 
     private let auth: AuthSession
     private let tunnels: DeviceTunnelPool
+    private let httpService: any HttpService
+    private let clock: any ClockService
+    private let ownerScope: Scope
     private let inlineMaxBytes: Int
-    private let urlSession: URLSession
 
     public init(
+        ownerScope: Scope,
         auth: AuthSession,
         tunnels: DeviceTunnelPool,
-        inlineMaxBytes: Int = defaultInlineMaxBytes,
-        urlSession: URLSession = .shared
+        httpService: any HttpService,
+        clock: any ClockService,
+        inlineMaxBytes: Int = defaultInlineMaxBytes
     ) {
         self.auth = auth
         self.tunnels = tunnels
+        self.httpService = httpService
+        self.clock = clock
+        self.ownerScope = ownerScope
         self.inlineMaxBytes = inlineMaxBytes
-        self.urlSession = urlSession
     }
 
     private struct PresignedTarget: Decodable {
@@ -481,13 +503,15 @@ public actor AttachmentTransferService {
 
     private func makeProgressReporter(fileID: String, totalBytes: Int) -> ThrottledDriveUploadProgressReporter {
         let auth = self.auth
-        return ThrottledDriveUploadProgressReporter(totalBytes: totalBytes) { payload in
+        let scope = self.ownerScope
+        return ThrottledDriveUploadProgressReporter(ownerScope: scope, totalBytes: totalBytes, clock: clock) { payload in
             let body = try JSONEncoder().encode(payload)
             _ = try await auth.authenticatedProxyRequest(
                 method: "POST",
                 relativePath: "/drive/uploads/\(fileID)/progress",
                 headers: ["Content-Type": "application/json", "Accept": "application/json"],
-                body: body
+                body: body,
+                scope: scope
             )
         }
     }
@@ -500,14 +524,19 @@ public actor AttachmentTransferService {
             error: summary
         )
         let auth = self.auth
-        // Run in an unstructured task so cancellation of the caller's upload Task still notifies the server.
-        await Task.detached(priority: .utility) {
+        let scope = self.ownerScope
+        // Run in an ownerScope child task so cancellation of the caller's upload Task still notifies the server,
+        // while disposal of `ownerScope` (e.g. account sign-out) cancels cleanly with zero leaks.
+        if let task = try? scope.launch(priority: .utility, {
             _ = try? await auth.authenticatedProxyRequest(
                 method: "DELETE",
                 relativePath: relativePath,
-                headers: ["Accept": "application/json"]
+                headers: ["Accept": "application/json"],
+                scope: scope
             )
-        }.value
+        }) {
+            await task.value
+        }
     }
 
     public func upload(
@@ -588,22 +617,27 @@ public actor AttachmentTransferService {
         do {
             try Task.checkCancellation()
             // Direct PUT to presigned S3/R2 URL (never goes through control server).
-            guard let putURL = URL(string: created.upload.url) else {
+            guard URL(string: created.upload.url) != nil else {
                 throw ControlHTTPError.invalidServerURL(created.upload.url)
             }
-            var putReq = URLRequest(url: putURL)
-            putReq.httpMethod = "PUT"
-            for (k, v) in created.upload.headers ?? [:] {
-                putReq.setValue(v, forHTTPHeaderField: k)
-            }
-            let delegate = UploadProgressTaskDelegate(reporter: reporter)
-            let (_, putRawResp) = try await urlSession.upload(for: putReq, from: uploadBytes, delegate: delegate)
+            let putReq = HttpRequest(
+                method: "PUT",
+                url: created.upload.url,
+                headers: created.upload.headers ?? [:],
+                body: uploadBytes
+            )
+            let putResp = try await httpService.upload(
+                putReq,
+                onBytesSent: { sent, _ in
+                    reporter.report(sentBytes: Int(max(0, sent)), phase: .uploading)
+                },
+                scope: ownerScope
+            )
             reporter.stop()
-            guard let putHTTP = putRawResp as? HTTPURLResponse, (200..<300).contains(putHTTP.statusCode) else {
-                let code = (putRawResp as? HTTPURLResponse)?.statusCode ?? 0
-                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(code))")
+            guard putResp.isSuccessful else {
+                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(putResp.status))")
             }
-            let etag = putHTTP.value(forHTTPHeaderField: "ETag")
+            let etag = putResp.header("ETag")
 
             try Task.checkCancellation()
             let completeResp = try await auth.authenticatedProxyRequest(
@@ -689,22 +723,27 @@ public actor AttachmentTransferService {
 
         do {
             try Task.checkCancellation()
-            guard let putURL = URL(string: created.upload.url) else {
+            guard URL(string: created.upload.url) != nil else {
                 throw ControlHTTPError.invalidServerURL(created.upload.url)
             }
-            var putReq = URLRequest(url: putURL)
-            putReq.httpMethod = "PUT"
-            for (k, v) in created.upload.headers ?? [:] {
-                putReq.setValue(v, forHTTPHeaderField: k)
-            }
-            let delegate = UploadProgressTaskDelegate(reporter: reporter)
-            let (_, putRawResp) = try await urlSession.upload(for: putReq, from: data, delegate: delegate)
+            let putReq = HttpRequest(
+                method: "PUT",
+                url: created.upload.url,
+                headers: created.upload.headers ?? [:],
+                body: data
+            )
+            let putResp = try await httpService.upload(
+                putReq,
+                onBytesSent: { sent, _ in
+                    reporter.report(sentBytes: Int(max(0, sent)), phase: .uploading)
+                },
+                scope: ownerScope
+            )
             reporter.stop()
-            guard let putHTTP = putRawResp as? HTTPURLResponse, (200..<300).contains(putHTTP.statusCode) else {
-                let code = (putRawResp as? HTTPURLResponse)?.statusCode ?? 0
-                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(code))")
+            guard putResp.isSuccessful else {
+                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(putResp.status))")
             }
-            let etag = putHTTP.value(forHTTPHeaderField: "ETag")
+            let etag = putResp.header("ETag")
 
             try Task.checkCancellation()
             let completeResp = try await auth.authenticatedProxyRequest(

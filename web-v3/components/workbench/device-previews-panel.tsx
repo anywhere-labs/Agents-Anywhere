@@ -45,6 +45,7 @@ import { Switch } from "@/components/ui/switch"
 import { SectionLabel } from "@/components/workbench/section-label"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
+import { shallowEqual, useHostHttp, useHostMirror } from "@/lib/kernel"
 import type {
   DeviceTunnelManager,
   ListeningPortInfo,
@@ -53,7 +54,7 @@ import type {
 import { isNativeMobileBridgeActive, nativeOpenPreview } from "@/lib/mobile-embed/native-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { guardImeFormEnter } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -105,10 +106,15 @@ export function DevicePreviewsPanel({
   privateOnly?: boolean
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, desktopState, getFreshAccessToken, isLocalDevice } = useWorkbench()
-  const isLocal = Boolean(device && isLocalDevice(device.id))
+  const hostHttp = useHostHttp()
+  const { hasAccount, localDeviceId } = useHostMirror(
+    (s) => ({ hasAccount: s.accountId !== null, localDeviceId: s.localDeviceId }),
+    shallowEqual
+  )
+  const desktopState = useOptionalWorkbench()?.desktopState ?? null
+  const isLocal = Boolean(device && localDeviceId && device.id === localDeviceId)
   const offlineDesktop =
-    (isDesktopApp() && !activeAccount) || (isLocal && isDesktopApp() && !desktopState?.status?.online)
+    (isDesktopApp() && !hasAccount) || (isLocal && isDesktopApp() && !desktopState?.status?.online)
   const frpAvailable = Boolean(device && online && !offlineDesktop)
 
   // ── Listening Ports State ──
@@ -241,8 +247,7 @@ export function DevicePreviewsPanel({
     try {
       const targetUrl = await resolvePreviewOpenUrl({
         preview: p,
-        serverUrl: activeAccount?.serverUrl,
-        getFreshAccessToken,
+        hostHttp,
       })
       openExternal(targetUrl)
     } catch (err) {

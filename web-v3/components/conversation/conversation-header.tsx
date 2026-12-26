@@ -43,10 +43,8 @@ import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
-import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { isImeComposing } from "@/lib/ui/ime"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
-import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { SessionState } from "@/lib/types/v3"
@@ -121,7 +119,6 @@ export const ConversationHeader = memo(function ConversationHeader({
   const { t } = useI18n()
   const router = useRouter()
   const { state: sidebarState, isMobile } = useSidebar()
-  const { orchesAssistantEnabled, orchesSheetOpen, toggleOrches } = useWorkbenchUi()
   const { devices, preferences } = useWorkbench()
   const deviceRecord = devices.find((d) => d.id === deviceId) ?? null
   const deviceLabel = deviceName ?? deviceRecord?.name ?? deviceId
@@ -320,17 +317,6 @@ export const ConversationHeader = memo(function ConversationHeader({
         </div>
 
         <GlassPillGroup aria-label={t("conv.more")}>
-          {orchesAssistantEnabled && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("shell.quickAssistant")}
-              aria-pressed={orchesSheetOpen}
-              onClick={toggleOrches}
-            >
-              <OrchesIcon className="size-4" />
-            </Button>
-          )}
           <Button
             variant="ghost"
             size="icon-sm"

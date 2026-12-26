@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { enableStrictMode, makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 import {
@@ -28,31 +29,6 @@ const LOCAL_ADMIN = "aa.v3.LocalAdmin";
 const DEVICE_ADMIN = "aa.v3.DeviceAdmin";
 const SERVER = "https://aa.example.test";
 const AGENT_REPLY = "HOST-AGENT-REPLY";
-
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-function enableStrictMode(t: test.TestContext): void {
-  const prev = process.env.MESHCALL_STRICT;
-  process.env.MESHCALL_STRICT = "1";
-  t.after(() => {
-    if (prev === undefined) delete process.env.MESHCALL_STRICT;
-    else process.env.MESHCALL_STRICT = prev;
-  });
-}
-
-async function waitFor<T>(fn: () => T | Promise<T>, what: string, timeoutMs = 5000): Promise<NonNullable<T>> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (value) return value as NonNullable<T>;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
 
 /** A minimal ACP v2 agent over in-memory streams (real `AcpAgentAdapter` on the other end). */
 const mockAgentFactory: AgentHandlerFactory = async ({ spec, title, defaultCwd }) => {

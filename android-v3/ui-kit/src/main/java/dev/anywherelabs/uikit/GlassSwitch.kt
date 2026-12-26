@@ -1,8 +1,9 @@
 package dev.anywherelabs.uikit
 
+import android.graphics.RenderEffect as PlatformRenderEffect
+import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -17,12 +18,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -36,15 +45,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.blur
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private val TrackWidth = UIKitMetrics.switchTrackWidth
@@ -52,7 +57,7 @@ private val TrackHeight = UIKitMetrics.switchTrackHeight
 private val ThumbWidth = UIKitMetrics.switchThumbWidth
 private val ThumbHeight = UIKitMetrics.switchThumbHeight
 private val ThumbInset = UIKitMetrics.switchThumbInset
-/** While held, the thumb grows uniformly to this scale and turns into a clear glass lens over the track. */
+/** While held, the thumb grows uniformly to this scale and turns into a clear refractive glass lens over the track. */
 private const val HeldScale = UIKitMetrics.switchHeldScale
 private val ThumbSpring = UIKitMotion.switchThumb
 
@@ -61,11 +66,10 @@ private val SwitchOffTrackDark = Color(0xFF39393D)
 private val SwitchOffTrackLight = Color(0xFFD6D6DB)
 
 /**
- * 1:1 Android counterpart to `ios-v3`'s monochrome Liquid Glass `UISwitch` (`AppDelegate.swift:15-16`):
- * - Dark mode: `#39393D` OFF track -> `#FFFFFF` ON track, pure `#000000` capsule thumb.
- * - Light mode: `#D6D6DB` OFF track -> `#000000` ON track, pure `#FFFFFF` capsule thumb.
- * - 63×28 capsule track with 37×24 capsule thumb; holding or dragging swells the thumb into a clear
- *   Liquid Glass refraction lens over the track on Android 13+, with crisp iOS haptic ticks.
+ * 1:1 Android counterpart to `ios-v3`'s monochrome Liquid Glass `UISwitch` (zero `kyant:backdrop` dependency):
+ * - At rest (`held <= 0.02f`): **0 offscreen FBOs** — crisp monochrome capsule + analytical drop shadow.
+ * - While held/dragged (API 33+, `GlassMode.Blur`): native Compose `GraphicsLayer` captures the 63×28dp
+ *   track and refracts it through `SWITCH_LENS_AGSL` with subtle chromatic dispersion and specular edge.
  */
 @Composable
 fun GlassSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
@@ -78,11 +82,21 @@ fun GlassSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -
     val currentChecked by rememberUpdatedState(checked)
     val currentOnChange by rememberUpdatedState(onChange)
     LaunchedEffect(checked) { if (!dragging) position.animateTo(if (checked) 1f else 0f, ThumbSpring) }
+
     val offTrack = if (dark) SwitchOffTrackDark else SwitchOffTrackLight
     val onTrack = if (dark) Color.White else Color.Black
     val thumbFill = if (dark) Color.Black else Color.White
-    val lensed = Build.VERSION.SDK_INT >= 33 && LocalGlassMode.current == GlassMode.Blur
-    val trackBackdrop = rememberLayerBackdrop()
+    val lensed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && LocalGlassMode.current == GlassMode.Blur
+
+    val trackLayer = if (lensed) rememberGraphicsLayer() else null
+    val thumbLensLayer = if (lensed) rememberGraphicsLayer() else null
+    val lensShader: RuntimeShader? = remember(lensed) {
+        if (lensed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            IOSLiquidGlass.newSwitchLensShader()
+        } else {
+            null
+        }
+    }
 
     Box(
         Modifier
@@ -136,81 +150,107 @@ fun GlassSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -
                 }
             },
     ) {
-        // Track: monochrome colour smoothly tracks the thumb; recorded so the held thumb can refract it.
+        // Track: monochrome capsule smoothly interpolating OFF -> ON; captured into `trackLayer` ONLY while held.
         Box(
             Modifier
                 .size(TrackWidth, TrackHeight)
-                .then(if (lensed) Modifier.layerBackdrop(trackBackdrop) else Modifier)
-                .drawBehind {
-                    drawRoundRect(lerp(offTrack, onTrack, position.value), cornerRadius = CornerRadius(size.height / 2))
+                .drawWithContent {
+                    val trackColor = lerp(offTrack, onTrack, position.value)
+                    val corner = CornerRadius(size.height / 2f)
+                    if (lensed && trackLayer != null && held.value > 0.02f) {
+                        val tw = ceil(size.width.toDouble()).toInt().coerceAtLeast(1)
+                        val th = ceil(size.height.toDouble()).toInt().coerceAtLeast(1)
+                        trackLayer.record(IntSize(tw, th)) {
+                            drawRoundRect(trackColor, cornerRadius = corner)
+                        }
+                        drawLayer(trackLayer)
+                    } else {
+                        drawRoundRect(trackColor, cornerRadius = corner)
+                    }
                 },
         )
-        // Thumb: placed by its centre so it grows evenly around it (and past the track) while held.
+
+        // Thumb: centered over track, grows smoothly around its center while held.
         val thumbShape = ContinuousCapsule
-        val thumb = Modifier.layout { measurable, _ ->
-            val scale = 1f + (HeldScale - 1f) * held.value
-            val w = (ThumbWidth.toPx() * scale).roundToInt()
-            val h = (ThumbHeight.toPx() * scale).roundToInt()
-            val placeable = measurable.measure(Constraints.fixed(w, h))
-            val travel = (TrackWidth - ThumbWidth - ThumbInset * 2).toPx()
-            val cx = ThumbInset.toPx() + ThumbWidth.toPx() / 2 + travel * position.value
-            val cy = TrackHeight.toPx() / 2
-            layout(TrackWidth.roundToPx(), TrackHeight.roundToPx()) {
-                placeable.place((cx - w / 2f).roundToInt(), (cy - h / 2f).roundToInt())
-            }
-        }
-        val thumbHighlight = com.kyant.backdrop.highlight.Highlight(
-            width = 1.dp,
-            blurRadius = 1.dp,
-            alpha = if (dark) (0.20f + 0.30f * held.value) else 0.6f,
-            style = com.kyant.backdrop.highlight.HighlightStyle.Default(angle = 90f, falloff = 2f),
-        )
-        val fallbackRim = if (!dark && held.value < 0.1f) {
-            Modifier.border(0.5.dp, Color.Black.copy(alpha = 0.05f), thumbShape)
-        } else if (dark && held.value < 0.1f) {
-            Modifier.border(0.5.dp, Color.White.copy(alpha = 0.08f * (1f - position.value)), thumbShape)
-        } else {
+        val thumbShadowColor = Color.Black.copy(alpha = if (dark) 0.28f else 0.16f)
+        Box(
             Modifier
-        }
-        if (lensed) {
-            Box(
-                thumb.drawBackdrop(
-                    backdrop = trackBackdrop,
-                    shape = { thumbShape },
-                    effects = {
-                        val p = held.value
-                        blur(0.5f)
-                        if (p > 0.02f) lens(10.dp.toPx() * p, 16.dp.toPx() * p, chromaticAberration = true)
-                    },
-                    highlight = { thumbHighlight },
-                    shadow = {
-                        com.kyant.backdrop.shadow.Shadow(
-                            radius = 5.dp,
-                            offset = DpOffset(0.dp, 2.dp),
-                            color = Color.Black.copy(alpha = if (dark) 0.28f else 0.16f),
-                        )
-                    },
-                    // Monochrome capsule at rest (`#000` dark / `#FFF` light); clear refractive glass lens while held.
-                    onDrawSurface = { drawRect(thumbFill.copy(alpha = 1f - 0.88f * held.value)) },
-                ),
-            )
-        } else {
-            Box(
-                thumb
-                    .shadow(
-                        elevation = 3.dp,
-                        shape = thumbShape,
-                        ambientColor = Color.Black.copy(alpha = if (dark) 0.28f else 0.16f),
-                        spotColor = Color.Black.copy(alpha = if (dark) 0.32f else 0.20f),
-                    )
-                    .then(fallbackRim)
-                    .drawBehind {
+                .layout { measurable, _ ->
+                    val scale = 1f + (HeldScale - 1f) * held.value
+                    val w = (ThumbWidth.toPx() * scale).roundToInt()
+                    val h = (ThumbHeight.toPx() * scale).roundToInt()
+                    val placeable = measurable.measure(Constraints.fixed(w, h))
+                    val travel = (TrackWidth - ThumbWidth - ThumbInset * 2).toPx()
+                    val cx = ThumbInset.toPx() + ThumbWidth.toPx() / 2f + travel * position.value
+                    val cy = TrackHeight.toPx() / 2f
+                    layout(TrackWidth.roundToPx(), TrackHeight.roundToPx()) {
+                        placeable.place((cx - w / 2f).roundToInt(), (cy - h / 2f).roundToInt())
+                    }
+                }
+                .iosDropShadow(
+                    shape = thumbShape,
+                    radius = 5.dp,
+                    offsetY = 2.dp,
+                    color = thumbShadowColor,
+                    punchOutInterior = false,
+                )
+                .drawBehind {
+                    val h = held.value
+                    val corner = CornerRadius(size.height / 2f)
+                    if (lensed &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        h > 0.02f &&
+                        trackLayer != null &&
+                        thumbLensLayer != null &&
+                        lensShader != null
+                    ) {
+                        val wPx = ceil(size.width.toDouble()).toInt().coerceAtLeast(1)
+                        val hPx = ceil(size.height.toDouble()).toInt().coerceAtLeast(1)
+                        val travel = (TrackWidth - ThumbWidth - ThumbInset * 2).toPx()
+                        val cx = ThumbInset.toPx() + ThumbWidth.toPx() / 2f + travel * position.value
+                        val cy = TrackHeight.toPx() / 2f
+                        val thumbLeft = cx - size.width / 2f
+                        val thumbTop = cy - size.height / 2f
+
+                        lensShader.setFloatUniform("size", size.width, size.height)
+                        lensShader.setFloatUniform("params", h, density, if (dark) 1f else 0f)
+                        lensShader.setFloatUniform("fillColor", thumbFill.red, thumbFill.green, thumbFill.blue, 1f)
+                        thumbLensLayer.renderEffect = PlatformRenderEffect
+                            .createRuntimeShaderEffect(lensShader, "content")
+                            .asComposeRenderEffect()
+                        thumbLensLayer.record(IntSize(wPx, hPx)) {
+                            translate(-thumbLeft, -thumbTop) {
+                                drawLayer(trackLayer)
+                            }
+                        }
+                        val outlinePath = Path().apply {
+                            addOutline(thumbShape.createOutline(size, layoutDirection, this@drawBehind))
+                        }
+                        clipPath(outlinePath) {
+                            drawLayer(thumbLensLayer)
+                        }
+                    } else {
+                        // Resting 0-FBO monochrome capsule + crisp subtle rim
                         drawRoundRect(
-                            thumbFill.copy(alpha = 1f - 0.35f * held.value),
-                            cornerRadius = CornerRadius(size.height / 2),
+                            thumbFill.copy(alpha = 1f - 0.35f * h),
+                            cornerRadius = corner,
                         )
-                    },
-            )
-        }
+                        val rimColor = if (!dark && h < 0.1f) {
+                            Color.Black.copy(alpha = 0.05f)
+                        } else if (dark && h < 0.1f) {
+                            Color.White.copy(alpha = 0.08f * (1f - position.value))
+                        } else {
+                            Color.Transparent
+                        }
+                        if (rimColor.alpha > 0.001f) {
+                            drawRoundRect(
+                                color = rimColor,
+                                cornerRadius = corner,
+                                style = Stroke(width = 0.5.dp.toPx()),
+                            )
+                        }
+                    }
+                },
+        )
     }
 }

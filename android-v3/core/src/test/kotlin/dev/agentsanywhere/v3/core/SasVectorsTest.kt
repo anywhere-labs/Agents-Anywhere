@@ -8,6 +8,7 @@ import dev.agentsanywhere.v3.core.security.DeviceTrustRecord
 import dev.agentsanywhere.v3.core.security.InMemorySecureStore
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.SasPairingRelay
@@ -160,7 +161,7 @@ class SasVectorsTest {
             }
         }
 
-        val coordinator = SasPairingCoordinator(relay, identity, trust)
+        val coordinator = SasPairingCoordinator(relay, identity, trust, FakeClockService())
         val started = coordinator.start("dev-1", "Pixel 9")
         assertEquals("awaiting_allow", started.status)
 
@@ -235,7 +236,7 @@ class SasVectorsTest {
                 error("unused")
         }
 
-        val coordinator = SasPairingCoordinator(relay, identity, trust)
+        val coordinator = SasPairingCoordinator(relay, identity, trust, FakeClockService())
         val seen = mutableListOf<String>()
         coordinator.awaitHostApproval(
             deviceId = "dev-1",

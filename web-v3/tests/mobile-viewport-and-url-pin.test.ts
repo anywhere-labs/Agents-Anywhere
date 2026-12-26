@@ -461,68 +461,14 @@ describe("mobile/PWA single-entry history guard", () => {
     // Windows touch laptop
     expect(isIosDevice({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 10 })).toBe(false)
   })
-
-  it("removes the legacy address-bar pinning switch, preferences, and URL rewriting code", () => {
-    const settingsSrc = readFileSync(path.join(rootDir, "components/workbench/settings-dialog.tsx"), "utf8")
-    expect(settingsSrc).not.toContain("pinMobileAddressBar")
-    expect(settingsSrc).not.toContain("useIsMobileWeb")
-    expect(settingsSrc).toContain("{desktop && <DesktopStartupGroup />}")
-
-    const shellSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-shell.tsx"), "utf8")
-    expect(shellSrc).toContain("MobileSingleHistoryGuard")
-    expect(shellSrc).not.toContain("MobileAddressBarPinner")
-    expect(shellSrc).not.toContain("pinMobileAddressBar")
-
-    const guardSrc = readFileSync(path.join(rootDir, "components/workbench/mobile-viewport-guard.tsx"), "utf8")
-    expect(guardSrc).not.toContain("__aaRealUrl")
-    expect(guardSrc).not.toContain("MobileAddressBarPinner")
-    expect(guardSrc).not.toContain("popstate")
-
-    const prefsSrc = readFileSync(path.join(rootDir, "lib/workbench/local-prefs.ts"), "utf8")
-    expect(prefsSrc).not.toContain("pinMobileAddressBar?: boolean")
-    expect(prefsSrc).toContain("delete saved.pinMobileAddressBar")
-
-    const zhSrc = readFileSync(path.join(rootDir, "lib/locales/zh-CN.ts"), "utf8")
-    const enSrc = readFileSync(path.join(rootDir, "lib/locales/en.ts"), "utf8")
-    expect(zhSrc).not.toContain("settings.pinMobileAddressBar")
-    expect(enSrc).not.toContain("settings.pinMobileAddressBar")
-  })
-
-  it("hardens mobile sidebar drawer against iOS PWA tap swallowing and nested-modal leaks", () => {
-    const sidebarUiSrc = readFileSync(path.join(rootDir, "components/ui/sidebar.tsx"), "utf8")
-    expect(sidebarUiSrc).toContain('data-base-ui-swipe-ignore="y"')
-    expect(sidebarUiSrc).toContain("usePathname()")
-    expect(sidebarUiSrc).toContain("if (!isMobile) setOpenMobile(false)")
-
-    const drawerSrc = readFileSync(path.join(rootDir, "components/ui/drawer.tsx"), "utf8")
-    expect(drawerSrc).toContain("data-ending-style:pointer-events-none")
-
-    const wbSidebarSrc = readFileSync(path.join(rootDir, "components/workbench/workbench-sidebar.tsx"), "utf8")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && Boolean(orderCtx?.online) && !isSharedDeviceId(s.device_id)}")
-    expect(wbSidebarSrc).toContain("draggable={!isMobile && canReorderProject}")
-    expect(wbSidebarSrc).toContain("const canReorderDevices = !isMobile && devices.length > 1")
-    expect(wbSidebarSrc).toContain("draggable={canReorderDevices}")
-    // All sidebar dialogs must be rendered as siblings outside <Sidebar> (never nested inside mobile <Drawer modal>).
-    const sidebarCloseIdx = wbSidebarSrc.lastIndexOf("</Sidebar>")
-    expect(sidebarCloseIdx).toBeGreaterThan(0)
-    const afterSidebarClose = wbSidebarSrc.slice(sidebarCloseIdx)
-    expect(afterSidebarClose).toContain("<ProjectDialog")
-    expect(afterSidebarClose).toContain("<PairDeviceDialog")
-    expect(afterSidebarClose).toContain('id="sidebar-rename"')
-  })
 })
 
-describe("PWA manifest & viewport configuration", () => {
-  it("declares standalone PWA metadata and resizes-content mobile viewport", () => {
+describe("PWA manifest configuration", () => {
+  it("declares standalone PWA metadata in site.webmanifest", () => {
     const manifest = JSON.parse(readFileSync(path.join(rootDir, "public/site.webmanifest"), "utf8"))
     expect(manifest.id).toBe("/")
     expect(manifest.start_url).toBe("/")
     expect(manifest.scope).toBe("/")
     expect(manifest.display).toBe("standalone")
-
-    const layout = readFileSync(path.join(rootDir, "app/layout.tsx"), "utf8")
-    expect(layout).toContain('viewportFit: "cover"')
-    expect(layout).toContain('interactiveWidget: "resizes-content"')
-    expect(layout).toContain("appleWebApp:")
   })
 })

@@ -191,7 +191,8 @@ private enum LanConnectRoute: Hashable {
 }
 
 struct LanConnectSheet: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     var initialRoute: LanConnectInitialRoute = .root
 
     enum LanConnectInitialRoute {
@@ -223,11 +224,53 @@ struct LanConnectSheet: View {
     @State private var scannerResumeTask: Task<Void, Never>?
     @State private var openedFromDeepLink = false
     @State private var isEnteringWorkspace = false
-    @State private var browser = LanBonjourBrowser()
+    @State private var discoverySnapshot: LanDiscoverySnapshot = .idle
+    @State private var discoveryScope: Scope?
     @State private var pairingTask: Task<Void, Never>?
 
+    private var discoveryErrorText: String? {
+        if let err = discoverySnapshot.errorMessage, !err.isEmpty {
+            return err
+        }
+        switch discoverySnapshot.availability {
+        case .permissionDenied:
+            return "未获得本地网络权限，请在系统设置中允许访问本地网络，或改用扫码 / 手动输入地址连接。"
+        case .unsupported:
+            return "当前设备或系统不支持局域网自动发现，请使用扫码或手动输入地址。"
+        case .unavailable:
+            return "局域网自动发现暂不可用，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。"
+        case .unknown:
+            return "暂无法确认局域网发现状态，如未发现设备请使用扫码或手动输入地址。"
+        case .idle, .active:
+            return nil
+        }
+    }
+
+    private func startDiscovery() {
+        discoveryScope?.disposeAsync()
+        discoveryScope = nil
+        let appScope = workspace.kernel.appScope
+        guard let nextScope = try? appScope.fork("lan-connect-sheet") else {
+            discoverySnapshot = .idle
+            return
+        }
+        discoveryScope = nextScope
+        let service = (try? appScope.require(PeripheralKeys.lanDiscovery)) ?? workspace.kernel.peripherals.lanDiscovery
+        _ = service.startBrowse(serviceType: LanConstants.mdnsServiceType, scope: nextScope) { snapshot in
+            Task { @MainActor in
+                guard !nextScope.isDisposed else { return }
+                self.discoverySnapshot = snapshot
+            }
+        }
+    }
+
+    private func stopDiscovery() {
+        discoveryScope?.disposeAsync()
+        discoveryScope = nil
+    }
+
     private var knownFirstLevelIDs: Set<String> {
-        model.firstLevelKnownDeviceIDs()
+        workspace.firstLevelKnownDeviceIDs()
     }
 
     private var isConnectedPhase: Bool {
@@ -272,7 +315,7 @@ struct LanConnectSheet: View {
         .interactiveDismissDisabled(isConnectedPhase)
         .appSheetPresentation(.expanded)
         .onAppear {
-            browser.start()
+            startDiscovery()
             if path.isEmpty {
                 switch initialRoute {
                 case .root:
@@ -298,20 +341,20 @@ struct LanConnectSheet: View {
                     path = [.confirmURI(rawURI: "aa-lan://v1?id=preview", payload: previewPayload)]
                 }
             }
-            if let pendingURI = model.pendingLanPairingURI, !pendingURI.isEmpty {
-                model.pendingLanPairingURI = nil
+            if let pendingURI = navigation.pendingLanPairingURI, !pendingURI.isEmpty {
+                navigation.pendingLanPairingURI = nil
                 presentURIConfirmation(pendingURI, fromDeepLink: true)
             }
         }
-        .onChange(of: model.pendingLanPairingURI) { _, nextURI in
+        .onChange(of: navigation.pendingLanPairingURI) { _, nextURI in
             guard let nextURI, !nextURI.isEmpty, !isConnectedPhase else { return }
-            model.pendingLanPairingURI = nil
+            navigation.pendingLanPairingURI = nil
             presentURIConfirmation(nextURI, fromDeepLink: true)
         }
         .onDisappear {
             pairingTask?.cancel()
             scannerResumeTask?.cancel()
-            browser.stop()
+            stopDiscovery()
         }
     }
 
@@ -323,13 +366,13 @@ struct LanConnectSheet: View {
                 HStack(alignment: .center, spacing: 8) {
                     Text(LanEntryCopy.nearbyDevices)
                         .font(.headline)
-                    if browser.isSearching {
+                    if discoverySnapshot.isSearching {
                         WebSpinner(size: 13)
                     }
                     Spacer(minLength: 8)
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        browser.start()
+                        startDiscovery()
                     } label: {
                         HStack(spacing: 4) {
                             AppSymbol("arrow.clockwise", size: 13)
@@ -344,7 +387,7 @@ struct LanConnectSheet: View {
                     .buttonStyle(.plain)
                 }
 
-                if let err = browser.statusError {
+                if let err = discoveryErrorText {
                     HStack(alignment: .top, spacing: 10) {
                         AppSymbol("exclamationmark.triangle", size: 16)
                             .foregroundStyle(.orange)
@@ -359,16 +402,16 @@ struct LanConnectSheet: View {
                     .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
 
-                if browser.discoveredHosts.isEmpty {
+                if discoverySnapshot.peers.isEmpty {
                     VStack(spacing: 12) {
-                        if browser.isSearching {
+                        if discoverySnapshot.isSearching {
                             WebSpinner(size: 22)
                         } else {
                             Image(systemName: "wifi")
                                 .font(.system(size: 26, weight: .light))
                                 .foregroundStyle(.secondary)
                         }
-                        Text(browser.isSearching ? LanEntryCopy.scanningNearby : LanEntryCopy.noNearbyDevices)
+                        Text(discoverySnapshot.isSearching ? LanEntryCopy.scanningNearby : LanEntryCopy.noNearbyDevices)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                         Text(LanEntryCopy.discoveryEmptyHint)
@@ -383,7 +426,7 @@ struct LanConnectSheet: View {
                     .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else {
                     VStack(spacing: 8) {
-                        ForEach(browser.discoveredHosts) { host in
+                        ForEach(discoverySnapshot.peers) { host in
                             let alreadyAdded = host.deviceID.map { knownFirstLevelIDs.contains($0) } ?? false
                             discoveredHostRow(host: host, alreadyAdded: alreadyAdded)
                         }
@@ -443,7 +486,7 @@ struct LanConnectSheet: View {
         }
     }
 
-    private func discoveredHostRow(host: LanBonjourCandidate, alreadyAdded: Bool) -> some View {
+    private func discoveredHostRow(host: LanDiscoveredPeer, alreadyAdded: Bool) -> some View {
         let swatchColor = DevicePalette.resolve(
             deviceID: host.deviceID ?? host.serviceName,
             customColorID: host.color
@@ -452,10 +495,7 @@ struct LanConnectSheet: View {
         return Button {
             guard !alreadyAdded else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let endpoints = host.endpoints.isEmpty
-                ? [LanEndpointSpec(host: "\(host.serviceName).local", port: host.port, kind: LanEndpointKind.mdns.rawValue)]
-                : host.endpoints
-            startPairing(uri: nil, manualEndpoints: endpoints, label: host.displayName)
+            startPairing(uri: nil, manualEndpoints: host.probeEndpoints, label: host.displayName)
         } label: {
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
@@ -979,7 +1019,7 @@ struct LanConnectSheet: View {
             isEnteringWorkspace = true
             Task {
                 dismiss()
-                await model.enterLanWorkbench()
+                await workspace.enterLanWorkbench()
             }
         }
     }
@@ -1025,7 +1065,7 @@ struct LanConnectSheet: View {
     private func closeSheet() {
         pairingTask?.cancel()
         scannerResumeTask?.cancel()
-        browser.stop()
+        stopDiscovery()
         dismiss()
     }
 
@@ -1131,10 +1171,10 @@ struct LanConnectSheet: View {
         if path.last != .pairing {
             path.append(.pairing)
         }
-        let known = model.firstLevelKnownDeviceIDs()
+        let known = workspace.firstLevelKnownDeviceIDs()
         pairingTask = Task {
             do {
-                let outcome = try await model.lanPairing.startPairing(
+                let outcome = try await workspace.kernel.lanPairing.startPairing(
                     uri: uri,
                     manualEndpoints: manualEndpoints,
                     clientLabel: UIDevice.current.name,
@@ -1160,7 +1200,7 @@ struct LanConnectSheet: View {
         phase = .verifying(deviceName: challenge.hello.deviceName, sasCode: challenge.sasCode)
         pairingTask = Task {
             do {
-                let record = try await model.lanPairing.confirmSASAndPersist(challenge)
+                let record = try await workspace.kernel.lanPairing.confirmSASAndPersist(challenge)
                 try Task.checkCancellation()
                 await finalizePairedRecord(record, winningEndpoint: challenge.endpoint)
             } catch {
@@ -1172,15 +1212,15 @@ struct LanConnectSheet: View {
     }
 
     private func finalizePairedRecord(_ record: LanDirectDeviceRecord, winningEndpoint: LanEndpointSpec?) async {
-        await model.addOrUpdatePairedLanDevice(
+        await workspace.addOrUpdatePairedLanDevice(
             record,
             winningEndpoint: winningEndpoint,
             activateImmediately: false
         )
-        if model.lanDirectPresence[record.deviceID] == "online" {
+        if workspace.lanDirectPresence[record.deviceID] == "online" {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             phase = .connected(record)
-        } else if let err = model.lanDirectStatus[record.deviceID]?.lastError, !err.isEmpty {
+        } else if let err = workspace.lanDirectStatus[record.deviceID]?.lastError, !err.isEmpty {
             phase = .failed(LanEntryCopy.pairedButConnectFailed(err))
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.success)

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { createDeferred, makeTempDir } from "./_helpers/test-helpers.js";
 
 import { contractWarnings, LocalRouter, Mesh, MeshCallError } from "meshcall";
 
@@ -43,12 +43,6 @@ import { StateDb } from "../src/storage/state-db.js";
 
 const DEFAULT_CHANNEL_PROFILE = getChannelProfile(DEFAULT_APP_CHANNEL);
 const [DEFAULT_ORCHES_CMD, DEFAULT_CONNECTOR_CMD] = DEFAULT_CHANNEL_PROFILE.cliCommandNames;
-
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 test("orches-installer installs, updates, uninstalls POSIX shims, syncs skills, and respects external PATH binaries", async (t) => {
   const root = makeTempDir(t, "aa-orches-installer-");
@@ -262,15 +256,15 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   assert.equal(typeof DeviceGate, "function");
 });
 
-test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shell/Windows PATH, uninstall errors, and child env isolation", async (t) => {
-  const root = makeTempDir(t, "aa-orches-hardening-");
+test("orches-installer preserves >64KiB profiles, enforces 1 MiB cap, and respects fish/bash shell profile selection", async (t) => {
+  const root = makeTempDir(t, "aa-orches-profiles-");
   const homeDir = path.join(root, "home");
   const binDir = path.join(homeDir, ".local", "bin");
   const cliEntry = path.join(root, "cli.js");
   mkdirSync(homeDir, { recursive: true });
   writeFileSync(cliEntry, "#!/usr/bin/env node\n", "utf8");
 
-  // 1. P1-1 + P2-5: >64 KiB .zshrc with a commented-out binDir is appended losslessly (never truncated!).
+  // 1. >64 KiB .zshrc with a commented-out binDir is appended losslessly (never truncated!).
   const zshrcPath = path.join(homeDir, ".zshrc");
   const largePrefix = `# commented $HOME/.local/bin\n${"# keep-user-config\n".repeat(3800)}`;
   assert.ok(Buffer.byteLength(largePrefix, "utf8") > 65_536);
@@ -293,7 +287,113 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   assert.ok(afterZshrc.includes(`# >>> ${DEFAULT_CHANNEL_PROFILE.cliPathMarker} >>>`));
   assert.ok(afterZshrc.includes('export PATH="$HOME/.local/bin:$PATH"'));
 
-  // 2. P1-3: Non-executable managed shim reports up_to_date=false and reinstall restores +x.
+  // 2. Fish shell never writes .zshrc; Bash preserves existing .profile instead of creating .bash_profile.
+  const fishHome = path.join(root, "fish-home");
+  mkdirSync(fishHome, { recursive: true });
+  const fishRes = await installOrchesCli({
+    execPath: process.execPath,
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    platform: "linux",
+    homeDir: fishHome,
+    env: { PATH: "/usr/bin:/bin", SHELL: "/usr/bin/fish" },
+    binDirOverride: path.join(fishHome, ".local", "bin"),
+  });
+  assert.equal(fishRes.ok, true);
+  assert.equal(fishRes.updated_shell_profile, null);
+  assert.equal(existsSync(path.join(fishHome, ".zshrc")), false);
+  assert.ok(fishRes.status.path_export_line.startsWith("fish_add_path "));
+
+  const bashHome = path.join(root, "bash-home");
+  mkdirSync(bashHome, { recursive: true });
+  writeFileSync(path.join(bashHome, ".profile"), "# user profile\n", "utf8");
+  const bashRes = await installOrchesCli({
+    execPath: process.execPath,
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    platform: "linux",
+    homeDir: bashHome,
+    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" },
+    binDirOverride: path.join(bashHome, ".local", "bin"),
+  });
+  assert.equal(bashRes.ok, true);
+  assert.equal(bashRes.updated_shell_profile, path.join(bashHome, ".profile"));
+  assert.equal(existsSync(path.join(bashHome, ".bash_profile")), false);
+
+  // 3. Symlinked .zshrc fails explicitly and keeps cli_up_to_date=false until replaced with regular file.
+  const retryHome = path.join(root, "retry-home");
+  const retryBinDir = path.join(retryHome, ".local", "bin");
+  mkdirSync(retryHome, { recursive: true });
+  const zshrcTarget = path.join(root, "real-zshrc");
+  writeFileSync(zshrcTarget, "# untouched\n", "utf8");
+  symlinkSync(zshrcTarget, path.join(retryHome, ".zshrc"));
+  const retryOpts = {
+    execPath: process.execPath,
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    platform: "darwin" as const,
+    homeDir: retryHome,
+    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+    binDirOverride: retryBinDir,
+  };
+  const failedProfileRes = await installOrchesCli(retryOpts);
+  assert.equal(failedProfileRes.ok, false);
+  assert.match(failedProfileRes.error ?? "", /non-regular shell profile/i);
+  assert.equal(failedProfileRes.status.cli_installed, true);
+  assert.equal(failedProfileRes.status.cli_up_to_date, false, "Failed profile write must keep cli_up_to_date=false so retry runs install_orches_cli again");
+  rmSync(path.join(retryHome, ".zshrc"));
+  writeFileSync(path.join(retryHome, ".zshrc"), 'alias runner="$HOME/.local/bin/helper"\n', "utf8");
+  const retryOk = await installOrchesCli(retryOpts);
+  assert.equal(retryOk.ok, true);
+  assert.equal(retryOk.status.cli_up_to_date, true);
+  assert.ok(readFileSync(path.join(retryHome, ".zshrc"), "utf8").includes('export PATH="$HOME/.local/bin:$PATH"'));
+
+  // 4. Exact 1 MiB profile is rejected BEFORE appending so we never write past the 1 MiB read cap.
+  const capHome = path.join(root, "cap-1mib-home");
+  const capBinDir = path.join(capHome, ".local", "bin");
+  mkdirSync(capHome, { recursive: true });
+  const exact1MiB = `${"#".repeat(1024 * 1024 - 1)}\n`;
+  assert.equal(Buffer.byteLength(exact1MiB, "utf8"), 1024 * 1024);
+  const capZshrc = path.join(capHome, ".zshrc");
+  writeFileSync(capZshrc, exact1MiB, "utf8");
+  const capRes = await installOrchesCli({
+    execPath: process.execPath,
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    platform: "darwin",
+    homeDir: capHome,
+    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+    binDirOverride: capBinDir,
+  });
+  assert.equal(capRes.ok, false);
+  assert.match(capRes.error ?? "", /exceed 1 MiB/i);
+  assert.equal(readFileSync(capZshrc, "utf8").length, 1024 * 1024, "1 MiB profile must not be mutated past read limit");
+});
+
+test("orches-installer enforces shim/symlink/hardlink/FIFO safety and restores +x on managed shims", async (t) => {
+  const root = makeTempDir(t, "aa-orches-safety-");
+  const homeDir = path.join(root, "home");
+  const binDir = path.join(homeDir, ".local", "bin");
+  const cliEntry = path.join(root, "cli.js");
+  mkdirSync(homeDir, { recursive: true });
+  writeFileSync(cliEntry, "#!/usr/bin/env node\n", "utf8");
+
+  // 1. Non-executable managed shim reports up_to_date=false and reinstall restores +x.
+  const initInstall = await installOrchesCli({
+    execPath: process.execPath,
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    platform: "darwin",
+    homeDir,
+    env: { PATH: `${binDir}:/usr/bin:/bin`, SHELL: "/bin/zsh" },
+    binDirOverride: binDir,
+  });
+  assert.equal(initInstall.ok, true);
   chmodSync(path.join(binDir, DEFAULT_ORCHES_CMD), 0o644);
   const nonExecStatus = await getOrchesSetupStatus({
     execPath: process.execPath,
@@ -320,7 +420,7 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   assert.equal(repaired.ok, true);
   assert.equal(repaired.status.orches_command.up_to_date, true);
 
-  // 3. P1-3 + P2-3: User script mentioning marker in a comment, symlink, or non-executable file are NEVER treated as managed/installed.
+  // 2. User script mentioning marker in a comment, symlink, or non-executable file are NEVER treated as managed/installed.
   const customDir = path.join(root, "custom-bin");
   mkdirSync(customDir, { recursive: true });
   const userScript = `#!/usr/bin/env bash\n# Note: inspired by # Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}\necho custom\n`;
@@ -364,7 +464,7 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   assert.equal(conflictUninstall.ok, true);
   assert.equal(readFileSync(path.join(customDir, DEFAULT_ORCHES_CMD), "utf8"), userScript, "User script must not be deleted");
 
-  // Symlink at target shim path is refused and never overwritten or unlinked.
+  // 3. Symlink at target shim path or inside/above skill target dir is refused without touching target.
   const symDir = path.join(root, "sym-bin");
   const symTarget = path.join(root, "innocent.txt");
   mkdirSync(symDir, { recursive: true });
@@ -383,7 +483,6 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   assert.equal(symInstall.ok, false);
   assert.equal(readFileSync(symTarget, "utf8"), "do-not-touch");
 
-  // Symlink inside skill target dir is refused.
   const evilSkillHome = path.join(root, "evil-skill-home");
   const skillDest = path.join(evilSkillHome, ".agents", "skills", "agents-anywhere");
   mkdirSync(skillDest, { recursive: true });
@@ -402,124 +501,6 @@ test("orches-installer hardens >64KiB profiles, strict shim/symlink safety, shel
   );
   assert.equal(readFileSync(symTarget, "utf8"), "do-not-touch");
 
-  // 4. P2-4: Uninstall permission error reports ok=false (never fake ok=true).
-  if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
-    const roDir = path.join(root, "ro-bin");
-    const roInstall = await installOrchesCli({
-      execPath: process.execPath,
-      cliEntry,
-      orchesBin: null,
-      useElectronNode: false,
-      platform: "linux",
-      homeDir,
-      env: { PATH: `${roDir}:/usr/bin:/bin`, SHELL: "/bin/bash" },
-      binDirOverride: roDir,
-    });
-    assert.equal(roInstall.ok, true);
-    chmodSync(roDir, 0o555);
-    t.after(() => {
-      try {
-        chmodSync(roDir, 0o755);
-      } catch {
-        // ignore
-      }
-    });
-    const failedUninstall = await uninstallOrchesCli({
-      execPath: process.execPath,
-      cliEntry,
-      orchesBin: null,
-      useElectronNode: false,
-      platform: "linux",
-      homeDir,
-      env: { PATH: `${roDir}:/usr/bin:/bin`, SHELL: "/bin/bash" },
-      binDirOverride: roDir,
-    });
-    assert.equal(failedUninstall.ok, false);
-    assert.ok(failedUninstall.error);
-    chmodSync(roDir, 0o755);
-  }
-
-  // 5. P2-5: Fish shell never writes .zshrc; Bash preserves existing .profile instead of creating .bash_profile.
-  const fishHome = path.join(root, "fish-home");
-  mkdirSync(fishHome, { recursive: true });
-  const fishRes = await installOrchesCli({
-    execPath: process.execPath,
-    cliEntry,
-    orchesBin: null,
-    useElectronNode: false,
-    platform: "linux",
-    homeDir: fishHome,
-    env: { PATH: "/usr/bin:/bin", SHELL: "/usr/bin/fish" },
-    binDirOverride: path.join(fishHome, ".local", "bin"),
-  });
-  assert.equal(fishRes.ok, true);
-  assert.equal(fishRes.updated_shell_profile, null);
-  assert.equal(existsSync(path.join(fishHome, ".zshrc")), false);
-  assert.ok(fishRes.status.path_export_line.startsWith("fish_add_path "));
-
-  const bashHome = path.join(root, "bash-home");
-  mkdirSync(bashHome, { recursive: true });
-  writeFileSync(path.join(bashHome, ".profile"), "# user profile\n", "utf8");
-  const bashRes = await installOrchesCli({
-    execPath: process.execPath,
-    cliEntry,
-    orchesBin: null,
-    useElectronNode: false,
-    platform: "linux",
-    homeDir: bashHome,
-    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" },
-    binDirOverride: path.join(bashHome, ".local", "bin"),
-  });
-  assert.equal(bashRes.ok, true);
-  assert.equal(bashRes.updated_shell_profile, path.join(bashHome, ".profile"));
-  assert.equal(existsSync(path.join(bashHome, ".bash_profile")), false);
-
-  // 6. P1-2 + P2-5: Windows PATH script forces array + DoNotExpandEnvironmentNames; Windows shim disables delayed expansion & escapes %.
-  const psScript = buildWindowsUserPathScript("C:\\Users\\Alice\\AppData\\Local\\AgentsAnywhere\\bin");
-  assert.ok(psScript.includes("@($cur.Split(';')"));
-  assert.ok(psScript.includes("DoNotExpandEnvironmentNames"));
-  assert.ok(psScript.includes("(@($parts) + @($dir)) -join ';'"));
-
-  const winStatus = await getOrchesSetupStatus({
-    execPath: "C:\\Program Files\\AA\\node.exe",
-    cliEntry: "C:\\Program Files\\AA\\cli.js",
-    orchesBin: "C:\\Users\\100%!bang\\orches.exe",
-    useElectronNode: false,
-    platform: "win32",
-    homeDir,
-    env: { PATH: "C:\\Windows\\System32" },
-    binDirOverride: path.join(root, "win-bin"),
-  });
-  assert.ok(!winStatus.path_export_line.includes("setx "), "Must not suggest unsafe setx PATH");
-
-  const winShim = renderWindowsOrchesShim("orches", {
-    execPath: "C:\\Program Files\\AA\\node.exe",
-    cliEntry: "C:\\Program Files\\AA\\cli.js",
-    orchesBin: "C:\\Users\\100%!bang\\orches.exe",
-    useElectronNode: true,
-  });
-  assert.ok(winShim.includes("setlocal DisableDelayedExpansion"));
-  assert.ok(winShim.includes("100%%!bang"));
-  assert.equal(isManagedOrchesShim(winShim, "win32"), true);
-
-  // 7. P2-6: inheritedEnv strips all 4 Desktop installer env vars plus ELECTRON_RUN_AS_NODE.
-  const child = inheritedEnv({
-    PATH: "/usr/bin",
-    ELECTRON_RUN_AS_NODE: "1",
-    AA_ORCHES_BIN: "/app/bin/orches",
-    AA_CONNECTOR_USE_ELECTRON_NODE: "1",
-    AA_CONNECTOR_EXEC_PATH: "/app/electron",
-    AA_CONNECTOR_CLI_ENTRY: "/app/cli.js",
-  });
-  assert.deepEqual(child, { PATH: "/usr/bin" });
-});
-
-test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDir, partial/unreadable uninstall, strict profile matching & Windows hint", async (t) => {
-  const root = makeTempDir(t, "aa-orches-r2-");
-  const cliEntry = path.join(root, "cli.js");
-  writeFileSync(cliEntry, "#!/usr/bin/env node\n", "utf8");
-
-  // R2 P1-1a: Symlinked ancestor directory (~/.codex -> outside dir) is refused before any mkdir/write.
   const outsideTargetDir = path.join(root, "outside-codex");
   mkdirSync(outsideTargetDir, { recursive: true });
   const symAncestorHome = path.join(root, "sym-ancestor-home");
@@ -539,7 +520,7 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   );
   assert.equal(existsSync(path.join(outsideTargetDir, "skills")), false, "Must never create dirs through symlinked ancestor");
 
-  // R2 P1-1b: Hardlinked SKILL.md is atomically replaced with a new inode so the original file is untouched.
+  // 4. Hardlinked SKILL.md is atomically replaced with a new inode so the original file is untouched.
   const hardlinkHome = path.join(root, "hardlink-home");
   const hardlinkDest = path.join(hardlinkHome, ".agents", "skills", "agents-anywhere");
   mkdirSync(hardlinkDest, { recursive: true });
@@ -558,7 +539,36 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   assert.equal(readFileSync(victimFile, "utf8"), "precious-user-data", "Hardlinked original file must never be mutated in place");
   assert.ok(readFileSync(path.join(hardlinkDest, "SKILL.md"), "utf8").includes("agents-anywhere"));
 
-  // R2 P2-1: Executable external `orches` located inside `binDir` (already in PATH) is treated as ready and preserved.
+  // 5. FIFO named pipe at SKILL.md must NEVER block getOrchesSetupStatus!
+  if (process.platform !== "win32") {
+    const fifoHome = path.join(root, "fifo-home");
+    const fifoSkillDir = path.join(fifoHome, ".agents", "skills", "agents-anywhere");
+    mkdirSync(fifoSkillDir, { recursive: true });
+    execFileSync("mkfifo", [path.join(fifoSkillDir, "SKILL.md")]);
+    const t0 = Date.now();
+    const fifoStatus = await getOrchesSetupStatus({
+      execPath: process.execPath,
+      cliEntry,
+      orchesBin: null,
+      useElectronNode: false,
+      platform: "darwin",
+      homeDir: fifoHome,
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
+      binDirOverride: path.join(fifoHome, ".local", "bin"),
+    });
+    assert.ok(Date.now() - t0 < 1000, "FIFO skill probe must return immediately without blocking");
+    const agentsTarget = fifoStatus.skill_targets.find((s) => s.id === "agents");
+    assert.equal(agentsTarget?.installed, false);
+    assert.equal(agentsTarget?.up_to_date, false);
+  }
+});
+
+test("orches-installer handles external binDir binaries, partial managed state, and permission/unreadable uninstall failures", async (t) => {
+  const root = makeTempDir(t, "aa-orches-uninstall-");
+  const cliEntry = path.join(root, "cli.js");
+  writeFileSync(cliEntry, "#!/usr/bin/env node\n", "utf8");
+
+  // 1. Executable external `orches` located inside `binDir` (already in PATH) is treated as ready and preserved.
   const brewBinDir = path.join(root, "brew-bin");
   mkdirSync(brewBinDir, { recursive: true });
   const brewOrches = path.join(brewBinDir, DEFAULT_ORCHES_CMD);
@@ -585,7 +595,7 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   assert.equal(brewInstall.ok, true);
   assert.equal(readFileSync(brewOrches, "utf8"), "#!/bin/sh\necho homebrew-orches\n");
 
-  // R2 P2-2: Partial managed state keeps cli_managed=true; unreadable file makes uninstall return ok=false.
+  // 2. Partial managed state keeps cli_managed=true; permission/unreadable errors make uninstall return ok=false.
   const partialHome = path.join(root, "partial-home");
   const partialBinDir = path.join(partialHome, ".local", "bin");
   mkdirSync(partialHome, { recursive: true });
@@ -605,6 +615,7 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   const partialStatus = await getOrchesSetupStatus(partialOpts);
   assert.equal(partialStatus.cli_installed, false);
   assert.equal(partialStatus.cli_managed, true, "Partial managed install must still expose cli_managed=true for uninstall");
+
   if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
     const unreadableShim = path.join(partialBinDir, DEFAULT_CONNECTOR_CMD);
     writeFileSync(unreadableShim, `#!/bin/sh\n# Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}\n`, "utf8");
@@ -620,103 +631,92 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
     assert.equal(unreadableUninstall.ok, false, "Unreadable shim must make uninstall fail explicitly");
     assert.match(unreadableUninstall.error ?? "", /Cannot inspect/i);
     chmodSync(unreadableShim, 0o644);
-  }
 
-  // R2 P2-3a: Non-PATH lines (alias / prefix path) do NOT satisfy hasActivePathEntryInProfile.
-  assert.equal(
-    hasActivePathEntryInProfile('alias runner="$HOME/.local/bin/helper"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
-    false,
-  );
-  assert.equal(
-    hasActivePathEntryInProfile('export PATH="$HOME/.local/bin2:$PATH"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
-    false,
-  );
-  assert.equal(
-    hasActivePathEntryInProfile('export PATH="$HOME/.local/bin/extra:$PATH"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
-    false,
-  );
-  assert.equal(
-    hasActivePathEntryInProfile('export PATH="$HOME/.local/bin:$PATH"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
-    true,
-  );
-  assert.equal(
-    hasActivePathEntryInProfile('path=("$HOME/.local/bin" $path)\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
-    true,
-  );
-
-  // R2 P2-3b: When shell profile write fails (e.g. symlink .zshrc), cli_up_to_date stays false so retry re-runs CLI install.
-  const retryHome = path.join(root, "retry-home");
-  const retryBinDir = path.join(retryHome, ".local", "bin");
-  mkdirSync(retryHome, { recursive: true });
-  const zshrcTarget = path.join(root, "real-zshrc");
-  writeFileSync(zshrcTarget, "# untouched\n", "utf8");
-  symlinkSync(zshrcTarget, path.join(retryHome, ".zshrc"));
-  const retryOpts = {
-    execPath: process.execPath,
-    cliEntry,
-    orchesBin: null,
-    useElectronNode: false,
-    platform: "darwin" as const,
-    homeDir: retryHome,
-    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
-    binDirOverride: retryBinDir,
-  };
-  const failedProfileRes = await installOrchesCli(retryOpts);
-  assert.equal(failedProfileRes.ok, false);
-  assert.match(failedProfileRes.error ?? "", /non-regular shell profile/i);
-  assert.equal(failedProfileRes.status.cli_installed, true);
-  assert.equal(failedProfileRes.status.cli_up_to_date, false, "Failed profile write must keep cli_up_to_date=false so retry runs install_orches_cli again");
-  // Once user replaces symlink with regular file, retry succeeds and turns cli_up_to_date=true.
-  rmSync(path.join(retryHome, ".zshrc"));
-  writeFileSync(path.join(retryHome, ".zshrc"), 'alias runner="$HOME/.local/bin/helper"\n', "utf8");
-  const retryOk = await installOrchesCli(retryOpts);
-  assert.equal(retryOk.ok, true);
-  assert.equal(retryOk.status.cli_up_to_date, true);
-  assert.ok(readFileSync(path.join(retryHome, ".zshrc"), "utf8").includes('export PATH="$HOME/.local/bin:$PATH"'));
-
-  // R2 P2-4: Windows PATH script broadcasts WM_SETTINGCHANGE; manual hint is direct pasteable PowerShell (no outer double-quoted wrapper).
-  const fullPs = buildWindowsUserPathScript("C:\\Users\\Alice\\AppData\\Local\\AgentsAnywhere\\bin");
-  assert.ok(fullPs.includes("SendMessageTimeout"));
-  assert.ok(fullPs.includes("0x001A"));
-  assert.ok(!fullPs.includes("{;"));
-  const winHintStatus = await getOrchesSetupStatus({
-    execPath: "C:\\Program Files\\AA\\node.exe",
-    cliEntry: "C:\\Program Files\\AA\\cli.js",
-    orchesBin: null,
-    useElectronNode: false,
-    platform: "win32",
-    homeDir: retryHome,
-    env: { PATH: "C:\\Windows\\System32" },
-    binDirOverride: path.join(root, "win-hint-bin"),
-  });
-  assert.ok(!winHintStatus.path_export_line.startsWith("powershell"), "Windows hint should be a direct pasteable PowerShell snippet");
-  assert.ok(winHintStatus.path_export_line.includes("DoNotExpandEnvironmentNames"));
-  assert.ok(!winHintStatus.path_export_line.includes("SendMessageTimeout"));
-
-  // R3 P1-1: FIFO named pipe at SKILL.md must NEVER block getOrchesSetupStatus!
-  if (process.platform !== "win32") {
-    const fifoHome = path.join(root, "fifo-home");
-    const fifoSkillDir = path.join(fifoHome, ".agents", "skills", "agents-anywhere");
-    mkdirSync(fifoSkillDir, { recursive: true });
-    execFileSync("mkfifo", [path.join(fifoSkillDir, "SKILL.md")]);
-    const t0 = Date.now();
-    const fifoStatus = await getOrchesSetupStatus({
+    const roDir = path.join(root, "ro-bin");
+    const roInstall = await installOrchesCli({
       execPath: process.execPath,
       cliEntry,
       orchesBin: null,
       useElectronNode: false,
-      platform: "darwin",
-      homeDir: fifoHome,
-      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
-      binDirOverride: path.join(fifoHome, ".local", "bin"),
+      platform: "linux",
+      homeDir: partialHome,
+      env: { PATH: `${roDir}:/usr/bin:/bin`, SHELL: "/bin/bash" },
+      binDirOverride: roDir,
     });
-    assert.ok(Date.now() - t0 < 1000, "FIFO skill probe must return immediately without blocking");
-    const agentsTarget = fifoStatus.skill_targets.find((s) => s.id === "agents");
-    assert.equal(agentsTarget?.installed, false);
-    assert.equal(agentsTarget?.up_to_date, false);
+    assert.equal(roInstall.ok, true);
+    chmodSync(roDir, 0o555);
+    t.after(() => {
+      try {
+        chmodSync(roDir, 0o755);
+      } catch {
+        // ignore
+      }
+    });
+    const failedUninstall = await uninstallOrchesCli({
+      execPath: process.execPath,
+      cliEntry,
+      orchesBin: null,
+      useElectronNode: false,
+      platform: "linux",
+      homeDir: partialHome,
+      env: { PATH: `${roDir}:/usr/bin:/bin`, SHELL: "/bin/bash" },
+      binDirOverride: roDir,
+    });
+    assert.equal(failedUninstall.ok, false);
+    assert.ok(failedUninstall.error);
+    chmodSync(roDir, 0o755);
   }
+});
 
-  // R3 P2-1: Windows PATH failure keeps cli_up_to_date=false on both install result and subsequent status until registry confirms.
+test("orches-installer Windows PATH scripts, delayed-expansion shim, async registry check, and child env isolation", async (t) => {
+  const root = makeTempDir(t, "aa-orches-win-");
+  const homeDir = path.join(root, "home");
+  const cliEntry = path.join(root, "cli.js");
+  mkdirSync(homeDir, { recursive: true });
+  writeFileSync(cliEntry, "#!/usr/bin/env node\n", "utf8");
+
+  const psScript = buildWindowsUserPathScript("C:\\Users\\Alice\\AppData\\Local\\AgentsAnywhere\\bin");
+  assert.ok(psScript.includes("@($cur.Split(';')"));
+  assert.ok(psScript.includes("DoNotExpandEnvironmentNames"));
+  assert.ok(psScript.includes("(@($parts) + @($dir)) -join ';'"));
+  assert.ok(psScript.includes("SendMessageTimeout"));
+  assert.ok(psScript.includes("0x001A"));
+  assert.ok(!psScript.includes("{;"));
+  assert.ok(buildWindowsReadUserPathScript().includes("Encoding]::UTF8"));
+  assert.equal(
+    windowsPathContainsDir(
+      "%USERPROFILE%\\bin;C:\\Users\\张伟\\AppData\\Local\\AgentsAnywhere\\bin",
+      "C:\\Users\\张伟\\AppData\\Local\\AgentsAnywhere\\bin",
+    ),
+    true,
+  );
+
+  const winStatus = await getOrchesSetupStatus({
+    execPath: "C:\\Program Files\\AA\\node.exe",
+    cliEntry: "C:\\Program Files\\AA\\cli.js",
+    orchesBin: "C:\\Users\\100%!bang\\orches.exe",
+    useElectronNode: false,
+    platform: "win32",
+    homeDir,
+    env: { PATH: "C:\\Windows\\System32" },
+    binDirOverride: path.join(root, "win-bin"),
+  });
+  assert.ok(!winStatus.path_export_line.includes("setx "), "Must not suggest unsafe setx PATH");
+  assert.ok(!winStatus.path_export_line.startsWith("powershell"), "Windows hint should be a direct pasteable PowerShell snippet");
+  assert.ok(winStatus.path_export_line.includes("DoNotExpandEnvironmentNames"));
+  assert.ok(!winStatus.path_export_line.includes("SendMessageTimeout"));
+
+  const winShim = renderWindowsOrchesShim("orches", {
+    execPath: "C:\\Program Files\\AA\\node.exe",
+    cliEntry: "C:\\Program Files\\AA\\cli.js",
+    orchesBin: "C:\\Users\\100%!bang\\orches.exe",
+    useElectronNode: true,
+  });
+  assert.ok(winShim.includes("setlocal DisableDelayedExpansion"));
+  assert.ok(winShim.includes("100%%!bang"));
+  assert.equal(isManagedOrchesShim(winShim, "win32"), true);
+
+  // Windows PATH write failure keeps cli_up_to_date=false until async registry checker confirms without blocking event loop.
   if (process.platform !== "win32") {
     const winFailHome = path.join(root, "win-fail-home");
     const winFailBin = path.join(root, "win-fail-bin");
@@ -738,41 +738,60 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
     const winFailFollowup = await getOrchesSetupStatus(winFailOpts);
     assert.equal(winFailFollowup.cli_installed, true);
     assert.equal(winFailFollowup.cli_up_to_date, false, "Subsequent status check must still require retry until registry has binDir");
-    // R4 P2-1: Async Windows registry checker does not block event loop and handles Unicode Windows paths.
-    let timerFiredDuringAsyncCheck = false;
-    const winConfirmed = await getOrchesSetupStatus({
-      ...winFailOpts,
-      windowsUserPathChecker: async () => {
-        await new Promise((r) => setTimeout(r, 15));
-        return true;
-      },
-    });
+
+    const checkGate = createDeferred<boolean>();
+    let turnRanDuringAsyncCheck = false;
     const asyncPromise = getOrchesSetupStatus({
       ...winFailOpts,
-      windowsUserPathChecker: async () => {
-        await new Promise((r) => setTimeout(r, 25));
-        return true;
-      },
+      windowsUserPathChecker: () => checkGate.promise,
     });
-    setTimeout(() => {
-      timerFiredDuringAsyncCheck = true;
-    }, 5);
-    await asyncPromise;
-    assert.equal(timerFiredDuringAsyncCheck, true, "Async Windows registry check must not block the event loop");
+    setImmediate(() => {
+      turnRanDuringAsyncCheck = true;
+      checkGate.resolve(true);
+    });
+    const winConfirmed = await asyncPromise;
+    assert.equal(turnRanDuringAsyncCheck, true, "Async Windows registry check must not block the event loop");
     assert.equal(winConfirmed.cli_installed, true);
     assert.equal(winConfirmed.cli_up_to_date, true);
     assert.equal(winConfirmed.needs_shell_restart, true);
   }
-  assert.ok(buildWindowsReadUserPathScript().includes("Encoding]::UTF8"));
+
+  // inheritedEnv strips all 4 Desktop installer env vars plus ELECTRON_RUN_AS_NODE.
+  const child = inheritedEnv({
+    PATH: "/usr/bin",
+    ELECTRON_RUN_AS_NODE: "1",
+    AA_ORCHES_BIN: "/app/bin/orches",
+    AA_CONNECTOR_USE_ELECTRON_NODE: "1",
+    AA_CONNECTOR_EXEC_PATH: "/app/electron",
+    AA_CONNECTOR_CLI_ENTRY: "/app/cli.js",
+  });
+  assert.deepEqual(child, { PATH: "/usr/bin" });
+});
+
+test("hasActivePathEntryInProfile enforces shell-aware statement scoping, quoting, and PATH overwrite semantics", () => {
+  // Non-PATH lines (alias / prefix path) do NOT satisfy hasActivePathEntryInProfile.
   assert.equal(
-    windowsPathContainsDir(
-      "%USERPROFILE%\\bin;C:\\Users\\张伟\\AppData\\Local\\AgentsAnywhere\\bin",
-      "C:\\Users\\张伟\\AppData\\Local\\AgentsAnywhere\\bin",
-    ),
+    hasActivePathEntryInProfile('alias runner="$HOME/.local/bin/helper"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
+    false,
+  );
+  assert.equal(
+    hasActivePathEntryInProfile('export PATH="$HOME/.local/bin2:$PATH"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
+    false,
+  );
+  assert.equal(
+    hasActivePathEntryInProfile('export PATH="$HOME/.local/bin/extra:$PATH"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
+    false,
+  );
+  assert.equal(
+    hasActivePathEntryInProfile('export PATH="$HOME/.local/bin:$PATH"\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
+    true,
+  );
+  assert.equal(
+    hasActivePathEntryInProfile('path=("$HOME/.local/bin" $path)\n', "/Users/a/.local/bin", "$HOME/.local/bin"),
     true,
   );
 
-  // R3 P2-2 + R4 P2-2: Statement-scoped, shell-aware, no command-scoped temp env or single-quoted $HOME.
+  // Statement-scoped, shell-aware, no command-scoped temp env or single-quoted $HOME.
   assert.equal(
     hasActivePathEntryInProfile(
       'export PATH="/usr/bin:$PATH"; export AA_TOOLS="$HOME/.local/bin"\n',
@@ -819,33 +838,19 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
     true,
   );
   assert.equal(
-    hasActivePathEntryInProfile(
-      'path="$HOME/.local/bin"\n',
-      "/Users/a/.local/bin",
-      "$HOME/.local/bin",
-      "bash",
-    ),
+    hasActivePathEntryInProfile('path="$HOME/.local/bin"\n', "/Users/a/.local/bin", "$HOME/.local/bin", "bash"),
     false,
   );
   assert.equal(
-    hasActivePathEntryInProfile(
-      'path=("$HOME/.local/bin" $path)\n',
-      "/Users/a/.local/bin",
-      "$HOME/.local/bin",
-      "bash",
-    ),
+    hasActivePathEntryInProfile('path=("$HOME/.local/bin" $path)\n', "/Users/a/.local/bin", "$HOME/.local/bin", "bash"),
     false,
   );
   assert.equal(
-    hasActivePathEntryInProfile(
-      'path=("$HOME/.local/bin" $path)\n',
-      "/Users/a/.local/bin",
-      "$HOME/.local/bin",
-      "zsh",
-    ),
+    hasActivePathEntryInProfile('path=("$HOME/.local/bin" $path)\n', "/Users/a/.local/bin", "$HOME/.local/bin", "zsh"),
     true,
   );
-  // R5 P2-2: Later PATH overwrite without $PATH invalidates earlier match, while preserving $PATH or += keeps it valid.
+
+  // Later PATH overwrite without $PATH invalidates earlier match, while preserving $PATH or += keeps it valid.
   assert.equal(
     hasActivePathEntryInProfile(
       'export PATH="$HOME/.local/bin:$PATH"\nexport PATH="/usr/bin:/bin"\n',
@@ -882,28 +887,6 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
     ),
     true,
   );
-
-  // R4 P2-4: Exact 1 MiB profile is rejected BEFORE appending so we never write past the 1 MiB read cap.
-  const capHome = path.join(root, "cap-1mib-home");
-  const capBinDir = path.join(capHome, ".local", "bin");
-  mkdirSync(capHome, { recursive: true });
-  const exact1MiB = `${"#".repeat(1024 * 1024 - 1)}\n`;
-  assert.equal(Buffer.byteLength(exact1MiB, "utf8"), 1024 * 1024);
-  const capZshrc = path.join(capHome, ".zshrc");
-  writeFileSync(capZshrc, exact1MiB, "utf8");
-  const capRes = await installOrchesCli({
-    execPath: process.execPath,
-    cliEntry,
-    orchesBin: null,
-    useElectronNode: false,
-    platform: "darwin",
-    homeDir: capHome,
-    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" },
-    binDirOverride: capBinDir,
-  });
-  assert.equal(capRes.ok, false);
-  assert.match(capRes.error ?? "", /exceed 1 MiB/i);
-  assert.equal(readFileSync(capZshrc, "utf8").length, 1024 * 1024, "1 MiB profile must not be mutated past read limit");
 });
 
 test("orches expanded skill targets cover all major built-in agents and CLI formatters emit canonical aa:// nav links", async (t) => {

@@ -116,7 +116,7 @@ public struct PushNotificationDestination: Sendable, Hashable {
     }
 }
 
-/// Buffers a tapped notification destination during cold launch (before `AppModel` is attached and
+/// Buffers a tapped notification destination during cold launch (before `AppShellAssembly` is attached and
 /// workspace auth has resolved), then delivers it once the workspace is ready.
 public struct PendingPushDestinationQueue: Sendable, Equatable {
     public private(set) var pending: PushNotificationDestination?

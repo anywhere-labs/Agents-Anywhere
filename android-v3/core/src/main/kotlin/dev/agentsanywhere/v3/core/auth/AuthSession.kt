@@ -1,7 +1,14 @@
 package dev.agentsanywhere.v3.core.auth
 
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.security.InMemorySecureStore
 import dev.agentsanywhere.v3.core.security.SecureStore
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.HttpService
+import dev.agentsanywhere.v3.core.services.PeripheralKeys
+import dev.agentsanywhere.v3.core.services.SecretStoreService
+import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +18,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.OkHttpClient
 import java.util.UUID
 
 @Serializable
@@ -43,16 +49,33 @@ sealed interface AuthState {
  */
 class AuthSession(
     private val secureStore: SecureStore,
-    private val httpClientFactory: (String) -> ControlHttpClient = { url -> ControlHttpClient(url) },
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val httpClientFactory: (String) -> ControlHttpClient,
+    private val clock: ClockService,
     private val storageKey: String = DEFAULT_STORAGE_KEY,
+    private val secretStoreService: SecretStoreService? = null,
 ) {
+    constructor(
+        secureStore: SecureStore,
+        httpService: HttpService,
+        clock: ClockService,
+        secretStoreService: SecretStoreService? = null,
+        storageKey: String = DEFAULT_STORAGE_KEY,
+    ) : this(
+        secureStore = secureStore,
+        httpClientFactory = { url -> ControlHttpClient(url, httpService) },
+        clock = clock,
+        storageKey = storageKey,
+        secretStoreService = secretStoreService,
+    )
+
     private val refreshMutex = Mutex()
+    private fun currentNowMs(): Long = clock.nowMs()
 
     @Volatile private var accessToken: String? = null
     @Volatile private var accessExpiresAtMs: Long = 0L
     @Volatile private var stored: StoredSessionRecord? = loadStored()
     @Volatile private var cachedHttp: ControlHttpClient? = null
+    @Volatile private var onUnauthorizedHandler: (() -> Unit)? = null
 
     private val _state = MutableStateFlow(toAuthState(stored))
     val state: StateFlow<AuthState> = _state.asStateFlow()
@@ -61,6 +84,27 @@ class AuthSession(
     val serverUrl: String? get() = stored?.serverUrl
     val clientId: String? get() = stored?.clientId
     val currentUser: UserView? get() = stored?.user
+
+    /**
+     * Returns the persisted [AuthState.SignedIn] record even while the session is awaiting
+     * explicit workspace activation (`cloud_pending`), or `null` when signed out.
+     */
+    fun currentSignedInState(): AuthState.SignedIn? =
+        stored?.let { AuthState.SignedIn(serverUrl = it.serverUrl, clientId = it.clientId, user = it.user) }
+
+    /**
+     * Registers a callback fired outside [refreshMutex] whenever `/auth/refresh` returns a
+     * definitive HTTP 401 and local credentials are cleared. Returns a disposer.
+     */
+    fun setOnUnauthorizedHandler(handler: (() -> Unit)?): dev.agentsanywhere.v3.core.scope.Disposable {
+        onUnauthorizedHandler = handler
+        if (handler == null) return {}
+        return {
+            if (onUnauthorizedHandler === handler) {
+                onUnauthorizedHandler = null
+            }
+        }
+    }
 
     fun accountScopeKey(): String {
         val current = stored ?: return "anonymous"
@@ -78,12 +122,17 @@ class AuthSession(
     suspend fun probeConfig(serverUrl: String): AuthConfigResponse =
         httpClientFactory(ControlHttpClient.normalizeServerUrl(serverUrl)).authConfig()
 
-    suspend fun signInLocal(serverUrl: String, email: String, password: String): AuthState.SignedIn {
+    suspend fun signInLocal(
+        serverUrl: String,
+        email: String,
+        password: String,
+        activateImmediately: Boolean = true,
+    ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
         val cid = existingOrNewClientId(normalized)
         val tokens = client.login(email = email, password = password, clientId = cid, clientPlatform = "android")
-        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
     }
 
     suspend fun registerLocal(
@@ -92,6 +141,7 @@ class AuthSession(
         password: String,
         displayName: String,
         setupToken: String? = null,
+        activateImmediately: Boolean = true,
     ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
@@ -104,7 +154,7 @@ class AuthSession(
             clientId = cid,
             clientPlatform = "android",
         )
-        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
     }
 
     suspend fun startOidc(serverUrl: String, redirectUri: String = defaultOidcRedirectUri): OAuthStartResponse {
@@ -117,6 +167,7 @@ class AuthSession(
         code: String,
         state: String,
         redirectUri: String = defaultOidcRedirectUri,
+        activateImmediately: Boolean = true,
     ): AuthState.SignedIn {
         val normalized = ControlHttpClient.normalizeServerUrl(serverUrl)
         val client = httpClientFactory(normalized)
@@ -128,7 +179,7 @@ class AuthSession(
             clientId = cid,
             clientPlatform = "android",
         )
-        return commitTokens(normalized, client, tokens, cid, activateImmediately = true)
+        return commitTokens(normalized, client, tokens, cid, activateImmediately = activateImmediately)
     }
 
     // ── Mobile QR Code Login (4-step flow mirrored from iOS QRCodeLoginView) ──
@@ -209,16 +260,17 @@ class AuthSession(
      */
     suspend fun validAccessToken(forceRefresh: Boolean = false): String {
         val currentToken = accessToken
-        if (!forceRefresh && !currentToken.isNullOrBlank() && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
+        if (!forceRefresh && !currentToken.isNullOrBlank() && accessExpiresAtMs - currentNowMs() > FRESH_MARGIN_MS) {
             return currentToken
         }
-        return withContext(NonCancellable) {
+        var unauthorizedError: ControlHttpException? = null
+        val token = withContext(NonCancellable) {
             refreshMutex.withLock {
                 val rechecked = accessToken
-                if (!forceRefresh && !rechecked.isNullOrBlank() && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
+                if (!forceRefresh && !rechecked.isNullOrBlank() && accessExpiresAtMs - currentNowMs() > FRESH_MARGIN_MS) {
                     return@withLock rechecked
                 }
-                if (forceRefresh && !rechecked.isNullOrBlank() && rechecked != currentToken && accessExpiresAtMs - nowMs() > FRESH_MARGIN_MS) {
+                if (forceRefresh && !rechecked.isNullOrBlank() && rechecked != currentToken && accessExpiresAtMs - currentNowMs() > FRESH_MARGIN_MS) {
                     return@withLock rechecked
                 }
                 val record = stored
@@ -229,13 +281,26 @@ class AuthSession(
                 } catch (err: ControlHttpException) {
                     if (err.isUnauthorized) {
                         clearLocalSession()
+                        unauthorizedError = err
+                        return@withLock ""
                     }
                     throw err
                 }
-                commitTokens(record.serverUrl, client, refreshed, record.clientId, activateImmediately = true)
+                commitTokens(
+                    record.serverUrl,
+                    client,
+                    refreshed,
+                    record.clientId,
+                    activateImmediately = _state.value is AuthState.SignedIn,
+                )
                 refreshed.accessToken
             }
         }
+        unauthorizedError?.let { err ->
+            onUnauthorizedHandler?.invoke()
+            throw err
+        }
+        return token
     }
 
     /**
@@ -247,13 +312,14 @@ class AuthSession(
         relativePath: String,
         headers: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
+        scope: Scope? = null,
     ): ProxiedHttpResponse {
         val client = httpClient()
         val token = validAccessToken(forceRefresh = false)
-        val first = client.proxyRelativeRequest(method, relativePath, headers, body, token)
+        val first = client.proxyRelativeRequest(method, relativePath, headers, body, token, scope = scope)
         if (first.status != 401) return first
         val refreshed = validAccessToken(forceRefresh = true)
-        return client.proxyRelativeRequest(method, relativePath, headers, body, refreshed)
+        return client.proxyRelativeRequest(method, relativePath, headers, body, refreshed, scope = scope)
     }
 
     private suspend fun <T> withAuthenticatedClient(block: suspend (ControlHttpClient, String) -> T): T {
@@ -264,6 +330,16 @@ class AuthSession(
             if (!err.isUnauthorized) throw err
             block(client, validAccessToken(forceRefresh = true))
         }
+    }
+
+    suspend fun fetchDriveQuota(): DriveQuotaResponse =
+        withAuthenticatedClient { client, token -> client.driveQuota(token) }
+
+    suspend fun listMcpGrants(): List<McpGrantItem> =
+        withAuthenticatedClient { client, token -> client.listMcpGrants(token) }
+
+    suspend fun revokeMcpGrant(grantId: String) {
+        withAuthenticatedClient { client, token -> client.revokeMcpGrant(token, grantId) }
     }
 
     suspend fun listDeviceShares(deviceId: String): DeviceSharesListResponse =
@@ -326,7 +402,7 @@ class AuthSession(
         }
     }
 
-    private fun commitTokens(
+    private suspend fun commitTokens(
         serverUrl: String,
         client: ControlHttpClient,
         tokens: AuthTokenResponse,
@@ -342,7 +418,7 @@ class AuthSession(
             user = tokens.user,
         )
         accessToken = tokens.accessToken
-        accessExpiresAtMs = nowMs() + tokens.expiresIn.coerceAtLeast(30L) * 1_000L
+        accessExpiresAtMs = currentNowMs() + tokens.expiresIn.coerceAtLeast(30L) * 1_000L
         stored = record
         cachedHttp = client
         persistStored(record)
@@ -353,22 +429,39 @@ class AuthSession(
         return signedIn
     }
 
-    private fun clearLocalSession() {
+    private suspend fun clearLocalSession() {
         accessToken = null
         accessExpiresAtMs = 0L
         stored = null
         cachedHttp = null
-        secureStore.remove(storageKey)
+        val asyncStore = secretStoreService
+        if (asyncStore != null) {
+            asyncStore.remove(storageKey)
+            if ((asyncStore as? SecureStoreAdapter)?.underlying !== secureStore) {
+                secureStore.remove(storageKey)
+            }
+        } else {
+            secureStore.remove(storageKey)
+        }
         _state.value = AuthState.SignedOut
     }
 
-    private fun existingOrNewClientId(serverUrl: String): String {
+    private suspend fun existingOrNewClientId(serverUrl: String): String {
         val existing = stored?.takeIf { it.serverUrl == serverUrl }?.clientId
         if (!existing.isNullOrBlank()) return existing
         val key = "$CLIENT_ID_PREFIX${serverUrl.hashCode()}"
-        secureStore.get(key)?.takeIf { it.isNotBlank() }?.let { return it }
+        val asyncStore = secretStoreService
+        val fromStore = if (asyncStore != null) asyncStore.get(key) else secureStore.get(key)
+        fromStore?.takeIf { it.isNotBlank() }?.let { return it }
         val fresh = "android-${UUID.randomUUID()}"
-        secureStore.put(key, fresh)
+        if (asyncStore != null) {
+            asyncStore.set(key, fresh)
+            if ((asyncStore as? SecureStoreAdapter)?.underlying !== secureStore) {
+                secureStore.put(key, fresh)
+            }
+        } else {
+            secureStore.put(key, fresh)
+        }
         return fresh
     }
 
@@ -377,8 +470,29 @@ class AuthSession(
         return runCatching { AAJsonWithDefaults.decodeFromString<StoredSessionRecord>(raw) }.getOrNull()
     }
 
-    private fun persistStored(record: StoredSessionRecord) {
-        secureStore.put(storageKey, AAJsonWithDefaults.encodeToString(StoredSessionRecord.serializer(), record))
+    private suspend fun persistStored(record: StoredSessionRecord) {
+        val encoded = AAJsonWithDefaults.encodeToString(StoredSessionRecord.serializer(), record)
+        val asyncStore = secretStoreService
+        if (asyncStore != null) {
+            asyncStore.set(storageKey, encoded)
+            if ((asyncStore as? SecureStoreAdapter)?.underlying !== secureStore) {
+                secureStore.put(storageKey, encoded)
+            }
+        } else {
+            secureStore.put(storageKey, encoded)
+        }
+    }
+
+    /** Hydrates persisted session asynchronously from [secretStoreService] when no sync store was preloaded. */
+    suspend fun restoreFromSecretStore(): AuthState {
+        if (stored != null) return _state.value
+        val raw = secretStoreService?.get(storageKey) ?: return _state.value
+        val decoded = runCatching { AAJsonWithDefaults.decodeFromString<StoredSessionRecord>(raw) }.getOrNull()
+            ?: return _state.value
+        stored = decoded
+        val next = toAuthState(decoded)
+        _state.value = next
+        return next
     }
 
     private fun toAuthState(record: StoredSessionRecord?): AuthState =
@@ -393,7 +507,28 @@ class AuthSession(
         private const val CLIENT_ID_PREFIX = "aa.v3.client_id."
         private const val FRESH_MARGIN_MS = 60_000L
 
-        fun withOkHttp(secureStore: SecureStore, okHttpClient: OkHttpClient): AuthSession =
-            AuthSession(secureStore = secureStore, httpClientFactory = { url -> ControlHttpClient(url, okHttpClient) })
+        /**
+         * Resolves peripheral services ([PeripheralKeys.http], [PeripheralKeys.clock],
+         * [PeripheralKeys.secretStore]) lexically from [scope] and builds an [AuthSession].
+         */
+        fun fromScope(
+            scope: Scope,
+            fallbackSecureStore: SecureStore? = null,
+            storageKey: String = DEFAULT_STORAGE_KEY,
+        ): AuthSession {
+            val httpService = scope.require(PeripheralKeys.http)
+            val clockService = scope.require(PeripheralKeys.clock)
+            val secretService = scope.require(PeripheralKeys.secretStore)
+            val syncStore = fallbackSecureStore
+                ?: (secretService as? SecureStoreAdapter)?.underlying
+                ?: InMemorySecureStore()
+            return AuthSession(
+                secureStore = syncStore,
+                httpService = httpService,
+                clock = clockService,
+                secretStoreService = secretService,
+                storageKey = storageKey,
+            )
+        }
     }
 }

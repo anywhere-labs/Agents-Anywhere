@@ -96,14 +96,8 @@ public enum LanCrypto {
 
     /// Generates a cryptographically random 24-character base64url nonce (18 random bytes, >=16 chars).
     public static func generateTunnelNonce() -> String {
-        var bytes = Data(count: 18)
-        let status = bytes.withUnsafeMutableBytes { ptr in
-            SecRandomCopyBytes(kSecRandomDefault, 18, ptr.baseAddress!)
-        }
-        if status != errSecSuccess {
-            var rng = SystemRandomNumberGenerator()
-            bytes = Data((0..<18).map { _ in UInt8.random(in: 0...255, using: &rng) })
-        }
+        var rng = SystemRandomNumberGenerator()
+        let bytes = Data((0..<18).map { _ in UInt8.random(in: 0...255, using: &rng) })
         return Base64URL.encode(bytes)
     }
 

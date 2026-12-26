@@ -1,3 +1,4 @@
+import AAAppleNotificationSupport
 import AAClientCore
 import Foundation
 import UserNotifications

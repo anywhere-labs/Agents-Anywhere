@@ -6,7 +6,7 @@ import {
   decryptProvider,
   encryptProvider,
   generateDek,
-} from "@/lib/assistant/crypto"
+} from "@/lib/providers/crypto"
 import {
   applyAccountProviderToDevice,
   buildLocalAccountProvider,

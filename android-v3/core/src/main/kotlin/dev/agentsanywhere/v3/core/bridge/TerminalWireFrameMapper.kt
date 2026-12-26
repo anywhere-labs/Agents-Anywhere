@@ -88,7 +88,7 @@ object TerminalWireFrameMapper {
     fun inboundBridgeFrame(
         connectorFrame: JsonElement,
         terminalId: String,
-        nowIso: () -> String = { Instant.now().toString() },
+        nowIso: () -> String,
     ): InboundFrame? {
         val obj = connectorFrame.asObj ?: return null
         val kind = obj["type"].str ?: return null

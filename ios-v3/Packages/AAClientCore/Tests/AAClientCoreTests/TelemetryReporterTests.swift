@@ -115,11 +115,11 @@ private func contractRootURL() -> URL {
         .deletingLastPathComponent() // alpha / repo root
 }
 
-private func makeIsolatedDefaults() -> (UserDefaults, String) {
-    let suite = "aa.telemetry.test.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
-    return (defaults, suite)
+private func makeIsolatedTelemetryConfig() -> (LocalConfigService, InMemoryKvStorage) {
+    let storage = InMemoryKvStorage()
+    let config = LocalConfigService(storage: storage)
+    config.hydrateSync()
+    return (config, storage)
 }
 
 private func isoDate(_ raw: String) -> Date {
@@ -185,11 +185,10 @@ struct TelemetryReporterTests {
     }
 
     @Test("Monthly UTC anon_id stays stable within a month and rotates at UTC month boundary")
-    func monthlyUtcAnonIdRotation() {
-        let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func monthlyUtcAnonIdRotation() async throws {
+        let (config, storage) = makeIsolatedTelemetryConfig()
 
-        let store = UserDefaultsTelemetryPreferencesStore(defaults: defaults)
+        let store = LocalConfigTelemetryPreferencesStore(config: config)
         #expect(store.isEnabled() == true)
 
         let marchStart = isoDate("2026-03-01T00:00:00Z")
@@ -200,15 +199,17 @@ struct TelemetryReporterTests {
         let id2 = store.getOrRotateAnonID(now: marchEnd)
         #expect(TelemetryReporter.isValidAnonID(id1))
         #expect(id1 == id2)
-        #expect(defaults.string(forKey: TelemetryContract.anonIDUserDefaultsKey) == id1)
+        try await config.flush()
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.telemetryAnonID.id) == .string(id1))
 
         let id3 = store.getOrRotateAnonID(now: aprilStart)
         #expect(TelemetryReporter.isValidAnonID(id3))
         #expect(id3 != id1)
-        #expect(defaults.string(forKey: TelemetryContract.anonIDUserDefaultsKey) == id3)
+        try await config.flush()
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.telemetryAnonID.id) == .string(id3))
 
-        // Corrupted value in UserDefaults is immediately replaced with a valid 32-hex ID.
-        defaults.set("not-hex-id", forKey: TelemetryContract.anonIDUserDefaultsKey)
+        // Corrupted value in storage is immediately replaced with a valid 32-hex ID.
+        config.set(ClientConfigKeys.telemetryAnonID, "not-hex-id")
         let recovered = store.getOrRotateAnonID(now: aprilStart)
         #expect(TelemetryReporter.isValidAnonID(recovered))
         #expect(recovered != "not-hex-id")
@@ -216,14 +217,14 @@ struct TelemetryReporterTests {
 
     @Test("Outgoing telemetry request carries zero Authorization header and exact wire keys")
     func outgoingRequestWireFormatAndNoAuthHeader() async throws {
-        let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (config, _) = makeIsolatedTelemetryConfig()
 
         let clock = MutableClock(isoDate("2026-12-19T12:00:00Z"))
         let transport = MockTelemetryTransport(statusCode: 200)
-        let store = UserDefaultsTelemetryPreferencesStore(defaults: defaults)
+        let store = LocalConfigTelemetryPreferencesStore(config: config)
 
         let reporter = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control///" },
             transport: transport,
@@ -333,17 +334,18 @@ struct TelemetryReporterTests {
 
     @Test("Opt-out toggle, env override, missing serverURL, and HTTP/network errors fail silently")
     func optOutAndSilentFailureHandling() async {
-        let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (config, _) = makeIsolatedTelemetryConfig()
 
         // 1. User opt-out clears buffer and never sends HTTP requests.
         let transport = MockTelemetryTransport(statusCode: 200)
-        let store = UserDefaultsTelemetryPreferencesStore(defaults: defaults)
+        let store = LocalConfigTelemetryPreferencesStore(config: config)
         let reporter = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
             envProvider: { [:] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
 
@@ -359,10 +361,12 @@ struct TelemetryReporterTests {
         // 2. Environment opt-out blocks even when user preference is enabled.
         store.setEnabled(true)
         let envBlocked = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry-env"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
             envProvider: { ["DO_NOT_TRACK": "1"] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
         await envBlocked.recordClientActive()
@@ -371,10 +375,12 @@ struct TelemetryReporterTests {
 
         // 3. Unconfigured / LAN-only mode (nil serverURL) never dials out.
         let offlineOnly = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry-offline"),
             preferences: store,
             getServerURL: { nil },
             transport: transport,
             envProvider: { [:] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
         await offlineOnly.recordClientActive()
@@ -389,10 +395,12 @@ struct TelemetryReporterTests {
             MockTelemetryTransport(errorToThrow: URLError(.notConnectedToInternet)),
         ] {
             let r = TelemetryReporter(
+                ownerScope: Scope.root("test-telemetry-fail"),
                 preferences: store,
                 getServerURL: { "https://control.example.com/api/control" },
                 transport: transportCase,
                 envProvider: { [:] },
+                nowProvider: { isoDate("2026-12-19T12:00:00Z") },
                 flushIntervalSeconds: 0
             )
             await r.recordFeatureUsed(.portPreview)
@@ -404,16 +412,17 @@ struct TelemetryReporterTests {
 
     @Test("Batch caps at 50 distinct buckets and clamps per-event count to 10,000")
     func batchSizeAndCountLimits() async throws {
-        let (defaults, suite) = makeIsolatedDefaults()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (config, _) = makeIsolatedTelemetryConfig()
 
         let transport = MockTelemetryTransport(statusCode: 200)
-        let store = UserDefaultsTelemetryPreferencesStore(defaults: defaults)
+        let store = LocalConfigTelemetryPreferencesStore(config: config)
         let reporter = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
             envProvider: { [:] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
 

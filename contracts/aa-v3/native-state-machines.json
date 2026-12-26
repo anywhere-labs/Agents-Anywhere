@@ -1,0 +1,2183 @@
+{
+  "version": 1,
+  "description": "Cross-platform golden state-machine vectors locking Android (:core) and iOS (AAClientCore) Layer 4 domain behavior 1:1.",
+  "conversation_sync": [
+    {
+      "name": "cold_open_loading_then_ready",
+      "steps": [
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": false,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "loading",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "ready",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreground_resume_stream_alive_and_snapshot_settles",
+      "steps": [
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": false,
+          "stream_alive": true,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": true,
+          "stream_alive": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "ready",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "foreground_resume_stream_dead_reconnect_hydration_via_load_state",
+      "steps": [
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": true,
+          "stream_alive": false,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "loading",
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_load_state_event",
+          "load_state": "loading",
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_load_state_event",
+          "load_state": "ready",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "transport_dropped_online_vs_offline_and_null_load_state_recovery",
+      "steps": [
+        {
+          "event": "handle_transport_dropped",
+          "device_online": true,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": "loading",
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": true,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_transport_dropped",
+          "device_online": false,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_stream_opened",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "syncing",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "handle_snapshot_received",
+          "load_state": null,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "manual_reconnect_cold_vs_warm_and_terminal_reset",
+      "steps": [
+        {
+          "event": "begin_manual_reconnect",
+          "has_existing_snapshot": false,
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "begin_foreground_resume",
+          "has_existing_snapshot": true,
+          "stream_alive": true,
+          "expect": {
+            "phase": "reconnecting",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": true,
+            "is_visible_banner": true,
+            "shows_retry_action": true,
+            "settled": false
+          }
+        },
+        {
+          "event": "reset_to_live",
+          "expect": {
+            "phase": "live",
+            "after_reconnect": false,
+            "awaiting_fresh_snapshot": false,
+            "is_visible_banner": false,
+            "shows_retry_action": false,
+            "settled": false
+          }
+        }
+      ]
+    }
+  ],
+  "device_topology_route": [
+    {
+      "name": "route_precedence_upgrade_and_fallback_cascade",
+      "steps": [
+        {
+          "event": "set_cloud_devices",
+          "devices": [
+            { "device_id": "dev-1", "online": true },
+            { "device_id": "dev-2", "online": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "offline"
+            },
+            "active_device_ids": ["dev-1"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "offline",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "host-a"],
+            "changed_device_ids": ["host-a"]
+          }
+        },
+        {
+          "event": "set_relayed_lan_peers",
+          "peers": [
+            { "device_id": "dev-1", "relay_host_id": "host-a", "reachable": true },
+            { "device_id": "dev-2", "relay_host_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-2"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true },
+            { "device_id": "dev-1", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "direct_lan",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true },
+            { "device_id": "dev-1", "reachable": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_cloud_devices",
+          "devices": [
+            { "device_id": "dev-1", "online": false },
+            { "device_id": "dev-2", "online": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "relayed_lan",
+              "dev-2": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "dev-2", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "offline",
+              "dev-2": "offline",
+              "host-a": "offline"
+            },
+            "active_device_ids": [],
+            "changed_device_ids": ["dev-1", "dev-2", "host-a"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "anti_detour_blocks_cloud_fallback_and_recovers",
+      "steps": [
+        {
+          "event": "set_cloud_devices",
+          "devices": [
+            { "device_id": "dev-1", "online": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay"
+            },
+            "active_device_ids": ["dev-1"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_anti_detour_blocked",
+          "device_id": "dev-1",
+          "blocked": true,
+          "expect": {
+            "routes": {
+              "dev-1": "offline"
+            },
+            "active_device_ids": [],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "offline",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["host-a"],
+            "changed_device_ids": ["host-a"]
+          }
+        },
+        {
+          "event": "set_relayed_lan_peers",
+          "peers": [
+            { "device_id": "dev-1", "relay_host_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "relayed_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true },
+            { "device_id": "dev-1", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "direct_lan",
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["dev-1", "host-a"],
+            "changed_device_ids": ["dev-1"]
+          }
+        },
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": false },
+            { "device_id": "dev-1", "reachable": false }
+          ],
+          "expect": {
+            "routes": {
+              "dev-1": "offline",
+              "host-a": "offline"
+            },
+            "active_device_ids": [],
+            "changed_device_ids": ["dev-1", "host-a"]
+          }
+        },
+        {
+          "event": "set_anti_detour_blocked",
+          "device_id": "dev-1",
+          "blocked": false,
+          "expect": {
+            "routes": {
+              "dev-1": "cloud_relay",
+              "host-a": "offline"
+            },
+            "active_device_ids": ["dev-1"],
+            "changed_device_ids": ["dev-1"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict_one_hop_and_account_reset",
+      "steps": [
+        {
+          "event": "set_direct_lan_devices",
+          "devices": [
+            { "device_id": "host-a", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "host-a": "direct_lan"
+            },
+            "active_device_ids": ["host-a"],
+            "changed_device_ids": ["host-a"]
+          }
+        },
+        {
+          "event": "set_relayed_lan_peers",
+          "peers": [
+            { "device_id": "peer-b", "relay_host_id": "host-a", "reachable": true },
+            { "device_id": "peer-c", "relay_host_id": "peer-b", "reachable": true }
+          ],
+          "expect": {
+            "routes": {
+              "host-a": "direct_lan",
+              "peer-b": "relayed_lan",
+              "peer-c": "offline"
+            },
+            "active_device_ids": ["host-a", "peer-b"],
+            "changed_device_ids": ["peer-b"]
+          }
+        },
+        {
+          "event": "reset_account",
+          "expect": {
+            "routes": {},
+            "active_device_ids": [],
+            "changed_device_ids": ["host-a", "peer-b"]
+          }
+        }
+      ]
+    }
+  ],
+  "account_session_lifecycle": [
+    {
+      "name": "sign_in_cache_hit_expiry_refresh_transient_errors_and_definitive_401",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "request_access_token",
+          "now_ms": 1000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "require_sign_in",
+            "status": "signed_out",
+            "account_epoch": 0,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example/",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 1000000,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1100000,
+          "force_refresh": false,
+          "expect": {
+            "action": "use_cached_token",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1250000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1250000,
+          "force_refresh": false,
+          "expect": {
+            "action": "coalesce_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": 503,
+          "expect": {
+            "action": "keep_signed_in_transient_error",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1260000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": null,
+          "expect": {
+            "action": "keep_signed_in_transient_error",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1270000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_succeeded",
+          "ttl_ms": 300000,
+          "now_ms": 1270000,
+          "expect": {
+            "action": "tokens_refreshed",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 1520000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": 401,
+          "expect": {
+            "action": "signed_out_401",
+            "status": "signed_out",
+            "account_epoch": 2,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "same_account_reauth_vs_account_switch_and_sign_out",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 2000000,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 2010000,
+          "expect": {
+            "action": "update_tokens",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-bob",
+          "ttl_ms": 300000,
+          "now_ms": 2020000,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-bob",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "noop",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "cloud_pending_workspace_activation_and_token_access",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 3000000,
+          "activate_immediately": false,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "cloud_pending",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 3050000,
+          "force_refresh": false,
+          "expect": {
+            "action": "use_cached_token",
+            "status": "cloud_pending",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "cloud_pending",
+            "account_epoch": 1,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 3100000,
+          "force_refresh": false,
+          "expect": {
+            "action": "use_cached_token",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "noop",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "require_sign_in",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "lan_mode_and_cloud_single_hop_transitions",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 4000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "require_sign_in",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_signed_in_workspace",
+          "expect": {
+            "action": "require_sign_in",
+            "status": "lan",
+            "account_epoch": 1,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_in_succeeded",
+          "server_url": "https://cloud.example",
+          "user_id": "u-alice",
+          "ttl_ms": 300000,
+          "now_ms": 4000000,
+          "activate_immediately": true,
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "exit_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "signed_in",
+            "account_epoch": 2,
+            "account_scope_key": "https://cloud.example::u-alice",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "sign_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 3,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "enter_lan_mode",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "lan",
+            "account_epoch": 4,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "exit_lan_mode",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 5,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "exit_lan_mode",
+          "expect": {
+            "action": "noop",
+            "status": "signed_out",
+            "account_epoch": 5,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "rotate_scope_updates_status_consistently",
+      "fresh_margin_ms": 60000,
+      "steps": [
+        {
+          "event": "rotate_scope",
+          "label": "cloud:sample",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "cloud:sample",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 5000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "start_refresh",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "cloud:sample",
+            "refresh_in_flight": true
+          }
+        },
+        {
+          "event": "refresh_failed",
+          "status_code": 503,
+          "expect": {
+            "action": "keep_signed_in_transient_error",
+            "status": "signed_in",
+            "account_epoch": 1,
+            "account_scope_key": "cloud:sample",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "rotate_scope",
+          "label": "cloud-pending:u-bob",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "cloud_pending",
+            "account_epoch": 2,
+            "account_scope_key": "cloud-pending:u-bob",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "rotate_scope",
+          "label": "lan",
+          "expect": {
+            "action": "rotate_account_scope",
+            "status": "lan",
+            "account_epoch": 3,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "request_access_token",
+          "now_ms": 5000000,
+          "force_refresh": false,
+          "expect": {
+            "action": "require_sign_in",
+            "status": "lan",
+            "account_epoch": 3,
+            "account_scope_key": "lan",
+            "refresh_in_flight": false
+          }
+        },
+        {
+          "event": "rotate_scope",
+          "label": "signed_out",
+          "expect": {
+            "action": "rotate_to_signed_out",
+            "status": "signed_out",
+            "account_epoch": 4,
+            "account_scope_key": null,
+            "refresh_in_flight": false
+          }
+        }
+      ]
+    }
+  ],
+  "device_trust_policy": [
+    {
+      "name": "cloud_normal_unpaired_online",
+      "input": {
+        "device_id": "dev-1",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": null,
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "cloud_normal_unpaired_offline",
+      "input": {
+        "device_id": "dev-1",
+        "presence": "offline",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": null,
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "cloud_encrypted_unpaired_online",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": true,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_encrypted_paired_key_matches_online",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_encrypted_paired_offline",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "offline",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_paired_downgraded_to_normal",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": null,
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": true,
+        "key_mismatch": false,
+        "downgraded": true,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_paired_mode_hint_null_blocked",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": null,
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": true,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "cloud_paired_pubkey_mismatch_mitm_blocked",
+      "input": {
+        "device_id": "dev-e2ee",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-EVIL",
+        "connection_kind": "cloud",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": true,
+        "downgraded": true,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": true
+      }
+    },
+    {
+      "name": "lan_direct_online_never_cloud_downgraded",
+      "input": {
+        "device_id": "lan-host",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": "pub-DIFFERENT",
+        "connection_kind": "lan_direct",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "lan_direct_revoked_inaccessible",
+      "input": {
+        "device_id": "lan-host",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-A",
+        "connection_kind": "lan_direct",
+        "lan_direct_revoked": true,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": false,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "lan_relayed_host_accessible_online_never_cloud_downgraded",
+      "input": {
+        "device_id": "lan-peer",
+        "presence": "online",
+        "mode_hint": "normal",
+        "e2e_public_key_hint": "pub-OTHER",
+        "connection_kind": "lan_relayed",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": true,
+        "pinned_trust": {
+          "device_pub": "pub-A",
+          "require_e2ee": true
+        }
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": true,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    },
+    {
+      "name": "lan_relayed_host_unreachable_blocked",
+      "input": {
+        "device_id": "lan-peer",
+        "presence": "online",
+        "mode_hint": "encrypted",
+        "e2e_public_key_hint": "pub-B",
+        "connection_kind": "lan_relayed",
+        "lan_direct_revoked": false,
+        "lan_relay_host_accessible": false,
+        "pinned_trust": null
+      },
+      "expect": {
+        "paired": true,
+        "normal_downgraded": false,
+        "key_mismatch": false,
+        "downgraded": false,
+        "accessible": false,
+        "needs_pairing": false,
+        "isolated_sidebar": false
+      }
+    }
+  ],
+  "conversation_session_scope": [
+    {
+      "name": "single_window_switch_isolates_late_callbacks",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "h1",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-1",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "window_id": "primary",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "h2",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-2",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "window_id": "primary",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "stale_handle_snapshot",
+          "ref": "h1",
+          "load_state": "ready",
+          "check_window_id": "primary",
+          "expect": {
+            "handle_live": false,
+            "settled": false,
+            "scheduled_clear": false,
+            "window_phase": "reconnecting",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "close_conversation",
+          "window_id": "primary",
+          "if_matching_ref": "h1",
+          "expect": {
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "close_conversation",
+          "window_id": "primary",
+          "if_matching_ref": "h2",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "multi_window_isolation_and_account_cascade",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "p1",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-1",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "w2",
+          "window_id": "window-2",
+          "device_id": "dev-2",
+          "session_id": "s-2",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 2,
+            "live_windows": ["primary", "window-2"]
+          }
+        },
+        {
+          "event": "begin_manual_reconnect",
+          "window_id": "window-2",
+          "has_existing_snapshot": true,
+          "expect": {
+            "phase": "reconnecting",
+            "active_count": 2,
+            "live_windows": ["primary", "window-2"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "p2",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-3",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 2,
+            "live_windows": ["primary", "window-2"]
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "p1",
+          "expect": {
+            "handle_live": false,
+            "phase": "live"
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "w2",
+          "expect": {
+            "handle_live": true,
+            "phase": "reconnecting"
+          }
+        },
+        {
+          "event": "close_conversation",
+          "window_id": "window-2",
+          "expect": {
+            "active_count": 1,
+            "live_windows": ["primary"]
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "sheet1",
+          "window_id": "sheet:subagent",
+          "device_id": "dev-2",
+          "session_id": "s-4",
+          "expect": {
+            "opened": true,
+            "phase": "live",
+            "active_count": 2,
+            "live_windows": ["primary", "sheet:subagent"]
+          }
+        },
+        {
+          "event": "account_rotate",
+          "label": "cloud:u2",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "p2",
+          "expect": {
+            "handle_live": false,
+            "phase": "live"
+          }
+        },
+        {
+          "event": "check_handle",
+          "ref": "sheet1",
+          "expect": {
+            "handle_live": false,
+            "phase": "live"
+          }
+        }
+      ]
+    },
+    {
+      "name": "disposed_parent_refuses_orphan_scope",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "dispose_account_scope",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "orphan1",
+          "window_id": "primary",
+          "device_id": "dev-1",
+          "session_id": "s-1",
+          "expect": {
+            "opened": false,
+            "phase": "live",
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "dispose_app_scope",
+          "expect": {
+            "active_count": 0,
+            "live_windows": []
+          }
+        },
+        {
+          "event": "open_conversation",
+          "ref": "orphan2",
+          "window_id": "window-2",
+          "device_id": "dev-1",
+          "session_id": "s-2",
+          "expect": {
+            "opened": false,
+            "phase": "live",
+            "active_count": 0,
+            "live_windows": []
+          }
+        }
+      ]
+    }
+  ],
+  "device_scope_lifecycle": [
+    {
+      "name": "background_pause_preserves_cache_save_while_disposal_cancels_all",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_scope_count": 0,
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [{ "device_id": "dev-1", "online": true }],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": { "dev-1": "s1" },
+          "expect": {
+            "active_scope_count": 1,
+            "routes": { "dev-1": "cloud_relay" },
+            "scope_live": { "dev-1": true },
+            "rpc_mounted": { "dev-1": true }
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-1",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "session_watch_active": { "dev-1": true },
+            "device_watch_active": { "dev-1": true },
+            "cache_save_active": { "dev-1": true },
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "pause_device_settings",
+          "expect": {
+            "scope_live": { "dev-1": true },
+            "device_watch_active": { "dev-1": false },
+            "session_watch_active": { "dev-1": true },
+            "cache_save_active": { "dev-1": true },
+            "pending_sleeps": 2
+          }
+        },
+        {
+          "event": "pause_all_watch_loops",
+          "expect": {
+            "scope_live": { "dev-1": true },
+            "device_watch_active": { "dev-1": false },
+            "session_watch_active": { "dev-1": false },
+            "cache_save_active": { "dev-1": true },
+            "pending_sleeps": 1
+          }
+        },
+        {
+          "event": "advance_clock",
+          "ms": 600,
+          "expect": {
+            "scope_live": { "dev-1": true },
+            "cache_save_completed": 1,
+            "pending_sleeps": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "cloud_lan_route_switch_recycles_only_switched_device_scope",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_scope_count": 0,
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-stay", "online": true },
+            { "device_id": "dev-switch", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-stay": "stay1",
+            "dev-switch": "switch1"
+          },
+          "expect": {
+            "active_scope_count": 2,
+            "routes": {
+              "dev-stay": "cloud_relay",
+              "dev-switch": "cloud_relay"
+            }
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-stay",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-switch",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 6
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-stay", "online": true },
+            { "device_id": "dev-switch", "online": true }
+          ],
+          "direct_lan": [
+            { "device_id": "dev-switch", "reachable": true }
+          ],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-switch": "switch2"
+          },
+          "expect": {
+            "active_scope_count": 2,
+            "routes": {
+              "dev-stay": "cloud_relay",
+              "dev-switch": "direct_lan"
+            },
+            "ref_live": {
+              "stay1": true,
+              "switch1": false,
+              "switch2": true
+            },
+            "same_scope_as_ref": {
+              "dev-stay": "stay1"
+            },
+            "rpc_mounted": {
+              "dev-stay": true,
+              "dev-switch": true
+            },
+            "session_watch_active": {
+              "dev-stay": true,
+              "dev-switch": false
+            },
+            "cache_save_active": {
+              "dev-stay": true,
+              "dev-switch": false
+            },
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-stay", "online": true },
+            { "device_id": "dev-switch", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-switch": "switch3"
+          },
+          "expect": {
+            "active_scope_count": 2,
+            "routes": {
+              "dev-stay": "cloud_relay",
+              "dev-switch": "cloud_relay"
+            },
+            "ref_live": {
+              "stay1": true,
+              "switch2": false,
+              "switch3": true
+            },
+            "same_scope_as_ref": {
+              "dev-stay": "stay1"
+            },
+            "pending_sleeps": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "device_removal_and_account_rotation_cascade_zero_leaks",
+      "steps": [
+        {
+          "event": "account_rotate",
+          "label": "cloud:u1",
+          "expect": {
+            "active_scope_count": 0,
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-1", "online": true },
+            { "device_id": "dev-2", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "capture_ref": {
+            "dev-1": "d1",
+            "dev-2": "d2"
+          },
+          "expect": {
+            "active_scope_count": 2
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-1",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "attach_slots",
+          "device_id": "dev-2",
+          "session_watch": true,
+          "device_watch": true,
+          "cache_save_delay_ms": 600,
+          "expect": {
+            "pending_sleeps": 6
+          }
+        },
+        {
+          "event": "reconcile_topology",
+          "cloud": [
+            { "device_id": "dev-2", "online": true }
+          ],
+          "direct_lan": [],
+          "relayed_lan": [],
+          "expect": {
+            "active_scope_count": 1,
+            "ref_live": {
+              "d1": false,
+              "d2": true
+            },
+            "pending_sleeps": 3
+          }
+        },
+        {
+          "event": "account_rotate",
+          "label": "cloud:u2",
+          "expect": {
+            "active_scope_count": 0,
+            "ref_live": {
+              "d1": false,
+              "d2": false
+            },
+            "pending_sleeps": 0
+          }
+        },
+        {
+          "event": "advance_clock",
+          "ms": 1000,
+          "expect": {
+            "cache_save_completed": 0,
+            "pending_sleeps": 0
+          }
+        }
+      ]
+    }
+  ],
+  "bridge_transport_lifecycle": [
+    {
+      "name": "explicit_cancel_and_route_reset_preserve_terminals",
+      "attach_terminal": true,
+      "steps": [
+        {
+          "event": "rpc_unary_start",
+          "id": "u-1",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "hang",
+          "expect": {
+            "in_flight_unary": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_unary_cancel",
+          "id": "u-1",
+          "expect": {
+            "cancelled_unary": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_start",
+          "id": "h-1",
+          "path": "/drive/items",
+          "mode": "hang",
+          "expect": {
+            "in_flight_http": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_cancel",
+          "id": "h-1",
+          "expect": {
+            "cancelled_http": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_unary_start",
+          "id": "u-2",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "hang",
+          "expect": {
+            "in_flight_unary": 2,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_stream_open",
+          "id": "s-1",
+          "service": "aa.v3.Device",
+          "method": "watch",
+          "expect": {
+            "in_flight_stream": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_start",
+          "id": "h-2",
+          "path": "/drive/items",
+          "mode": "hang",
+          "expect": {
+            "in_flight_http": 2,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "reset_route_scope",
+          "expect": {
+            "cancelled_unary": 2,
+            "cancelled_stream": 1,
+            "cancelled_http": 2,
+            "terminals_disposed_count": 0,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_unary_start",
+          "id": "u-3",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "ok",
+          "expect": {
+            "emitted_count": 1,
+            "last_ok": true,
+            "terminals_disposed_count": 0
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "terminals_disposed_count": 1,
+            "emitted_count": 1,
+            "abort_listener_leaks": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "bridge_scope_dispose_cancels_all_in_flight_and_disposes_terminals_once",
+      "attach_terminal": true,
+      "steps": [
+        {
+          "event": "rpc_unary_start",
+          "id": "u-a",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "hang",
+          "expect": {
+            "in_flight_unary": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "rpc_stream_open",
+          "id": "s-a",
+          "service": "aa.v3.Device",
+          "method": "watch",
+          "expect": {
+            "in_flight_stream": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "http_start",
+          "id": "h-a",
+          "path": "/drive/items",
+          "mode": "hang",
+          "expect": {
+            "in_flight_http": 1,
+            "emitted_count": 0
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "cancelled_unary": 1,
+            "cancelled_stream": 1,
+            "cancelled_http": 1,
+            "terminals_disposed_count": 1,
+            "emitted_count": 0,
+            "abort_listener_leaks": 0
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "terminals_disposed_count": 1,
+            "emitted_count": 0,
+            "abort_listener_leaks": 0
+          }
+        },
+        {
+          "event": "rpc_unary_start",
+          "id": "u-late",
+          "service": "aa.v3.Device",
+          "method": "list_projects",
+          "mode": "ok",
+          "expect": {
+            "in_flight_unary": 1,
+            "emitted_count": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "disallowed_service_rejected_with_permission_denied_without_invoking_transport",
+      "attach_terminal": false,
+      "steps": [
+        {
+          "event": "rpc_unary_start",
+          "id": "u-denied",
+          "service": "aa.v3.Unauthorized",
+          "method": "secret",
+          "mode": "ok",
+          "expect": {
+            "in_flight_unary": 0,
+            "emitted_count": 1,
+            "last_ok": false,
+            "last_error_code": "permission_denied"
+          }
+        },
+        {
+          "event": "rpc_stream_open",
+          "id": "s-denied",
+          "service": "aa.v3.Unauthorized",
+          "method": "watch",
+          "expect": {
+            "in_flight_stream": 0,
+            "emitted_count": 2,
+            "last_error_code": "permission_denied"
+          }
+        },
+        {
+          "event": "dispose_bridge_scope",
+          "expect": {
+            "bridge_disposed": true,
+            "abort_listener_leaks": 0
+          }
+        }
+      ]
+    }
+  ],
+  "watch_retry_and_error_classification": {
+    "error_classification": [
+      { "name": "meshcall_method_not_found", "error_kind": "meshcall", "code": "method_not_found", "expect": "unsupported" },
+      { "name": "meshcall_permission_denied", "error_kind": "meshcall", "code": "permission_denied", "expect": "terminal" },
+      { "name": "meshcall_unavailable_retryable", "error_kind": "meshcall", "code": "unavailable", "expect": "retryable" },
+      { "name": "pairing_e2e_not_paired", "error_kind": "pairing", "code": "e2e_not_paired", "expect": "terminal" },
+      { "name": "pairing_e2e_required_locally", "error_kind": "pairing", "code": "e2e_required_locally", "expect": "terminal" },
+      { "name": "pairing_tunnel_revoked", "error_kind": "pairing", "code": "tunnel_revoked", "expect": "terminal" },
+      { "name": "pairing_device_pub_mismatch", "error_kind": "pairing", "code": "device_pub_mismatch", "expect": "terminal" },
+      { "name": "pairing_invalidated", "error_kind": "pairing", "code": "pairing_invalidated", "expect": "terminal" },
+      { "name": "pairing_handshake_failed_retryable", "error_kind": "pairing", "code": "e2e_handshake_failed", "expect": "retryable" },
+      { "name": "pairing_rate_limited_retryable", "error_kind": "pairing", "code": "pairing_rate_limited", "expect": "retryable" },
+      { "name": "generic_transport_error_retryable", "error_kind": "generic", "code": "io_timeout", "expect": "retryable" }
+    ],
+    "backoff_sequences": [
+      {
+        "name": "exponential_doubling_to_cap_and_healthy_reset",
+        "policy": {
+          "initial_backoff_ms": 1000,
+          "max_backoff_ms": 4000,
+          "healthy_reset_ms": 10000,
+          "max_jitter_ms": 0
+        },
+        "fixed_jitter_ms": 0,
+        "steps": [
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 2000 },
+          { "event": "next_delay_ms", "expect": 1000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 5000 },
+          { "event": "next_delay_ms", "expect": 2000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 9999 },
+          { "event": "next_delay_ms", "expect": 4000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 1000 },
+          { "event": "next_delay_ms", "expect": 4000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 10000 },
+          { "event": "next_delay_ms", "expect": 1000 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 500 },
+          { "event": "next_delay_ms", "expect": 2000 }
+        ]
+      },
+      {
+        "name": "event_received_after_healthy_threshold_resets_backoff_with_bounded_jitter",
+        "policy": {
+          "initial_backoff_ms": 1000,
+          "max_backoff_ms": 15000,
+          "healthy_reset_ms": 10000,
+          "max_jitter_ms": 250
+        },
+        "fixed_jitter_ms": 125,
+        "steps": [
+          { "event": "mark_stream_started" },
+          { "event": "next_delay_ms", "expect": 1125 },
+          { "event": "mark_stream_started" },
+          { "event": "next_delay_ms", "expect": 2125 },
+          { "event": "mark_stream_started" },
+          { "event": "advance_clock", "ms": 10000 },
+          { "event": "on_event_received" },
+          { "event": "next_delay_ms", "expect": 1125 },
+          { "event": "reset" },
+          { "event": "next_delay_ms", "expect": 1125 }
+        ]
+      }
+    ]
+  }
+}

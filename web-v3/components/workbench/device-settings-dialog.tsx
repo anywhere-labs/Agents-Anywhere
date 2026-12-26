@@ -9,7 +9,6 @@
 //      remote encrypted devices never open external cloud MCP)
 //   4. Hidden: recover hidden projects and hidden conversations for this device
 
-import { useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ChevronRightIcon,
@@ -55,11 +54,18 @@ import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { DeviceTelemetryGroup } from "@/components/workbench/telemetry-settings-card"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
-import { leaveSharedDevice } from "@/lib/api/control-http"
+import { createHostDeviceSharesClient } from "@/lib/api/host-http-client"
+import {
+  shallowEqual,
+  useHostHttp,
+  useHostMirror,
+  useHostUi,
+  useHostWorkspace,
+} from "@/lib/kernel"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import {
   isLanDevice,
   isSharedDevice,
@@ -68,6 +74,7 @@ import {
   type DeviceSettings,
   type PairedClientEntry,
   type ProxyMode,
+  type SessionSummary,
 } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -110,6 +117,8 @@ function formatPairedDate(iso: string | undefined): string | null {
   return new Date(ms).toISOString().slice(0, 10)
 }
 
+const EMPTY_SESSIONS: readonly SessionSummary[] = []
+
 export function DeviceSettingsDialog({
   open,
   onOpenChange,
@@ -148,7 +157,7 @@ export function DeviceSettingsDialog({
   fingerprint: string | null
   settings: DeviceSettings | null
   details: DetailItem[]
-  onRename: (name: string) => Promise<void>
+  onRename?: (name: string) => Promise<void>
   onSettings: (settings: DeviceSettings) => void
   onPair: () => void
   onUnpin: () => Promise<void>
@@ -158,25 +167,41 @@ export function DeviceSettingsDialog({
   inline?: boolean
   hideInlineHeader?: boolean
 }) {
-  const router = useRouter()
   const { t, locale } = useI18n()
   const { openSignIn } = useWorkbenchUi()
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const sharesClient = useMemo(() => createHostDeviceSharesClient(hostHttp), [hostHttp])
+  const { accountId, deviceProjectsMap } = useHostMirror(
+    (s) => ({ accountId: s.accountId, deviceProjectsMap: s.deviceProjectsMap }),
+    shallowEqual
+  )
   const {
-    activeAccount,
-    preferences,
-    desktopState,
-    sessions,
-    deviceProjectsMap,
-    getFreshAccessToken,
-    updatePreferences,
     updateDeviceAppearance,
     updateDeviceProject,
     setDeviceSessionHidden,
     refreshDeviceProjects,
-    refreshDesktopState,
-    refreshDevices,
-  } = useWorkbench()
-  const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
+  } = useHostWorkspace()
+  const optionalWorkbench = useOptionalWorkbench()
+  const desktopState = optionalWorkbench?.desktopState ?? null
+  const sessions = optionalWorkbench?.sessions ?? EMPTY_SESSIONS
+  const refreshDesktopState = optionalWorkbench?.refreshDesktopState
+  const refreshDevices = optionalWorkbench?.refreshDevices
+  const [localDeviceColors, setLocalDeviceColors] = useState<Record<string, string>>({})
+  const workbenchDeviceColors = optionalWorkbench?.preferences.deviceColors
+  const updateSharedDeviceColor = useCallback(
+    async (deviceId: string, colorId: string) => {
+      if (optionalWorkbench?.updatePreferences) {
+        await optionalWorkbench.updatePreferences({
+          deviceColors: { ...(optionalWorkbench.preferences.deviceColors ?? {}), [deviceId]: colorId },
+        })
+        return
+      }
+      setLocalDeviceColors((prev) => ({ ...prev, [deviceId]: colorId }))
+    },
+    [optionalWorkbench]
+  )
+  const [prefs, setPrefs] = useLocalPrefs(accountId ?? undefined)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const deviceIdsForTemp = useMemo(() => (device ? [device.id] : []), [device])
   const tempContext = useTemporarySessionContext(deviceIdsForTemp)
@@ -186,14 +211,17 @@ export function DeviceSettingsDialog({
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
   const online = device?.presence === "online"
+  const savedDeviceColor = device
+    ? (workbenchDeviceColors?.[device.id] ?? localDeviceColors[device.id])
+    : undefined
   const deviceColorId = device
     ? isShared
-      ? (preferences.deviceColors?.[device.id] ?? device.color)
+      ? (savedDeviceColor ?? device.color)
       : device.color !== undefined
         ? device.color
         : settings?.device_color !== undefined
           ? settings.device_color
-          : preferences.deviceColors?.[device.id]
+          : savedDeviceColor
     : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
@@ -330,7 +358,7 @@ export function DeviceSettingsDialog({
   // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
   const showPermissionsTab = !isShared && !isLan && (!encrypted || Boolean(isLocal && bridge))
   const showEncryptionTab = !isLan && (!isShared || encrypted)
-  const showSharingTab = !isShared && !isLan && Boolean(activeAccount)
+  const showSharingTab = !isShared && !isLan && Boolean(accountId)
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
@@ -485,8 +513,8 @@ export function DeviceSettingsDialog({
   const refreshLocalAfterModeChange = async (
     nextStatus?: { device_id?: string | null; mode?: DeviceMode | null; e2e_public_key?: string | null } | null
   ) => {
-    await refreshDesktopState()
-    await refreshDevices()
+    await refreshDesktopState?.()
+    await refreshDevices?.()
     const localId = nextStatus?.device_id ?? localConn?.deviceId ?? device?.id
     if (tunnelManager && localId) {
       const nextMode: DeviceMode = nextStatus?.mode ?? device?.mode_hint ?? "normal"
@@ -601,7 +629,10 @@ export function DeviceSettingsDialog({
       return
     }
     setRenaming(true)
-    void call(() => onRename(next), t("common.saved")).finally(() => setRenaming(false))
+    const runRename = onRename
+      ? () => onRename(next)
+      : () => (device ? updateDeviceAppearance(device.id, { name: next }) : Promise.resolve())
+    void call(runRename, t("common.saved")).finally(() => setRenaming(false))
   }
 
   const idleSleepLabel = (seconds: number | null) => {
@@ -648,7 +679,7 @@ export function DeviceSettingsDialog({
         typeof res?.allow_cloud_mcp === "boolean"
           ? res.allow_cloud_mcp
           : Boolean(res?.allow_mcp)
-      await refreshDesktopState()
+      await refreshDesktopState?.()
       if (tunnelManager && device && online) {
         void tunnelManager
           .getDeviceSettings(device)
@@ -690,7 +721,7 @@ export function DeviceSettingsDialog({
                     if (onOpenHostLanSettings) {
                       onOpenHostLanSettings(hostId)
                     } else {
-                      router.push(buildDeviceSettingsDeepLink(hostId, "lan"))
+                      hostUi.navigate({ kind: "path", href: buildDeviceSettingsDeepLink(hostId, "lan") })
                     }
                   }}
                 />
@@ -751,9 +782,7 @@ export function DeviceSettingsDialog({
                           void call(
                             () =>
                               isShared
-                                ? updatePreferences({
-                                    deviceColors: { ...(preferences.deviceColors ?? {}), [device.id]: colorId },
-                                  }).then(() => undefined)
+                                ? updateSharedDeviceColor(device.id, colorId)
                                 : updateDeviceAppearance(device.id, { color: colorId }),
                             t("common.saved")
                           )
@@ -920,7 +949,7 @@ export function DeviceSettingsDialog({
                   <DetailList items={details} />
                 </div>
               </Group>
-              {isShared && device && activeAccount ? (
+              {isShared && device && accountId ? (
                 <Group>
                   <Card>
                     <Row label={t("sharing.leaveTitle")} hint={t("sharing.leaveHint")}>
@@ -1346,7 +1375,7 @@ export function DeviceSettingsDialog({
                           typeof res?.allow_local_mcp === "boolean"
                             ? res.allow_local_mcp
                             : Boolean(res?.allow_mcp)
-                        await refreshDesktopState()
+                        await refreshDesktopState?.()
                         if (tunnelManager && device && online) {
                           void tunnelManager
                             .getDeviceSettings(device)
@@ -1667,7 +1696,7 @@ export function DeviceSettingsDialog({
             await call(async () => {
               if (localBridge) {
                 await localBridge.pairings.revokeClient(target.client_pub)
-                await refreshDesktopState()
+                await refreshDesktopState?.()
               } else if (tunnelManager && device) {
                 await tunnelManager.revokePairedClient(device, target.client_pub)
               }
@@ -1691,21 +1720,20 @@ export function DeviceSettingsDialog({
         destructive
         pending={leaving}
         onConfirm={async () => {
-          if (!activeAccount || !device) return
+          if (!accountId || !device) return
           setLeaving(true)
           try {
-            const token = await getFreshAccessToken()
-            await leaveSharedDevice(activeAccount.serverUrl, token, device.id)
+            await sharesClient.leaveSharedDevice(device.id)
             if (trust) {
               await onUnpin().catch(() => undefined)
             }
-            await refreshDevices()
+            await refreshDevices?.()
             setLeaveOpen(false)
             onOpenChange(false)
-            toast.success(t("sharing.leftDone", { name }))
+            hostUi.toast(t("sharing.leftDone", { name }), "success")
             onLeftShare?.()
           } catch (err) {
-            toast.error(err instanceof Error ? err.message : String(err))
+            hostUi.toast(err instanceof Error ? err.message : String(err), "danger")
           } finally {
             setLeaving(false)
           }

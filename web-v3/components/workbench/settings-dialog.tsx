@@ -30,7 +30,6 @@ import {
   SlidersHorizontalIcon,
   SunIcon,
   TerminalIcon,
-  Trash2Icon,
   UserIcon,
   WrenchIcon,
   ZapIcon,
@@ -41,10 +40,6 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { UserAvatar } from "@/components/console/user-avatar"
-import { DesktopServiceProxyGroup } from "@/components/desktop/desktop-service-proxy-group"
-import { DesktopSidebarTranslucencyRows } from "@/components/desktop/desktop-sidebar-translucency"
-import { DesktopStartupGroup } from "@/components/desktop/desktop-startup-group"
-import { FactoryResetDialog } from "@/components/desktop/factory-reset-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
@@ -77,7 +72,8 @@ import {
 } from "@/lib/api/control-http"
 import type { Locale, MessageKey } from "@/lib/i18n"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
-import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { Slot } from "@/lib/kernel"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -462,7 +458,6 @@ function SettingsBody({
   const [revokeTarget, setRevokeTarget] = useState<McpGrantView | null>(null)
   const [unpairTarget, setUnpairTarget] = useState<ClientDeviceTrustRecord | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
-  const [factoryResetOpen, setFactoryResetOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const [clearingCache, setClearingCache] = useState(false)
   const [confirmBusy, setConfirmBusy] = useState(false)
@@ -471,7 +466,6 @@ function SettingsBody({
   const activeAccountId = activeAccount?.accountId ?? null
   const activeServerUrl = activeAccount?.serverUrl ?? null
   const desktop = isDesktopApp()
-  const bridge = desktop ? getDesktopBridge() : null
 
   const loadForSection = useCallback(
     async (targetSection: SettingsSection) => {
@@ -671,7 +665,7 @@ function SettingsBody({
               <Row label={t("common.language")}>
                 <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
               </Row>
-              {desktop && <DesktopSidebarTranslucencyRows />}
+              <Slot name="settings.general.appearance.rows" />
             </Card>
           </Group>
 
@@ -760,9 +754,7 @@ function SettingsBody({
             </Card>
           </Group>
 
-          {desktop && <DesktopStartupGroup />}
-
-          {desktop && <DesktopServiceProxyGroup onNavigateHelp={onClose} />}
+          <Slot name="settings.general.groups" props={{ onClose }} />
 
           <AppTelemetryGroup onNavigatePrivacy={onClose} />
 
@@ -807,21 +799,7 @@ function SettingsBody({
                   onCheckedChange={(checked) => setLocalPrefs({ autoReorderProjectOnSend: Boolean(checked) })}
                 />
               </Row>
-              {desktop && (
-                <Row label={t("onboarding.replayTitle")} hint={t("onboarding.replayDesc")}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      onClose()
-                      openOnboarding()
-                    }}
-                  >
-                    {t("onboarding.replayAction")}
-                  </Button>
-                </Row>
-              )}
+              <Slot name="settings.advanced.interface.rows" props={{ onClose, openOnboarding }} />
             </Card>
           </Group>
 
@@ -894,28 +872,9 @@ function SettingsBody({
                   {t("settings.advanced.clearCacheAction")}
                 </Button>
               </Row>
-              {bridge?.factoryReset && (
-                <Row
-                  label={t("desktop.factoryResetTitle")}
-                  hint={t("desktop.factoryResetHint")}
-                >
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    size="sm"
-                    onClick={() => setFactoryResetOpen(true)}
-                  >
-                    <Trash2Icon className="size-3.5" aria-hidden="true" />
-                    {t("desktop.factoryResetAction")}
-                  </Button>
-                </Row>
-              )}
+              <Slot name="settings.advanced.reset.rows" />
             </Card>
           </Group>
-
-          {bridge?.factoryReset && (
-            <FactoryResetDialog open={factoryResetOpen} onOpenChange={setFactoryResetOpen} />
-          )}
         </>
       )}
 

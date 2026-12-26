@@ -71,9 +71,6 @@ val LocalUIKitColors = staticCompositionLocalOf { UIKitLightColors }
 val LocalDark = staticCompositionLocalOf { false }
 val LocalContentColor = staticCompositionLocalOf { Color.Black }
 
-/** Set to `false` inside offscreen / sliding drawers to pause all spinners without recomposing subtrees. */
-val LocalSpinnersActive = compositionLocalOf { true }
-
 /**
  * When `true`, large positional flights (navigation push/pop slides, modal sheet travel)
  * fall back to a short crossfade ([UIKitMotion.reducedMotionFadeMs]). Defaults to reading
@@ -241,7 +238,7 @@ fun UIKitSymbol(
 
 /**
  * Thin-arc Lucide `Loader2` spinner rotated purely on GPU via `graphicsLayer`.
- * Pauses automatically when [active] or [LocalSpinnersActive] is `false`.
+ * Pauses automatically when [active] is `false` or [LocalSurfaceState] is not [SurfacePhase.Active].
  */
 @Composable
 fun UIKitSpinner(
@@ -249,7 +246,7 @@ fun UIKitSpinner(
     color: Color = UIKit.colors.secondaryLabel,
     active: Boolean = true,
 ) {
-    val running = active && LocalSpinnersActive.current
+    val running = active && LocalSurfaceState.current.isActive
     val angleState = if (running) {
         val transition = rememberInfiniteTransition(label = "uikitSpinner")
         transition.animateFloat(
@@ -408,7 +405,7 @@ fun Modifier.pressable(
         target == 1f -> spring(dampingRatio = 0.92f, stiffness = 1400f)
         else -> spring(dampingRatio = 0.85f, stiffness = 750f)
     }
-    val p by animateFloatAsState(target, spec, label = "press")
+    val pState = animateFloatAsState(target, spec, label = "press")
     return this
         .observeImmediatePress(
             enabled = enabled && feedback != Press.None,
@@ -418,6 +415,7 @@ fun Modifier.pressable(
             onPressedChange?.invoke(down)
         }
         .graphicsLayer {
+            val p = pState.value
             when (feedback) {
                 Press.Dim -> alpha = 1f - (1f - UIKitMetrics.pressedOpacity) * p
                 Press.Scale -> liquidScale(p)
@@ -455,7 +453,7 @@ fun GraphicsLayerScope.liquidScale(p: Float) {
 @Composable
 fun Modifier.liquidPress(enabled: Boolean = true): Modifier {
     var down by remember { mutableStateOf(false) }
-    val p by animateFloatAsState(if (down && enabled) 1f else 0f, UIKitMotion.liquidPress, label = "liquidPress")
+    val pState = animateFloatAsState(if (down && enabled) 1f else 0f, UIKitMotion.liquidPress, label = "liquidPress")
     return this
         .pointerInput(enabled) {
             awaitEachGesture {
@@ -465,5 +463,5 @@ fun Modifier.liquidPress(enabled: Boolean = true): Modifier {
                 down = false
             }
         }
-        .graphicsLayer { liquidScale(p) }
+        .graphicsLayer { liquidScale(pState.value) }
 }

@@ -11,17 +11,15 @@
  *   attempts can never mutate state for a newer attempt.
  * - Direct APK downloads NEVER bypass SHA-256 verification and NEVER start for `PACKAGE_UNAVAILABLE`.
  * - Cancelling a download NEVER deletes other active attempts' `.part` files; each attempt owns
- *   its unique `.part` file inside `AppUpdateClient.downloadAndVerifyApk`.
+ *   its unique staging artifact inside the injected [ApkPackageDownloader] driver.
  */
 package dev.agentsanywhere.v3.core.update
 
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.ClockService
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ApkSignatureVerdict {
@@ -30,23 +28,14 @@ sealed interface ApkSignatureVerdict {
 }
 
 class AppUpdateController(
-    private val scope: CoroutineScope,
+    private val ownerScope: Scope,
     initialState: AppUpdateState,
     private val checkForUpdate: suspend (
         currentVersion: String,
         allowPrerelease: Boolean,
         requireDirectApkAsset: Boolean,
     ) -> UpdateCheckResult,
-    private val downloadAndVerifyApk: suspend (
-        downloadUrl: String,
-        expectedSha256: String,
-        targetFile: File,
-        onProgress: (downloadedBytes: Long, totalBytes: Long?, bytesPerSecond: Long?) -> Unit,
-    ) -> File,
-    private val apkFileForVersion: (version: String) -> File,
-    private val verifyExistingCachedApk: suspend (version: String, expectedSha256: String) -> File? = { _, _ -> null },
-    private val verifyDownloadedApkSignature: suspend (apkFile: File) -> ApkSignatureVerdict = { ApkSignatureVerdict.Valid },
-    private val onCleanupAfterReady: suspend (currentVersion: String, keepFile: File) -> Unit = { _, _ -> },
+    private val downloader: ApkPackageDownloader,
     private val onStateChanged: (AppUpdateState) -> Unit = {},
     private val onPersistLastCheckedAtMs: (Long) -> Unit = {},
     private val onPersistAllowPrerelease: (Boolean) -> Unit = {},
@@ -56,13 +45,15 @@ class AppUpdateController(
     private val onOpenUpdateSheet: () -> Unit = {},
     private val onCloseUpdateSheet: () -> Unit = {},
     private val isUpdateSheetOpen: () -> Boolean = { false },
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val clock: ClockService,
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     var state: AppUpdateState = initialState
         private set
 
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+    private var downloadAttemptScope: Scope? = null
     private var checkGeneration: Long = 0L
     private var downloadAttemptId: Long = 0L
 
@@ -89,11 +80,17 @@ class AppUpdateController(
         downloadAttemptId += 1L
         checkJob?.cancel()
         checkJob = null
-        downloadJob?.cancel()
-        downloadJob = null
+        cancelActiveDownloadAttempt()
         pendingManualFeedback = false
         inFlightNewlyIgnoredVersions.clear()
         publishState(next)
+    }
+
+    private fun cancelActiveDownloadAttempt() {
+        downloadAttemptScope?.disposeAsync()
+        downloadAttemptScope = null
+        downloadJob?.cancel()
+        downloadJob = null
     }
 
     fun checkForUpdates(manual: Boolean = true, forceRestart: Boolean = false) {
@@ -123,6 +120,7 @@ class AppUpdateController(
             checkJob = null
         }
 
+        if (ownerScope.isDisposed) return
         val previousState = cur
         if (
             manual || (
@@ -140,7 +138,8 @@ class AppUpdateController(
         val directApk = state.supportsInAppApkUpdate
         val currentVersion = state.currentVersion
 
-        checkJob = scope.launch {
+        checkJob = try {
+            ownerScope.launch {
             try {
                 val result = checkForUpdate(currentVersion, requestedAllowPre, directApk)
                 if (!isCheckStillValid(myCheckGen, requestedAllowPre)) return@launch
@@ -210,8 +209,8 @@ class AppUpdateController(
                         if (!isCandidateEligible(entry.version, state.allowPrerelease)) return@launch
 
                         val candSha256 = cand.expectedSha256
-                        val cachedReadyFile = if (directApk && !candSha256.isNullOrBlank()) {
-                            verifyExistingCachedApk(entry.version, candSha256)
+                        val cachedReady = if (directApk && !candSha256.isNullOrBlank()) {
+                            downloader.verifyExistingCached(entry.version, candSha256)
                         } else {
                             null
                         }
@@ -220,8 +219,8 @@ class AppUpdateController(
                         val ignoredMidFlight =
                             AppUpdateState.normalizedVersionKey(entry.version) in inFlightNewlyIgnoredVersions
 
-                        if (cachedReadyFile != null) {
-                            val fileSize = cachedReadyFile.length()
+                        if (cachedReady != null) {
+                            val fileSize = cachedReady.byteSize
                             publishState(
                                 state.copy(
                                     status = AppUpdateStatus.READY,
@@ -232,7 +231,7 @@ class AppUpdateController(
                                     releasePageUrl = entry.htmlUrl,
                                     apkUrl = cand.apkUrl,
                                     expectedSha256 = cand.expectedSha256,
-                                    downloadedApkPath = cachedReadyFile.absolutePath,
+                                    downloadedApkPath = cachedReady.localPath,
                                     downloadedBytes = fileSize,
                                     totalBytes = fileSize,
                                     bytesPerSecond = null,
@@ -341,6 +340,9 @@ class AppUpdateController(
                 }
             }
         }
+        } catch (_: ScopeDisposedException) {
+            null
+        }
     }
 
     fun downloadUpdate() {
@@ -392,99 +394,127 @@ class AppUpdateController(
             ),
         )
 
-        downloadJob = scope.launch {
-            val targetFile = apkFileForVersion(version)
-            try {
-                val downloadedFile = downloadAndVerifyApk(
-                    url,
-                    expectedSha,
-                    targetFile,
-                ) { downloaded, total, bps ->
-                    scope.launch {
-                        if (
-                            myAttemptId == downloadAttemptId &&
-                            state.status == AppUpdateStatus.DOWNLOADING &&
-                            state.latestVersion == version
-                        ) {
+        if (ownerScope.isDisposed) return
+        val attemptScope = try {
+            ownerScope.fork("apk-download-$myAttemptId")
+        } catch (_: ScopeDisposedException) {
+            return
+        }
+        downloadAttemptScope = attemptScope
+        downloadJob = try {
+            ownerScope.launch {
+                fun finishAttempt() {
+                    attemptScope.disposeAsync()
+                    if (downloadAttemptScope === attemptScope) {
+                        downloadAttemptScope = null
+                        downloadJob = null
+                    }
+                }
+                try {
+                    val downloaded = downloader.downloadAndVerify(
+                        version = version,
+                        downloadUrl = url,
+                        expectedSha256 = expectedSha,
+                        scope = attemptScope,
+                    ) { downloadedBytes, total, bps ->
+                        if (ownerScope.isDisposed || attemptScope.isDisposed) return@downloadAndVerify
+                        runCatching {
+                            ownerScope.launch {
+                                if (
+                                    myAttemptId == downloadAttemptId &&
+                                    state.status == AppUpdateStatus.DOWNLOADING &&
+                                    state.latestVersion == version
+                                ) {
+                                    publishState(
+                                        state.copy(
+                                            downloadedBytes = downloadedBytes,
+                                            totalBytes = total,
+                                            bytesPerSecond = bps,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (myAttemptId != downloadAttemptId) return@launch
+
+                    val finalBytes = downloaded.byteSize
+                    publishState(
+                        state.copy(
+                            status = AppUpdateStatus.VERIFYING,
+                            downloadedBytes = finalBytes,
+                            totalBytes = finalBytes,
+                            bytesPerSecond = null,
+                            errorMessage = null,
+                        ),
+                    )
+
+                    val signatureCheck = downloader.verifySignature(downloaded.localPath)
+                    if (myAttemptId != downloadAttemptId) return@launch
+
+                    when (signatureCheck) {
+                        ApkSignatureVerdict.Valid -> {
+                            runCatching { downloader.cleanupAfterReady(state.currentVersion, downloaded.localPath) }
+                            if (myAttemptId != downloadAttemptId) return@launch
+                            finishAttempt()
                             publishState(
                                 state.copy(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = total,
-                                    bytesPerSecond = bps,
+                                    status = AppUpdateStatus.READY,
+                                    downloadedApkPath = downloaded.localPath,
+                                    downloadedBytes = finalBytes,
+                                    totalBytes = finalBytes,
+                                    bytesPerSecond = null,
+                                    errorMessage = null,
+                                ),
+                            )
+                            if (!isUpdateSheetOpen()) {
+                                onShowToast(
+                                    "新版本 v$version 已准备就绪",
+                                    "success",
+                                    "安装",
+                                    { onOpenUpdateSheet() },
+                                )
+                            }
+                        }
+
+                        is ApkSignatureVerdict.Invalid -> {
+                            runCatching { downloader.deletePackage(downloaded.localPath) }
+                            if (myAttemptId != downloadAttemptId) return@launch
+                            finishAttempt()
+                            publishState(
+                                state.copy(
+                                    status = AppUpdateStatus.ERROR,
+                                    downloadedApkPath = null,
+                                    bytesPerSecond = null,
+                                    errorMessage = signatureCheck.message,
                                 ),
                             )
                         }
                     }
+                } catch (_: CancellationException) {
+                    // Download cancelled by user or superseded by channel change; attempt cleanup handled inside driver.
+                } catch (err: Throwable) {
+                    if (myAttemptId != downloadAttemptId) return@launch
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "下载安装包失败，请检查网络后重试。"
+                    finishAttempt()
+                    publishState(
+                        state.copy(
+                            status = AppUpdateStatus.ERROR,
+                            downloadedApkPath = null,
+                            bytesPerSecond = null,
+                            errorMessage = msg,
+                        ),
+                    )
+                } finally {
+                    finishAttempt()
                 }
-                if (myAttemptId != downloadAttemptId) return@launch
-
-                val finalBytes = downloadedFile.length()
-                publishState(
-                    state.copy(
-                        status = AppUpdateStatus.VERIFYING,
-                        downloadedBytes = finalBytes,
-                        totalBytes = finalBytes,
-                        bytesPerSecond = null,
-                        errorMessage = null,
-                    ),
-                )
-
-                val signatureCheck = verifyDownloadedApkSignature(downloadedFile)
-                if (myAttemptId != downloadAttemptId) return@launch
-
-                when (signatureCheck) {
-                    ApkSignatureVerdict.Valid -> {
-                        runCatching { onCleanupAfterReady(state.currentVersion, downloadedFile) }
-                        if (myAttemptId != downloadAttemptId) return@launch
-                        publishState(
-                            state.copy(
-                                status = AppUpdateStatus.READY,
-                                downloadedApkPath = downloadedFile.absolutePath,
-                                downloadedBytes = finalBytes,
-                                totalBytes = finalBytes,
-                                bytesPerSecond = null,
-                                errorMessage = null,
-                            ),
-                        )
-                        if (!isUpdateSheetOpen()) {
-                            onShowToast(
-                                "新版本 v$version 已准备就绪",
-                                "success",
-                                "安装",
-                                { onOpenUpdateSheet() },
-                            )
-                        }
-                    }
-
-                    is ApkSignatureVerdict.Invalid -> {
-                        withContext(Dispatchers.IO) {
-                            runCatching { downloadedFile.delete() }
-                        }
-                        if (myAttemptId != downloadAttemptId) return@launch
-                        publishState(
-                            state.copy(
-                                status = AppUpdateStatus.ERROR,
-                                downloadedApkPath = null,
-                                bytesPerSecond = null,
-                                errorMessage = signatureCheck.message,
-                            ),
-                        )
-                    }
-                }
-            } catch (_: CancellationException) {
-                // Download cancelled by user or superseded by channel change; attempt cleanup handled inside client.
-            } catch (err: Throwable) {
-                if (myAttemptId != downloadAttemptId) return@launch
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "下载安装包失败，请检查网络后重试。"
-                publishState(
-                    state.copy(
-                        status = AppUpdateStatus.ERROR,
-                        downloadedApkPath = null,
-                        bytesPerSecond = null,
-                        errorMessage = msg,
-                    ),
-                )
             }
+        } catch (_: ScopeDisposedException) {
+            attemptScope.disposeAsync()
+            if (downloadAttemptScope === attemptScope) {
+                downloadAttemptScope = null
+            }
+            null
         }
     }
 
@@ -494,8 +524,7 @@ class AppUpdateController(
      */
     fun cancelDownload() {
         downloadAttemptId += 1L
-        downloadJob?.cancel()
-        downloadJob = null
+        cancelActiveDownloadAttempt()
         val cur = state
         val resetStatus = when {
             cur.latestVersion.isNullOrBlank() -> AppUpdateStatus.IDLE
@@ -521,8 +550,7 @@ class AppUpdateController(
         val normalizedKey = AppUpdateState.normalizedVersionKey(version)
         if (downloadJob?.isActive == true) {
             downloadAttemptId += 1L
-            downloadJob?.cancel()
-            downloadJob = null
+            cancelActiveDownloadAttempt()
         }
         if (checkJob?.isActive == true && normalizedKey.isNotEmpty()) {
             inFlightNewlyIgnoredVersions.add(normalizedKey)
@@ -562,8 +590,7 @@ class AppUpdateController(
         val droppingPrereleaseCandidate = !allow && !curLatest.isNullOrBlank() && AppUpdateVersion.isPrerelease(curLatest)
         if (droppingPrereleaseCandidate) {
             downloadAttemptId += 1L
-            downloadJob?.cancel()
-            downloadJob = null
+            cancelActiveDownloadAttempt()
             publishState(
                 cur.copy(
                     allowPrerelease = allow,

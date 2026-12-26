@@ -48,7 +48,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const CODEX_BRIDGE_BACKUP_KV_KEY = "codex_desktop_bridge_backup";
-export const CODEX_BRIDGE_EXPECTED_VERSION = "0.2.0";
+export const CODEX_BRIDGE_EXPECTED_VERSION = "0.2.1";
 export const CODEX_BRIDGE_MACOS_LABEL = "com.agentsanywhere.codex-bridge";
 export const CODEX_BRIDGE_LINUX_UNIT = "agents-anywhere-codex-bridge.service";
 export const CODEX_BRIDGE_WINDOWS_TASK = "AgentsAnywhereCodexBridge";

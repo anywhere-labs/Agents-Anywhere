@@ -35,7 +35,9 @@ struct ChatSidebarHeaderView: View {
 }
 
 struct SidebarView: View {
-    @Bindable var model: AppModel
+    @Bindable var navigation: NavigationStore
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var settings: SettingsStore
     let safeAreaInsets: EdgeInsets
     let onSelectDestination: (MainDestination) -> Void
 
@@ -81,17 +83,17 @@ struct SidebarView: View {
     private static let recentSessionPreviewLimit = 20
 
     private var isNewSessionSelected: Bool {
-        if case .newSession = model.destination { return true }
+        if case .newSession = navigation.destination { return true }
         return false
     }
 
     private var isDriveSelected: Bool {
-        if case .drive = model.destination { return true }
+        if case .drive = navigation.destination { return true }
         return false
     }
 
     private var isOrchesSelected: Bool {
-        if case .orches = model.destination { return true }
+        if case .orches = navigation.destination { return true }
         return false
     }
 
@@ -105,14 +107,14 @@ struct SidebarView: View {
     /// in Pane 1 so LAN-only workspaces surface projects & conversations cleanly.
     private var isolatedDrillDeviceIDs: Set<String> {
         Set(
-            model.devices
-                .filter { !model.isLanDevice($0.id) && ($0.modeHint == "encrypted" || model.isDeviceDowngraded($0) || $0.isShared) }
+            workspace.devices
+                .filter { !workspace.isLanDevice($0.id) && ($0.modeHint == "encrypted" || workspace.isDeviceDowngraded($0) || $0.isShared) }
                 .map(\.id)
         )
     }
 
     private var homeNonEncryptedDevices: [ListDevicesResponseDeviceRecord] {
-        model.devices.filter { !isolatedDrillDeviceIDs.contains($0.id) }
+        workspace.devices.filter { !isolatedDrillDeviceIDs.contains($0.id) }
     }
 
     private func availableAgentsForFilter(from visibleSessions: [MergedSessionItem]) -> [String] {
@@ -146,12 +148,12 @@ struct SidebarView: View {
             #if DEBUG
             if let debugDrill = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_DRILL"],
                !debugDrill.isEmpty,
-               model.devices.contains(where: { $0.id == debugDrill }) {
+               workspace.devices.contains(where: { $0.id == debugDrill }) {
                 openEncryptedDrill(deviceID: debugDrill)
             }
             #endif
         }
-        .onChange(of: model.devices) { _, devices in
+        .onChange(of: workspace.devices) { _, devices in
             #if DEBUG
             if drill.activeDeviceID == nil,
                let debugDrill = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_DRILL"],
@@ -165,7 +167,7 @@ struct SidebarView: View {
             }
         }
         .sheet(isPresented: $showsCreateProject) {
-            SidebarCreateProjectSheet(model: model, preferredDeviceID: createsProjectTargetDeviceID)
+            SidebarCreateProjectSheet(workspace: workspace, preferredDeviceID: createsProjectTargetDeviceID)
         }
         .alert("重命名对话", isPresented: Binding(
             get: { renamingItem != nil },
@@ -177,7 +179,7 @@ struct SidebarView: View {
                 if let item = renamingItem {
                     let next = renameText
                     renamingItem = nil
-                    Task { try? await model.renameSession(deviceID: item.deviceID, sessionID: item.sessionID, title: next) }
+                    Task { try? await workspace.renameSession(deviceID: item.deviceID, sessionID: item.sessionID, title: next) }
                 }
             }
         }
@@ -193,7 +195,7 @@ struct SidebarView: View {
                     renamingProject = nil
                     if !trimmed.isEmpty {
                         Task {
-                            _ = try? await model.renameProject(
+                            _ = try? await workspace.renameProject(
                                 deviceID: proj.deviceID,
                                 projectID: proj.projectID,
                                 cwd: proj.cwd,
@@ -216,7 +218,7 @@ struct SidebarView: View {
             Button("取消配对", role: .destructive) {
                 if let target = unpairingDeviceTarget {
                     unpairingDeviceTarget = nil
-                    Task { await model.removeLocalDeviceTrust(target.id) }
+                    Task { await workspace.removeLocalDeviceTrust(target.id) }
                 }
             }
         } message: {
@@ -233,7 +235,7 @@ struct SidebarView: View {
             Button("断开连接", role: .destructive) {
                 if removingLanDeviceTarget != nil {
                     removingLanDeviceTarget = nil
-                    Task { await model.disconnectLanPrimaryHost() }
+                    Task { await workspace.disconnectLanPrimaryHost() }
                 }
             }
         } message: {
@@ -250,7 +252,7 @@ struct SidebarView: View {
             Button("退出共享", role: .destructive) {
                 if let target = leavingSharedDeviceTarget {
                     leavingSharedDeviceTarget = nil
-                    Task { try? await model.leaveSharedDevice(deviceID: target.id) }
+                    Task { try? await workspace.leaveSharedDevice(deviceID: target.id) }
                 }
             }
         } message: {
@@ -264,8 +266,8 @@ struct SidebarView: View {
 
     private var homePane: some View {
         let excluded = isolatedDrillDeviceIDs
-        let homeDeviceIDs = model.devices.map(\.id).filter { !excluded.contains($0) }
-        let sections = model.sidebarSections(
+        let homeDeviceIDs = workspace.devices.map(\.id).filter { !excluded.contains($0) }
+        let sections = workspace.sidebarSections(
             deviceIDs: homeDeviceIDs,
             filterDeviceID: filterDeviceID,
             filterAgentID: filterAgentID
@@ -275,7 +277,7 @@ struct SidebarView: View {
         let allHomeProjects = pinnedProjects + regularProjects
         let recentUnassigned = sections.recentTemporary
 
-        let homeVisibleSessions = model.visibleSessions(forDeviceIDs: homeDeviceIDs)
+        let homeVisibleSessions = workspace.visibleSessions(forDeviceIDs: homeDeviceIDs)
         let pinnedSessions = homeVisibleSessions.filter { session in
             guard session.pinned else { return false }
             if filterDeviceID != "all" && session.deviceID != filterDeviceID { return false }
@@ -293,7 +295,7 @@ struct SidebarView: View {
                 }
                 .padding(.top, 4)
 
-                if !model.isLanOnlyMode {
+                if !workspace.isLanOnlyMode {
                     SidebarCapsuleMenuRow(
                         title: "云盘",
                         symbol: "cloud",
@@ -319,9 +321,9 @@ struct SidebarView: View {
                     isExpanded: $devicesExpanded,
                     reduceMotion: reduceMotion
                 ) {
-                    if !model.isLanOnlyMode {
+                    if !workspace.isLanOnlyMode {
                         SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "添加工作设备") {
-                            model.showingAddDevice = true
+                            navigation.showingAddDevice = true
                         }
                     }
                 }
@@ -329,13 +331,13 @@ struct SidebarView: View {
 
                 if devicesExpanded {
                     VStack(alignment: .leading, spacing: 2) {
-                        if let err = model.devicesError, model.devices.isEmpty {
+                        if let err = workspace.devicesError, workspace.devices.isEmpty {
                             Text(err)
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 4)
-                        } else if model.devices.isEmpty && !model.devicesLoaded {
+                        } else if workspace.devices.isEmpty && !workspace.devicesLoaded {
                             HStack(spacing: 8) {
                                 WebSpinner(size: 14)
                                 Text("正在连接设备…")
@@ -344,26 +346,26 @@ struct SidebarView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                        } else if model.devices.isEmpty {
+                        } else if workspace.devices.isEmpty {
                             Text("还没有已连接的工作设备")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                         } else {
-                            ForEach(model.devices, id: \.id) { device in
+                            ForEach(workspace.devices, id: \.id) { device in
                                 let isIsolated = isolatedDrillDeviceIDs.contains(device.id)
                                 let isSelected: Bool = {
-                                    if case .device(let id) = model.destination { return id == device.id }
+                                    if case .device(let id) = navigation.destination { return id == device.id }
                                     return false
                                 }()
                                 SidebarDeviceCapsuleRow(
                                     device: device,
-                                    isPaired: model.isDevicePaired(device.id),
-                                    isDowngradeProblem: model.isDeviceDowngraded(device),
-                                    isLan: model.isLanDevice(device.id),
-                                    isCloudRelayed: model.isCloudRelayedLanDevice(device.id),
-                                    isLanDirect: model.isLanDirectDevice(device.id),
+                                    isPaired: workspace.isDevicePaired(device.id),
+                                    isDowngradeProblem: workspace.isDeviceDowngraded(device),
+                                    isLan: workspace.isLanDevice(device.id),
+                                    isCloudRelayed: workspace.isCloudRelayedLanDevice(device.id),
+                                    isLanDirect: workspace.isLanDirectDevice(device.id),
                                     showsDrillChevron: isIsolated,
                                     isSelected: isSelected,
                                     onTap: {
@@ -381,13 +383,13 @@ struct SidebarView: View {
                                         onSelectDestination(.newSession(deviceID: device.id))
                                     },
                                     onOpenSettings: {
-                                        model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: nil)
+                                        navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: nil)
                                     },
                                     onPair: {
-                                        model.pairingDeviceTarget = device
+                                        navigation.pairingDeviceTarget = device
                                     },
                                     onConfirmNormalFallback: {
-                                        model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                        navigation.requestNormalModeFallbackPrompt(deviceID: device.id)
                                     },
                                     onUnpair: {
                                         unpairingDeviceTarget = device
@@ -452,7 +454,7 @@ struct SidebarView: View {
                             createsProjectTargetDeviceID = (filterDeviceID != "all") ? filterDeviceID : nil
                             showsCreateProject = true
                         }
-                        .disabled(!model.devices.contains(where: { model.isDeviceAccessible($0) }))
+                        .disabled(!workspace.devices.contains(where: { workspace.isDeviceAccessible($0) }))
                     }
                 )
                 .padding(.top, 12)
@@ -508,7 +510,7 @@ struct SidebarView: View {
                         if hasUnread {
                             SidebarHeaderIconButton(symbol: "checkmark.done", accessibilityLabel: "全部标为已读") {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await model.markAllSessionsRead() }
+                                Task { await workspace.markAllSessionsRead() }
                             }
                         }
                     }
@@ -532,8 +534,8 @@ struct SidebarView: View {
         .scrollEdgeEffectHidden(true, for: .bottom)
         #if DEBUG
         .scrollPosition($debugScrollPosition)
-        .task(id: model.mergedSessions.count) {
-            if model.mergedSessions.count > 0,
+        .task(id: workspace.mergedSessions.count) {
+            if workspace.mergedSessions.count > 0,
                let raw = ProcessInfo.processInfo.environment["AA_DEBUG_SIDEBAR_SCROLL_Y"],
                let y = Double(raw), y > 0 {
                 try? await Task.sleep(for: .milliseconds(350))
@@ -542,9 +544,9 @@ struct SidebarView: View {
         }
         #endif
         .refreshable {
-            model.refreshSessionLists()
-            for dev in model.devices where model.isDeviceAccessible(dev) {
-                await model.refreshDeviceMetadata(deviceID: dev.id)
+            workspace.refreshSessionLists()
+            for dev in workspace.devices where workspace.isDeviceAccessible(dev) {
+                await workspace.refreshDeviceMetadata(deviceID: dev.id)
             }
         }
     }
@@ -553,7 +555,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func encryptedDevicePane(deviceID: String) -> some View {
-        let device = model.devices.first(where: { $0.id == deviceID })
+        let device = workspace.devices.first(where: { $0.id == deviceID })
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
@@ -569,11 +571,11 @@ struct SidebarView: View {
                 .padding(.top, 4)
 
                 if let device {
-                    let isPaired = model.isDevicePaired(device.id)
-                    let isDowngraded = model.isDeviceDowngraded(device)
+                    let isPaired = workspace.isDevicePaired(device.id)
+                    let isDowngraded = workspace.isDeviceDowngraded(device)
                     let isOnline = (device.presence == "online")
                     let isDevicePageActive: Bool = {
-                        if case .device(let id) = model.destination { return id == device.id }
+                        if case .device(let id) = navigation.destination { return id == device.id }
                         return false
                     }()
 
@@ -587,8 +589,8 @@ struct SidebarView: View {
                                 device: device,
                                 isPaired: isPaired,
                                 isDowngradeProblem: isDowngraded,
-                                isLan: model.isLanDevice(device.id),
-                                isCloudRelayed: model.isCloudRelayedLanDevice(device.id)
+                                isLan: workspace.isLanDevice(device.id),
+                                isCloudRelayed: workspace.isCloudRelayedLanDevice(device.id)
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(device.name)
@@ -604,7 +606,7 @@ struct SidebarView: View {
                             Menu {
                                 if isDowngraded {
                                     Button {
-                                        model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                        navigation.requestNormalModeFallbackPrompt(deviceID: device.id)
                                     } label: {
                                         Label("以标准保护重新连接", systemImage: "exclamationmark.shield")
                                     }
@@ -616,7 +618,7 @@ struct SidebarView: View {
                                     Label("打开设备页", systemImage: "desktopcomputer")
                                 }
                                 Button {
-                                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: nil)
+                                    navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: device.id, initialSection: nil)
                                 } label: {
                                     Label("设备设置", systemImage: "gearshape")
                                 }
@@ -673,7 +675,7 @@ struct SidebarView: View {
                             }
                             Button {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                navigation.requestNormalModeFallbackPrompt(deviceID: device.id)
                             } label: {
                                 HStack(spacing: 6) {
                                     AppSymbol("exclamationmark.shield", size: 15)
@@ -701,7 +703,7 @@ struct SidebarView: View {
                             if isOnline {
                                 Button {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    model.pairingDeviceTarget = device
+                                    navigation.pairingDeviceTarget = device
                                 } label: {
                                     HStack(spacing: 6) {
                                         AppSymbol("checkmark.shield", size: 16)
@@ -722,7 +724,7 @@ struct SidebarView: View {
                         .padding(.top, 8)
                     } else {
                         let isNewOnDevice: Bool = {
-                            if case .newSession(let d, _, _) = model.destination { return d == device.id }
+                            if case .newSession(let d, _, _) = navigation.destination { return d == device.id }
                             return false
                         }()
                         SidebarNewConversationCapsule(isSelected: isNewOnDevice) {
@@ -731,11 +733,11 @@ struct SidebarView: View {
                         }
                         .padding(.top, 2)
 
-                        let devSections = model.sidebarSections(deviceIDs: [device.id])
+                        let devSections = workspace.sidebarSections(deviceIDs: [device.id])
                         let devPinnedProjects = devSections.pinned
                         let devRegularProjects = devSections.regular
                         let devAllProjects = devPinnedProjects + devRegularProjects
-                        let devPinnedSessions = model.visibleSessions(forDeviceIDs: [device.id]).filter(\.pinned)
+                        let devPinnedSessions = workspace.visibleSessions(forDeviceIDs: [device.id]).filter(\.pinned)
                         let devRecent = devSections.recentTemporary
 
                         if !devPinnedProjects.isEmpty || !devPinnedSessions.isEmpty {
@@ -837,12 +839,12 @@ struct SidebarView: View {
             $0.id != project.id && $0.name.caseInsensitiveCompare(project.name) == .orderedSame
         }
         let showDeviceDot = !hideDeviceDisambiguation && (forceDeviceDot || hasDuplicateName || project.pinned)
-        let device = model.devices.first(where: { $0.id == project.deviceID })
+        let device = workspace.devices.first(where: { $0.id == project.deviceID })
         let deviceOnline = device?.presence == "online"
         let isShared = device?.isShared == true
         let sessions = project.sessions
         let containsActiveSession: Bool = {
-            if case .conversation(let d, let s) = model.destination {
+            if case .conversation(let d, let s) = navigation.destination {
                 return sessions.contains(where: { $0.deviceID == d && $0.sessionID == s })
             }
             return false
@@ -938,7 +940,7 @@ struct SidebarView: View {
                 else { return false }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 Task {
-                    try? await model.reorderProject(source, within: sameDevicePartition, toIndex: targetIdx)
+                    try? await workspace.reorderProject(source, within: sameDevicePartition, toIndex: targetIdx)
                 }
                 return true
             } isTargeted: { targeted in
@@ -957,7 +959,7 @@ struct SidebarView: View {
                 if deviceOnline {
                     Button {
                         Task {
-                            _ = try? await model.setProjectPinned(
+                            _ = try? await workspace.setProjectPinned(
                                 deviceID: project.deviceID,
                                 projectID: project.projectID,
                                 cwd: project.cwd,
@@ -978,13 +980,13 @@ struct SidebarView: View {
                         Divider()
                         if idx > 0 {
                             Button {
-                                Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: idx - 1) }
+                                Task { try? await workspace.reorderProject(project, within: sameDevicePartition, toIndex: idx - 1) }
                             } label: {
                                 Label("上移", systemImage: "arrow.up")
                             }
                             if idx > 1 {
                                 Button {
-                                    Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: 0) }
+                                    Task { try? await workspace.reorderProject(project, within: sameDevicePartition, toIndex: 0) }
                                 } label: {
                                     Label("移至顶部", systemImage: "arrow.up.to.line")
                                 }
@@ -992,13 +994,13 @@ struct SidebarView: View {
                         }
                         if idx < sameDevicePartition.count - 1 {
                             Button {
-                                Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: idx + 1) }
+                                Task { try? await workspace.reorderProject(project, within: sameDevicePartition, toIndex: idx + 1) }
                             } label: {
                                 Label("下移", systemImage: "arrow.down")
                             }
                             if idx < sameDevicePartition.count - 2 {
                                 Button {
-                                    Task { try? await model.reorderProject(project, within: sameDevicePartition, toIndex: sameDevicePartition.count - 1) }
+                                    Task { try? await workspace.reorderProject(project, within: sameDevicePartition, toIndex: sameDevicePartition.count - 1) }
                                 } label: {
                                     Label("移至底部", systemImage: "arrow.down.to.line")
                                 }
@@ -1062,7 +1064,7 @@ struct SidebarView: View {
             return (sessions, 0)
         }
         var visible = Array(sessions.prefix(Self.projectSessionPreviewLimit))
-        if case .conversation(let activeDev, let activeSid) = model.destination,
+        if case .conversation(let activeDev, let activeSid) = navigation.destination,
            !visible.contains(where: { $0.deviceID == activeDev && $0.sessionID == activeSid }),
            let activeMatch = sessions.first(where: { $0.deviceID == activeDev && $0.sessionID == activeSid }) {
             visible.append(activeMatch)
@@ -1120,12 +1122,12 @@ struct SidebarView: View {
         showsDeviceDot: Bool
     ) -> some View {
         let isSelected: Bool = {
-            if case .conversation(let d, let s) = model.destination {
+            if case .conversation(let d, let s) = navigation.destination {
                 return d == session.deviceID && s == session.sessionID
             }
             return false
         }()
-        let dev = model.devices.first { $0.id == session.deviceID }
+        let dev = workspace.devices.first { $0.id == session.deviceID }
         let deviceOnline = dev?.presence == "online"
         let isShared = dev?.isShared == true
         let samePartition = siblingSessions.filter { $0.deviceID == session.deviceID && $0.pinned == session.pinned }
@@ -1142,27 +1144,27 @@ struct SidebarView: View {
             canMoveDown: !isShared && deviceOnline && partIndex != nil && partIndex! < samePartition.count - 1,
             onOpen: {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                Task { await model.markSessionRead(deviceID: session.deviceID, sessionID: session.sessionID) }
+                Task { await workspace.markSessionRead(deviceID: session.deviceID, sessionID: session.sessionID) }
                 onSelectDestination(.conversation(deviceID: session.deviceID, sessionID: session.sessionID))
             },
             onTogglePinned: {
-                Task { await model.toggleSessionPinned(session) }
+                Task { await workspace.toggleSessionPinned(session) }
             },
             onMoveUp: {
                 guard let idx = partIndex, idx > 0 else { return }
-                Task { try? await model.reorderSession(session, within: samePartition, toIndex: idx - 1) }
+                Task { try? await workspace.reorderSession(session, within: samePartition, toIndex: idx - 1) }
             },
             onMoveDown: {
                 guard let idx = partIndex, idx < samePartition.count - 1 else { return }
-                Task { try? await model.reorderSession(session, within: samePartition, toIndex: idx + 1) }
+                Task { try? await workspace.reorderSession(session, within: samePartition, toIndex: idx + 1) }
             },
             onMoveToTop: {
                 guard let idx = partIndex, idx > 0 else { return }
-                Task { try? await model.reorderSession(session, within: samePartition, toIndex: 0) }
+                Task { try? await workspace.reorderSession(session, within: samePartition, toIndex: 0) }
             },
             onMoveToBottom: {
                 guard let idx = partIndex, idx < samePartition.count - 1 else { return }
-                Task { try? await model.reorderSession(session, within: samePartition, toIndex: samePartition.count - 1) }
+                Task { try? await workspace.reorderSession(session, within: samePartition, toIndex: samePartition.count - 1) }
             },
             onRename: {
                 renameText = session.title
@@ -1176,10 +1178,10 @@ struct SidebarView: View {
 
     private func hideProject(_ project: ResolvedSidebarProject) {
         let wasPinned = project.pinned
-        let lifecycle = model.captureProjectDeviceLifecycle(deviceID: project.deviceID)
+        let lifecycle = workspace.captureProjectDeviceLifecycle(deviceID: project.deviceID)
         Task {
             do {
-                guard let pid = try await model.hideProject(
+                guard let pid = try await workspace.hideProject(
                     deviceID: project.deviceID,
                     projectID: project.projectID,
                     cwd: project.cwd,
@@ -1188,10 +1190,10 @@ struct SidebarView: View {
                 ) else {
                     return
                 }
-                model.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
+                navigation.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
                     Task {
                         do {
-                            let restored = try await model.updateProject(
+                            let restored = try await workspace.updateProject(
                                 deviceID: project.deviceID,
                                 projectID: pid,
                                 pinned: wasPinned ? true : nil,
@@ -1199,15 +1201,15 @@ struct SidebarView: View {
                                 lifecycle: lifecycle
                             )
                             if restored {
-                                model.showToast("已恢复显示。", tone: "success")
+                                navigation.showToast("已恢复显示。", tone: "success")
                             }
                         } catch {
-                            model.showToast(error.localizedDescription, tone: "error")
+                            navigation.showToast(error.localizedDescription, tone: "error")
                         }
                     }
                 }
             } catch {
-                model.showToast(error.localizedDescription, tone: "error")
+                navigation.showToast(error.localizedDescription, tone: "error")
             }
         }
     }
@@ -1216,33 +1218,33 @@ struct SidebarView: View {
         let wasPinned = session.pinned
         Task {
             do {
-                _ = try await model.setSessionHidden(
+                _ = try await workspace.setSessionHidden(
                     deviceID: session.deviceID,
                     sessionID: session.sessionID,
                     hidden: true,
                     unpin: wasPinned
                 )
-                model.showToast("已隐藏对话，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
+                navigation.showToast("已隐藏对话，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
                     Task {
                         do {
-                            _ = try await model.setSessionHidden(
+                            _ = try await workspace.setSessionHidden(
                                 deviceID: session.deviceID,
                                 sessionID: session.sessionID,
                                 hidden: false
                             )
                             if wasPinned {
-                                let client = try await model.tunnels.deviceClient(for: session.deviceID)
+                                let client = try await workspace.kernel.tunnels.deviceClient(for: session.deviceID)
                                 _ = try? await client.setSessionPinned(sessionID: session.sessionID, pinned: true)
-                                await model.refreshDeviceSessionsDirect(deviceID: session.deviceID)
+                                await workspace.refreshDeviceSessionsDirect(deviceID: session.deviceID)
                             }
-                            model.showToast("对话已恢复显示。", tone: "success")
+                            navigation.showToast("对话已恢复显示。", tone: "success")
                         } catch {
-                            model.showToast(error.localizedDescription, tone: "error")
+                            navigation.showToast(error.localizedDescription, tone: "error")
                         }
                     }
                 }
             } catch {
-                model.showToast(error.localizedDescription, tone: "error")
+                navigation.showToast(error.localizedDescription, tone: "error")
             }
         }
     }
@@ -1275,8 +1277,8 @@ struct SidebarView: View {
                 if !targetID.isEmpty {
                     Section("排序方式") {
                         Picker("排序方式", selection: Binding(
-                            get: { model.deviceSortModes[targetID] ?? .recent },
-                            set: { next in Task { await model.setDeviceSortMode(deviceID: targetID, mode: next) } }
+                            get: { workspace.deviceSortModes[targetID] ?? .recent },
+                            set: { next in Task { await workspace.setDeviceSortMode(deviceID: targetID, mode: next) } }
                         )) {
                             Text("最近活动").tag(SessionSortMode.recent)
                             Text("手动排序").tag(SessionSortMode.manual)
@@ -1329,28 +1331,28 @@ struct SidebarView: View {
             GlassEffectContainer(spacing: 6) {
                 HStack(spacing: 6) {
                     Button {
-                        model.showingSettings = true
+                        navigation.showingSettings = true
                     } label: {
-                        if model.isLanOnlyMode {
+                        if workspace.isLanOnlyMode {
                             AppSymbol("gearshape", size: 19)
                                 .foregroundStyle(AppTheme.primaryText(colorScheme))
                                 .frame(width: 38, height: 38)
                         } else {
                             AccountAvatarView(
-                                displayName: model.currentUser?.label ?? "?",
-                                avatarURL: model.currentUserAvatarURL,
+                                displayName: workspace.currentUser?.label ?? "?",
+                                avatarURL: workspace.currentUserAvatarURL,
                                 size: 38
                             )
                         }
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .accessibilityLabel(model.isLanOnlyMode ? "设置" : "账号与设置")
+                    .accessibilityLabel(workspace.isLanOnlyMode ? "设置" : "账号与设置")
 
-                    if model.updateState.hasUnignoredUpdate {
+                    if settings.updateState.hasUnignoredUpdate {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            model.showingUpdateSheet = true
+                            navigation.showingUpdateSheet = true
                         } label: {
                             ZStack(alignment: .topTrailing) {
                                 AppSymbol("arrow.down.to.line", size: 17)
@@ -1365,13 +1367,13 @@ struct SidebarView: View {
                         }
                         .buttonStyle(.glass)
                         .buttonBorderShape(.circle)
-                        .accessibilityLabel(model.updateSidebarAccessibilityLabel)
+                        .accessibilityLabel(settings.updateSidebarAccessibilityLabel)
                         .accessibilityIdentifier("sidebar.updateButton")
                         .transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
                 }
             }
-            .animation(.snappy(duration: 0.24), value: model.updateState.hasUnignoredUpdate)
+            .animation(.snappy(duration: 0.24), value: settings.updateState.hasUnignoredUpdate)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 10)
@@ -1401,16 +1403,16 @@ struct SidebarView: View {
             drill.activeDeviceID = deviceID
         }
 
-        if let dev = model.devices.first(where: { $0.id == deviceID }),
+        if let dev = workspace.devices.first(where: { $0.id == deviceID }),
            dev.presence == "online",
-           model.isDevicePaired(deviceID) {
+           workspace.isDevicePaired(deviceID) {
             // Defer remote refresh until after the 260ms horizontal slide settles so incoming
             // session/project mutations never trigger a mid-animation layout stall.
             drill.refreshTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled, drill.activeDeviceID == deviceID else { return }
-                await model.refreshEncryptedDeviceSessions(deviceID: deviceID)
-                await model.refreshDeviceMetadata(deviceID: deviceID)
+                await workspace.refreshEncryptedDeviceSessions(deviceID: deviceID)
+                await workspace.refreshDeviceMetadata(deviceID: deviceID)
                 drill.refreshTask = nil
             }
         }
@@ -2027,7 +2029,7 @@ enum SidebarTimeFormatter {
 // MARK: - Create Project Sheet
 
 private struct SidebarCreateProjectSheet: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
     var preferredDeviceID: String?
 
     @Environment(\.dismiss) private var dismiss
@@ -2039,7 +2041,7 @@ private struct SidebarCreateProjectSheet: View {
     @State private var errorMessage: String?
 
     private var accessibleDevices: [ListDevicesResponseDeviceRecord] {
-        model.devices.filter { model.isDeviceAccessible($0) }
+        workspace.devices.filter { workspace.isDeviceAccessible($0) }
     }
 
     private var selectedDevice: ListDevicesResponseDeviceRecord? {
@@ -2096,7 +2098,7 @@ private struct SidebarCreateProjectSheet: View {
             .sheet(isPresented: $showsFolderPicker) {
                 if let selectedDevice {
                     DeviceDirectoryBrowserSheet(
-                        model: model,
+                        tunnels: workspace.kernel.tunnels,
                         device: selectedDevice,
                         initialPath: cwdText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "." : cwdText
                     ) { picked in
@@ -2123,7 +2125,7 @@ private struct SidebarCreateProjectSheet: View {
         defer { isSaving = false }
         do {
             let trimmedName = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
-            _ = try await model.createProject(
+            _ = try await workspace.createProject(
                 deviceID: selectedDeviceID,
                 cwd: cwd,
                 name: trimmedName.isEmpty ? nil : trimmedName

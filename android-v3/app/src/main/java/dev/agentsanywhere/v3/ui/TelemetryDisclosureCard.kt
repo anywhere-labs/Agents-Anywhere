@@ -30,7 +30,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.core.ui.UiErrorFormatter
 import dev.anywherelabs.uikit.GlassSwitch
 import dev.anywherelabs.uikit.GroupedSection
@@ -465,15 +467,15 @@ fun TelemetryCompactSwitchRow(
 /** Inline single-row Product Improvement toggle inside Android App Settings (`此应用`). */
 @Composable
 internal fun SettingsTelemetryInlineRow(
-    state: AppState,
     strings: TelemetryStrings = TelemetryCopy.zh,
 ) {
+    val assembly = LocalAppShell.current
     TelemetryCompactSwitchRow(
         title = strings.appSwitchTitle,
         subtitle = strings.appSwitchSubtitle,
-        checked = state.telemetry.enabled,
+        checked = assembly.telemetry.enabled,
         enabled = true,
-        onCheckedChange = { next -> state.telemetry.updateEnabled(next) },
+        onCheckedChange = { next -> assembly.telemetry.updateEnabled(next) },
         infoScope = TelemetryInfoScope.ANDROID_APP,
         strings = strings,
     )
@@ -482,7 +484,6 @@ internal fun SettingsTelemetryInlineRow(
 /** Deep-link target page for `SettingsPage.Telemetry`. */
 @Composable
 internal fun SettingsTelemetryPage(
-    state: AppState,
     strings: TelemetryStrings = TelemetryCopy.zh,
 ) {
     Column(
@@ -492,7 +493,7 @@ internal fun SettingsTelemetryPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         GroupedSection {
-            SettingsTelemetryInlineRow(state = state, strings = strings)
+            SettingsTelemetryInlineRow(strings = strings)
         }
         Spacer(Modifier.height(20.dp))
     }
@@ -501,25 +502,26 @@ internal fun SettingsTelemetryPage(
 /** Inline single-row Product Improvement card inside Owner Device Settings. */
 @Composable
 internal fun OwnerTelemetryInlineCard(
-    state: AppState,
     deviceId: String,
     deviceOnline: Boolean,
     deviceAccessible: Boolean,
     strings: TelemetryStrings = TelemetryCopy.zh,
 ) {
+    val workspace = LocalWorkspaceStore.current
+    val navigation = LocalNavigationStore.current
     val scope = rememberCoroutineScope()
     var loading by remember(deviceId) { mutableStateOf(false) }
     var saving by remember(deviceId) { mutableStateOf(false) }
 
-    val settings = state.deviceInfoById[deviceId]?.settings
+    val settings = workspace.deviceInfoById[deviceId]?.settings
     val envDisabled = settings?.telemetryEnvDisabled == true
     val effectiveChecked = if (envDisabled) false else (settings?.telemetryEnabled ?: true)
-    val canControl = !envDisabled && (state.debugDemoActive || (deviceOnline && deviceAccessible))
+    val canControl = !envDisabled && (workspace.debugDemoActive || (deviceOnline && deviceAccessible))
 
     LaunchedEffect(deviceId, deviceOnline, deviceAccessible) {
-        if (!state.debugDemoActive && deviceOnline && deviceAccessible) {
+        if (!workspace.debugDemoActive && deviceOnline && deviceAccessible) {
             loading = settings == null
-            runCatching { state.refreshDeviceTelemetryInfo(deviceId) }
+            runCatching { workspace.refreshDeviceTelemetryInfo(deviceId) }
             loading = false
         }
     }
@@ -543,11 +545,11 @@ internal fun OwnerTelemetryInlineCard(
                 saving = true
                 scope.launch {
                     try {
-                        state.updateDeviceTelemetry(deviceId, next)
+                        workspace.updateDeviceTelemetry(deviceId, next)
                     } catch (err: CancellationException) {
                         throw err
                     } catch (err: Throwable) {
-                        state.showToast(
+                        navigation.showToast(
                             UiErrorFormatter.formatUserMessage(err, strings.saveFailedFallback),
                             "danger",
                         )
@@ -564,7 +566,6 @@ internal fun OwnerTelemetryInlineCard(
 /** Deep-link section target inside `DeviceSettingsSheet`. */
 @Composable
 internal fun OwnerTelemetrySection(
-    state: AppState,
     deviceId: String,
     deviceOnline: Boolean,
     deviceAccessible: Boolean,
@@ -577,7 +578,6 @@ internal fun OwnerTelemetrySection(
             .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         OwnerTelemetryInlineCard(
-            state = state,
             deviceId = deviceId,
             deviceOnline = deviceOnline,
             deviceAccessible = deviceAccessible,

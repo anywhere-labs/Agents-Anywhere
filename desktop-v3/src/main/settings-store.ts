@@ -1,5 +1,8 @@
 /**
- * Small persisted desktop settings (default control server URL), stored atomically in Electron userData.
+ * Small persisted desktop settings (default control server URL, appearance, updates, proxy),
+ * stored atomically (`temp + rename`) in Electron userData with versioned schema migration
+ * (`__schemaVersion`) and forward-compatible downgrade preservation aligned with
+ * `alpha/contracts/aa-v3/client-config.json`.
  */
 
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -7,18 +10,51 @@ import * as path from "node:path";
 
 import type {
   DesktopLocale,
-  DesktopProxyMode,
   DesktopSettings,
   DesktopSidebarTranslucencyLevel,
   DesktopSidebarTranslucencyMaterial,
-  DesktopThemeMode,
   DesktopWindowBounds,
 } from "../shared/bridge.js";
+import {
+  CLIENT_CONFIG_SCHEMA_VERSION,
+  DEFAULT_UI_APPEARANCE,
+  normalizeUiAppearance,
+} from "./client-config-contract.js";
 import {
   normalizeDesktopNoProxy,
   normalizeDesktopProxyMode,
   normalizeDesktopProxyUrlSoft,
 } from "./network-proxy.js";
+
+const SCHEMA_VERSION_KEY = "__schemaVersion";
+
+const KNOWN_PERSISTED_KEYS: ReadonlySet<string> = new Set([
+  "controlUrl",
+  "theme",
+  "locale",
+  "windowBounds",
+  "localOnlyProfiles",
+  "trustedUpdateOrigins",
+  "updateAutoDownload",
+  "updateAllowPrerelease",
+  "openAtLogin",
+  "silentLaunch",
+  "keychainNoticeAcknowledged",
+  "allowDevTools",
+  "sidebarTranslucency",
+  "sidebarTranslucencyLevel",
+  "sidebarTranslucencyMaterial",
+  "serviceProxyMode",
+  "serviceProxyUrl",
+  "serviceProxyNoProxy",
+]);
+
+const RUNTIME_ONLY_KEYS: ReadonlySet<string> = new Set([
+  "defaultControlUrl",
+  "sidebarTranslucencySupported",
+  "loginItemSupported",
+  "loginItemRequiresApproval",
+]);
 
 export function normalizeControlUrl(raw: string): string {
   const value = raw.trim().replace(/\/+$/u, "");
@@ -35,9 +71,13 @@ export function normalizeControlUrl(raw: string): string {
   return value;
 }
 
-function normalizeTheme(value: unknown, fallback?: DesktopThemeMode): DesktopThemeMode | undefined {
-  if (value === "dark" || value === "light" || value === "system") return value;
-  return fallback;
+function normalizeControlUrlSoft(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  try {
+    return normalizeControlUrl(raw);
+  } catch {
+    return fallback;
+  }
 }
 
 function normalizeLocale(value: unknown, fallback?: DesktopLocale): DesktopLocale | undefined {
@@ -105,25 +145,82 @@ function normalizeOriginList(value: unknown): string[] | undefined {
   return [...new Set(normalized)];
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseSchemaVersion(raw: Record<string, unknown>): number {
+  const value = raw[SCHEMA_VERSION_KEY];
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
 export class SettingsStore {
   readonly file: string;
   readonly #defaults: DesktopSettings;
   #cache: DesktopSettings | undefined;
+  #schemaVersion: number = CLIENT_CONFIG_SCHEMA_VERSION;
+  /** Unknown fields captured from higher-version files (`__schemaVersion > 1`) so writes never drop them. */
+  #preservedUnknown: Record<string, unknown> = {};
 
   constructor(file: string, defaults: DesktopSettings) {
     this.file = file;
     this.#defaults = defaults;
   }
 
+  /** Schema version of the currently loaded settings file (defaults to `CLIENT_CONFIG_SCHEMA_VERSION`). */
+  get schemaVersion(): number {
+    if (!this.#cache) {
+      this.get();
+    }
+    return this.#schemaVersion;
+  }
+
   get(): DesktopSettings {
     if (this.#cache) return this.#cache;
-    let stored: Partial<DesktopSettings> = {};
+
+    let rawObj: Record<string, unknown> | null = null;
     try {
-      stored = JSON.parse(readFileSync(this.file, "utf8")) as Partial<DesktopSettings>;
+      const parsed: unknown = JSON.parse(readFileSync(this.file, "utf8"));
+      if (isPlainRecord(parsed)) {
+        rawObj = parsed;
+      }
     } catch {
-      stored = {};
+      rawObj = null;
     }
-    const theme = normalizeTheme(stored.theme, this.#defaults.theme);
+
+    let needsV0MigrationPersist = false;
+    let stored: Partial<DesktopSettings> = {};
+    this.#preservedUnknown = {};
+
+    if (rawObj !== null) {
+      const storedVersion = parseSchemaVersion(rawObj);
+      if (storedVersion > CLIENT_CONFIG_SCHEMA_VERSION) {
+        // Forward-compatibility / downgrade protection: skip migrations, retain higher schema version,
+        // and preserve unknown future top-level fields on disk without leaking them into DesktopSettings.
+        this.#schemaVersion = storedVersion;
+        for (const [k, v] of Object.entries(rawObj)) {
+          if (k !== SCHEMA_VERSION_KEY && !KNOWN_PERSISTED_KEYS.has(k) && !RUNTIME_ONLY_KEYS.has(k)) {
+            this.#preservedUnknown[k] = v;
+          }
+        }
+        stored = rawObj as Partial<DesktopSettings>;
+      } else if (storedVersion < CLIENT_CONFIG_SCHEMA_VERSION) {
+        // v0 -> v1 migration: normalize shared fields and strip any stray runtime-only flags.
+        this.#schemaVersion = CLIENT_CONFIG_SCHEMA_VERSION;
+        stored = rawObj as Partial<DesktopSettings>;
+        needsV0MigrationPersist = true;
+      } else {
+        this.#schemaVersion = CLIENT_CONFIG_SCHEMA_VERSION;
+        stored = rawObj as Partial<DesktopSettings>;
+      }
+    } else {
+      this.#schemaVersion = CLIENT_CONFIG_SCHEMA_VERSION;
+    }
+
+    const theme =
+      stored.theme !== undefined
+        ? normalizeUiAppearance(stored.theme, this.#defaults.theme ?? DEFAULT_UI_APPEARANCE)
+        : this.#defaults.theme;
     const locale = normalizeLocale(stored.locale, this.#defaults.locale);
     const windowBounds = normalizeBounds(stored.windowBounds ?? this.#defaults.windowBounds);
     const localOnlyProfiles = normalizeStringList(stored.localOnlyProfiles ?? this.#defaults.localOnlyProfiles);
@@ -178,9 +275,14 @@ export class SettingsStore {
       stored.serviceProxyNoProxy !== undefined
         ? normalizeDesktopNoProxy(stored.serviceProxyNoProxy)
         : this.#defaults.serviceProxyNoProxy;
-    this.#cache = {
-      controlUrl:
-        typeof stored.controlUrl === "string" ? stored.controlUrl : this.#defaults.controlUrl,
+    const controlUrl = needsV0MigrationPersist
+      ? normalizeControlUrlSoft(stored.controlUrl, this.#defaults.controlUrl)
+      : typeof stored.controlUrl === "string"
+        ? stored.controlUrl
+        : this.#defaults.controlUrl;
+
+    const resolved: DesktopSettings = {
+      controlUrl,
       ...(theme !== undefined ? { theme } : {}),
       ...(locale !== undefined ? { locale } : {}),
       ...(windowBounds !== undefined ? { windowBounds } : {}),
@@ -199,6 +301,15 @@ export class SettingsStore {
       ...(serviceProxyUrl !== undefined ? { serviceProxyUrl } : {}),
       ...(serviceProxyNoProxy !== undefined ? { serviceProxyNoProxy } : {}),
     };
+    this.#cache = resolved;
+
+    if (needsV0MigrationPersist) {
+      try {
+        this.#writeFile(resolved);
+      } catch {
+        // Read-only disk / permission error: serve migrated settings in memory without crashing.
+      }
+    }
     return this.#cache;
   }
 
@@ -209,7 +320,7 @@ export class SettingsStore {
       next.controlUrl = normalizeControlUrl(patch.controlUrl);
     }
     if (patch.theme !== undefined) {
-      const t = normalizeTheme(patch.theme);
+      const t = normalizeUiAppearance(patch.theme);
       if (t) next.theme = t;
     }
     if (patch.locale !== undefined) {
@@ -270,10 +381,8 @@ export class SettingsStore {
     delete next.sidebarTranslucencySupported;
     delete next.loginItemSupported;
     delete next.loginItemRequiresApproval;
-    mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
+
+    this.#writeFile(next);
     this.#cache = next;
     return next;
   }
@@ -281,6 +390,8 @@ export class SettingsStore {
   /** Clears persisted settings file (and any stale temp files) and returns factory defaults. */
   reset(): DesktopSettings {
     this.#cache = undefined;
+    this.#schemaVersion = CLIENT_CONFIG_SCHEMA_VERSION;
+    this.#preservedUnknown = {};
     rmSync(this.file, { force: true });
     const dir = path.dirname(this.file);
     const prefix = `${path.basename(this.file)}.`;
@@ -294,5 +405,17 @@ export class SettingsStore {
       // Directory may not exist yet.
     }
     return this.get();
+  }
+
+  #writeFile(settings: DesktopSettings): void {
+    const persisted: Record<string, unknown> = {
+      ...(this.#schemaVersion > CLIENT_CONFIG_SCHEMA_VERSION ? this.#preservedUnknown : {}),
+      ...settings,
+      [SCHEMA_VERSION_KEY]: this.#schemaVersion,
+    };
+    mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, this.file);
   }
 }

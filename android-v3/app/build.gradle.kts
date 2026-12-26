@@ -169,8 +169,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
     implementation("com.google.zxing:core:3.5.3")
-    // Kyant backdrop: blurred / refracting glass over hardware-layer WebView; shapes gives continuous-curvature corners matching iOS.
-    implementation("io.github.kyant0:backdrop:2.0.1")
+    // G2 continuous-curvature shapes matching iOS (Liquid Glass backdrop pipeline lives natively in :ui-kit).
     implementation("io.github.kyant0:shapes:1.2.1")
     // JPush SDK (strictly privacy-consent-gated & lazy-initialized via AndroidJPushTokenProvider; NEVER in Application.onCreate).
     implementation("cn.jiguang.sdk:jpush:6.3.1")
@@ -178,6 +177,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
 
 // Guard Release builds against accidentally shipping the placeholder HTML without building web-v3 out-mobile/.

@@ -13,6 +13,7 @@ import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.PairedClientInfo
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.TunnelIssuer
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -88,10 +89,13 @@ class DeviceSharingTest {
             override suspend fun openTunnel(deviceId: String, e2eKey: String?) = error("unused")
         }
         val longName = "  " + "A".repeat(80) + "  "
+        val poolScope = dev.agentsanywhere.v3.core.scope.Scope.root("share-meta-test")
         val pool = DeviceTunnelPool(
             issuer = dummyIssuer,
             trustStore = TrustStore(store),
             identityStore = ClientIdentityStore(store),
+            clock = FakeClockService(),
+            ownerScope = poolScope,
             userDisplayNameProvider = { longName },
         )
         val meta = pool.clientMetadata()
@@ -102,6 +106,8 @@ class DeviceSharingTest {
             issuer = dummyIssuer,
             trustStore = TrustStore(store),
             identityStore = ClientIdentityStore(store),
+            clock = FakeClockService(),
+            ownerScope = poolScope,
             userDisplayNameProvider = { "   " },
         )
         assertNull(blankPool.clientMetadata()[DeviceTunnelPool.CLIENT_USER_NAME_METADATA_KEY])

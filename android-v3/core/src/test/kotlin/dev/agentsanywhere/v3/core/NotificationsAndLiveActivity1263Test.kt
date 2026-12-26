@@ -27,6 +27,8 @@ import dev.agentsanywhere.v3.core.push.PendingPushDestinationQueue
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.PushPayloadParser
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -139,6 +141,7 @@ class NotificationsAndLiveActivity1263Test {
                 "legacy_without_event_id_uses_time_window" -> {
                     val windowSec = vec["window_seconds"].int!!
                     val dedup = NotificationEventDedup(
+                        clockService = FakeClockService(initialNowMs = 1_000_000L),
                         eventIdTtlMs = 900_000L,
                         legacyWindowMs = windowSec * 1_000L,
                     )
@@ -204,9 +207,9 @@ class NotificationsAndLiveActivity1263Test {
                 }
 
                 "manual_interrupt_suppresses_completion_and_error" -> {
-                    val clock = AtomicLong(5_000_000L)
+                    val fakeClock = FakeClockService(initialNowMs = 5_000_000L)
                     val tracker = SessionWatchNotificationTracker()
-                    val interrupts = ManualInterruptTracker(nowMs = { clock.get() })
+                    val interrupts = ManualInterruptTracker(clock = fakeClock)
 
                     tracker.onSessionsSnapshot("dev_1", listOf(makeSession("s1", "running")))
                     interrupts.markInterrupted("dev_1", "s1")
@@ -583,7 +586,7 @@ class NotificationsAndLiveActivity1263Test {
                 }
             }
 
-            val client = ControlHttpClient(server.url("/").toString().trimEnd('/'))
+            val client = ControlHttpClient(server.url("/").toString().trimEnd('/'), httpService = OkHttpService())
 
             // 1. Modern server accepts full preferences on both /push/preferences and /push/token
             val updated = assertNotNull(

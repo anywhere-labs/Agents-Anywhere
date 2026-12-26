@@ -16,7 +16,7 @@ private enum QRLoginRoute: Hashable {
 }
 
 struct QRCodeLoginView: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
     var initialDebugPayloadJSON: String? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -37,7 +37,7 @@ struct QRCodeLoginView: View {
                 switch route {
                 case .confirm(let payload):
                     QRConfirmStepView(
-                        model: model,
+                        workspace: workspace,
                         payload: payload,
                         onCancel: { dismiss() },
                         onWaiting: { secret in
@@ -46,7 +46,7 @@ struct QRCodeLoginView: View {
                     )
                 case .waiting(let payload, let requestSecret):
                     QRWaitingStepView(
-                        model: model,
+                        workspace: workspace,
                         payload: payload,
                         requestSecret: requestSecret,
                         onCancel: { dismiss() },
@@ -69,7 +69,7 @@ struct QRCodeLoginView: View {
                         isEnteringWorkspace = true
                         Task {
                             dismiss()
-                            await model.enterSignedInWorkspace()
+                            await workspace.enterSignedInWorkspace()
                         }
                     }
                     .navigationBarBackButtonHidden(true)
@@ -198,7 +198,7 @@ private struct QRClaimSafariSheet: UIViewControllerRepresentable {
 }
 
 private struct QRConfirmStepView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
     @Environment(\.colorScheme) private var colorScheme
 
     let payload: MobileLoginPayload
@@ -283,7 +283,7 @@ private struct QRConfirmStepView: View {
         isRequesting = true
         defer { isRequesting = false }
         do {
-            let secret = try await model.requestMobileQRLogin(payload: payload)
+            let secret = try await workspace.requestMobileQRLogin(payload: payload)
             if !Task.isCancelled {
                 onWaiting(secret)
             }
@@ -296,7 +296,7 @@ private struct QRConfirmStepView: View {
 }
 
 private struct QRWaitingStepView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
     @Environment(\.colorScheme) private var colorScheme
 
     let payload: MobileLoginPayload
@@ -372,7 +372,7 @@ private struct QRWaitingStepView: View {
     private func pollApprovalOnce() async -> Bool {
         let status: MobileLoginStatusResponse
         do {
-            status = try await model.pollMobileQRLoginStatus(payload: payload, requestSecret: requestSecret)
+            status = try await workspace.pollMobileQRLoginStatus(payload: payload, requestSecret: requestSecret)
         } catch {
             alertMessage = error.localizedDescription
             return false
@@ -404,7 +404,7 @@ private struct QRWaitingStepView: View {
         isFinishing = true
         statusText = "正在完成登录…"
         do {
-            try await model.exchangeMobileQRLogin(
+            try await workspace.exchangeMobileQRLogin(
                 payload: payload,
                 requestSecret: requestSecret,
                 activateImmediately: false

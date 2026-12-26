@@ -984,10 +984,10 @@ test("contracts/aa-v3/sas-vectors.json deterministic test vectors match framing 
 // 7. DeviceGate — caller resolution, LocalMesh vs RemoteMesh, normal-mode MCP & control-plane rules
 // ---------------------------------------------------------------------------
 
-test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, and normal-mode MCP/control-plane rules", async (t) => {
+function setupDeviceGateFixture(t: test.TestContext, opts?: { mode?: "normal" | "encrypted"; allowMcp?: boolean }) {
   const { stateDb, profileId } = makeStateDbWithProfile(t, {
-    mode: "normal",
-    allowMcp: false,
+    mode: opts?.mode ?? "normal",
+    allowMcp: opts?.allowMcp ?? false,
   });
   const pairedPub = Buffer.alloc(32, 0x99).toString("base64url");
   stateDb.upsertPairedClient({
@@ -996,15 +996,19 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     clientLabel: "Work iPad",
     platform: "ipados",
   });
-
   const gate = new DeviceGate({ stateDb });
   t.after(() => gate.dispose());
-
   const localInterceptor = gate.createLocalInterceptor();
   const remoteInterceptor = gate.createRemoteInterceptor();
   const okNext = async () => "ok";
+  const sealedTunnel: Tunnel = { id: "tun-e2e", principal: "user-1", scopes: [], sealed: true };
+  const plainTunnel: Tunnel = { id: "tun-plain", principal: "web:user-1", scopes: [], sealed: false };
+  return { stateDb, profileId, pairedPub, gate, localInterceptor, remoteInterceptor, okNext, sealedTunnel, plainTunnel };
+}
 
-  // --- resolveCaller across all 6 CallerKind variants ---
+test("DeviceGate.resolveCaller maps all 6 CallerKind variants accurately", (t) => {
+  const { stateDb, pairedPub, gate, sealedTunnel, plainTunnel } = setupDeviceGateFixture(t);
+
   const machineId = stateDb.getMachineId();
   const localAdminCaller = gate.resolveCaller(
     "local",
@@ -1028,7 +1032,6 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   assert.equal(localClientCaller.kind, "local_client");
   assert.equal(localClientCaller.clientId, `local:${machineId}`);
 
-  const sealedTunnel: Tunnel = { id: "tun-e2e", principal: "user-1", scopes: [], sealed: true };
   const e2eCaller = gate.resolveCaller(
     "remote",
     makeMockCtx({
@@ -1048,7 +1051,6 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
   assert.equal(e2eCaller.clientId, `e2e:${pairedPub}`);
   assert.equal(e2eCaller.label, "Work iPad");
 
-  const plainTunnel: Tunnel = { id: "tun-plain", principal: "web:user-1", scopes: [], sealed: false };
   const plainCaller = gate.resolveCaller(
     "remote",
     makeMockCtx({ service: AAP_MESHCALL_SESSIONS_SERVICE, method: "get_sessions", tunnel: plainTunnel }),
@@ -1083,6 +1085,10 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     makeMockCtx({ service: "aa.v3.DeviceAdmin", method: "ping", tokenPrincipal: "control:server" }),
   );
   assert.equal(controlCaller.kind, "control_plane");
+});
+
+test("DeviceGate enforces LocalMesh/RemoteMesh service isolation and AsyncLocalStorage caller propagation", async (t) => {
+  const { localInterceptor, remoteInterceptor, okNext, plainTunnel } = setupDeviceGateFixture(t);
 
   // --- LocalMesh rules ---
   assert.equal(
@@ -1187,8 +1193,11 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     (observedRemoteCaller as { clientId?: string } | undefined)?.clientId,
     "principal:web:user-1",
   );
+});
 
-  // --- RemoteMesh normal mode (allowMcp = false) ---
+test("DeviceGate normal-mode allowMcp=false allows control summaries and blocks MCP/mutating calls", async (t) => {
+  const { remoteInterceptor, okNext } = setupDeviceGateFixture(t, { mode: "normal", allowMcp: false });
+
   // Control-plane read-only summary methods permitted even when allowMcp === false
   for (const [svc, method] of [
     [AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions"],
@@ -1298,13 +1307,10 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
       ),
     (err: unknown) => err instanceof MeshCallError && err.reason === "mcp_forbidden",
   );
+});
 
-  // --- Enable allowMcp = true on normal mode ---
-  const currentProfile = stateDb.getProfile(profileId)!;
-  stateDb.upsertProfileBinding(profileId, currentProfile.serverUrl, currentProfile.userId, {
-    ...currentProfile.binding!,
-    allowMcp: true,
-  });
+test("DeviceGate normal-mode allowMcp=true permits scoped MCP tools while keeping admin/stream/control boundaries", async (t) => {
+  const { remoteInterceptor, okNext } = setupDeviceGateFixture(t, { mode: "normal", allowMcp: true });
 
   // MCP now allowed on AAP Agents/Sessions, permitted Device file/drive methods, and non-stream Terminal methods
   for (const [svc, method] of [
@@ -1372,14 +1378,15 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
       (err: unknown) => err instanceof MeshCallError && err.reason === "mcp_forbidden",
     );
   }
+});
 
-  // --- RemoteMesh encrypted mode with allowMcp = true (loopback Local MCP opted in) ---
-  // Cloud MCP & control_plane fanout MUST STILL be rejected with e2e_peer_required!
-  stateDb.upsertProfileBinding(profileId, currentProfile.serverUrl, currentProfile.userId, {
-    ...currentProfile.binding!,
+test("DeviceGate encrypted mode refuses remote MCP/control fanout even with allowMcp=true and authorizeE2EPeer enforces Noise_IK allowlist", async (t) => {
+  const { stateDb, profileId, pairedPub, gate, remoteInterceptor, okNext, sealedTunnel } = setupDeviceGateFixture(t, {
     mode: "encrypted",
     allowMcp: true,
   });
+
+  // Cloud MCP & control_plane fanout MUST STILL be rejected with e2e_peer_required!
   for (const [svc, method, principal] of [
     [AAP_MESHCALL_SESSIONS_SERVICE, "get_sessions", "mcp:client-1"],
     [AAP_MESHCALL_AGENTS_SERVICE, "get_agents", "mcp:client-1"],
@@ -1397,11 +1404,6 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
       (err: unknown) => err instanceof PermissionDeniedError && err.reason === "e2e_peer_required",
     );
   }
-  stateDb.upsertProfileBinding(profileId, currentProfile.serverUrl, currentProfile.userId, {
-    ...currentProfile.binding!,
-    mode: "normal",
-    allowMcp: true,
-  });
 
   // --- authorizeE2EPeer unit checks (IKpsk2 & NK refused, paired IK accepted + lastSeenAt touched) ---
   assert.equal(

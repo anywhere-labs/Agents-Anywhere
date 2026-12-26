@@ -48,6 +48,7 @@ import dev.agentsanywhere.v3.core.lan.LanProbeOptions
 import dev.agentsanywhere.v3.core.lan.LanProbeResult
 import dev.agentsanywhere.v3.core.lan.LanRelayedMeshCallRpc
 import dev.agentsanywhere.v3.core.lan.LanRelayedPeerEntry
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
@@ -63,21 +64,22 @@ import io.github.t4wefan.meshcall.PermissionDeniedException
 import io.github.t4wefan.meshcall.Router
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import dev.agentsanywhere.v3.core.services.ClockService
 import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
@@ -274,16 +276,19 @@ class DeviceTunnelPool(
     private val issuer: TunnelIssuer,
     private val trustStore: TrustStore,
     private val identityStore: ClientIdentityStore,
+    private val clock: ClockService,
+    internal val ownerScope: Scope,
     private val okHttpClient: OkHttpClient? = null,
     private val meshFactory: ((String, MeshOptions) -> Mesh)? = null,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val userDisplayNameProvider: () -> String? = { null },
     private val lanRouteResolver: LanDeviceRouteResolver? = null,
     private val lanHttpClient: LanHttpClient? = null,
     private val lanProber: LanEndpointProber? = null,
     private val lanMeshHttpClient: OkHttpClient? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onConnectionResult: ((connection: String, outcome: String, latencyMs: Long, error: Throwable?) -> Unit)? = null,
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     data class PooledTunnel(
         val id: String = UUID.randomUUID().toString(),
         val rpc: MeshCallRpc,
@@ -291,7 +296,7 @@ class DeviceTunnelPool(
         private val closableMesh: Mesh? = rpc as? Mesh,
     ) {
         val mesh: Mesh get() = closableMesh ?: error("Relayed tunnel has no direct Mesh instance")
-        val isRelayed: Boolean get() = closableMesh == null
+        val isRelayed: Boolean get() = info.relayedViaHostId != null
 
         fun isExpiringSoon(now: Long, marginMs: Long = TUNNEL_FRESH_MARGIN_MS): Boolean =
             info.expiresAtMs - now <= marginMs
@@ -305,7 +310,8 @@ class DeviceTunnelPool(
     }
 
     private val stateMutex = Mutex()
-    private val connectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val connectScope: Scope =
+        if (ownerScope.isLive) ownerScope.fork("tunnel-pool", dispatcher = ioDispatcher) else ownerScope
     private val pool = HashMap<String, PooledTunnel>()
     private val opening = HashMap<String, Pair<String, Deferred<PooledTunnel>>>()
     private val generation = HashMap<String, Long>()
@@ -314,6 +320,12 @@ class DeviceTunnelPool(
     private val verifyingPairingDevices = ConcurrentHashMap.newKeySet<String>()
     private val clientRevokedListeners = CopyOnWriteArraySet<(String) -> Unit>()
     private val reportedRelayedTunnelIds = ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        ownerScope.effect {
+            withContext(ioDispatcher) { closeAll() }
+        }
+    }
 
     /** Test-only override to supply deterministic fake [PooledTunnel] instances without real sockets. */
     @Volatile
@@ -467,9 +479,12 @@ class DeviceTunnelPool(
             if (forceRefresh) {
                 generation[deviceId] = (generation[deviceId] ?: 0L) + 1L
             }
+            if (connectScope.isDisposed) {
+                throw CancellationException("DeviceTunnelPool ownerScope \"${ownerScope.name}\" is disposed")
+            }
             val startGen = generation[deviceId] ?: 0L
             val opId = UUID.randomUUID().toString()
-            val created = connectScope.async {
+            val created = connectScope.coroutineScope.async(ioDispatcher) {
                 val opened = try {
                     openTunnelNetwork(deviceId).also {
                         staleToRetireAfterOpen?.let { old -> retireAsync(old) }
@@ -647,7 +662,9 @@ class DeviceTunnelPool(
     }
 
     private suspend fun openDirectLanTunnel(record: LanPeerRecord): PooledTunnel {
-        val http = lanHttpClient ?: LanHttpClient()
+        val http = requireNotNull(lanHttpClient) {
+            "LanHttpClient must be injected into DeviceTunnelPool when direct LAN routing is used"
+        }
         val prober = lanProber ?: LanEndpointProber(http)
         val deviceId = record.peerDeviceId
         val probe = prober.probe(
@@ -763,7 +780,7 @@ class DeviceTunnelPool(
         }
     }
 
-    private fun isRefreshableTunnelError(err: Throwable, pooled: PooledTunnel): Boolean {
+    internal fun isRefreshableTunnelError(err: Throwable, pooled: PooledTunnel): Boolean {
         if (pooled.info.encrypted && isClientRevokedError(err, pooled.info.deviceId, pooled.info.pinnedPub)) {
             return false
         }
@@ -1042,6 +1059,12 @@ class DeviceTunnelPool(
 
     // ── Direct Typed Accessors (prefer `with*` for unary calls; streams use these directly) ──
 
+    /**
+     * Returns a standard [MeshCallRpc] bound to [deviceId] backed by this tunnel pool
+     * (with transparent stale-tunnel refresh, anti-downgrade, and revocation enforcement).
+     */
+    fun deviceRpc(deviceId: String): MeshCallRpc = TunnelDeviceRpc(this, deviceId)
+
     suspend fun aapAgents(deviceId: String): AapAgentsClient =
         AapAgentsClient(tunnel(deviceId).rpc.withOptions(clientCallOptions()), deviceId)
 
@@ -1288,7 +1311,15 @@ class DeviceTunnelPool(
     }
 
     private fun retireAsync(pooled: PooledTunnel) {
-        connectScope.launch { runCatching { pooled.close() } }
+        if (connectScope.isLive) {
+            runCatching {
+                connectScope.launch(ioDispatcher) { runCatching { pooled.close() } }
+            }.onFailure {
+                runCatching { pooled.close() }
+            }
+        } else {
+            runCatching { pooled.close() }
+        }
     }
 
     /** Builds standard MeshCall client metadata (`aa-client-platform` + `aa-client-user-name` <= 64 chars). */

@@ -12,13 +12,20 @@
 
 - 修复 Codex 桌面端远程控制桥接容易断连、断连后打开对话长时间转圈卡死及对面新开对话无法实时同步的问题：升级本地 `codex-bridge` 至 `0.2.1`（持久化绑定并在失效时自动触发重注册、重连秒替半开旧连接、非阻塞转发避免误杀心跳、支持多端并存不互踢），桌面桥接假死或超时时自动摘除并降级至本机服务秒开历史且补齐首帧超时保护，同时在对话列表订阅期间主动重连桥接并监听本地变更，实现 Codex Desktop / CLI 与 Agents Anywhere 间新开、改名与归档对话的双向实时同步。（[#1398](https://github.com/anywhere-labs/Agents-Anywhere/pull/1398)）
 
+### Web 与 Desktop 界面
+
+- 大幅提升桌面端与网页端冷启动、侧边栏动画及多设备场景下的界面流畅度：合并启动期会话更新并避免重复写入本机离线缓存，改为按设备独立启停监听（单台设备离线或切换连接线路不再打断其他设备），减少侧边栏与右侧详情栏不必要的整树重绘。（[#1365](https://github.com/anywhere-labs/Agents-Anywhere/pull/1365)、[#1366](https://github.com/anywhere-labs/Agents-Anywhere/pull/1366)、[#1368](https://github.com/anywhere-labs/Agents-Anywhere/pull/1368)、[#1402](https://github.com/anywhere-labs/Agents-Anywhere/pull/1402)）
+- 下线旧版实验性内置「Orches 聊天助手」界面，多 Agent 编排统一通过 `orches` 命令行、MCP 与官方 Agent Skill 完成，同时完整保留「模型网关」、Tokens Anywhere 账号连接与云端同步密码能力。（[#1367](https://github.com/anywhere-labs/Agents-Anywhere/pull/1367)）
+
 ### iOS
 
 - 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过系统内置浏览器打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+- 补齐端到端加密设备的公钥一致性校验并修正局域网连接下的误判降级提示；在关闭或切换内嵌面板页面时立即取消在途请求，避免旧页面请求持续占用连接或晚到干扰新页面。（[#1383](https://github.com/anywhere-labs/Agents-Anywhere/pull/1383)、[#1394](https://github.com/anywhere-labs/Agents-Anywhere/pull/1394)）
 
 ### Android
 
 - 修复手机端在「模型网关」或设备 Agent 登录弹窗中连接 Tokens Anywhere 时必然报错的问题：改由服务端代为发起设备授权码流程并通过 Chrome Custom Tabs 打开授权页，支持一键复制验证码、返回应用自动完成连接，并将充值与外部授权链接统一交由系统浏览器打开。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
+- 在关闭或切换内嵌面板页面时立即取消在途请求，避免旧页面请求持续占用连接或晚到干扰新页面。（[#1378](https://github.com/anywhere-labs/Agents-Anywhere/pull/1378)）
 
 ## 3.0.1（2026-12-22）
 

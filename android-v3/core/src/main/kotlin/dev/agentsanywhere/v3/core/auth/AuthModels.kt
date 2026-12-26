@@ -61,7 +61,7 @@ data class UserView(
 /**
  * Resolves a raw avatar reference (absolute `http(s)://` URL or server-relative path like `/avatars/...`)
  * against [serverUrl], rejecting non-HTTP schemes (`javascript:`, `file:`, `data:`, etc.).
- * Mirrors iOS `AppModel.currentUserAvatarURL` and Web `UserAvatar`.
+ * Mirrors iOS `WorkspaceStore.currentUserAvatarURL` and Web `UserAvatar`.
  */
 fun resolveUserAvatarUrl(raw: String?, serverUrl: String? = null): String? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null

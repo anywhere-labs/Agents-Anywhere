@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { enableStrictMode, makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 import {
   contractWarnings,
@@ -26,19 +26,62 @@ import { StateDb } from "../src/storage/state-db.js";
 
 const INSTANCE_ID = "dev-s2b-1";
 
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+async function createDeviceRpcHarness(t: test.TestContext, prefix: string) {
+  enableStrictMode(t);
+  const dataDir = makeTempDir(t, `${prefix}-data-`);
+  const workDir = makeTempDir(t, `${prefix}-work-`);
+  const stateDb = new StateDb(dataDir);
+  t.after(() => stateDb.close());
 
-function enableStrictMode(t: test.TestContext): void {
-  const prev = process.env.MESHCALL_STRICT;
-  process.env.MESHCALL_STRICT = "1";
-  t.after(() => {
-    if (prev === undefined) delete process.env.MESHCALL_STRICT;
-    else process.env.MESHCALL_STRICT = prev;
+  const revokedHooks: Array<{ clientPubKey: string; profileId: string }> = [];
+  const changedSessionIds: string[] = [];
+
+  const resolveCaller = (ctx: RpcContext): CallerIdentity => {
+    if (ctx.metadata["x-caller-kind"] === "mcp") {
+      return { surface: "remote", kind: "mcp", clientId: "principal:mcp-bot" };
+    }
+    return { surface: "local", kind: "local_client", clientId: "local:test" };
+  };
+
+  const deviceSvc = new DeviceService({
+    stateDb,
+    dataDir,
+    connectorVersion: "3.0.0-test",
+    deviceName: "TestMac",
+    resolveCaller,
+    onRevokeClient: (clientPubKey, profileId) => {
+      revokedHooks.push({ clientPubKey, profileId });
+    },
+    onSessionMetaChanged: (sessionId) => {
+      changedSessionIds.push(sessionId);
+    },
   });
+
+  const router = await LocalRouter.start({ port: 0 });
+  const serverMesh = new Mesh(router).mount(deviceSvc, {
+    instanceId: INSTANCE_ID,
+    accessLog: false,
+    strict: true,
+  });
+  const serving = await serverMesh.startServing({
+    instanceId: INSTANCE_ID,
+    accessLog: false,
+    strict: true,
+  });
+  const clientMesh = await Mesh.connect(router);
+  t.after(async () => {
+    await clientMesh.close().catch(() => undefined);
+    await serving[Symbol.asyncDispose]().catch(() => undefined);
+    await router.stop().catch(() => undefined);
+  });
+
+  const call = <Req, Res>(method: string, req: Req, metadata?: Record<string, string>) =>
+    clientMesh.unary<Req, Res>("aa.v3.Device", method, req, {
+      instance: INSTANCE_ID,
+      ...(metadata ? { metadata } : {}),
+    });
+
+  return { dataDir, workDir, stateDb, deviceSvc, call, revokedHooks, changedSessionIds };
 }
 
 test("LogsService list & watch stream with filtering, pagination, and abort cleanup under MESHCALL_STRICT=1", { timeout: 20_000 }, async (t) => {
@@ -127,37 +170,8 @@ test("LogsService list & watch stream with filtering, pagination, and abort clea
   assert.equal(internalSubs.size, 0);
 });
 
-test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git, attachments, drive fetch, and paired client revoke", { timeout: 30_000 }, async (t) => {
-  enableStrictMode(t);
-  const dataDir = makeTempDir(t, "aa-s2b-device-data-");
-  const workDir = makeTempDir(t, "aa-s2b-device-work-");
-
-  const stateDb = new StateDb(dataDir);
-  t.after(() => stateDb.close());
-
-  const revokedHooks: Array<{ clientPubKey: string; profileId: string }> = [];
-  const changedSessionIds: string[] = [];
-
-  const resolveCaller = (ctx: RpcContext): CallerIdentity => {
-    if (ctx.metadata["x-caller-kind"] === "mcp") {
-      return { surface: "remote", kind: "mcp", clientId: "principal:mcp-bot" };
-    }
-    return { surface: "local", kind: "local_client", clientId: "local:test" };
-  };
-
-  const deviceSvc = new DeviceService({
-    stateDb,
-    dataDir,
-    connectorVersion: "3.0.0-test",
-    deviceName: "TestMac",
-    resolveCaller,
-    onRevokeClient: (clientPubKey, profileId) => {
-      revokedHooks.push({ clientPubKey, profileId });
-    },
-    onSessionMetaChanged: (sessionId) => {
-      changedSessionIds.push(sessionId);
-    },
-  });
+test("DeviceService info, settings update, strict contract, and MCP write rejection", { timeout: 20_000 }, async (t) => {
+  const { workDir, deviceSvc, call } = await createDeviceRpcHarness(t, "aa-s2b-info");
 
   assert.equal(contractWarnings(DeviceService).length, 0);
   const contractJson = renderContract([deviceSvc]);
@@ -165,26 +179,6 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.ok(contractJson.includes('"DeviceInfo"'));
   assert.ok(contractJson.includes('"SavedFileResponse"'));
 
-  await using router = await LocalRouter.start({ port: 0 });
-  const serverMesh = new Mesh(router).mount(deviceSvc, {
-    instanceId: INSTANCE_ID,
-    accessLog: false,
-    strict: true,
-  });
-  await using _serving = await serverMesh.startServing({
-    instanceId: INSTANCE_ID,
-    accessLog: false,
-    strict: true,
-  });
-  await using clientMesh = await Mesh.connect(router);
-
-  const call = <Req, Res>(method: string, req: Req, metadata?: Record<string, string>) =>
-    clientMesh.unary<Req, Res>("aa.v3.Device", method, req, {
-      instance: INSTANCE_ID,
-      ...(metadata ? { metadata } : {}),
-    });
-
-  // 1. Device info & settings
   const initialInfo = await call<Record<string, never>, {
     device_id: string;
     device_name: string;
@@ -239,8 +233,11 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.equal(renamedInfo.node_version, process.version);
   assert.equal(typeof renamedInfo.uptime_seconds, "number");
   assert.equal(renamedInfo.max_rpc_file_bytes, MAX_ATTACHMENT_BYTES);
+});
 
-  // 2. Projects: ensure, update, recent vs manual reorder, archive, delete
+test("DeviceService projects: ensure dedup, recent vs manual reorder, pin, archive, and delete", { timeout: 20_000 }, async (t) => {
+  const { workDir, call } = await createDeviceRpcHarness(t, "aa-s2b-projects");
+
   const projA = await call<{ cwd: string; name?: string }, { id: string; name: string; sort_key: string }>(
     "ensure_project",
     { cwd: path.join(workDir, "alpha"), name: "Alpha" },
@@ -262,7 +259,6 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     { cwd: path.join(workDir, "gamma"), name: "Gamma" },
   );
 
-  // In `recent` mode, most recently updated comes first: C, B, A
   const recentList = await call<{ sort_mode?: string }, { projects: Array<{ id: string }> }>(
     "list_projects",
     { sort_mode: "recent" },
@@ -272,7 +268,6 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     [projC.id, projB.id, projA.id],
   );
 
-  // In `manual` mode initially: C, B, A (newly created projects always start at the top)
   const manualList1 = await call<{ sort_mode?: string }, { projects: Array<{ id: string }> }>(
     "list_projects",
     { sort_mode: "manual" },
@@ -282,7 +277,6 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     [projC.id, projB.id, projA.id],
   );
 
-  // Reorder C between B and A -> manual order becomes B, C, A
   await call("reorder_project", { id: projC.id, prev_id: projB.id, next_id: projA.id });
   const manualList2 = await call<{ sort_mode?: string }, { projects: Array<{ id: string }> }>(
     "list_projects",
@@ -293,7 +287,6 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     [projB.id, projC.id, projA.id],
   );
 
-  // Pin B -> B jumps to top in BOTH modes; archive A -> excluded unless include_archived
   await call("update_project", { id: projB.id, pinned: true, name: "Beta Pinned" });
   await call("update_project", { id: projA.id, archived: true });
   const activeProjects = await call<
@@ -310,8 +303,10 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     id: projA.id,
   });
   assert.equal(deleted.deleted, true);
+});
 
-  // 3. Symmetrical FS: list (show_hidden), write (utf8 & base64), read (utf8, base64, 5 MiB cap)
+test("DeviceService symmetrical FS: list, write, chunked 5 MiB read, fs_mkdir, and workspace attachments", { timeout: 20_000 }, async (t) => {
+  const { workDir, call } = await createDeviceRpcHarness(t, "aa-s2b-fs");
   const fsDir = path.join(workDir, "fs-test");
   await call("fs_write", {
     file_path: path.join(fsDir, "hello.txt"),
@@ -435,8 +430,13 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   });
   assert.ok(savedWorkspaceAttachment.path.startsWith(path.join(fsDir, ".agents-anywhere", "attachments", "sess-1")));
   assert.equal(savedWorkspaceAttachment.size_bytes, 14);
+});
 
-  // 4. Real git init -> git_status & git_diff (staged & unstaged)
+test("DeviceService Git status & diff (staged, unstaged, and non-repo dirs)", { timeout: 20_000 }, async (t) => {
+  const { workDir, call } = await createDeviceRpcHarness(t, "aa-s2b-git");
+  const fsDir = path.join(workDir, "non-repo");
+  await call("fs_write", { file_path: path.join(fsDir, "hello.txt"), content: "plain\n" });
+
   const repoDir = path.join(workDir, "git-repo");
   await call("fs_write", { file_path: path.join(repoDir, "a.txt"), content: "v1\n" });
   const gitEnv = {
@@ -507,8 +507,11 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
   assert.equal(nonRepoStagedDiff.is_repo, false);
   assert.equal(nonRepoStagedDiff.diff, "");
   assert.equal(nonRepoStagedDiff.bytes, 0);
+});
 
-  // 5. save_attachment (sanitization, 0600 permissions, <= 8 MiB cap)
+test("DeviceService save_attachment (sanitization, 0600, 8 MiB cap) and fetch_drive_file (plain, AES-256-GCM, integrity)", { timeout: 20_000 }, async (t) => {
+  const { dataDir, call } = await createDeviceRpcHarness(t, "aa-s2b-transfers");
+
   const payload = Buffer.from("attachment-hello-world", "utf8");
   const saved = await call<
     { filename: string; data_base64: string; session_id?: string },
@@ -660,8 +663,11 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
       err.code === "failed_precondition" &&
       err.details?.reason === "integrity_failed",
   );
+});
 
-  // 7. Paired clients list + revoke hook
+test("DeviceService paired clients list/revoke and workbench session metadata overlays", { timeout: 20_000 }, async (t) => {
+  const { workDir, stateDb, call, revokedHooks, changedSessionIds } = await createDeviceRpcHarness(t, "aa-s2b-overlays");
+
   const profileId = "prof-test-1";
   stateDb.upsertProfileBinding(profileId, "https://aa.example.com", "user-1", {
     enrollOnline: true,
@@ -885,16 +891,10 @@ test("Device/watch streams initial snapshot, settings updates, project mutations
     }
   })();
 
-  const waitFor = async (predicate: () => boolean, label: string) => {
-    const deadline = Date.now() + 3_000;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise((r) => setTimeout(r, 15));
-    }
-    assert.fail(`timed out waiting for ${label}; got ${JSON.stringify(events.map((e) => e.type))}`);
-  };
+  const waitForWatch = (predicate: () => boolean, label: string) =>
+    waitFor(predicate, `${label} (got ${JSON.stringify(events.map((e) => e.type))})`, 3_000);
 
-  await waitFor(() => events.some((e) => e.type === "snapshot"), "initial snapshot");
+  await waitForWatch(() => events.some((e) => e.type === "snapshot"), "initial snapshot");
   assert.equal(events[0]?.type, "snapshot");
   assert.equal(events[0]?.info?.device_name, "Watch Mac");
   assert.deepEqual(events[0]?.projects, []);
@@ -906,7 +906,7 @@ test("Device/watch streams initial snapshot, settings updates, project mutations
     { cwd: path.join(workDir, "alpha"), name: "Alpha" },
     { instance: "dev-watch-1" },
   );
-  await waitFor(
+  await waitForWatch(
     () => events.some((e) => e.type === "projects_updated" && e.projects?.some((p) => p.id === proj.id)),
     "projects_updated after ensure_project",
   );

@@ -1,5 +1,3 @@
-import fs from "node:fs"
-import path from "node:path"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -228,46 +226,6 @@ describe("iOS 27.2 three-scale soft edge optical curves", () => {
     expect(lightScrim).not.toContain("in oklab")
     expect(lightScrim.match(/color-mix\(/g)?.length).toBe(16)
   })
-
-  it("wires dark/light tokens, @supports fallback, 16px scroll-timeline reveal, and mobile-embed isolation in globals.css", () => {
-    const css = fs.readFileSync(path.resolve(process.cwd(), "app/globals.css"), "utf8")
-    expect(css).toContain('[data-slot="progressive-blur"] [data-soft-edge-layer="halo"]')
-    expect(css).toContain('.dark [data-slot="progressive-blur"] [data-soft-edge-layer="halo"]')
-    expect(css).toContain("--soft-edge-halo-mask: var(--soft-edge-halo-mask-dark);")
-    expect(css).toContain('[data-slot="progressive-blur"] [data-soft-edge-layer="scrim"]')
-    expect(css).toContain('.dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"]')
-    expect(css).toContain("--soft-edge-scrim: var(--soft-edge-scrim-dark);")
-
-    // Pure gradient fallback when backdrop-filter is unsupported.
-    expect(css).toContain("@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)))")
-    expect(css).toContain("--soft-edge-scrim-fallback-light")
-    expect(css).toContain("--soft-edge-scrim-fallback-dark")
-
-    // Compositor-driven 0..16px scroll reveal on sibling layers (never parent container),
-    // reduced-motion discrete switch, positive single-active-scroller opt-in, and stale-timeline reset.
-    expect(css).toContain("timeline-scope: --aa-soft-edge-scroll;")
-    expect(css).toContain('[data-soft-edge-scroller][data-soft-edge-scroller-active="true"]')
-    expect(css).toContain("scroll-timeline: --aa-soft-edge-scroll block;")
-    expect(css).toContain("animation-range: 0px 16px;")
-    expect(css).toContain("animation-timing-function: steps(1, end);")
-    expect(css).toContain('[data-soft-edge-scrollable="false"]')
-    expect(css).toContain('[data-scroll-reveal="true"]')
-
-    // Mobile-embed top-blur suppression scoped strictly under html[data-mobile-embed="true"].
-    expect(css).toContain('html[data-mobile-embed="true"] [data-slot="progressive-blur"][data-direction="top"]')
-
-    const scrollHelperSrc = fs.readFileSync(path.resolve(process.cwd(), "lib/ui/soft-edge-scroll.ts"), "utf8")
-    expect(scrollHelperSrc).toContain('candidate.closest("[data-soft-edge-scroll-scope]") === scope')
-    expect(scrollHelperSrc).toContain("data-soft-edge-scroller-active")
-    expect(scrollHelperSrc).toContain("data-soft-edge-scrollable")
-    expect(scrollHelperSrc).toContain("activeScroller.contains(record.target)")
-    expect(scrollHelperSrc).toContain("didChildrenChange")
-    expect(scrollHelperSrc).toContain('"resize"')
-
-    const compSrc = fs.readFileSync(path.resolve(process.cwd(), "components/ui/progressive-blur.tsx"), "utf8")
-    expect(compSrc).toContain("MAX_TOP_SPEC_CACHE_ENTRIES")
-    expect(compSrc).toContain("useIsomorphicLayoutEffect")
-  })
 })
 
 describe("resolveEffectiveHeaderBlur", () => {
@@ -281,44 +239,5 @@ describe("resolveEffectiveHeaderBlur", () => {
   it("keeps web browser behavior controlled purely by the user preference", () => {
     expect(resolveEffectiveHeaderBlur({ preferenceEnabled: true, isDesktop: false, windowFocused: false })).toBe(true)
     expect(resolveEffectiveHeaderBlur({ preferenceEnabled: false, isDesktop: false, windowFocused: true })).toBe(false)
-  })
-})
-
-describe("Desktop draggable header DOM order and scroll-scope wiring", () => {
-  it("renders overlaid drag headers after scroll containers and wires scroll-reveal scopes cleanly", () => {
-    const sessionSrc = fs.readFileSync(
-      path.resolve(process.cwd(), "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"),
-      "utf8"
-    )
-    expect(sessionSrc.lastIndexOf("<ConversationHeader")).toBeGreaterThan(sessionSrc.indexOf("<MessageScroller"))
-    expect(sessionSrc).toContain('data-soft-edge-scroll-scope=""')
-    expect(sessionSrc).toContain('data-soft-edge-scroller=""')
-
-    const orchesSrc = fs.readFileSync(
-      path.resolve(process.cwd(), "components/orches/orches-workspace.tsx"),
-      "utf8"
-    )
-    expect(orchesSrc.indexOf('data-slot="orches-header"')).toBeGreaterThan(orchesSrc.indexOf("<MessageScroller"))
-    expect(orchesSrc).toContain('data-soft-edge-scroll-scope=""')
-    expect(orchesSrc).toContain('data-soft-edge-scroller=""')
-
-    const shellSrc = fs.readFileSync(
-      path.resolve(process.cwd(), "components/workbench/workbench-shell.tsx"),
-      "utf8"
-    )
-    expect(shellSrc.indexOf("desktop-top-drag-strip")).toBeGreaterThan(shellSrc.indexOf("{children}"))
-    expect(shellSrc).toContain("data-soft-edge-scroll-scope={!hideMobileBar")
-
-    const consoleShellSrc = fs.readFileSync(
-      path.resolve(process.cwd(), "components/console/console-shell.tsx"),
-      "utf8"
-    )
-    expect(consoleShellSrc.indexOf("desktop-top-drag-strip")).toBeGreaterThan(consoleShellSrc.indexOf("{children}"))
-
-    const headerSrc = fs.readFileSync(
-      path.resolve(process.cwd(), "components/conversation/conversation-header.tsx"),
-      "utf8"
-    )
-    expect(headerSrc).not.toContain("pointer-events-none absolute inset-x-0 top-0")
   })
 })

@@ -166,7 +166,7 @@ fun MenuHost(
         }
     }
     val menu = current ?: return
-    RegisterGlassOverlay()
+    RegisterModalOverlay(occludesWorkspace = true, requestsBackdrop = true)
     BackHandler { onDismiss() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -229,7 +229,7 @@ fun MenuHost(
                     scaleY = 0.6f + 0.4f * p
                     transformOrigin = TransformOrigin(if (menu.alignEnd) 1f else 0f, if (opensUp) 1f else 0f)
                 }
-                .glass(menuShape, GlassKind.Sheet)
+                .glass(menuShape, GlassStyle.Sheet)
                 .clip(menuShape)
                 .verticalScroll(rememberScrollState()),
         ) {

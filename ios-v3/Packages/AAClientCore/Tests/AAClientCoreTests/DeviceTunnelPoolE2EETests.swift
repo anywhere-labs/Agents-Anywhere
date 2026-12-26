@@ -97,7 +97,14 @@ struct DeviceTunnelPoolE2EETests {
                 mode: "normal"
             )
         )
-        let pool = DeviceTunnelPool(issuer: issuer, trust: trust, identity: identity)
+        let pool = DeviceTunnelPool(
+            ownerScope: Scope.root("test-e2ee-anti-downgrade"),
+            issuer: issuer,
+            trust: trust,
+            identity: identity,
+            lanHttpService: MockHttpService(),
+            clock: FakeClockService()
+        )
         await pool.updateModeHint(deviceID: "dev-mac", modeHint: "normal")
 
         // Must reject locally with `e2e_required_locally` without dialing control plane.
@@ -134,7 +141,14 @@ struct DeviceTunnelPoolE2EETests {
                 mode: "encrypted"
             )
         )
-        let pool = DeviceTunnelPool(issuer: issuer, trust: trust, identity: identity)
+        let pool = DeviceTunnelPool(
+            ownerScope: Scope.root("test-e2ee-anti-downgrade"),
+            issuer: issuer,
+            trust: trust,
+            identity: identity,
+            lanHttpService: MockHttpService(),
+            clock: FakeClockService()
+        )
         await pool.updateModeHint(deviceID: "dev-enc", modeHint: "encrypted", e2ePublicKeyHint: keyPair.publicKey)
 
         let collector = RevokedCollector()

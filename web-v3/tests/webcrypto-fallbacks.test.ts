@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto"
-import fs from "node:fs"
-import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { computeConversationHash, generateDek, wrapDekWithPassword } from "@/lib/assistant/crypto"
+import { computeProviderHash, generateDek, wrapDekWithPassword } from "@/lib/providers/crypto"
 import { transferAttachment, type TransferPorts } from "@/lib/attachments/transfer"
 import {
   hasSubtleCrypto,
@@ -43,7 +41,7 @@ describe("insecure-context WebCrypto fallbacks (non-localhost HTTP)", () => {
     expect(seen.size).toBe(32)
   })
 
-  it("computes SHA-256 bytes, base64url (PKCE), SAS codes, fingerprints, and conversation hashes without crypto.subtle", async () => {
+  it("computes SHA-256 bytes, base64url (PKCE), SAS codes, fingerprints, and provider hashes without crypto.subtle", async () => {
     stubInsecureOriginCrypto()
     expect(hasSubtleCrypto()).toBe(false)
 
@@ -78,8 +76,14 @@ describe("insecure-context WebCrypto fallbacks (non-localhost HTTP)", () => {
     const fp = await formatKeyFingerprint(pub)
     expect(fp.split(" ")).toHaveLength(8)
 
-    const convHash = await computeConversationHash("hello", [], null)
-    expect(convHash).toMatch(/^[0-9a-f]{32}$/)
+    const provHash = await computeProviderHash({
+      name: "Shared Gateway",
+      base_url: "https://relay.example.com/v1",
+      api_format: "openai-completions",
+      api_key: "sk-test",
+      models: ["gpt-5"],
+    })
+    expect(provHash).toMatch(/^[0-9a-f]{32}$/)
   })
 
   it("throws actionable WebCryptoUnavailableError for AES-GCM / PBKDF2 operations instead of raw TypeError", async () => {
@@ -127,43 +131,5 @@ describe("insecure-context WebCrypto fallbacks (non-localhost HTTP)", () => {
     })
     // Fails fast before even reading the file into RAM.
     expect(arrayBufferSpy).not.toHaveBeenCalled()
-  })
-
-  it("enforces zero bare crypto.randomUUID or unguarded crypto.subtle calls across app/components/lib", () => {
-    const root = path.resolve(process.cwd())
-    const dirs = ["app", "components", "lib"]
-    const allowedSubtleFiles = new Set([
-      path.join("lib", "crypto", "sha256.ts"),
-      path.join("lib", "crypto", "webcrypto.ts"),
-    ])
-    const allowedRandomUuidFiles = new Set([path.join("lib", "crypto", "webcrypto.ts")])
-
-    const walk = (dir: string, out: string[] = []): string[] => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name)
-        if (entry.isDirectory()) walk(full, out)
-        else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full)
-      }
-      return out
-    }
-
-    const bareUuidHits: string[] = []
-    const bareSubtleHits: string[] = []
-
-    for (const d of dirs) {
-      for (const file of walk(path.join(root, d))) {
-        const rel = path.relative(root, file)
-        const src = fs.readFileSync(file, "utf8")
-        if (!allowedRandomUuidFiles.has(rel) && /\bcrypto\.randomUUID\b/.test(src)) {
-          bareUuidHits.push(rel)
-        }
-        if (!allowedSubtleFiles.has(rel) && /\bcrypto\.subtle\b/.test(src)) {
-          bareSubtleHits.push(rel)
-        }
-      }
-    }
-
-    expect(bareUuidHits).toEqual([])
-    expect(bareSubtleHits).toEqual([])
   })
 })

@@ -1263,7 +1263,7 @@ public enum MentionCandidateBuilder {
         return TimeInterval(wholeSeconds) + fraction
     }
 
-    public static func shortAgo(isoString: String, now: Date = Date()) -> String? {
+    public static func shortAgo(isoString: String, now: Date) -> String? {
         guard let timestamp = parseRFC3339UnixSeconds(isoString) else { return nil }
         let secs = max(0, Int(now.timeIntervalSince1970 - timestamp))
         if secs < 60 { return "刚刚" }
@@ -1291,7 +1291,7 @@ public enum MentionCandidateBuilder {
         activeFileDevice: ListDevicesResponseDeviceRecord?,
         effectiveFileCwd: String,
         agentDisplayName: (_ agentID: String, _ fallback: String?) -> String,
-        now: Date = Date()
+        now: Date
     ) -> [MentionCandidateSection] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerQuery = trimmedQuery.lowercased()

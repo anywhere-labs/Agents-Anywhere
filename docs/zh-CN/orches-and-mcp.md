@@ -66,5 +66,5 @@ npx skills add anywhere-labs/Agents-Anywhere --skill agents-anywhere
 (cd connector-v3 && node scripts/sync-orches-skill.mjs generate)
 ```
 
-> 内置实验性 Orches 助手的系统提示词由 [`web-v3/lib/assistant/system-prompt.ts`](../../web-v3/lib/assistant/system-prompt.ts) 根据当前挂载的本机/云端 MCP、Cloud VFS 与 `js_run` 状态动态装配。
+> 说明：旧版内置实验性 Orches 聊天助手已下线，多 Agent 编排统一通过 `orches` CLI、MCP 端点与上述官方 Agent Skill 完成。
 <!-- /aa:block -->

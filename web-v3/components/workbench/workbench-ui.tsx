@@ -11,7 +11,7 @@ export interface TopbarFullscreenExitAction {
   onExit: () => void
 }
 
-/** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, Orches sheet, device dialogs, settings, sign-in). */
+/** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, device dialogs, settings, sign-in). */
 export interface WorkbenchUi {
   openPalette: () => void
   openRegisterDevice: (method?: RegisterDeviceMethod) => void
@@ -26,12 +26,8 @@ export interface WorkbenchUi {
   /** Optional page-scoped "exit fullscreen" action rendered inside the top-right GlassPillGroup. */
   setFullscreenExit: (action: TopbarFullscreenExitAction | null) => void
   orchesEnabled: boolean
-  orchesAssistantEnabled: boolean
-  orchesSheetOpen: boolean
   /** Whether top overlay headers apply progressive backdrop blur (false: opacity scrim only). */
   headerBlur: boolean
-  toggleOrches: () => void
-  closeOrchesSheet: () => void
 }
 
 const noop = () => {}
@@ -48,11 +44,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   requestNormalFallbackConfirm: noop,
   setFullscreenExit: noop,
   orchesEnabled: true,
-  orchesAssistantEnabled: false,
-  orchesSheetOpen: false,
   headerBlur: true,
-  toggleOrches: noop,
-  closeOrchesSheet: noop,
 })
 
 export const useWorkbenchUi = () => useContext(WorkbenchUiContext)

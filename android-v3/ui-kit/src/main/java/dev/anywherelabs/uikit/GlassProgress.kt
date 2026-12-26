@@ -55,13 +55,18 @@ fun GlassProgressBar(
         }
     } else {
         val density = LocalDensity.current
-        val transition = rememberInfiniteTransition(label = "uikitIndeterminateBar")
-        val sweep by transition.animateFloat(
-            initialValue = -0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing), RepeatMode.Restart),
-            label = "sweep",
-        )
+        val running = LocalSurfaceState.current.isActive
+        val sweepState = if (running) {
+            val transition = rememberInfiniteTransition(label = "uikitIndeterminateBar")
+            transition.animateFloat(
+                initialValue = -0.35f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing), RepeatMode.Restart),
+                label = "sweep",
+            )
+        } else {
+            null
+        }
         BoxWithConstraints(
             modifier
                 .fillMaxWidth()
@@ -72,7 +77,7 @@ fun GlassProgressBar(
             val totalPx = with(density) { maxWidth.toPx() }
             Box(
                 Modifier
-                    .offset { IntOffset((sweep * totalPx).roundToInt(), 0) }
+                    .offset { IntOffset(((sweepState?.value ?: 0.25f) * totalPx).roundToInt(), 0) }
                     .fillMaxHeight()
                     .fillMaxWidth(0.35f)
                     .clip(ContinuousCapsule)

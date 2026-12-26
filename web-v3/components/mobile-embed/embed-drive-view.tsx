@@ -2,25 +2,26 @@
 
 // Embedded `drive` view (`chrome.route.kind === "drive"`):
 // Directly reuses `DriveBrowser` in `embedMode` (keeps Web `<PageHeader>` with title, usage bar,
-// and actions in the page body while clearing native `chrome.actions` and delegating confirmations,
-// row menus, renames, clipboard copy, and downloads to native `ui.*` / `nav.*`).
+// and actions in the page body while delegating control-plane HTTP, confirmations, clipboard copy,
+// toasts, and downloads to the uniform Host Capability Services).
 
-import { useEffect, useState } from "react"
-import { toast } from "sonner"
+import { useEffect, useMemo, useState } from "react"
 
 import { DriveBrowser, type DriveTab } from "@/components/drive/drive-browser"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
-import { ControlApiError, resolveDrivePath } from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostDriveClient } from "@/lib/api/host-http-client"
 import { DRIVE_ROOT, normalizeDrivePath } from "@/lib/drive/paths"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
+import { useHostHttp, useHostUi } from "@/lib/kernel"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
-import { useWorkbench } from "@/lib/state/workbench-context"
 
 function EmbedDriveContent({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const serverUrl = activeAccount?.serverUrl ?? "/api/control"
+  const hostHttp = useHostHttp()
+  const hostUi = useHostUi()
+  const driveClient = useMemo(() => createHostDriveClient(hostHttp), [hostHttp])
 
   const rawPath = route.path ?? DRIVE_ROOT
   const isDriveRef = /^drive:/iu.test(rawPath)
@@ -38,13 +39,14 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
   // Resolve `drive:<ref>` asynchronously when the native route targets an indirect Drive reference.
   useEffect(() => {
     if (!isDriveRef) return
-    let alive = true
+    const controller = new AbortController()
     void (async () => {
       try {
-        const resolved = await resolveDrivePath(serverUrl, await getFreshAccessToken(), {
-          ref: normalizedRef,
-        })
-        if (!alive) return
+        const resolved = await driveClient.resolvePath(
+          { ref: normalizedRef },
+          controller.signal
+        )
+        if (controller.signal.aborted) return
         if (resolved.kind === "file" && resolved.file) {
           setFolderPath(normalizeDrivePath(resolved.file.parent_path))
           setOpenFileId(resolved.file.id)
@@ -54,26 +56,27 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
         }
         setTab("files")
       } catch (err) {
-        if (!alive) return
-        toast.error(
+        if (controller.signal.aborted) return
+        hostUi.toast(
           err instanceof ControlApiError &&
             (err.code === "drive_path_not_found" || err.code === "drive_invalid_ref")
             ? t("drive.refNotFound", { ref: rawPath })
             : t("drive.refFailed", {
                 ref: rawPath,
                 error: err instanceof Error ? err.message : String(err),
-              })
+              }),
+          "danger"
         )
         setFolderPath(DRIVE_ROOT)
         setOpenFileId(null)
       } finally {
-        if (alive) setResolvingRef(false)
+        if (!controller.signal.aborted) setResolvingRef(false)
       }
     })()
     return () => {
-      alive = false
+      controller.abort()
     }
-  }, [getFreshAccessToken, isDriveRef, rawPath, serverUrl, t])
+  }, [driveClient, hostUi, isDriveRef, normalizedRef, rawPath, t])
 
   if (resolvingRef) {
     return (

@@ -370,6 +370,36 @@ export function applyDeviceSessionsWatchEvent(
   }
 }
 
+/**
+ * Apply a batch of live device session watch events (`aap.v1.Sessions/watch_sessions`) in a single
+ * immutable `SessionMergeState` transition so startup bursts of `session_upsert` events never trigger
+ * N intermediate sorts or N React renders.
+ */
+export function applyDeviceSessionsWatchEvents(
+  state: SessionMergeState,
+  deviceId: string,
+  events: readonly SessionsWatchEvent[],
+  toSummary: (session: AapSession) => SessionSummary
+): SessionMergeState {
+  if (events.length === 0) return state
+  if (events.length === 1) return applyDeviceSessionsWatchEvent(state, deviceId, events[0]!, toSummary)
+
+  // If a snapshot appears later in the batch, earlier events are superseded by that snapshot.
+  let startIdx = 0
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i]!.type === "sessions_snapshot") {
+      startIdx = i
+      break
+    }
+  }
+
+  let cur = state
+  for (let i = startIdx; i < events.length; i++) {
+    cur = applyDeviceSessionsWatchEvent(cur, deviceId, events[i]!, toSummary)
+  }
+  return cur
+}
+
 /** Insert a newly created session at the head of its device's local list without touching other devices. */
 export function prependDeviceSession(
   state: SessionMergeState,
@@ -457,19 +487,20 @@ function compareAscii(a: string, b: string): number {
  *   4. id ascending (ASCII)
  */
 export function getMergedSessions(state: SessionMergeState): SessionSummary[] {
-  const all: SessionSummary[] = []
+  const decorated: Array<{ session: SessionSummary; ts: number }> = []
   for (const slice of Object.values(state.byDevice)) {
     for (const session of slice.sessions) {
       const preview = slice.titlePreviews?.get(session.id)?.preview
-      all.push(preview ? { ...session, title: preview } : session)
+      const resolved = preview ? { ...session, title: preview } : session
+      decorated.push({ session: resolved, ts: Date.parse(resolved.updated_at) })
     }
   }
-  return all.sort((a, b) => {
+  decorated.sort((da, db) => {
+    const a = da.session
+    const b = db.session
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-    const ta = Date.parse(a.updated_at)
-    const tb = Date.parse(b.updated_at)
-    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
-      return tb - ta
+    if (Number.isFinite(da.ts) && Number.isFinite(db.ts) && da.ts !== db.ts) {
+      return db.ts - da.ts
     }
     const isoCmp = compareAscii(b.updated_at, a.updated_at)
     if (isoCmp !== 0) return isoCmp
@@ -477,6 +508,7 @@ export function getMergedSessions(state: SessionMergeState): SessionSummary[] {
     if (devCmp !== 0) return devCmp
     return compareAscii(a.id, b.id)
   })
+  return decorated.map((entry) => entry.session)
 }
 
 export function getMergedProjects(

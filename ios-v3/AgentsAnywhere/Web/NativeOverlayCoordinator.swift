@@ -13,14 +13,14 @@ import UIKit
 @MainActor
 final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
     private weak var presenter: UIViewController?
-    private let model: AppModel
+    private let tunnels: DeviceTunnelPool
     private var quickLookFileURL: URL?
     private var activeToastHost: UIHostingController<ToastCapsuleView>?
     private var activeToastDismissWorkItem: DispatchWorkItem?
 
-    init(presenter: UIViewController, model: AppModel) {
+    init(presenter: UIViewController, tunnels: DeviceTunnelPool) {
         self.presenter = presenter
-        self.model = model
+        self.tunnels = tunnels
         super.init()
     }
 
@@ -39,7 +39,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                let device = try await self.tunnels.deviceClient(for: deviceID)
                 var assembled = Data()
                 var offset = 0
                 for _ in 0..<128 {
@@ -145,7 +145,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
             }
 
             do {
-                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                let device = try await self.tunnels.deviceClient(for: deviceID)
                 let safeName = Self.sanitizeDownloadFilename(suggestedFilename, fallbackPath: normalizedPath)
                 var offset = 0
                 var totalWritten = 0
@@ -254,7 +254,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
             dataBase64: dataBase64,
             deviceID: deviceID,
             path: path,
-            tunnels: model.tunnels
+            tunnels: tunnels
         )
         presenter?.present(viewer, animated: true)
     }
@@ -474,63 +474,6 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
                 if chunk.eof || chunk.bytesRead == 0 { break }
             }
             return (data: assembled, mimeType: nil)
-        }
-    }
-
-    // MARK: - HTTP Proxy (`http.request` -> `http.response`, with `aa-app://blob/` bypass >= 64 KiB)
-
-    private static let httpBlobBypassThresholdBytes = 64 * 1024
-
-    func forwardHTTPRequest(
-        reqID: String,
-        method: String,
-        path: String,
-        headers: [String: String],
-        bodyBase64: String?,
-        host: NativeWebViewHost
-    ) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let body = bodyBase64.flatMap { Data(base64Encoded: $0) }
-                let resp = try await self.model.auth.authenticatedProxyRequest(
-                    method: method,
-                    relativePath: path,
-                    headers: headers,
-                    body: body
-                )
-                if resp.body.count >= Self.httpBlobBypassThresholdBytes {
-                    let contentType = resp.headers.first { $0.key.lowercased() == "content-type" }?.value
-                        ?? "application/octet-stream"
-                    let blobURL = NativeBlobStore.shared.store(data: resp.body, mimeType: contentType)
-                    host.send(.httpResponse(
-                        reqID: reqID,
-                        status: resp.status,
-                        headers: resp.headers,
-                        bodyBase64: "",
-                        bodyBlobURL: blobURL,
-                        error: nil
-                    ))
-                } else {
-                    host.send(.httpResponse(
-                        reqID: reqID,
-                        status: resp.status,
-                        headers: resp.headers,
-                        bodyBase64: resp.body.base64EncodedString(),
-                        bodyBlobURL: nil,
-                        error: nil
-                    ))
-                }
-            } catch {
-                host.send(.httpResponse(
-                    reqID: reqID,
-                    status: 0,
-                    headers: [:],
-                    bodyBase64: "",
-                    bodyBlobURL: nil,
-                    error: error.localizedDescription
-                ))
-            }
         }
     }
 

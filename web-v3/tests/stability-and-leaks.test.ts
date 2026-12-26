@@ -6,7 +6,6 @@ import { DeadlineExceededError, UnauthenticatedError, UnavailableError } from "m
 import { PageContainer } from "@/components/console/page-header"
 import { threadMemory } from "@/components/conversation/virtual"
 import { ControlApiError } from "@/lib/api/control-http"
-import { runScriptInSandbox } from "@/lib/assistant/js-sandbox/host"
 import { clearAttachmentPreviews, rememberPreview, sentPreview } from "@/lib/attachments/previews"
 import { refreshOidcSession } from "@/lib/auth/oidc"
 import { SessionExpiredError } from "@/lib/auth/session"
@@ -63,32 +62,6 @@ describe("Batch A2 UI layout, error states, and resource leak fixes", () => {
     await new Promise((r) => setTimeout(r, 10))
     expect(closeSendCalled).toBe(true)
     expect(cancelReason).toBe("detached")
-  })
-
-  it("runScriptInSandbox terminates worker cleanly if postMessage throws synchronously", async () => {
-    let terminated = false
-    const outcome = await runScriptInSandbox({
-      code: "1 + 1",
-      workspace: {
-        listFiles: async () => [],
-        readText: async () => "",
-        writeText: async (path: string, content: string) => ({ path, size: content.length }),
-      },
-      createWorker: () => ({
-        onmessage: null,
-        onerror: null,
-        postMessage() {
-          throw new Error("DataCloneError")
-        },
-        terminate() {
-          terminated = true
-        },
-      }),
-    })
-
-    expect(terminated).toBe(true)
-    expect(outcome.ok).toBe(false)
-    expect(outcome.error?.message ?? "").toMatch(/DataCloneError/)
   })
 
   it("rememberPreview bounds cache with LRU eviction and revokes object URLs on clear", () => {

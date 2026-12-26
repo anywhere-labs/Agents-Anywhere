@@ -105,8 +105,8 @@ describe("Anywhere UI design discipline", () => {
     expect(sidebar).toContain('data-sidebar-pane="home"')
     expect(sidebar).toContain("overflow-y-auto overscroll-contain")
 
-    const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
-    expect(sidePanel).toContain("overflow-y-auto overscroll-contain")
+    const sidePanelChanges = readFileSync(path.join(root, "components/conversation/side-panel-changes.tsx"), "utf8")
+    expect(sidePanelChanges).toContain("overflow-y-auto overscroll-contain")
 
     // Chrome 144+ applies `overscroll-behavior` to non-scrollable `overflow: hidden` elements
     // (such as `.truncate` file-tree row labels). Applying `overscroll-behavior` via a universal

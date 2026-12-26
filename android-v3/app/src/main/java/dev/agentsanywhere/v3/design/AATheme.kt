@@ -41,8 +41,12 @@ import dev.anywherelabs.uikit.UIKitFont
 import dev.anywherelabs.uikit.UIKitStrings
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassSettings
+import dev.anywherelabs.uikit.UIKitRoot
 import dev.anywherelabs.uikit.UIKitTheme
 import dev.anywherelabs.uikit.UiFontFamilyResolver
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.ui.unit.dp
 
 /**
@@ -153,6 +157,32 @@ fun AATheme(
         symbolResolver = AASymbolResolver,
         strings = AAUIKitStrings,
         rubberBandOverscroll = rubberBandOverscroll,
+        content = content,
+    )
+}
+
+@Composable
+fun AARoot(
+    dark: Boolean,
+    glass: GlassSettings,
+    overlays: (@Composable BoxScope.() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val context = LocalContext.current
+    if (AAUiFontFamily === FontFamily.Default) {
+        initUiFonts(context)
+    }
+    UIKitRoot(
+        dark = dark,
+        glassMode = glass.mode,
+        glassFrost = glass.frost,
+        glassSoftEdge = glass.softEdge,
+        sheetGlass = glass.sheetGlass,
+        fontResolver = AAFontResolver,
+        symbolResolver = AASymbolResolver,
+        strings = AAUIKitStrings,
+        rubberBandOverscroll = glass.overscrollBounce,
+        overlays = overlays,
         content = content,
     )
 }

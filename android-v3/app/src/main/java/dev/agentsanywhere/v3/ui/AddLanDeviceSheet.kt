@@ -56,12 +56,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
+import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.agentsanywhere.v3.core.lan.LanAntiDetour
 import dev.agentsanywhere.v3.core.lan.LanAntiDetourDecision
 import dev.agentsanywhere.v3.core.lan.LanConstants
 import dev.agentsanywhere.v3.core.lan.LanCrypto
-import dev.agentsanywhere.v3.core.lan.LanDiscoveredService
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.lan.LanEndpointKind
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
@@ -71,6 +74,10 @@ import dev.agentsanywhere.v3.core.lan.LanPairingStartOutcome
 import dev.agentsanywhere.v3.core.lan.LanPairingUriPayload
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
 import dev.agentsanywhere.v3.core.security.SasPairingChallenge
+import dev.agentsanywhere.v3.core.services.LanDiscoveredPeer
+import dev.agentsanywhere.v3.core.services.LanDiscoveryAvailability
+import dev.agentsanywhere.v3.core.services.LanDiscoverySnapshot
+import dev.agentsanywhere.v3.core.services.PeripheralKeys
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFont
 import dev.anywherelabs.uikit.UIKitFonts
@@ -92,7 +99,6 @@ import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.pressable
 import dev.anywherelabs.uikit.style
-import dev.agentsanywhere.v3.platform.LanNsdDiscovery
 import dev.anywherelabs.uikit.NavigationStackState
 import dev.anywherelabs.uikit.SheetNavigationStack
 import kotlinx.coroutines.CancellationException
@@ -147,12 +153,15 @@ private sealed interface LanPairingPhase {
  */
 @Composable
 fun AddLanDeviceSheet(
-    state: AppState,
     visible: Boolean,
     initialUri: String? = null,
     fromSignIn: Boolean = false,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val initialParsedUri = remember(visible, initialUri) {
         if (!visible) null else initialUri?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
             LanCrypto.parseLanPairingUri(raw)?.let { raw to it }
@@ -194,26 +203,27 @@ fun AddLanDeviceSheet(
         var scannerError by remember(visible) { mutableStateOf<String?>(null) }
         var showFingerprint by remember(visible) { mutableStateOf(false) }
 
-        // Live NSD / mDNS (`_agents-anywhere._tcp.`) discovery runs immediately when the sheet opens.
+        // Live LAN discovery via Layer 2 `LanDiscoveryService` bound to a per-sheet child Scope.
         var scanGeneration by remember(visible) { mutableIntStateOf(0) }
-        var discovered by remember(visible) { mutableStateOf<List<LanDiscoveredService>>(emptyList()) }
-        var scanning by remember(visible) { mutableStateOf(true) }
-        var discoveryError by remember(visible) { mutableStateOf<String?>(null) }
+        var discoverySnapshot by remember(visible) { mutableStateOf(LanDiscoverySnapshot.IDLE) }
+        val lanDiscovery = remember(kernel) { kernel.appScope.require(PeripheralKeys.lanDiscovery) }
 
-        val nsdBrowser = remember(visible, scanGeneration) {
-            if (visible) LanNsdDiscovery(context) else null
-        }
-        DisposableEffect(nsdBrowser) {
-            nsdBrowser?.start()
-            onDispose {
-                nsdBrowser?.stop()
+        DisposableEffect(visible, scanGeneration, lanDiscovery) {
+            if (!visible) {
+                discoverySnapshot = LanDiscoverySnapshot.IDLE
+                return@DisposableEffect onDispose {}
             }
-        }
-        LaunchedEffect(nsdBrowser) {
-            val browser = nsdBrowser ?: return@LaunchedEffect
-            launch { browser.services.collect { discovered = it } }
-            launch { browser.scanning.collect { scanning = it } }
-            launch { browser.error.collect { discoveryError = it } }
+            val sheetScope = runCatching { kernel.appScope.fork("lan-discovery-sheet") }.getOrNull()
+                ?: return@DisposableEffect onDispose {}
+            lanDiscovery.startBrowse(
+                serviceType = LanConstants.mdnsServiceType,
+                scope = sheetScope,
+            ) { snap ->
+                discoverySnapshot = snap
+            }
+            onDispose {
+                sheetScope.disposeAsync()
+            }
         }
 
         // Camera permission requested strictly lazily when entering Scanner subpage.
@@ -233,8 +243,8 @@ fun AddLanDeviceSheet(
             pairingJob?.cancel()
             pairingJob = null
             when (val cur = pairingPhase) {
-                is LanPairingPhase.WaitingAllow -> state.lanPairingCoordinator.cancel(cur.pairingId)
-                is LanPairingPhase.ConfirmSas -> state.lanPairingCoordinator.cancel(cur.pairingId)
+                is LanPairingPhase.WaitingAllow -> kernel.lanPairing.cancel(cur.pairingId)
+                is LanPairingPhase.ConfirmSas -> kernel.lanPairing.cancel(cur.pairingId)
                 else -> Unit
             }
         }
@@ -260,7 +270,7 @@ fun AddLanDeviceSheet(
         }
 
         suspend fun finalizePairedRecord(record: LanPeerRecord, endpoint: LanEndpoint, hello: LanHelloPayload) {
-            val tunnelErr = state.completeLanPeerPaired(record, endpoint, hello, activateImmediately = false)
+            val tunnelErr = assembly.lanUiActions.completeLanPeerPaired(record, endpoint, hello, activateImmediately = false)
             if (tunnelErr == null) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 pairingPhase = LanPairingPhase.Connected(record)
@@ -309,12 +319,12 @@ fun AddLanDeviceSheet(
             push(LanConnectPage.Pairing)
             pairingJob = scope.launch {
                 try {
-                    val outcome = state.lanPairingCoordinator.startPairing(
+                    val outcome = kernel.lanPairing.startPairing(
                         uri = uri,
                         endpoints = endpoints,
-                        clientLabel = state.deviceLabel,
-                        cloudDevices = state.cloudDevices,
-                        directLanPeers = state.lanDirectPeers,
+                        clientLabel = DeviceTopologyCoordinator.deviceLabel(),
+                        cloudDevices = workspace.cloudDevices,
+                        directLanPeers = workspace.lanDirectPeers,
                         expectedDeviceIdOverride = expectedDeviceId,
                     )
                     when (outcome) {
@@ -370,15 +380,15 @@ fun AddLanDeviceSheet(
         LaunchedEffect(visible, initialUri) {
             val clean = initialUri?.trim().orEmpty()
             if (visible && clean.isNotEmpty() && !isConnectedPhase) {
-                state.pendingLanPairingUri = null
+                navigation.pendingLanPairingUri = null
                 presentUriConfirmation(clean, fromExternalLink = true)
             }
         }
 
         // Debug-only preview entry for Consent & Connected screens on emulator.
-        LaunchedEffect(visible, state.debugLanConnectInitialMode) {
+        LaunchedEffect(visible, navigation.debugLanConnectInitialMode) {
             if (!visible) return@LaunchedEffect
-            when (state.debugLanConnectInitialMode) {
+            when (navigation.debugLanConnectInitialMode) {
                 "confirm" -> {
                     val previewPayload = LanPairingUriPayload(
                         deviceId = "preview-lan-mac",
@@ -427,7 +437,7 @@ fun AddLanDeviceSheet(
             while (isActive) {
                 delay(1_000L)
                 val poll = try {
-                    state.lanPairingCoordinator.poll(pid)
+                    kernel.lanPairing.poll(pid)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: Throwable) {
@@ -499,24 +509,21 @@ fun AddLanDeviceSheet(
                         showCloseButton = false,
                     )
                     LanNearbyRootContent(
-                        state = state,
                         fromSignIn = fromSignIn,
-                        discovered = discovered,
-                        scanning = scanning,
-                        discoveryError = discoveryError,
+                        discoverySnapshot = discoverySnapshot,
                         onRescan = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scanGeneration += 1
                         },
                         onQuickEnterExisting = {
                             handleDismiss()
-                            state.enterLanOnlyMode(openAddIfEmpty = false)
+                            assembly.lanUiActions.enterLanOnlyMode(openAddIfEmpty = false)
                         },
-                        onSelectDiscovered = { svc ->
+                        onSelectDiscovered = { peer ->
                             beginPairing(
-                                label = "正在连接「${svc.displayName}」…",
-                                endpoints = listOf(svc.toEndpoint()),
-                                expectedDeviceId = svc.deviceId,
+                                label = "正在连接「${peer.displayName}」…",
+                                endpoints = peer.toLanEndpoints(),
+                                expectedDeviceId = peer.deviceId,
                             )
                         },
                         onOpenScanner = {
@@ -645,14 +652,14 @@ fun AddLanDeviceSheet(
                             if (enteringWorkspace) return@LanPairingSubpageContent
                             enteringWorkspace = true
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state.enterPairedLanWorkspace(record.peerDeviceId)
+                            assembly.lanUiActions.enterPairedLanWorkspace(record.peerDeviceId)
                         },
                         onCancelWaiting = ::pop,
                         onRejectSas = {
                             pairingJob?.cancel()
                             pairingJob = null
                             pop()
-                            state.showToast("已拒绝此次配对连接", "info")
+                            navigation.showToast("已拒绝此次配对连接", "info")
                         },
                         onRetryFailed = { blocked ->
                             if (blocked) handleDismiss() else pop()
@@ -668,19 +675,31 @@ fun AddLanDeviceSheet(
 
 @Composable
 private fun LanNearbyRootContent(
-    state: AppState,
     fromSignIn: Boolean,
-    discovered: List<LanDiscoveredService>,
-    scanning: Boolean,
-    discoveryError: String?,
+    discoverySnapshot: LanDiscoverySnapshot,
     onRescan: () -> Unit,
     onQuickEnterExisting: () -> Unit,
-    onSelectDiscovered: (LanDiscoveredService) -> Unit,
+    onSelectDiscovered: (LanDiscoveredPeer) -> Unit,
     onOpenScanner: () -> Unit,
     onOpenManual: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
-    val existingPeers = state.lanDirectPeers
+    val existingPeers = workspace.lanDirectPeers
+    val discovered = discoverySnapshot.peers
+    val scanning = discoverySnapshot.isSearching
+    val discoveryError = discoverySnapshot.errorMessage ?: when (discoverySnapshot.availability) {
+        LanDiscoveryAvailability.PERMISSION_DENIED ->
+            "未获得局域网访问权限，请在系统设置中允许网络权限，或改用扫码 / 手动输入地址连接。"
+        LanDiscoveryAvailability.UNSUPPORTED ->
+            "当前设备或系统不支持局域网自动发现，请使用扫码或手动输入地址。"
+        LanDiscoveryAvailability.UNAVAILABLE ->
+            "局域网自动发现暂不可用，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。"
+        LanDiscoveryAvailability.UNKNOWN ->
+            "暂无法确认局域网发现状态，如未发现设备请使用扫码或手动输入地址。"
+        LanDiscoveryAvailability.IDLE, LanDiscoveryAvailability.ACTIVE -> null
+    }
 
     Column(
         Modifier
@@ -712,7 +731,7 @@ private fun LanNearbyRootContent(
                 ) {
                     val existingSwatch = semanticDeviceColor(
                         existingHost.peerDeviceId,
-                        state.resolveDeviceColor(existingHost.peerDeviceId),
+                        assembly.deviceTopology.resolveDeviceColor(existingHost.peerDeviceId),
                     )
                     Box(Modifier.size(34.dp)) {
                         Box(
@@ -841,17 +860,17 @@ private fun LanNearbyRootContent(
                     Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    discovered.forEach { svc ->
+                    discovered.forEach { peer ->
                         val detour = LanAntiDetour.checkDiscoveredForDirectAdd(
-                            discovered = svc,
-                            cloudDevices = state.cloudDevices,
-                            directLanPeers = state.lanDirectPeers,
+                            discovered = peer,
+                            cloudDevices = workspace.cloudDevices,
+                            directLanPeers = workspace.lanDirectPeers,
                         )
                         val blocked = detour is LanAntiDetourDecision.BlockedAlreadyInList
-                        val iconTint = semanticDeviceColor(svc.deviceId ?: svc.serviceName, svc.deviceColor)
+                        val iconTint = semanticDeviceColor(peer.deviceId ?: peer.serviceName, peer.color)
                         val subtitle = buildList {
-                            formatLanPlatform(svc.platform)?.let(::add)
-                            add(svc.endpointKey)
+                            formatLanPlatform(peer.platform)?.let(::add)
+                            add(peer.primaryAddressText)
                         }.joinToString(" · ")
 
                         Row(
@@ -862,7 +881,7 @@ private fun LanNearbyRootContent(
                                 .border(0.75.dp, c.separator, continuousRect(14.dp))
                                 .let {
                                     if (blocked) it.alpha(0.65f)
-                                    else it.clickable { onSelectDiscovered(svc) }
+                                    else it.clickable { onSelectDiscovered(peer) }
                                 }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -885,7 +904,7 @@ private fun LanNearbyRootContent(
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 UIKitText(
-                                    svc.displayName,
+                                    peer.displayName,
                                     font = UIKitFonts.body,
                                     weight = 500,
                                     color = if (blocked) c.secondaryLabel else c.label,

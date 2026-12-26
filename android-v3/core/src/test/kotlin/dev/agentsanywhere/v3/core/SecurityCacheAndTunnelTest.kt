@@ -7,6 +7,7 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
 import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.TunnelIssuer
 import dev.agentsanywhere.v3.core.security.Base64Url
@@ -56,7 +57,13 @@ class SecurityCacheAndTunnelTest {
             override suspend fun openTunnel(deviceId: String, e2eKey: String?): OpenTunnelResponse = nextGrant
         }
 
-        val pool = DeviceTunnelPool(issuer = issuer, trustStore = trust, identityStore = identity)
+        val pool = DeviceTunnelPool(
+            issuer = issuer,
+            trustStore = trust,
+            identityStore = identity,
+            clock = FakeClockService(),
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("security-tunnel-test"),
+        )
 
         // 1. Encrypted mode_hint without TrustStore record -> e2e_not_paired
         pool.updateDeviceHint("dev-unpaired", modeHint = "encrypted")
@@ -158,7 +165,13 @@ class SecurityCacheAndTunnelTest {
                 throw PermissionDeniedException("expected-downstream-error")
             }
         }
-        val pool = DeviceTunnelPool(issuer = issuer, trustStore = trust, identityStore = identity)
+        val pool = DeviceTunnelPool(
+            issuer = issuer,
+            trustStore = trust,
+            identityStore = identity,
+            clock = FakeClockService(),
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("security-tunnel-test"),
+        )
 
         val caller1 = launch {
             runCatching { pool.tunnel("dev-1") }
@@ -216,7 +229,13 @@ class SecurityCacheAndTunnelTest {
             override suspend fun openTunnel(deviceId: String, e2eKey: String?): OpenTunnelResponse =
                 error("not called in classification unit test")
         }
-        val pool = DeviceTunnelPool(issuer = issuer, trustStore = trust, identityStore = identity)
+        val pool = DeviceTunnelPool(
+            issuer = issuer,
+            trustStore = trust,
+            identityStore = identity,
+            clock = FakeClockService(),
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("security-tunnel-test"),
+        )
         pool.updateDeviceHint("dev-enc", modeHint = "encrypted", e2ePublicKeyHint = pinnedPub)
 
         val errRevoked = UnauthenticatedException(

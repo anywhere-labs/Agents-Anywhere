@@ -9,7 +9,8 @@ import SwiftUI
 import UIKit
 
 struct ShareAcceptSheet: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     let invite: ShareInviteDeepLink
 
     @Environment(\.dismiss) private var dismiss
@@ -30,7 +31,7 @@ struct ShareAcceptSheet: View {
         guard let inviteOrigin = invite.serverOrigin?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")),
               !inviteOrigin.isEmpty
         else { return nil }
-        let currentOrigin = model.serverURLText.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let currentOrigin = workspace.serverURLText.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !currentOrigin.isEmpty, inviteOrigin != currentOrigin else { return nil }
         return "此邀请来自 \(inviteOrigin)，当前登录服务器为 \(currentOrigin)。如核验失败，请切换账号至目标服务器。"
     }
@@ -90,13 +91,13 @@ struct ShareAcceptSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 SheetCloseToolbar {
-                    model.pendingShareInvite = nil
+                    navigation.pendingShareInvite = nil
                     dismiss()
                 }
             }
         }
         .appSheetPresentation(.expanded)
-        .task(id: "\(invite.token):\(model.currentUser?.id ?? "")") {
+        .task(id: "\(invite.token):\(workspace.currentUser?.id ?? "")") {
             await loadPreview()
         }
         .alert("切换账号？", isPresented: $confirmsSwitchAccount) {
@@ -104,7 +105,7 @@ struct ShareAcceptSheet: View {
             Button("退出并切换账号", role: .destructive) {
                 Task {
                     dismiss()
-                    await model.switchAccountForShareInvite()
+                    await navigation.switchAccountForShareInvite(workspace: workspace)
                 }
             }
         } message: {
@@ -219,7 +220,7 @@ struct ShareAcceptSheet: View {
             }
 
             Button {
-                model.pendingShareInvite = nil
+                navigation.pendingShareInvite = nil
                 dismiss()
             } label: {
                 Text("暂不加入")
@@ -262,13 +263,13 @@ struct ShareAcceptSheet: View {
 
         VStack(spacing: 10) {
             if requiresHostPairing,
-               let dev = model.devices.first(where: { $0.id == deviceID }),
+               let dev = workspace.devices.first(where: { $0.id == deviceID }),
                dev.presence == "online" {
                 AppGlassButton("核对安全码并连接", systemImage: "checkmark.shield", style: .prominent) {
-                    model.pendingShareInvite = nil
+                    navigation.pendingShareInvite = nil
                     dismiss()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                        model.pairingDeviceTarget = dev
+                        navigation.pairingDeviceTarget = dev
                     }
                 }
             }
@@ -278,13 +279,13 @@ struct ShareAcceptSheet: View {
                 systemImage: "desktopcomputer",
                 style: requiresHostPairing ? .regular : .prominent
             ) {
-                model.pendingShareInvite = nil
-                model.destination = .device(deviceID: deviceID)
+                navigation.pendingShareInvite = nil
+                navigation.destination = .device(deviceID: deviceID)
                 dismiss()
             }
 
             Button {
-                model.pendingShareInvite = nil
+                navigation.pendingShareInvite = nil
                 dismiss()
             } label: {
                 Text("返回工作台")
@@ -328,7 +329,7 @@ struct ShareAcceptSheet: View {
             }
 
             AppGlassButton("返回工作台", style: allowAccountSwitch ? .regular : .prominent) {
-                model.pendingShareInvite = nil
+                navigation.pendingShareInvite = nil
                 dismiss()
             }
         }
@@ -350,11 +351,11 @@ struct ShareAcceptSheet: View {
 
     @ViewBuilder
     private func accountCard(disabled: Bool, showSwitchButton: Bool = true) -> some View {
-        if let user = model.currentUser {
+        if let user = workspace.currentUser {
             HStack(spacing: 12) {
                 AccountAvatarView(
                     displayName: user.label,
-                    avatarURL: model.currentUserAvatarURL,
+                    avatarURL: workspace.currentUserAvatarURL,
                     size: 36
                 )
                 VStack(alignment: .leading, spacing: 2) {
@@ -440,9 +441,9 @@ struct ShareAcceptSheet: View {
 
         state = .checking
         do {
-            let preview = try await model.auth.previewShareInvite(inviteToken: invite.token)
+            let preview = try await workspace.kernel.auth.previewShareInvite(inviteToken: invite.token)
             if preview.alreadyAccepted {
-                await model.refreshDevicesOnce()
+                await workspace.refreshDevicesOnce()
                 state = .accepted(
                     deviceID: preview.deviceID,
                     deviceName: preview.deviceName,
@@ -474,8 +475,8 @@ struct ShareAcceptSheet: View {
         #endif
 
         do {
-            let res = try await model.auth.acceptShareInvite(inviteToken: invite.token)
-            await model.refreshDevicesOnce()
+            let res = try await workspace.kernel.auth.acceptShareInvite(inviteToken: invite.token)
+            await workspace.refreshDevicesOnce()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             state = .accepted(
                 deviceID: res.device.id,

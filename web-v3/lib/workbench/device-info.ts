@@ -6,15 +6,23 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react"
 
-import { ControlApiError, fetchDriveQuota } from "@/lib/api/control-http"
+import { ControlApiError } from "@/lib/api/control-http"
+import { createHostDriveTransfersClient } from "@/lib/api/host-http-client"
 import { SessionExpiredError } from "@/lib/auth/session"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { DeviceInfo } from "@/lib/generated/device"
+import {
+  useHostBound,
+  useHostMirror,
+  useHostTunnelManager,
+  useOptionalHostHttp,
+} from "@/lib/kernel"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type {
   AgentEntry,
+  ClientDeviceTrustRecord,
   DeviceMode,
   DeviceRecord,
   DeviceRemoteUpdateState,
@@ -377,7 +385,10 @@ export const deviceInfoCache = new DeviceInfoCache()
 
 /** A device's record, its tunnel handle (stable across presence heartbeats), lock state and status/settings. */
 export function useDevice(deviceId: string | null | undefined, opts: { load?: boolean } = {}) {
-  const { devices, deviceTrusts, tunnelManager } = useWorkbench()
+  const devices = useHostMirror((s) => s.devices)
+  const pairedDeviceIds = useHostMirror((s) => s.pairedDeviceIds)
+  const tunnelManager = useHostTunnelManager()
+  const optionalWorkbench = useOptionalWorkbench()
   const device = useMemo(
     () => (deviceId ? (devices.find((d) => d.id === deviceId) ?? null) : null),
     [devices, deviceId]
@@ -414,7 +425,22 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
       deviceLanRelayHostId,
     ]
   )
-  const trust = deviceId ? deviceTrusts[deviceId] : undefined
+  const workbenchTrust = deviceId ? optionalWorkbench?.deviceTrusts[deviceId] : undefined
+  const pairedInMirror = Boolean(deviceId && pairedDeviceIds.has(deviceId))
+  const syntheticTrust = useMemo<ClientDeviceTrustRecord | undefined>(
+    () =>
+      !workbenchTrust && pairedInMirror && deviceId
+        ? {
+            device_id: deviceId,
+            device_pub: "native-keychain",
+            require_e2ee: true,
+            trust_tier: "verified_app",
+            paired_at: "1970-01-01T00:00:00Z",
+          }
+        : undefined,
+    [deviceId, pairedInMirror, workbenchTrust]
+  )
+  const trust = workbenchTrust ?? syntheticTrust
   const encrypted = device?.mode_hint === "encrypted" || Boolean(trust)
   const info = useSyncExternalStore(
     deviceInfoCache.subscribe,
@@ -476,7 +502,8 @@ export function useTemporarySessionContext(
   deviceIds?: readonly string[],
   extraAgentEntriesByDevice?: Record<string, readonly AgentEntry[] | null | undefined>
 ): TemporarySessionContext {
-  const { devices, tunnelManager } = useWorkbench()
+  const devices = useHostMirror((s) => s.devices)
+  const tunnelManager = useHostTunnelManager()
   const version = useSyncExternalStore(
     deviceInfoCache.subscribe,
     deviceInfoCache.version,
@@ -516,9 +543,9 @@ export function invalidateDriveQuota(opts?: { clear?: boolean }): void {
 
 /** The account's live drive quota; refetches immediately on login, account switch, or invalidation. */
 export function useDriveQuota(): DriveQuotaView | null {
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const key = activeAccount?.accountId ?? ""
-  const serverUrl = activeAccount?.serverUrl ?? ""
+  const hostHttp = useOptionalHostHttp()
+  const hostBound = useHostBound()
+  const key = useHostMirror((s) => s.accountId) ?? ""
   const version = useSyncExternalStore(
     (l) => {
       quotaListeners.add(l)
@@ -540,12 +567,13 @@ export function useDriveQuota(): DriveQuotaView | null {
     () => null
   )
   useEffect(() => {
-    if (!key || !serverUrl) return
+    if (!key || !hostHttp || !hostBound) return
     if (quotaState?.key === key && Date.now() - quotaState.at < 60_000) return
     if (quotaInflight?.key === key) return
     const abort = new AbortController()
     const seq = ++quotaSeq
     quotaInflight = { key, seq }
+    const driveTransfers = createHostDriveTransfersClient(hostHttp)
     const waitAbortable = (ms: number) =>
       new Promise<boolean>((resolve) => {
         if (abort.signal.aborted) {
@@ -569,11 +597,10 @@ export function useDriveQuota(): DriveQuotaView | null {
       for (let attempt = 0; attempt < 3 && !quota; attempt++) {
         if (abort.signal.aborted || seq !== quotaSeq) return
         try {
-          const token = await getFreshAccessToken()
-          if (abort.signal.aborted || seq !== quotaSeq) return
-          quota = await fetchDriveQuota(serverUrl, token)
+          quota = await driveTransfers.fetchDriveQuota(abort.signal)
         } catch (err) {
           if (
+            abort.signal.aborted ||
             err instanceof SessionExpiredError ||
             (err instanceof ControlApiError && (err.status === 401 || err.status === 403))
           ) {
@@ -591,6 +618,6 @@ export function useDriveQuota(): DriveQuotaView | null {
       abort.abort()
       if (quotaInflight?.seq === seq) quotaInflight = null
     }
-  }, [getFreshAccessToken, key, serverUrl, version])
+  }, [hostBound, hostHttp, key, version])
   return snap
 }

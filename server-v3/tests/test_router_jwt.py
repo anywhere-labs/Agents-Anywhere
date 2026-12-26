@@ -48,10 +48,10 @@ def _find_jwt_capable_router_binary() -> Path | None:
     env_bin = os.environ.get("MESHCALL_ROUTER_JWT_BIN", "").strip()
     if env_bin:
         candidates.append(Path(env_bin))
-    # Sibling meshcall source checkout (local cross-repo dev & verification).
-    repo_root = Path(__file__).resolve().parents[2]
-    sibling_bin = repo_root.parent / "meshcall" / "meshcall-router" / "bin" / "meshcall-router"
-    candidates.append(sibling_bin)
+    # Sibling meshcall source checkout (handles both root `server-v3` and `alpha/server-alpha` depths).
+    here = Path(__file__).resolve()
+    for ancestor in (here.parents[2], here.parents[3]):
+        candidates.append(ancestor.parent / "meshcall" / "meshcall-router" / "bin" / "meshcall-router")
     # Installed meshcall package binary (will match automatically once upgraded to JWT-capable release).
     try:
         from meshcall.router_install import find_router_binary

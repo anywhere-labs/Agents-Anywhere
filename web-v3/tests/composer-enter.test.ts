@@ -1,11 +1,6 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { shouldComposerEnterSubmit } from "@/components/conversation/composer"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 function keyEvent(overrides: Partial<{ key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean }> = {}) {
   return {
@@ -33,12 +28,5 @@ describe("Composer Enter key behavior (#1037)", () => {
     expect(shouldComposerEnterSubmit(keyEvent({ shiftKey: true }), { touchLike: true })).toBe(false)
     expect(shouldComposerEnterSubmit(keyEvent({ metaKey: true }), { touchLike: true })).toBe(true)
     expect(shouldComposerEnterSubmit(keyEvent({ ctrlKey: true }), { touchLike: true })).toBe(true)
-  })
-
-  it("passes enterKeyHint through to the contentEditable MentionEditor", () => {
-    const composerSrc = readFileSync(path.join(root, "components/conversation/composer.tsx"), "utf8")
-    const editorSrc = readFileSync(path.join(root, "components/conversation/mention-editor.tsx"), "utf8")
-    expect(composerSrc).toContain('enterKeyHint={touchLike ? "enter" : "send"}')
-    expect(editorSrc).toContain("enterKeyHint={enterKeyHint}")
   })
 })

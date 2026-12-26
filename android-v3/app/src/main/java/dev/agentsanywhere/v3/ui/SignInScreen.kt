@@ -55,12 +55,18 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.auth.AuthConfigResponse
 import dev.agentsanywhere.v3.core.auth.DeviceAuthStartResponse
 import dev.agentsanywhere.v3.core.auth.DeviceFlowPollOutcome
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
+import dev.agentsanywhere.v3.stores.WorkspaceStore
+import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFont
 import dev.anywherelabs.uikit.UIKitFonts
@@ -79,9 +85,6 @@ import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalWebBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.SheetInlineRootHeader
@@ -128,10 +131,11 @@ private val anywhereCloudUrl: String
  */
 @Composable
 fun SignInScreen(
-    state: AppState,
     glass: GlassSettings,
     debugInitialSheet: String? = null,
 ) {
+    val assembly = LocalAppShell.current
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     var activeSheet by remember(debugInitialSheet) {
         mutableStateOf<ActiveSignInSheet?>(
@@ -161,14 +165,14 @@ fun SignInScreen(
             } else {
                 listOf(UnauthPage.Welcome, UnauthPage.Complete)
             }
-            null -> if (state.onboardingCompleted) listOf(UnauthPage.SignIn) else listOf(UnauthPage.Welcome)
+            null -> if (settings.onboardingCompleted) listOf(UnauthPage.SignIn) else listOf(UnauthPage.Welcome)
             else -> listOf(UnauthPage.SignIn)
         }
         NavigationStackState(initialPages)
     }
 
     fun finishToSignIn() {
-        state.completeOnboarding()
+        settings.completeOnboarding()
         stack.pushAsRoot(UnauthPage.SignIn)
     }
 
@@ -257,7 +261,7 @@ fun SignInScreen(
                             title = "在局域网内使用",
                             symbol = "Wifi",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                            onClick = { assembly.lanUiActions.openAddLanDeviceSheet(fromSignIn = true) },
                         )
                     }
                 }
@@ -295,14 +299,12 @@ fun SignInScreen(
 
     val qrSheet = activeSheet as? ActiveSignInSheet.Qr
     QrCodeLoginSheet(
-        state = state,
         visible = qrSheet != null,
         initialConfirmPayload = qrSheet?.debugConfirm,
         onDismiss = { activeSheet = null },
     )
 
     ManualLoginSheet(
-        state = state,
         visible = activeSheet == ActiveSignInSheet.Manual,
         onDismiss = { activeSheet = null },
     )
@@ -315,10 +317,13 @@ fun SignInScreen(
 
 @Composable
 private fun ManualLoginSheet(
-    state: AppState,
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val scope = rememberCoroutineScope()
     var browserSheetUrl by remember(visible) { mutableStateOf<String?>(null) }
     val stack = remember(visible) { NavigationStackState<ManualStep>(listOf(ManualStep.Chooser)) }
@@ -327,7 +332,7 @@ private fun ManualLoginSheet(
     val handleManualDismiss: () -> Unit = {
         if (step == ManualStep.Success) {
             scope.launch {
-                state.enterSignedInWorkspace()
+                workspace.enterSignedInWorkspace()
                 onDismiss()
             }
         } else {
@@ -370,9 +375,9 @@ private fun ManualLoginSheet(
             busy = true
             error = null
             try {
-                val (resolvedUrl, cfg) = probeServerWithFallback(state, rawUrl)
+                val (resolvedUrl, cfg) = probeServerWithFallback(workspace, rawUrl)
                 if (cfg.authMode == "oidc") {
-                    val started = state.auth.startDeviceFlow(resolvedUrl, state.deviceLabel)
+                    val started = kernel.auth.startDeviceFlow(resolvedUrl, DeviceTopologyCoordinator.deviceLabel())
                     push(ManualStep.DeviceFlowBrowser(resolvedUrl, started))
                 } else {
                     push(ManualStep.Credentials(resolvedUrl, cfg))
@@ -395,7 +400,13 @@ private fun ManualLoginSheet(
             while (isActive) {
                 delay(waitSec * 1000L)
                 try {
-                    when (val out = state.auth.pollDeviceFlow(flow.serverUrl, flow.started.deviceCode)) {
+                    when (
+                        val out = workspace.pollDeviceFlow(
+                            serverUrl = flow.serverUrl,
+                            deviceCode = flow.started.deviceCode,
+                            activateImmediately = false,
+                        )
+                    ) {
                         is DeviceFlowPollOutcome.Pending -> waitSec = out.intervalSeconds.coerceAtLeast(2)
                         is DeviceFlowPollOutcome.Approved -> {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -539,14 +550,14 @@ private fun ManualLoginSheet(
                                         busy = true; error = null
                                         scope.launch {
                                             try {
-                                                val started = state.auth.startDeviceFlow(cur.serverUrl, state.deviceLabel)
+                                                val started = kernel.auth.startDeviceFlow(cur.serverUrl, DeviceTopologyCoordinator.deviceLabel())
                                                 push(ManualStep.DeviceFlowBrowser(cur.serverUrl, started))
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (err: Throwable) {
                                                 // Fallback to classic OIDC redirect inside the in-app browser Sheet
                                                 try {
-                                                    browserSheetUrl = state.prepareOidcAuthorizeUrl(cur.serverUrl)
+                                                    browserSheetUrl = navigation.prepareOidcAuthorizeUrl(cur.serverUrl)
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (oidcErr: Throwable) {
@@ -587,7 +598,7 @@ private fun ManualLoginSheet(
                                     busy = true; error = null
                                     scope.launch {
                                         try {
-                                            state.signInLocal(cur.serverUrl, email.trim(), password)
+                                            workspace.signInLocal(cur.serverUrl, email.trim(), password)
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onDismiss()
                                         } catch (e: CancellationException) {
@@ -674,7 +685,7 @@ private fun ManualLoginSheet(
                                 if (busy) return@AuthResultCard
                                 busy = true
                                 scope.launch {
-                                    state.enterSignedInWorkspace()
+                                    workspace.enterSignedInWorkspace()
                                     busy = false
                                     onDismiss()
                                 }
@@ -693,7 +704,11 @@ private fun ManualLoginSheet(
         url = browserSheetUrl,
         onOAuthCallback = { uri ->
             browserSheetUrl = null
-            state.handleDeepLink(uri)
+            navigation.handleDeepLink(
+                uri = uri,
+                onOpenLanPairing = { assembly.lanUiActions.openAddLanDeviceSheet(initialUri = it) },
+                onOpenShareInvite = { token, origin -> navigation.openShareInvite(token, origin, workspace.isSignedInCloud) },
+            )
             onDismiss()
         },
         onDismiss = { browserSheetUrl = null },
@@ -893,20 +908,20 @@ private fun PrivacySection(title: String, body: String) {
     }
 }
 
-private suspend fun probeServerWithFallback(state: AppState, rawInput: String): Pair<String, AuthConfigResponse> {
+private suspend fun probeServerWithFallback(workspace: WorkspaceStore, rawInput: String): Pair<String, AuthConfigResponse> {
     val cleaned = rawInput.trim().trimEnd('/').let { s ->
         if (s.startsWith("http://", true) || s.startsWith("https://", true)) s else "https://$s"
     }
     val result = try {
-        cleaned to state.auth.probeConfig(cleaned)
+        cleaned to workspace.kernel.auth.probeConfig(cleaned)
     } catch (firstErr: Throwable) {
         if (!cleaned.endsWith("/api/control")) {
             val alt = "$cleaned/api/control"
-            runCatching { alt to state.auth.probeConfig(alt) }.getOrElse { throw firstErr }
+            runCatching { alt to workspace.kernel.auth.probeConfig(alt) }.getOrElse { throw firstErr }
         } else {
             throw firstErr
         }
     }
-    state.recordServerWebOrigin(result.first, result.second.webOrigin)
+    workspace.recordServerWebOrigin(result.first, result.second.webOrigin)
     return result
 }

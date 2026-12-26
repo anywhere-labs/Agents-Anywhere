@@ -26,7 +26,14 @@ private struct FakeTunnelIssuer: TunnelIssuer {
             mode: "normal"
         )
     )
-    let pool = DeviceTunnelPool(issuer: plainIssuer, trust: trust, identity: identity)
+    let pool = DeviceTunnelPool(
+        ownerScope: Scope.root("test-security-anti-downgrade"),
+        issuer: plainIssuer,
+        trust: trust,
+        identity: identity,
+        lanHttpService: MockHttpService(),
+        clock: FakeClockService()
+    )
     await pool.updateModeHint(deviceID: "dev-enc", modeHint: "encrypted")
 
     do {
@@ -124,7 +131,14 @@ private actor CountingTunnelIssuer: TunnelIssuer {
     let identity = ClientIdentityStore(store: secrets)
     let trust = TrustStore(store: secrets)
     let issuer = CountingTunnelIssuer(delay: .milliseconds(15))
-    let pool = DeviceTunnelPool(issuer: issuer, trust: trust, identity: identity)
+    let pool = DeviceTunnelPool(
+        ownerScope: Scope.root("test-security-invalidation"),
+        issuer: issuer,
+        trust: trust,
+        identity: identity,
+        lanHttpService: MockHttpService(),
+        clock: FakeClockService()
+    )
 
     // 1. Open initial tunnel T1.
     let t1 = try await pool.tunnel(for: "dev-1")

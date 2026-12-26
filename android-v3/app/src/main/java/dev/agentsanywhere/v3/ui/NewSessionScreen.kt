@@ -47,7 +47,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalConversationStore
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.aap.AapAgentAuthInfo
@@ -78,17 +82,14 @@ import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
+import dev.anywherelabs.uikit.BackdropPolicy
 import dev.anywherelabs.uikit.GlassButton
 import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassStage
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedSection
-import dev.anywherelabs.uikit.GlassMode
-import dev.anywherelabs.uikit.LocalGlassMode
-import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.glass
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.SheetHeader
 import dev.anywherelabs.uikit.claimTouches
 import dev.anywherelabs.uikit.ContinuousCapsule
@@ -148,7 +149,6 @@ private enum class NewSessionPicker {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NewSessionScreen(
-    state: AppState,
     presetDeviceId: String?,
     presetAgentId: String?,
     presetCwd: String?,
@@ -157,13 +157,18 @@ fun NewSessionScreen(
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
+    val conversation = LocalConversationStore.current
     val c = UIKit.colors
     val config = LocalConfiguration.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    val sortedDevices = remember(state.devices) {
-        state.devices.sortedWith(
+    val sortedDevices = remember(workspace.devices) {
+        workspace.devices.sortedWith(
             compareBy<ListDevicesResponseDeviceRecord> { if (it.presence == "online") 0 else 1 }
                 .thenBy { it.name.lowercase() },
         )
@@ -172,7 +177,7 @@ fun NewSessionScreen(
     var selectedDeviceId by remember(presetDeviceId) {
         mutableStateOf(
             presetDeviceId
-                ?: sortedDevices.firstOrNull { it.presence == "online" && (it.modeHint != "encrypted" || state.isDevicePaired(it.id)) }?.id
+                ?: sortedDevices.firstOrNull { it.presence == "online" && (it.modeHint != "encrypted" || assembly.deviceTopology.isDevicePaired(it.id)) }?.id
                 ?: sortedDevices.firstOrNull { it.presence == "online" }?.id
                 ?: sortedDevices.firstOrNull()?.id
                 ?: "",
@@ -208,7 +213,7 @@ fun NewSessionScreen(
     LaunchedEffect(sortedDevices) {
         if (selectedDeviceId.isEmpty() || sortedDevices.none { it.id == selectedDeviceId }) {
             selectedDeviceId = presetDeviceId?.takeIf { id -> sortedDevices.any { it.id == id } }
-                ?: sortedDevices.firstOrNull { it.presence == "online" && (it.modeHint != "encrypted" || state.isDevicePaired(it.id)) }?.id
+                ?: sortedDevices.firstOrNull { it.presence == "online" && (it.modeHint != "encrypted" || assembly.deviceTopology.isDevicePaired(it.id)) }?.id
                 ?: sortedDevices.firstOrNull { it.presence == "online" }?.id
                 ?: sortedDevices.firstOrNull()?.id
                 ?: ""
@@ -216,21 +221,21 @@ fun NewSessionScreen(
     }
 
     val selectedDevice = sortedDevices.firstOrNull { it.id == selectedDeviceId }
-    val selectedDeviceName = selectedDevice?.let { state.resolveDeviceName(it.id) }
+    val selectedDeviceName = selectedDevice?.let { assembly.deviceTopology.resolveDeviceName(it.id) }
     val isDeviceOnline = selectedDevice?.presence == "online"
-    val isDeviceNormalDowngraded = selectedDevice != null && state.isDeviceNormalDowngraded(selectedDevice)
-    val isDevicePaired = selectedDevice?.let { it.modeHint != "encrypted" || state.isDevicePaired(it.id) } ?: false
-    val isDeviceAccessible = selectedDevice != null && state.isDeviceAccessible(selectedDevice)
+    val isDeviceNormalDowngraded = selectedDevice != null && assembly.deviceTopology.isDeviceNormalDowngraded(selectedDevice)
+    val isDevicePaired = selectedDevice?.let { it.modeHint != "encrypted" || assembly.deviceTopology.isDevicePaired(it.id) } ?: false
+    val isDeviceAccessible = selectedDevice != null && assembly.deviceTopology.isDeviceAccessible(selectedDevice)
 
     fun loadInventoryFor(devId: String, force: Boolean = false) {
         if (devId.isEmpty() || (!force && devId in loadingDevices)) return
-        val dev = state.devices.firstOrNull { it.id == devId } ?: return
-        if (!state.isDeviceAccessible(dev)) return
+        val dev = workspace.devices.firstOrNull { it.id == devId } ?: return
+        if (!assembly.deviceTopology.isDeviceAccessible(dev)) return
         scope.launch {
             loadingDevices = loadingDevices + devId
             inventoryErrors = inventoryErrors - devId
             try {
-                val list = state.loadAgentsForDevice(devId)
+                val list = assembly.deviceRpcActions.loadAgentsForDevice(devId)
                 inventories = inventories + (devId to list)
                 if (devId == selectedDeviceId && (selectedAgentId.isEmpty() || list.none { it.id == selectedAgentId })) {
                     selectedAgentId = list.firstOrNull { it.status == "ready" }?.id ?: list.firstOrNull()?.id.orEmpty()
@@ -245,7 +250,7 @@ fun NewSessionScreen(
         }
     }
 
-    LaunchedEffect(selectedDeviceId, isDeviceAccessible, state.connectivityEpoch) {
+    LaunchedEffect(selectedDeviceId, isDeviceAccessible, workspace.connectivityEpoch) {
         if (selectedDeviceId.isNotEmpty() && isDeviceAccessible) {
             val cached = inventories[selectedDeviceId]
             if (cached == null) {
@@ -257,10 +262,10 @@ fun NewSessionScreen(
     }
 
     // Live `aa.v3.Agents/watch` subscription (PR #1046): keeps enabled/installed agents fresh when toggled on another client.
-    LaunchedEffect(selectedDeviceId, isDeviceAccessible, state.connectivityEpoch) {
-        if (state.debugDemoActive || selectedDeviceId.isEmpty() || !isDeviceAccessible) return@LaunchedEffect
+    LaunchedEffect(selectedDeviceId, isDeviceAccessible, workspace.connectivityEpoch) {
+        if (workspace.debugDemoActive || selectedDeviceId.isEmpty() || !isDeviceAccessible) return@LaunchedEffect
         val targetDeviceId = selectedDeviceId
-        state.watchAgentsForDevice(targetDeviceId) { rawAgents ->
+        workspace.watchAgentsForDevice(targetDeviceId) { rawAgents ->
             val enabled = DeviceSync.enabledInstalledAgents(rawAgents)
             val prevList = inventories[targetDeviceId].orEmpty()
             val prevById = prevList.associateBy { it.id }
@@ -305,7 +310,7 @@ fun NewSessionScreen(
             contextCommands = emptyList()
             baselineSelections = emptyList()
         }
-        val resp = state.inspectContextForDevice(
+        val resp = assembly.deviceRpcActions.inspectContextForDevice(
             deviceId = selectedDeviceId,
             agentId = selectedAgentId,
             cwd = directoryChoice.rpcCwd,
@@ -330,8 +335,8 @@ fun NewSessionScreen(
     val selectedAgentLabel = selectedAgent?.let { agentDisplayName(it.id, it.title) }
         ?: selectedAgentId.takeIf { it.isNotEmpty() }?.let { agentDisplayName(it, null) }
 
-    val availableProjects = remember(state.projectsByDevice, selectedDeviceId) {
-        state.projectsByDevice[selectedDeviceId].orEmpty().filter { !it.archived }
+    val availableProjects = remember(workspace.projectsByDevice, selectedDeviceId) {
+        workspace.projectsByDevice[selectedDeviceId].orEmpty().filter { !it.archived }
     }
 
     val directoryDisplayName = when (val choice = directoryChoice) {
@@ -347,16 +352,16 @@ fun NewSessionScreen(
         ComposerSelectionDiff.withSelectionUpdates(contextSelections, draftSelections)
     }
 
-    val useCenteredComposer = when (state.composerPlacement) {
+    val useCenteredComposer = when (settings.composerPlacement) {
         "center" -> true
         "bottom" -> false
         else -> config.screenWidthDp >= 600 // "auto": bottom on compact phone, centered on tablet/foldable
     }
 
     val canCreate = isDeviceAccessible && selectedAgentId.isNotEmpty() && !isCreating
-    val isDevicesBootstrapping = !state.devicesLoaded && state.devices.isEmpty() && state.devicesError == null
+    val isDevicesBootstrapping = !workspace.devicesLoaded && workspace.devices.isEmpty() && workspace.devicesError == null
     val isLoadingAgents = selectedDeviceId in loadingDevices && inventories[selectedDeviceId] == null
-    val noDevices = state.devicesLoaded && state.devices.isEmpty()
+    val noDevices = workspace.devicesLoaded && workspace.devices.isEmpty()
 
     fun submitCreate(text: String, attachments: List<LocalDraftAttachment>) {
         if (!canCreate) return
@@ -373,7 +378,7 @@ fun NewSessionScreen(
                         explicitPicks = draftSelections,
                     )
                 }
-                state.createConversation(
+                assembly.conversationActions.createConversation(
                     deviceId = selectedDeviceId,
                     agentId = selectedAgentId.takeIf { it.isNotBlank() },
                     cwd = directoryChoice.rpcCwd,
@@ -397,7 +402,7 @@ fun NewSessionScreen(
         isDevicesBootstrapping -> "正在加载设备…"
         selectedDevice != null && !isDeviceOnline -> "设备离线"
         selectedDevice != null && isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
-        selectedDevice != null && state.isDeviceDowngraded(selectedDevice) -> "请确认更新信任后再连接"
+        selectedDevice != null && assembly.deviceTopology.isDeviceDowngraded(selectedDevice) -> "请确认更新信任后再连接"
         selectedDevice != null && !isDevicePaired -> "请先完成设备配对"
         isLoadingAgents -> "正在加载 Agent…"
         selectedAgentId.isEmpty() -> "请选择可用的 Agent"
@@ -413,7 +418,7 @@ fun NewSessionScreen(
             agentLabel = selectedAgentLabel ?: "Agent",
             running = false,
             sending = isCreating,
-            uploading = state.isUploadingAttachment,
+            uploading = conversation.isUploadingAttachment,
             disabled = !canCreate,
             placeholderCandidates = composerPlaceholderCandidates,
             disabledPlaceholder = composerDisabledPlaceholder,
@@ -423,10 +428,10 @@ fun NewSessionScreen(
             selections = resolvedSelections,
             commands = contextCommands,
             usage = null,
-            recalledDraft = state.pendingRecalledDraft,
-            onConsumeRecalledDraft = { state.pendingRecalledDraft = null },
-            pickedAttachments = state.pendingPickedAttachments,
-            onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
+            recalledDraft = conversation.pendingRecalledDraft,
+            onConsumeRecalledDraft = { conversation.pendingRecalledDraft = null },
+            pickedAttachments = conversation.pendingPickedAttachments,
+            onConsumePickedAttachments = { conversation.pendingPickedAttachments = emptyList() },
             onSend = { text, atts, _ -> submitCreate(text, atts) },
             onInterrupt = {},
             onPickPhotos = onPickPhotos,
@@ -434,7 +439,7 @@ fun NewSessionScreen(
             onSearchWorkspaceFiles = { q ->
                 val cwd = directoryChoice.rpcCwd.orEmpty()
                 if (cwd.isBlank() || !isDeviceAccessible) emptyList()
-                else state.searchDeviceFiles(selectedDeviceId, cwd, q)
+                else assembly.deviceRpcActions.searchDeviceFiles(selectedDeviceId, cwd, q)
             },
             onUpdateSelection = { selId, upd ->
                 draftSelections = ComposerSelectionDiff.applyDraftPick(
@@ -446,7 +451,6 @@ fun NewSessionScreen(
             },
             onExecuteSlashCommand = { _, _ -> },
             onCompactContext = {},
-            state = state,
             deviceId = selectedDeviceId.takeIf { it.isNotBlank() && isDeviceAccessible },
             sessionId = null,
             agentId = selectedAgentId.takeIf { it.isNotBlank() },
@@ -454,8 +458,6 @@ fun NewSessionScreen(
             draftKey = "new_session",
         )
     }
-
-    val newSessionBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
     @Composable
     fun renderHeroBody() {
@@ -525,10 +527,10 @@ fun NewSessionScreen(
                                 isDevicesBootstrapping -> UIKitSpinner(14.dp)
                                 selectedDevice != null -> DeviceStatusBadge(
                                     device = selectedDevice,
-                                    isPaired = state.isDevicePaired(selectedDevice.id),
-                                    resolvedColor = state.resolveDeviceColor(selectedDevice.id),
-                                    isLanDevice = state.isLanDevice(selectedDevice.id),
-                                    isCloudRelayed = state.isCloudRelayedLanDevice(selectedDevice.id),
+                                    isPaired = assembly.deviceTopology.isDevicePaired(selectedDevice.id),
+                                    resolvedColor = assembly.deviceTopology.resolveDeviceColor(selectedDevice.id),
+                                    isLanDevice = workspace.isLanDevice(selectedDevice.id),
+                                    isCloudRelayed = workspace.isCloudRelayedLanDevice(selectedDevice.id),
                                 )
                                 else -> UIKitSymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
                             }
@@ -582,7 +584,7 @@ fun NewSessionScreen(
                 // when a notice is actually active (no phantom 64dp void!), and DO NOT apply
                 // `animateContentSize()` because it enforces `clipToBounds()` which clips `GlassButton`
                 // press swell and outer drop shadows.
-                val needsPairNotice = selectedDevice != null && selectedDevice.modeHint == "encrypted" && !state.isDevicePaired(selectedDevice.id)
+                val needsPairNotice = selectedDevice != null && selectedDevice.modeHint == "encrypted" && !assembly.deviceTopology.isDevicePaired(selectedDevice.id)
                 val offlineNotice = selectedDevice != null && !isDeviceOnline
                 val inventoryErrorNotice = selectedDevice != null && inventoryErrors[selectedDevice.id] != null
                 val emptyAgentsNotice = selectedDevice != null && selectedDevice.id !in loadingDevices && inventories[selectedDevice.id]?.isEmpty() == true
@@ -602,7 +604,7 @@ fun NewSessionScreen(
                             ) {
                                 UIKitText("没有已连接的设备", font = UIKitFonts.subheadline, weight = 500, color = c.label)
                                 UIKitText(
-                                    state.devicesError ?: if (state.isSignedInCloud) {
+                                    workspace.devicesError ?: if (workspace.isSignedInCloud) {
                                         "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
                                     } else {
                                         "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
@@ -616,21 +618,21 @@ fun NewSessionScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(top = 4.dp),
                                 ) {
-                                    if (!state.isSignedInCloud) {
+                                    if (!workspace.isSignedInCloud) {
                                         GlassButton(
                                             title = "连接局域网电脑",
                                             symbol = "Wifi",
                                             prominent = true,
                                             height = 38.dp,
                                             font = UIKitFonts.footnote,
-                                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                                            onClick = { assembly.lanUiActions.openAddLanDeviceSheet(fromSignIn = true) },
                                         )
                                     }
                                     GlassButton(
                                         title = "刷新设备",
                                         height = 38.dp,
                                         font = UIKitFonts.footnote,
-                                        onClick = { state.refreshNow() },
+                                        onClick = { workspace.refreshNow() },
                                     )
                                 }
                             }
@@ -648,7 +650,7 @@ fun NewSessionScreen(
                                 Row(
                                     Modifier
                                         .pressable(Press.Scale) {
-                                            state.requestNormalFallbackConfirm(selectedDevice.id)
+                                            assembly.deviceTrust.requestNormalFallbackConfirm(selectedDevice.id)
                                         }
                                         .clip(ContinuousCapsule)
                                         .border(1.dp, c.orange.copy(alpha = 0.7f), ContinuousCapsule)
@@ -678,7 +680,7 @@ fun NewSessionScreen(
                                     height = 38.dp,
                                     font = UIKitFonts.footnote,
                                     onClick = {
-                                        state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
+                                        navigation.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
                                     },
                                 )
                             }
@@ -714,7 +716,7 @@ fun NewSessionScreen(
                                     Modifier
                                         .clip(ContinuousCapsule)
                                         .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
-                                        .pressable(Press.Dim) { state.openDevice(dev.id) }
+                                        .pressable(Press.Dim) { navigation.openDevice(dev.id) }
                                         .padding(horizontal = 14.dp, vertical = 7.dp),
                                 ) {
                                     UIKitText("前往 ${selectedDeviceName ?: dev.id} 管理 Agent", font = UIKitFonts.footnote, weight = 500, color = c.label)
@@ -737,25 +739,19 @@ fun NewSessionScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(c.background)) {
+    Box(Modifier.fillMaxSize()) {
         if (useCenteredComposer) {
-            // Centered tablet/desktop layout: record the clean canvas behind the foreground so TopBar `[≡]`,
-            // `[+]`, and `Composer` render through the unified AGSL Liquid Glass shader + calibrated outer shadow
-            // without any self-sampling RenderNode cycle.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .let { if (newSessionBackdrop != null) it.layerBackdrop(newSessionBackdrop) else it }
-                    .background(c.background),
-            )
-            CompositionLocalProvider(LocalWebBackdrop provides newSessionBackdrop) {
+            // Centered tablet/desktop layout: static canvas -> 0 backdrop FBOs (`BackdropPolicy.Static`).
+            GlassStage(
+                backdrop = BackdropPolicy.Static,
+                background = c.background,
+            ) {
                 Column(
                     Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars),
                 ) {
                     NewSessionTopBar(
-                        state = state,
                         isSplitLayout = isSplitLayout,
                         onOpenDrawer = onOpenDrawer,
                         modifier = Modifier
@@ -768,38 +764,36 @@ fun NewSessionScreen(
                 }
             }
         } else {
-            // Bottom-docked phone layout: record the scrollable hero canvas (contains zero `.glass()` nodes)
-            // into `newSessionBackdrop` so scrolling the hero text under TopBar `[≡]` or bottom `Composer`
-            // refracts live at 120Hz!
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .let { if (newSessionBackdrop != null) it.layerBackdrop(newSessionBackdrop) else it }
-                    .background(c.background)
-                    .windowInsetsPadding(WindowInsets.statusBars),
+            // Bottom-docked phone layout: scrollable hero canvas inside Live `GlassStage` so scrolling
+            // under TopBar `[≡]` and bottom `Composer` refracts smoothly through the shared pyramid.
+            GlassStage(
+                backdrop = BackdropPolicy.Live,
+                background = c.background,
+                topBar = {
+                    NewSessionTopBar(
+                        isSplitLayout = isSplitLayout,
+                        onOpenDrawer = onOpenDrawer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp),
+                    )
+                },
+                floatingOverlay = {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .imeAwareBottomPadding()
+                            .claimTouches(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        renderComposer()
+                    }
+                },
             ) {
-                renderHeroBody()
-            }
-            CompositionLocalProvider(LocalWebBackdrop provides newSessionBackdrop) {
-                NewSessionTopBar(
-                    state = state,
-                    isSplitLayout = isSplitLayout,
-                    onOpenDrawer = onOpenDrawer,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .imeAwareBottomPadding()
-                        .claimTouches(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    renderComposer()
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                    renderHeroBody()
                 }
             }
         }
@@ -810,7 +804,6 @@ fun NewSessionScreen(
             visible = activePicker == NewSessionPicker.DEVICE,
             devices = sortedDevices,
             selectedDeviceId = selectedDeviceId,
-            state = state,
             onSelect = { devId ->
                 if (devId != selectedDeviceId) {
                     selectedDeviceId = devId
@@ -859,7 +852,6 @@ fun NewSessionScreen(
             deviceId = selectedDeviceId,
             deviceName = selectedDeviceName.orEmpty(),
             initialPath = directoryChoice.browseSeedPath,
-            state = state,
             onSelectPath = { chosen ->
                 directoryChoice = NewSessionDirectoryChoice.fromPreset(chosen)
                 activePicker = null
@@ -885,12 +877,12 @@ fun NewSessionScreen(
 
 @Composable
 private fun NewSessionTopBar(
-    state: AppState,
     isSplitLayout: Boolean,
     onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val showHomeIdentity = !isSplitLayout || !state.splitSidebarOpen
+    val navigation = LocalNavigationStore.current
+    val showHomeIdentity = !isSplitLayout || !navigation.splitSidebarOpen
 
     Row(
         modifier = modifier,
@@ -906,7 +898,7 @@ private fun NewSessionTopBar(
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 AAWordmark()
             }
-            HomeAccountToolbarButton(state = state)
+            HomeAccountToolbarButton()
         }
     }
 }
@@ -937,16 +929,18 @@ private fun WebCapsuleChip(
 }
 
 @Composable
-private fun HomeAccountToolbarButton(state: AppState) {
+private fun HomeAccountToolbarButton() {
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
-    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
+    val signedInUser = (workspace.authState as? AuthState.SignedIn)?.user
     Box(
         Modifier
             .size(UIKitMetrics.toolbarButtonDiameter)
             .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                state.settingsOpen = true
+                navigation.settingsOpen = true
             }
             .glass(CircleShape),
         contentAlignment = Alignment.Center,
@@ -955,7 +949,7 @@ private fun HomeAccountToolbarButton(state: AppState) {
             AccountAvatar(
                 name = signedInUser.label,
                 size = 34.dp,
-                avatarUrl = state.currentUserAvatarUrl,
+                avatarUrl = workspace.currentUserAvatarUrl,
             )
         } else {
             UIKitSymbol("Settings", size = 20.dp, tint = c.label)
@@ -989,7 +983,6 @@ private fun NewSessionDeviceSheet(
     visible: Boolean,
     devices: List<ListDevicesResponseDeviceRecord>,
     selectedDeviceId: String,
-    state: AppState,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1012,7 +1005,7 @@ private fun NewSessionDeviceSheet(
                 GroupedSection(header = if (offline.isNotEmpty()) "在线设备" else null, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     online.forEachIndexed { idx, dev ->
                         if (idx > 0) GroupedDivider(indent = 30.dp)
-                        DevicePickerRow(dev, dev.id == selectedDeviceId, state) { onSelect(dev.id) }
+                        DevicePickerRow(dev, dev.id == selectedDeviceId) { onSelect(dev.id) }
                     }
                 }
             }
@@ -1020,7 +1013,7 @@ private fun NewSessionDeviceSheet(
                 GroupedSection(header = if (online.isEmpty()) "设备" else "离线设备", contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     offline.forEachIndexed { idx, dev ->
                         if (idx > 0) GroupedDivider(indent = 30.dp)
-                        DevicePickerRow(dev, dev.id == selectedDeviceId, state) { onSelect(dev.id) }
+                        DevicePickerRow(dev, dev.id == selectedDeviceId) { onSelect(dev.id) }
                     }
                 }
             }
@@ -1036,14 +1029,15 @@ private fun NewSessionDeviceSheet(
 private fun DevicePickerRow(
     device: ListDevicesResponseDeviceRecord,
     selected: Boolean,
-    state: AppState,
     onClick: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val online = device.presence == "online"
-    val paired = state.isDevicePaired(device.id)
-    val shared = state.isSharedDevice(device)
-    val lanMeta = state.lanDeviceMeta(device.id)
+    val paired = assembly.deviceTopology.isDevicePaired(device.id)
+    val shared = assembly.deviceTopology.isSharedDevice(device)
+    val lanMeta = workspace.lanDeviceMeta(device.id)
     val isLan = lanMeta != null
     val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
     val ownerHint = device.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
@@ -1068,14 +1062,14 @@ private fun DevicePickerRow(
         DeviceStatusBadge(
             device = device,
             isPaired = paired,
-            resolvedColor = state.resolveDeviceColor(device.id),
+            resolvedColor = assembly.deviceTopology.resolveDeviceColor(device.id),
             ringColorOverride = c.sheetCard,
             isLanDevice = isLan,
             isCloudRelayed = isCloudRelayed,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             UIKitText(
-                state.resolveDeviceName(device.id),
+                assembly.deviceTopology.resolveDeviceName(device.id),
                 font = UIKitFonts.body,
                 weight = if (selected) 600 else 400,
                 color = if (online) c.label else c.secondaryLabel,
@@ -1305,10 +1299,10 @@ private fun DeviceDirectoryBrowserSheet(
     deviceId: String,
     deviceName: String,
     initialPath: String,
-    state: AppState,
     onSelectPath: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
         val c = UIKit.colors
         val scope = rememberCoroutineScope()
@@ -1337,7 +1331,7 @@ private fun DeviceDirectoryBrowserSheet(
             showCreateFolder = false
             newFolderName = ""
             try {
-                val res = state.listDeviceDirectory(deviceId, currentPath)
+                val res = assembly.deviceRpcActions.listDeviceDirectory(deviceId, currentPath)
                 resolvedPath = res.path
                 parentPath = res.parent
                 entries = res.entries.filter { it.kind == "dir" }.sortedBy { it.name.lowercase() }
@@ -1362,7 +1356,7 @@ private fun DeviceDirectoryBrowserSheet(
             createError = null
             scope.launch {
                 try {
-                    val created = state.createDeviceDirectory(deviceId, targetPath, recursive = false)
+                    val created = assembly.deviceRpcActions.createDeviceDirectory(deviceId, targetPath, recursive = false)
                     creatingFolder = false
                     showCreateFolder = false
                     newFolderName = ""

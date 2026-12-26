@@ -6,120 +6,6 @@ import Foundation
 import MeshCall
 import Observation
 
-struct DraftAttachment: Identifiable, Hashable, Sendable {
-    enum Source: Hashable, Sendable {
-        case localFile(data: Data)
-        case workspaceFile(path: String, sizeBytes: Int?)
-        case uploadedAttachment(path: String, mediaType: String?, sizeBytes: Int?)
-    }
-
-    let id = UUID()
-    let filename: String
-    let mimeType: String?
-    let source: Source
-    var thumbnailData: Data?
-    /// Non-empty when the user explicitly chose「保留原图」on an image with compatibility warnings
-    /// (e.g. HDR, >8-bit, HEIC, CMYK), enabling a one-tap convert option in `DraftAttachmentPreviewSheet`.
-    var compatibilityIssues: [ImageCompatibilityIssue] = []
-
-    init(
-        filename: String,
-        mimeType: String?,
-        data: Data,
-        thumbnailData: Data? = nil,
-        compatibilityIssues: [ImageCompatibilityIssue] = []
-    ) {
-        self.filename = filename
-        self.mimeType = mimeType
-        self.source = .localFile(data: data)
-        self.thumbnailData = thumbnailData
-        self.compatibilityIssues = compatibilityIssues
-    }
-
-    init(workspacePath: String, filename: String? = nil, sizeBytes: Int? = nil) {
-        let resolvedName = filename ?? (workspacePath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? workspacePath)
-        self.filename = resolvedName
-        self.mimeType = nil
-        self.source = .workspaceFile(path: workspacePath, sizeBytes: sizeBytes)
-        self.thumbnailData = nil
-    }
-
-    init(uploadedPath: String, filename: String? = nil, mediaType: String? = nil, sizeBytes: Int? = nil) {
-        let resolvedName = filename ?? (uploadedPath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? uploadedPath)
-        self.filename = resolvedName
-        self.mimeType = mediaType
-        self.source = .uploadedAttachment(path: uploadedPath, mediaType: mediaType, sizeBytes: sizeBytes)
-        self.thumbnailData = nil
-    }
-
-    var isWorkspaceReference: Bool {
-        if case .workspaceFile = source { return true }
-        return false
-    }
-
-    var workspacePath: String? {
-        if case .workspaceFile(let path, _) = source { return path }
-        return nil
-    }
-
-    var localData: Data? {
-        if case .localFile(let data) = source { return data }
-        return nil
-    }
-
-    var sizeBytes: Int {
-        switch source {
-        case .localFile(let data): return data.count
-        case .workspaceFile(_, let bytes): return bytes ?? 0
-        case .uploadedAttachment(_, _, let bytes): return bytes ?? 0
-        }
-    }
-
-    /// Unified v3 contract: > 10 MiB local files transfer via Cloud Drive; ≤ 10 MiB go inline over the device tunnel.
-    var transfersViaCloudDrive: Bool {
-        if case .localFile(let data) = source {
-            return data.count > AttachmentTransferService.defaultInlineMaxBytes
-        }
-        return false
-    }
-
-    var isImage: Bool {
-        if thumbnailData != nil { return true }
-        if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") { return true }
-        let ext = filename.lowercased().split(separator: ".").last.map(String.init) ?? ""
-        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "dng", "raw", "jp2", "jxl"].contains(ext)
-    }
-
-    var hasCompatibilityWarning: Bool {
-        !compatibilityIssues.isEmpty
-    }
-
-    var textPreviewSnippet: String? {
-        guard !isImage, let data = localData, data.count <= 256 * 1024 else { return nil }
-        guard let decoded = String(data: data, encoding: .utf8), !decoded.contains("\0") else { return nil }
-        return decoded
-    }
-
-    var formattedSize: String {
-        switch source {
-        case .workspaceFile(_, let bytes):
-            if let bytes, bytes > 0 {
-                let sz = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-                return "工作区 · \(sz)"
-            }
-            return "工作区引用"
-        case .localFile(let data):
-            let sz = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
-            return transfersViaCloudDrive ? "\(sz) · 云盘" : sz
-        case .uploadedAttachment(_, _, let bytes):
-            if let bytes, bytes > 0 {
-                return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-            }
-            return "已上传附件"
-        }
-    }
-}
-
 @MainActor
 @Observable
 final class ComposerDraft {
@@ -208,21 +94,22 @@ final class ComposerDraft {
 @MainActor
 @Observable
 final class ConversationModel {
-    static let draftStore = ComposerDraftStore()
-
     let deviceID: String
     let sessionID: String
-    private let appModel: AppModel
+    let windowID: String
+    private let workspace: WorkspaceStore
+    private let settings: SettingsStore
+    private let conversationStore: ConversationStore
     private let webHost: NativeWebViewHost
-    private var watchTask: Task<Void, Never>?
-    private var todoWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var handle: ActiveConversationHandle?
+    @ObservationIgnored private var activeWatchScope: Scope?
     private var watchedTodoSlotID: String?
-    private var draftSaveTask: Task<Void, Never>?
     private var lastRawSnapshot: JSONValue?
     private var lastSnapshotReceivedAt: Date?
     private var lastForegroundResumeAt: Date?
-    private var syncStateMachine = ConversationSyncStateMachine()
-    private var syncClearTask: Task<Void, Never>?
+
+    var isScopeLive: Bool { handle?.isLive == true }
+    var conversationScope: Scope? { handle?.isLive == true ? handle?.scope : nil }
 
     var session: AAPSession?
     var loadState: AAPLoadState = AAPLoadState(state: "loading")
@@ -248,7 +135,6 @@ final class ConversationModel {
     private var isStreamLive = false
     private var isWatchRunning = false
     private var isInRetryBackoff = false
-    private var watchGeneration: UInt64 = 0
     var isWatchStreamLive: Bool { isStreamLive }
     var isUploadingAttachment = false
     var isReloading = false
@@ -257,7 +143,6 @@ final class ConversationModel {
     var errorBanner: String?
     var isAtBottom = true
     var onSessionTitleChanged: ((String?) -> Void)?
-    private var commandsFetchTask: Task<Void, Never>?
     private var fetchedCommands: [AAPCommand]?
     var onNotice: ((String, String) -> Void)?
     var onOpenContinuedSession: ((String) -> Void)?
@@ -420,63 +305,97 @@ final class ConversationModel {
         return fetchedCommands ?? []
     }
 
-    init(deviceID: String, sessionID: String, appModel: AppModel, webHost: NativeWebViewHost) {
+    init(
+        deviceID: String,
+        sessionID: String,
+        workspace: WorkspaceStore,
+        settings: SettingsStore,
+        conversationStore: ConversationStore,
+        webHost: NativeWebViewHost,
+        windowID: String = ConversationSyncService.defaultWindowID
+    ) {
         self.deviceID = deviceID
         self.sessionID = sessionID
-        self.appModel = appModel
+        self.windowID = windowID
+        self.workspace = workspace
+        self.settings = settings
+        self.conversationStore = conversationStore
         self.webHost = webHost
-        let restored = Self.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
+        self.handle = workspace.kernel.conversationSync.openConversation(deviceID: deviceID, sessionID: sessionID, windowID: windowID)
+        let restored = workspace.kernel.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
         if !restored.isEmpty {
             self.draft.restore(fromEncoded: restored)
         }
     }
 
+    deinit {
+        handle?.scope.disposeAsync()
+    }
+
+    private func clearWatchStateIfMatching(_ scope: Scope) {
+        guard activeWatchScope === scope else { return }
+        activeWatchScope = nil
+        isStreamLive = false
+        isWatchRunning = false
+        isInRetryBackoff = false
+    }
+
     func scheduleDraftPersist() {
+        guard let handle, handle.isLive else { return }
         let key = draftKey
         let encoded = draft.encodedDraft
-        draftSaveTask?.cancel()
-        draftSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, self != nil else { return }
-            Self.draftStore.save(encoded, for: key)
+        handle.draftSaveSlot.replace(under: handle.scope, name: "draft-save") { @MainActor [weak self] slotScope in
+            defer { handle.draftSaveSlot.finish(slotScope) }
+            try? await handle.clock.sleep(ms: 250, scope: slotScope)
+            guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive, let self else { return }
+            self.workspace.kernel.draftStore.save(encoded, for: key)
         }
     }
 
     func flushDraftPersist() {
-        draftSaveTask?.cancel()
-        Self.draftStore.save(draft.encodedDraft, for: draftKey)
+        handle?.draftSaveSlot.clear()
+        workspace.kernel.draftStore.save(draft.encodedDraft, for: draftKey)
     }
 
     func start() {
-        watchGeneration &+= 1
-        let generation = watchGeneration
-        watchTask?.cancel()
-        syncClearTask?.cancel()
-        syncClearTask = nil
+        guard let handle, handle.isLive else {
+            activeWatchScope = nil
+            isStreamLive = false
+            isWatchRunning = false
+            isInRetryBackoff = false
+            return
+        }
+        handle.syncClearSlot.clear()
         isStreamLive = false
         isWatchRunning = true
         isInRetryBackoff = false
-        watchTask = Task { [weak self] in
-            await self?.runWatchLoop(generation: generation)
+        guard let launched = handle.watchSlot.replace(under: handle.scope, name: "watch", operation: { @MainActor [weak self] slotScope in
+            await self?.runWatchLoop(handle: handle, slotScope: slotScope)
+        }) else {
+            activeWatchScope = nil
+            isWatchRunning = false
+            return
+        }
+        activeWatchScope = launched
+        launched.onAbort { [weak self] in
+            Task { @MainActor [weak self] in self?.clearWatchStateIfMatching(launched) }
         }
     }
 
     /// Surfaces reconnect/sync feedback immediately on foreground wake before the 4s tunnel health check finishes.
     func prepareForForegroundResume(awayDuration: TimeInterval) {
         lastForegroundResumeAt = Date()
-        guard lastRawSnapshot != nil else { return }
-        let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+        guard lastRawSnapshot != nil, let handle, handle.isLive else { return }
+        let deviceOnline = workspace.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
         guard deviceOnline else { return }
         if !isStreamLive || awayDuration >= 5.0 {
-            syncClearTask?.cancel()
-            syncClearTask = nil
-            syncStateMachine.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
-            syncPhase = syncStateMachine.phase
+            syncPhase = handle.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
         }
     }
 
-    /// Coordinates recovery once `AppModel.recoverConnections` finishes probing live tunnels.
+    /// Coordinates recovery once `WorkspaceStore.recoverConnections` finishes probing live tunnels.
     func handleConnectivityRecovery(deviceTunnelPruned: Bool, awayDuration: TimeInterval) {
+        guard let handle, handle.isLive else { return }
         let syncedSinceResume: Bool = {
             guard isStreamLive, let snapAt = lastSnapshotReceivedAt, let resumeAt = lastForegroundResumeAt else {
                 return false
@@ -486,17 +405,11 @@ final class ConversationModel {
         }()
 
         if deviceTunnelPruned {
-            syncClearTask?.cancel()
-            syncClearTask = nil
-            syncStateMachine.beginForegroundResume(hasExistingSnapshot: lastRawSnapshot != nil, streamAlive: false)
-            syncPhase = syncStateMachine.phase
+            syncPhase = handle.beginForegroundResume(hasExistingSnapshot: lastRawSnapshot != nil, streamAlive: false)
             start()
         } else if !isStreamLive || (lastRawSnapshot != nil && awayDuration >= 5.0 && !syncedSinceResume) {
             if lastRawSnapshot != nil {
-                syncClearTask?.cancel()
-                syncClearTask = nil
-                syncStateMachine.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
-                syncPhase = syncStateMachine.phase
+                syncPhase = handle.beginForegroundResume(hasExistingSnapshot: true, streamAlive: isStreamLive)
             }
             start()
         }
@@ -505,11 +418,9 @@ final class ConversationModel {
     /// Immediately wakes and restarts the watch stream when connectivity recovers, app returns to foreground,
     /// user taps Retry, or the target device transitions back online.
     func reconnectIfNeeded(force: Bool = false) {
+        guard let handle, handle.isLive else { return }
         if force {
-            syncClearTask?.cancel()
-            syncClearTask = nil
-            syncStateMachine.beginManualReconnect(hasExistingSnapshot: lastRawSnapshot != nil)
-            syncPhase = syncStateMachine.phase
+            syncPhase = handle.beginManualReconnect(hasExistingSnapshot: lastRawSnapshot != nil)
             start()
         } else if !isWatchRunning || isInRetryBackoff {
             start()
@@ -518,59 +429,52 @@ final class ConversationModel {
 
     func stopWatching() {
         flushDraftPersist()
-        watchGeneration &+= 1
-        watchTask?.cancel()
-        watchTask = nil
-        syncClearTask?.cancel()
-        syncClearTask = nil
-        commandsFetchTask?.cancel()
-        commandsFetchTask = nil
-        stopWatchingTodo()
+        activeWatchScope = nil
+        let closing = handle
+        handle = nil
+        if let closing {
+            workspace.kernel.conversationSync.closeConversation(windowID: windowID, ifMatching: closing)
+        }
+        watchedTodoSlotID = nil
+        isLoadingTodo = false
         isStreamLive = false
         isWatchRunning = false
         isInRetryBackoff = false
-        syncStateMachine.resetToLive()
         syncPhase = .live
     }
 
-    private func scheduleSyncPhaseClear() {
-        syncClearTask?.cancel()
+    private func scheduleSyncPhaseClear(on handle: ActiveConversationHandle) {
         // Wait briefly (~50ms) so WKWebView paints the freshly dispatched `aap.snapshot` right as the
         // syncing pill lifts away, avoiding any gap between pill dismissal and updated messages appearing.
-        syncClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(50))
-            guard let self, !Task.isCancelled else { return }
-            if self.syncStateMachine.phase == .live && self.syncPhase != .live {
+        handle.scheduleSyncClear { [weak self] in
+            await MainActor.run { [weak self] in
+                guard let self, self.handle === handle, handle.isLive, handle.currentPhase == .live, self.syncPhase != .live else { return }
                 self.syncPhase = .live
             }
-            self.syncClearTask = nil
         }
     }
 
     /// Lazily subscribes to the active `checklist` slot while the floating Todo card is expanded
     /// (zero extra RPCs while collapsed, 1:1 with Web v3 `todo-pill.tsx`).
     func startWatchingTodo(slotID: String, forceRestart: Bool = false) {
-        guard let slot = primaryChecklistSlot, slot.id == slotID else { return }
-        if !forceRestart, watchedTodoSlotID == slotID, todoWatchTask != nil {
-            return
-        }
-        todoWatchTask?.cancel()
+        guard let handle, handle.isLive, let slot = primaryChecklistSlot, slot.id == slotID else { return }
+        if !forceRestart, watchedTodoSlotID == slotID, handle.todoWatchSlot.isActive { return }
         watchedTodoSlotID = slotID
         todoError = nil
-        if todoEntries == nil {
-            isLoadingTodo = true
-        }
+        if todoEntries == nil { isLoadingTodo = true }
 
-        todoWatchTask = Task { [weak self] in
+        let todoBackoff = handle.makeWatchBackoff(policy: .todoWatch)
+        handle.todoWatchSlot.replace(under: handle.scope, name: "todo-watch:\(slotID)") { @MainActor [weak self] slotScope in
+            defer { handle.todoWatchSlot.finish(slotScope) }
             guard let self else { return }
-            var backoffSeconds = 1.0
-            while !Task.isCancelled {
+            while !Task.isCancelled && !slotScope.isDisposed && handle.isLive {
                 do {
-                    let sessions = try await self.appModel.tunnels.aapSessions(for: self.deviceID)
+                    let sessions = try await self.workspace.kernel.tunnels.aapSessions(for: self.deviceID)
                     let stream = try await sessions.watchSlotRaw(sessionID: self.sessionID, slotID: slotID)
+                    todoBackoff.markStreamStarted()
                     for try await event in stream {
-                        if Task.isCancelled { break }
-                        backoffSeconds = 1.0
+                        if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
+                        todoBackoff.reset()
                         let eventType = event["type"]?.stringValue ?? ""
                         if eventType == "slot_deleted" {
                             self.todoSnapshot = nil
@@ -584,22 +488,20 @@ final class ConversationModel {
                             self.todoError = nil
                         }
                     }
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
                     return
                 } catch {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
                     // Older Connector without `watch_slot`: fall back cleanly to one-shot `get_slot`.
                     if let mc = error as? MeshCallError, mc.code == .methodNotFound {
                         do {
-                            let snap = try await self.withFreshTunnelRetry { sessions in
-                                try await sessions.getSlotRaw(sessionID: self.sessionID, slotID: slotID)
-                            }
-                            guard !Task.isCancelled else { return }
+                            let snap = try await self.withFreshTunnelRetry { try await $0.getSlotRaw(sessionID: self.sessionID, slotID: slotID) }
+                            guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive else { return }
                             self.todoSnapshot = AAPChecklistSnapshot(snap, for: slot)
                             self.isLoadingTodo = false
                             self.todoError = nil
                         } catch {
-                            guard !Task.isCancelled else { return }
+                            guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive else { return }
                             self.isLoadingTodo = false
                             self.todoError = error.localizedDescription
                         }
@@ -610,18 +512,15 @@ final class ConversationModel {
                         self.todoError = error.localizedDescription
                         return
                     }
-                    await self.appModel.tunnels.invalidate(deviceID: self.deviceID)
-                    let jitter = Double.random(in: 0...0.3)
-                    try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
-                    backoffSeconds = min(10.0, backoffSeconds * 2.0)
+                    await self.workspace.kernel.tunnels.invalidate(deviceID: self.deviceID)
+                    try? await handle.clock.sleep(ms: todoBackoff.nextDelayMs(), scope: slotScope)
                 }
             }
         }
     }
 
     func stopWatchingTodo() {
-        todoWatchTask?.cancel()
-        todoWatchTask = nil
+        handle?.todoWatchSlot.clear()
         watchedTodoSlotID = nil
         isLoadingTodo = false
     }
@@ -648,7 +547,7 @@ final class ConversationModel {
         preDispatchOnly: Bool = false,
         _ operation: @Sendable (AAPSessionsClient) async throws -> T
     ) async throws -> T {
-        try await appModel.tunnels.withAAPSessions(
+        try await workspace.kernel.tunnels.withAAPSessions(
             for: deviceID,
             preDispatchOnly: preDispatchOnly,
             operation: operation
@@ -656,14 +555,16 @@ final class ConversationModel {
     }
 
     private func fetchCommandsLazilyIfNeeded() {
-        guard fetchedCommands == nil, commandsFetchTask == nil else { return }
+        guard let handle, handle.isLive, fetchedCommands == nil, !handle.commandsFetchSlot.isActive else { return }
         if let cmds = session?.commands, !cmds.isEmpty {
             fetchedCommands = cmds
             return
         }
-        commandsFetchTask = Task { [weak self] in
+        handle.commandsFetchSlot.replace(under: handle.scope, name: "commands-fetch") { @MainActor [weak self] slotScope in
+            defer {
+                handle.commandsFetchSlot.finish(slotScope)
+            }
             guard let self else { return }
-            defer { self.commandsFetchTask = nil }
             do {
                 let raw = try await self.withFreshTunnelRetry { sessions in
                     try await sessions.getSnapshotRaw(
@@ -673,7 +574,7 @@ final class ConversationModel {
                         slotKinds: []
                     )
                 }
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive else { return }
                 if let data = try? raw.jsonData(),
                    let meta = try? JSONDecoder().decode(AAPSnapshotMetadata.self, from: data),
                    !meta.session.commands.isEmpty {
@@ -685,24 +586,19 @@ final class ConversationModel {
         }
     }
 
-    private func runWatchLoop(generation: UInt64) async {
+    private func runWatchLoop(handle: ActiveConversationHandle, slotScope: Scope) async {
         defer {
-            if watchGeneration == generation {
-                isStreamLive = false
-                isWatchRunning = false
-                isInRetryBackoff = false
-            }
+            handle.watchSlot.finish(slotScope)
+            clearWatchStateIfMatching(slotScope)
         }
         // Align 1:1 with Web v3 (`sessions/[deviceId]/[sessionId]/page.tsx`):
         // - Never persist or hydrate conversation content from disk cache; every session opens fresh
         //   directly from live `watchRaw` (and keeps in-memory turns visible if the tunnel blinks).
-        let knownOffline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
+        let knownOffline = workspace.devices.first(where: { $0.id == deviceID }).map { $0.presence != "online" } ?? false
         if knownOffline {
             if !isStaleOffline { isStaleOffline = true }
-            syncClearTask?.cancel()
-            syncClearTask = nil
-            syncStateMachine.resetToLive()
-            if syncPhase != .live { syncPhase = .live }
+            let phase = handle.resetToLive()
+            if syncPhase != phase { syncPhase = phase }
             if session == nil {
                 loadState = AAPLoadState(
                     state: "failed",
@@ -713,13 +609,13 @@ final class ConversationModel {
         }
 
         // Resilient auto-reconnecting AAP v0.1 watch loop (survives backgrounding, Wi-Fi/5G handoff, and token expiry).
-        var backoffSeconds: Double = 1.0
+        let backoff = handle.makeWatchBackoff(policy: .default)
         var consecutiveFailures = 0
 
-        while !Task.isCancelled && watchGeneration == generation {
+        while !Task.isCancelled && !slotScope.isDisposed && handle.isLive {
             var activeTunnel: DeviceTunnelPool.PooledTunnel?
             do {
-                let (pooled, stream) = try await appModel.tunnels.openConversationWatchStream(
+                let (pooled, stream) = try await workspace.kernel.tunnels.openConversationWatchStream(
                     for: deviceID,
                     sessionID: sessionID,
                     maxTurns: 16,
@@ -727,21 +623,20 @@ final class ConversationModel {
                     slotKinds: ["timeline", "checklist"]
                 )
                 activeTunnel = pooled
-                if Task.isCancelled || watchGeneration != generation { break }
+                if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
+                backoff.markStreamStarted()
                 isStreamLive = true
                 if errorBanner != nil { errorBanner = nil }
                 // Transition from `.reconnecting` -> `.syncing` (or enter `.syncing` on warm resync)
                 // and keep the status capsule visible until the fresh snapshot actually arrives & settles.
-                syncClearTask?.cancel()
-                syncClearTask = nil
-                syncStateMachine.handleStreamOpened(hasExistingSnapshot: lastRawSnapshot != nil)
-                if syncPhase != syncStateMachine.phase {
-                    syncPhase = syncStateMachine.phase
+                let openedPhase = handle.handleStreamOpened(hasExistingSnapshot: lastRawSnapshot != nil)
+                if syncPhase != openedPhase {
+                    syncPhase = openedPhase
                 }
 
                 for try await rawEvent in stream {
-                    if Task.isCancelled || watchGeneration != generation { break }
-                    backoffSeconds = 1.0
+                    if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
+                    backoff.reset()
                     consecutiveFailures = 0
                     if isStaleOffline { isStaleOffline = false }
                     let envelope = AAPRawWatchEnvelope(raw: rawEvent)
@@ -753,46 +648,41 @@ final class ConversationModel {
                         toolItemsByID = InteractionToolContext.indexToolItems(fromSnapshot: snapshotJSON)
                         webHost.send(.aapSnapshot(deviceID: deviceID, sessionID: sessionID, snapshot: snapshotJSON))
                         fetchCommandsLazilyIfNeeded()
-                        if syncStateMachine.handleSnapshotReceived(loadState: envelope.snapshotMetadata?.load.state) {
-                            scheduleSyncPhaseClear()
-                        } else if syncPhase != syncStateMachine.phase {
-                            syncPhase = syncStateMachine.phase
+                        if handle.handleSnapshotReceived(loadState: envelope.snapshotMetadata?.load.state) {
+                            scheduleSyncPhaseClear(on: handle)
+                        } else if syncPhase != handle.currentPhase {
+                            syncPhase = handle.currentPhase
                         }
                     } else {
                         indexToolItemIfPresent(in: rawEvent)
                         webHost.send(.aapEvent(deviceID: deviceID, sessionID: sessionID, event: rawEvent))
-                        if let load = envelope.load, syncStateMachine.handleLoadStateEvent(load.state) {
-                            scheduleSyncPhaseClear()
+                        if let load = envelope.load, handle.handleLoadStateEvent(load.state) {
+                            scheduleSyncPhaseClear(on: handle)
                         }
                     }
                     if liveActivityRelevant {
                         onLiveActivityRelevantChange?()
                     }
                 }
-                if Task.isCancelled || watchGeneration != generation { break }
+                if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
                 isStreamLive = false
                 // Clean EOF (e.g. tunnel recycled / router restarted): invalidate & immediately reconnect.
-                syncClearTask?.cancel()
-                syncClearTask = nil
-                syncStateMachine.handleTransportDropped(deviceOnline: true)
-                syncPhase = syncStateMachine.phase
-                await appModel.tunnels.invalidate(deviceID: deviceID)
+                syncPhase = handle.handleTransportDropped(deviceOnline: true)
+                await workspace.kernel.tunnels.invalidate(deviceID: deviceID)
             } catch {
-                if Task.isCancelled || watchGeneration != generation { break }
+                if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
                 isStreamLive = false
                 consecutiveFailures += 1
-                let classified = await appModel.tunnels.classifyStreamError(
+                let classified = await workspace.kernel.tunnels.classifyStreamError(
                     deviceID: deviceID,
                     error: error,
                     tunnelID: activeTunnel?.id,
                     wasEncrypted: activeTunnel?.info.encrypted,
                     pinnedPub: activeTunnel?.pinnedPub
                 )
+                if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
                 if let pairing = classified as? PairingError {
-                    syncClearTask?.cancel()
-                    syncClearTask = nil
-                    syncStateMachine.resetToLive()
-                    syncPhase = .live
+                    syncPhase = handle.resetToLive()
                     if pairing.code != .e2eRequiredLocally && pairing.code != .e2eNotPaired && pairing.code != .tunnelRevoked {
                         errorBanner = pairing.localizedDescription
                     } else if lastRawSnapshot == nil {
@@ -804,19 +694,17 @@ final class ConversationModel {
                     break
                 }
                 if isRetryableTransportError(classified) {
-                    await appModel.tunnels.invalidate(deviceID: deviceID)
-                    if Task.isCancelled || watchGeneration != generation { break }
+                    await workspace.kernel.tunnels.invalidate(deviceID: deviceID)
+                    if Task.isCancelled || slotScope.isDisposed || !handle.isLive { break }
                 }
-                let deviceOnline = appModel.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
-                syncClearTask?.cancel()
-                syncClearTask = nil
-                syncStateMachine.handleTransportDropped(deviceOnline: deviceOnline)
+                let deviceOnline = workspace.devices.first(where: { $0.id == deviceID }).map { $0.presence == "online" } ?? true
+                let droppedPhase = handle.handleTransportDropped(deviceOnline: deviceOnline)
                 if lastRawSnapshot != nil {
                     if isStaleOffline != !deviceOnline { isStaleOffline = !deviceOnline }
-                    if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
+                    if syncPhase != droppedPhase { syncPhase = droppedPhase }
                     if errorBanner != nil { errorBanner = nil }
                 } else {
-                    if syncPhase != syncStateMachine.phase { syncPhase = syncStateMachine.phase }
+                    if syncPhase != droppedPhase { syncPhase = droppedPhase }
                     if !deviceOnline || consecutiveFailures >= 2 {
                         errorBanner = classified.localizedDescription
                         if session == nil {
@@ -829,15 +717,10 @@ final class ConversationModel {
                 }
             }
 
-            if watchGeneration == generation {
-                isInRetryBackoff = true
-            }
-            let jitter = Double.random(in: 0...0.35)
-            try? await Task.sleep(nanoseconds: UInt64((backoffSeconds + jitter) * 1_000_000_000))
-            if watchGeneration == generation {
-                isInRetryBackoff = false
-            }
-            backoffSeconds = min(15.0, backoffSeconds * 2.0)
+            guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive else { break }
+            isInRetryBackoff = true
+            try? await handle.clock.sleep(ms: backoff.nextDelayMs(), scope: slotScope)
+            if activeWatchScope === slotScope && !slotScope.isDisposed && handle.isLive { isInRetryBackoff = false }
         }
     }
 
@@ -934,7 +817,7 @@ final class ConversationModel {
                 if !wasPrecleared {
                     draft.clear()
                 }
-                Self.draftStore.clear(for: draftKey)
+                workspace.kernel.draftStore.clear(for: draftKey)
             } else if wasPrecleared {
                 restoreDraftIfStillEmpty()
             }
@@ -973,7 +856,13 @@ final class ConversationModel {
                 if !localFiles.isEmpty {
                     isUploadingAttachment = true
                 }
-                let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
+                let uploader = AttachmentTransferService(
+                    ownerScope: workspace.kernel.accountScope,
+                    auth: workspace.kernel.auth,
+                    tunnels: workspace.kernel.tunnels,
+                    httpService: workspace.kernel.peripherals.http,
+                    clock: workspace.kernel.peripherals.clock
+                )
                 for att in pendingAttachments {
                     switch att.source {
                     case .workspaceFile(let path, _):
@@ -984,7 +873,7 @@ final class ConversationModel {
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
                             to: deviceID,
-                            deviceName: appModel.resolveDeviceDisplayName(deviceID: deviceID),
+                            deviceName: workspace.resolveDeviceDisplayName(deviceID: deviceID),
                             sessionID: sessionID,
                             cwd: session?.cwd
                         )
@@ -997,7 +886,7 @@ final class ConversationModel {
 
             let effectiveDelivery: String
             if delivery == "auto" && isStreaming {
-                switch appModel.sendWhileRunning {
+                switch settings.sendWhileRunning {
                 case .steer where canSteer:
                     effectiveDelivery = "steer"
                 case .queue where canQueue:
@@ -1012,8 +901,8 @@ final class ConversationModel {
             let finalParts = parts
             let targetSessionID = sessionID
             let clientMsgID = UUID().uuidString
-            appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: targetSessionID)
-            _ = try await appModel.tunnels.sendSessionMessage(
+            conversationStore.clearSessionInterrupted(deviceID: deviceID, sessionID: targetSessionID)
+            _ = try await workspace.kernel.tunnels.sendSessionMessage(
                 deviceID: deviceID,
                 sessionID: targetSessionID,
                 clientMsgID: clientMsgID,
@@ -1024,8 +913,12 @@ final class ConversationModel {
             if !wasPrecleared {
                 draft.clear()
             }
-            Self.draftStore.clear(for: draftKey)
-            appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
+            workspace.kernel.draftStore.clear(for: draftKey)
+            conversationStore.bumpSessionToFrontOnSend(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                autoReorder: settings.autoReorderSessionOnSend
+            )
             return true
         } catch {
             // Preserve / restore draft text & attachments on failure so nothing is ever lost.
@@ -1043,7 +936,7 @@ final class ConversationModel {
         errorBanner = nil
         defer { isSending = false }
         do {
-            let notice = try await appModel.tunnels.runSessionCommand(
+            let notice = try await workspace.kernel.tunnels.runSessionCommand(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 commandID: command.id,
@@ -1063,7 +956,7 @@ final class ConversationModel {
         errorBanner = nil
         defer { isCompacting = false }
         do {
-            let notice = try await appModel.tunnels.runSessionCommand(
+            let notice = try await workspace.kernel.tunnels.runSessionCommand(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 commandID: "compact",
@@ -1081,7 +974,7 @@ final class ConversationModel {
         errorBanner = nil
         defer { isContinuingWithProvider = false }
         do {
-            let res = try await appModel.tunnels.runSessionAction(
+            let res = try await workspace.kernel.tunnels.runSessionAction(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 actionID: "continue_with_provider",
@@ -1091,13 +984,13 @@ final class ConversationModel {
                let data = try? JSONEncoder().encode(createdRaw),
                let createdSession = try? JSONDecoder().decode(AAPSession.self, from: data),
                !createdSession.id.isEmpty {
-                appModel.prependSession(createdSession, deviceID: deviceID)
-                appModel.refreshSessionLists()
+                conversationStore.prependSession(createdSession, deviceID: deviceID)
+                workspace.refreshSessionLists()
                 onNotice?("已使用 \(providerName) 创建续聊", "success")
                 onOpenContinuedSession?(createdSession.id)
             } else if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
                       !createdID.isEmpty {
-                appModel.refreshSessionLists()
+                workspace.refreshSessionLists()
                 onNotice?("已使用 \(providerName) 创建续聊", "success")
                 onOpenContinuedSession?(createdID)
             }
@@ -1112,14 +1005,14 @@ final class ConversationModel {
         errorBanner = nil
         defer { isReloading = false }
         do {
-            let res = try await appModel.tunnels.runSessionAction(
+            let res = try await workspace.kernel.tunnels.runSessionAction(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 actionID: "reload"
             )
             let notice = res["notice"]?.stringValue
             start()
-            appModel.refreshSessionLists()
+            workspace.refreshSessionLists()
             onNotice?(notice ?? "已重新加载对话", "success")
         } catch {
             errorBanner = error.localizedDescription
@@ -1127,9 +1020,9 @@ final class ConversationModel {
     }
 
     func interrupt() async {
-        appModel.markSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
+        conversationStore.markSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
-            try await appModel.tunnels.interruptSession(deviceID: deviceID, sessionID: sessionID)
+            try await workspace.kernel.tunnels.interruptSession(deviceID: deviceID, sessionID: sessionID)
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1151,7 +1044,7 @@ final class ConversationModel {
     @discardableResult
     func promoteQueued(queueID: String, mode: String) async -> Bool {
         do {
-            _ = try await appModel.tunnels.promoteQueuedMessage(
+            _ = try await workspace.kernel.tunnels.promoteQueuedMessage(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 queueID: queueID,
@@ -1205,9 +1098,9 @@ final class ConversationModel {
     }
 
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
-        appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
+        conversationStore.clearSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
-            _ = try await appModel.tunnels.interactSession(
+            _ = try await workspace.kernel.tunnels.interactSession(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 interactionID: interactionID,
@@ -1276,7 +1169,7 @@ final class ConversationModel {
 
     func rename(title: String) async {
         do {
-            try await appModel.renameSession(deviceID: deviceID, sessionID: sessionID, title: title)
+            try await workspace.renameSession(deviceID: deviceID, sessionID: sessionID, title: title)
             if var s = session {
                 s.title = title
                 session = s
@@ -1291,7 +1184,7 @@ final class ConversationModel {
             try await withFreshTunnelRetry { sessions in
                 try await sessions.delete(sessionID: sessionID)
             }
-            Self.draftStore.clear(for: draftKey)
+            workspace.kernel.draftStore.clear(for: draftKey)
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -1301,7 +1194,7 @@ final class ConversationModel {
 
     func forkSession() async -> AAPSession? {
         do {
-            return try await appModel.tunnels.forkSession(
+            return try await workspace.kernel.tunnels.forkSession(
                 deviceID: deviceID,
                 sessionID: sessionID
             )

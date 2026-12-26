@@ -11,7 +11,7 @@ import UIKit
 struct NewSessionDeviceSheet: View {
     let devices: [ListDevicesResponseDeviceRecord]
     let selectedDeviceID: String
-    let appModel: AppModel
+    let workspace: WorkspaceStore
     let onSelect: (_ deviceID: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -59,8 +59,8 @@ struct NewSessionDeviceSheet: View {
 
     private func deviceRow(_ device: ListDevicesResponseDeviceRecord) -> some View {
         let isOnline = device.presence == "online"
-        let isPaired = appModel.isDevicePaired(device.id)
-        let isDowngraded = appModel.isDeviceDowngraded(device)
+        let isPaired = workspace.isDevicePaired(device.id)
+        let isDowngraded = workspace.isDeviceDowngraded(device)
         let isSelected = device.id == selectedDeviceID
         let presentation = statusPresentation(device: device, isPaired: isPaired, isDowngraded: isDowngraded)
 
@@ -75,8 +75,8 @@ struct NewSessionDeviceSheet: View {
                     device: device,
                     isPaired: isPaired,
                     isDowngradeProblem: isDowngraded,
-                    isLan: appModel.isLanDevice(device.id),
-                    isCloudRelayed: appModel.isCloudRelayedLanDevice(device.id)
+                    isLan: workspace.isLanDevice(device.id),
+                    isCloudRelayed: workspace.isCloudRelayedLanDevice(device.id)
                 )
                 .frame(width: 22, alignment: .center)
 
@@ -128,7 +128,7 @@ struct NewSessionDeviceSheet: View {
         isDowngraded: Bool
     ) -> (subtitle: String?, trailing: (text: String, isWarning: Bool)?) {
         guard device.presence == "online" else { return (nil, ("离线", false)) }
-        switch appModel.deviceConnectionKind(device.id) {
+        switch workspace.deviceConnectionKind(device.id) {
         case .lanDirect:
             return (nil, ("本地直连", false))
         case .lanRelayed(let meta, _):

@@ -27,12 +27,6 @@ process.env.MESHCALL_STRICT = "1";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const generatedDir = path.join(rootDir, "generated");
-const meshcallBin = path.join(
-  rootDir,
-  "node_modules",
-  ".bin",
-  process.platform === "win32" ? "meshcall.cmd" : "meshcall",
-);
 
 const SERVICES = [
   { exportName: "LocalAdminService", service: "aa.v3.LocalAdmin", className: "LocalAdminClient", file: "local-admin.ts" },
@@ -45,7 +39,8 @@ const SERVICES = [
 ];
 
 async function emitInto(targetDir) {
-  const { renderContract } = await import("meshcall");
+  const { findCliBinary, renderContract } = await import("meshcall");
+  const meshcallBin = findCliBinary();
   const distIndex = path.join(rootDir, "dist", "src", "index.js");
   if (!existsSync(distIndex)) {
     throw new Error(`Missing built output ${distIndex}; run 'corepack yarn build' first.`);
@@ -99,6 +94,17 @@ async function emitInto(targetDir) {
     "",
   ];
   writeFileSync(path.join(clientsDir, "index.ts"), indexLines.join("\n"), "utf8");
+
+  const { renderCordisGlueModule } = await import("meshcall/cordis");
+  const cordisDir = path.join(targetDir, "cordis");
+  mkdirSync(cordisDir, { recursive: true });
+  const cordisGlue = renderCordisGlueModule(JSON.parse(formatted), {
+    clientsImportPath: "../clients/index.js",
+    runtimeImportPath: "meshcall/cordis",
+    namespace: "rpc",
+    clientClassNames: Object.fromEntries(SERVICES.map((entry) => [entry.service, entry.className])),
+  });
+  writeFileSync(path.join(cordisDir, "index.ts"), cordisGlue, "utf8");
 }
 
 function listRelativeFiles(dir, prefix = "") {

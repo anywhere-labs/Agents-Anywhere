@@ -12,26 +12,52 @@
 // - Full-bleed edge-to-edge layout (`ignoresSafeArea()`) so `WKWebView` scrolls smoothly behind the
 //   translucent Liquid Glass top bar and bottom composer with zero opaque top band or bottom clipping.
 
+import AAClientCore
 import Observation
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 struct ShellView: View {
-    @Bindable var model: AppModel
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(SettingsStore.self) private var settings
+    @Environment(ConversationStore.self) private var conversation
+    @Environment(\.aaLiveActivity) private var liveActivity
+    @Environment(\.aaTelemetry) private var telemetry
 
     var body: some View {
-        ShellSplitHost(model: model, destination: model.destination)
-            .ignoresSafeArea()
+        ShellSplitHost(
+            navigation: navigation,
+            workspace: workspace,
+            settings: settings,
+            conversation: conversation,
+            liveActivity: liveActivity!,
+            telemetry: telemetry!,
+            destination: navigation.destination
+        )
+        .ignoresSafeArea()
     }
 }
 
 private struct ShellSplitHost: UIViewControllerRepresentable {
-    let model: AppModel
+    let navigation: NavigationStore
+    let workspace: WorkspaceStore
+    let settings: SettingsStore
+    let conversation: ConversationStore
+    let liveActivity: LiveActivityCoordinator
+    let telemetry: TelemetryReporter
     let destination: MainDestination
 
     func makeUIViewController(context: Context) -> ShellSplitViewController {
-        let split = ShellSplitViewController(model: model)
+        let split = ShellSplitViewController(
+            navigation: navigation,
+            workspace: workspace,
+            settings: settings,
+            conversation: conversation,
+            liveActivity: liveActivity,
+            telemetry: telemetry
+        )
         split.apply(destination: destination)
         return split
     }
@@ -56,7 +82,10 @@ private final class PrimarySidebarLayoutMetrics {
 }
 
 final class ShellSplitViewController: UISplitViewController, UISplitViewControllerDelegate {
-    private let model: AppModel
+    private let navigation: NavigationStore
+    private let workspace: WorkspaceStore
+    private let settings: SettingsStore
+    private let conversation: ConversationStore
     private let webHost = NativeWebViewHost(opaqueBackground: true)
     private let pageVC: EmbeddedWebPageViewController
     private let secondaryNav: UINavigationController
@@ -71,9 +100,27 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
     private var didApplyDebugSidebar = false
     #endif
 
-    init(model: AppModel) {
-        self.model = model
-        self.pageVC = EmbeddedWebPageViewController(model: model, webHost: webHost)
+    init(
+        navigation: NavigationStore,
+        workspace: WorkspaceStore,
+        settings: SettingsStore,
+        conversation: ConversationStore,
+        liveActivity: LiveActivityCoordinator,
+        telemetry: TelemetryReporter
+    ) {
+        self.navigation = navigation
+        self.workspace = workspace
+        self.settings = settings
+        self.conversation = conversation
+        self.pageVC = EmbeddedWebPageViewController(
+            navigation: navigation,
+            workspace: workspace,
+            settings: settings,
+            conversation: conversation,
+            liveActivity: liveActivity,
+            telemetry: telemetry,
+            webHost: webHost
+        )
         self.secondaryNav = Self.makeContentNavigationController()
         self.compactNav = Self.makeContentNavigationController()
         super.init(style: .doubleColumn)
@@ -132,7 +179,9 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         // 1. `.primary` — Native iPadOS / Foldable / Regular-Landscape Liquid Glass Sidebar
         let primaryHost = UIHostingController(
             rootView: NativePrimarySidebarView(
-                model: model,
+                navigation: navigation,
+                workspace: workspace,
+                settings: settings,
                 metrics: primarySidebarMetrics,
                 onSelectDestination: { [weak self] dest in
                     self?.handleSidebarDestinationSelected(dest, fromCompactDrawer: false)
@@ -153,7 +202,10 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         let compactHost = CompactDrawerHostingController(
             compactNav: compactNav,
             rootView: CompactDrawerShellView(
-                model: model,
+                navigation: navigation,
+                workspace: workspace,
+                settings: settings,
+                conversation: conversation,
                 drawerState: drawerState,
                 compactNav: compactNav,
                 isHorizontalGestureLocked: { [weak webHost] in
@@ -298,16 +350,16 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
     }
 
     @objc private func handleNewSessionShortcut() {
-        model.destination = .newSession()
-        apply(destination: model.destination)
+        navigation.destination = .newSession()
+        apply(destination: navigation.destination)
     }
 
     @objc private func handleSettingsShortcut() {
-        model.showingSettings = true
+        navigation.showingSettings = true
     }
 
     private func handleSidebarDestinationSelected(_ dest: MainDestination, fromCompactDrawer: Bool) {
-        model.destination = dest
+        navigation.destination = dest
         apply(destination: dest)
         if fromCompactDrawer {
             drawerState.isOpen = false
@@ -497,13 +549,17 @@ private final class SplitHorizontalScrollTouchProbe: UIGestureRecognizer, UIGest
 // MARK: - Native `.primary` Sidebar View (iPadOS / Foldable / Regular Landscape)
 
 private struct NativePrimarySidebarView: View {
-    @Bindable var model: AppModel
+    @Bindable var navigation: NavigationStore
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var settings: SettingsStore
     @Bindable var metrics: PrimarySidebarLayoutMetrics
     let onSelectDestination: (MainDestination) -> Void
 
     var body: some View {
         SidebarView(
-            model: model,
+            navigation: navigation,
+            workspace: workspace,
+            settings: settings,
             safeAreaInsets: EdgeInsets(),
             onSelectDestination: onSelectDestination
         )
@@ -541,7 +597,10 @@ private final class CompactDrawerHostingController: UIHostingController<CompactD
 }
 
 private struct CompactDrawerShellView: View {
-    @Bindable var model: AppModel
+    @Bindable var navigation: NavigationStore
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var settings: SettingsStore
+    let conversation: ConversationStore
     @Bindable var drawerState: CompactDrawerState
     let compactNav: UINavigationController
     let isHorizontalGestureLocked: () -> Bool
@@ -563,12 +622,14 @@ private struct CompactDrawerShellView: View {
             ChatSidebarHeaderView()
         } sidebar: { safeAreaInsets in
             SidebarView(
-                model: model,
+                navigation: navigation,
+                workspace: workspace,
+                settings: settings,
                 safeAreaInsets: safeAreaInsets,
                 onSelectDestination: onSelectDestination
             )
             .modifier(CompactDrawerSettledRefreshBridge(onSettledOpen: {
-                model.refreshSidebarMetadataIfStale()
+                workspace.refreshSidebarMetadataIfStale(conversation: conversation)
             }))
         } content: { _ in
             PersistentNavigationContainer(navigationController: compactNav)

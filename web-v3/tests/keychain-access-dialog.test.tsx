@@ -1,51 +1,115 @@
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
-import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it } from "vitest"
+// @vitest-environment happy-dom
 
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import {
+  KeychainAccessDialog,
+  KeychainAccessDialogBody,
+  KeychainAccessDialogView,
+} from "@/components/desktop/keychain-access-dialog"
+import { setLocale } from "@/components/i18n-provider"
 import { Dialog } from "@/components/ui/dialog"
-import { KeychainAccessDialogBody, KeychainAccessDialogView } from "@/components/desktop/keychain-access-dialog"
 import { enV3 } from "@/lib/locales/en-v3"
 import { zhCNV3 } from "@/lib/locales/zh-CN-v3"
+import type { DesktopKeychainNoticeState } from "@/lib/platform/desktop"
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+afterEach(() => {
+  cleanup()
+  delete (window as unknown as { aaDesktop?: unknown }).aaDesktop
+})
 
 describe("KeychainAccessDialog", () => {
   it("renders nothing when idle and renders exact macOS Keychain guidance in prompting & authorizing states", () => {
-    expect(renderToStaticMarkup(<KeychainAccessDialogView state="idle" onContinue={() => undefined} />)).toBe("")
+    setLocale("zh-CN")
+    const idleView = render(<KeychainAccessDialogView state="idle" onContinue={() => undefined} />)
+    expect(idleView.container.innerHTML).toBe("")
+    idleView.unmount()
 
-    const promptingHtml = renderToStaticMarkup(
+    render(
       <Dialog open>
         <KeychainAccessDialogBody authorizing={false} onContinue={() => undefined} />
       </Dialog>
     )
-    expect(promptingHtml).toContain("访问系统加密钥匙链")
-    expect(promptingHtml).toContain(
-      "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问你的钥匙链。"
-    )
-    expect(promptingHtml).toContain("始终允许")
-    expect(promptingHtml).toContain("知道了，继续")
+    expect(screen.getByText("访问系统加密钥匙链")).toBeTruthy()
+    expect(
+      screen.getByText(
+        "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问你的钥匙链。"
+      )
+    ).toBeTruthy()
+    expect(screen.getByRole("button", { name: "知道了，继续" })).toBeTruthy()
+    cleanup()
 
-    const authorizingHtml = renderToStaticMarkup(
+    render(
       <Dialog open>
         <KeychainAccessDialogBody authorizing={true} onContinue={() => undefined} />
       </Dialog>
     )
-    expect(authorizingHtml).toContain("请在系统弹窗中选择「始终允许」…")
-    expect(authorizingHtml).toContain("disabled")
+    const authBtn = screen.getByRole("button", { name: /请在系统弹窗中选择「始终允许」/ }) as HTMLButtonElement
+    expect(authBtn.disabled).toBe(true)
   })
 
-  it("wires KeychainAccessDialog into DesktopHostSync and maintains zh-CN / en locale parity", () => {
-    const hostSync = readFileSync(path.join(root, "components/desktop/desktop-host-sync.tsx"), "utf8")
-    expect(hostSync).toContain("<KeychainAccessDialog />")
+  it("stays silent on non-macOS Desktop platforms and drives interactive macOS Keychain authorization lifecycle", async () => {
+    setLocale("zh-CN")
+    let listener: ((next: DesktopKeychainNoticeState) => void) | null = null
+    const acknowledge = vi.fn(async () => undefined)
 
-    const dialogSrc = readFileSync(path.join(root, "components/desktop/keychain-access-dialog.tsx"), "utf8")
-    expect(dialogSrc).toContain('bridge.platform !== "darwin"')
-    expect(dialogSrc).toContain("disablePointerDismissal")
-    expect(dialogSrc).toContain("getKeychainNoticeState")
-    expect(dialogSrc).toContain("acknowledgeKeychainNotice")
+    // 1. Non-macOS (win32) never subscribes or shows the macOS Keychain notice dialog.
+    ;(window as unknown as { aaDesktop?: unknown }).aaDesktop = {
+      platform: "win32",
+      secureStore: {
+        getKeychainNoticeState: vi.fn(async () => "prompting" as DesktopKeychainNoticeState),
+        onKeychainNotice: vi.fn((cb: (next: DesktopKeychainNoticeState) => void) => {
+          listener = cb
+          return () => {
+            listener = null
+          }
+        }),
+        acknowledgeKeychainNotice: acknowledge,
+      },
+    }
 
+    const winView = render(<KeychainAccessDialog />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).not.toContain("访问系统加密钥匙链")
+    expect(listener).toBeNull()
+    winView.unmount()
+
+    // 2. macOS (darwin) fetches initial state, renders notice, acknowledges on click, and hides on idle.
+    ;(window as unknown as { aaDesktop?: unknown }).aaDesktop = {
+      platform: "darwin",
+      secureStore: {
+        getKeychainNoticeState: vi.fn(async () => "prompting" as DesktopKeychainNoticeState),
+        onKeychainNotice: vi.fn((cb: (next: DesktopKeychainNoticeState) => void) => {
+          listener = cb
+          return () => {
+            listener = null
+          }
+        }),
+        acknowledgeKeychainNotice: acknowledge,
+      },
+    }
+
+    render(<KeychainAccessDialog />)
+    const continueBtn = await waitFor(() => screen.getByRole("button", { name: "知道了，继续" }))
+    fireEvent.click(continueBtn)
+
+    expect(acknowledge).toHaveBeenCalledTimes(1)
+    const authorizingBtn = screen.getByRole("button", {
+      name: /请在系统弹窗中选择「始终允许」/,
+    }) as HTMLButtonElement
+    expect(authorizingBtn.disabled).toBe(true)
+
+    act(() => {
+      listener?.("idle")
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).not.toContain("访问系统加密钥匙链")
+    })
+
+    // Locale parity across all Keychain notice keys
     for (const key of [
       "desktop.keychainNoticeTitle",
       "desktop.keychainNoticeBody",

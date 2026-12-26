@@ -103,6 +103,17 @@ object LanAntiDetour {
         directLanPeers = directLanPeers,
     )
 
+    fun checkDiscoveredForDirectAdd(
+        discovered: dev.agentsanywhere.v3.core.services.LanDiscoveredPeer,
+        cloudDevices: List<ListDevicesResponseDeviceRecord>,
+        directLanPeers: List<LanPeerRecord>,
+    ): LanAntiDetourDecision = checkDirectAdd(
+        deviceId = discovered.deviceId,
+        cloudDeviceId = discovered.cloudDeviceId,
+        cloudDevices = cloudDevices,
+        directLanPeers = directLanPeers,
+    )
+
     /**
      * Filters 1-hop relayed peers received from direct LAN jump hosts (Spec §1.3):
      * - Drops any peer whose `peerDeviceId` OR `cloudDeviceId` already appears in [cloudDevices]

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import { SettingsAboutSection } from "@/components/workbench/settings-about"
 import type { ServerHealthResponse } from "@/lib/api/control-http"
-import { tokensCallbackUri } from "@/lib/assistant/tokens"
+import { tokensCallbackUri } from "@/lib/providers/tokens"
 import { buildDesktopLoginDeepLink } from "@/lib/auth/desktop-handoff"
 import { oidcCallbackUri } from "@/lib/auth/oidc"
 import {

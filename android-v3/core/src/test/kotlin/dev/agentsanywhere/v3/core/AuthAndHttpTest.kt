@@ -9,6 +9,8 @@ import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.auth.ControlHttpClient
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.RelativePathValidator
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.security.InMemorySecureStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -103,8 +105,8 @@ class AuthAndHttpTest {
         }
 
         val secure = InMemorySecureStore()
-        var clock = 1_000_000L
-        val auth = AuthSession(secure, nowMs = { clock })
+        val fakeClock = FakeClockService(initialNowMs = 1_000_000L)
+        val auth = AuthSession(secure, httpService = OkHttpService(), clock = fakeClock)
 
         val cfg = auth.probeConfig(baseUrl())
         assertEquals("local", cfg.authMode)
@@ -119,7 +121,7 @@ class AuthAndHttpTest {
         assertTrue(rawStored.contains("ref-1111111111111111"))
 
         // Advance clock past access expiry so 5 concurrent callers trigger ONE single-flight refresh.
-        clock += 120_000L
+        fakeClock.advanceBy(120_000L)
         val tokens = (1..5).map { async { auth.validAccessToken() } }.awaitAll()
         assertEquals(1, refreshCalls.get(), "Concurrent token refreshes must coalesce into one request")
         assertTrue(tokens.all { it == "acc-refreshed-1" })
@@ -156,10 +158,10 @@ class AuthAndHttpTest {
         }
 
         val secure = InMemorySecureStore()
-        var clock = 1_000_000L
-        val auth = AuthSession(secure, nowMs = { clock })
+        val fakeClock = FakeClockService(initialNowMs = 1_000_000L)
+        val auth = AuthSession(secure, httpService = OkHttpService(), clock = fakeClock)
         auth.signInLocal(baseUrl(), "a@b.c", "pw")
-        clock += 120_000L
+        fakeClock.advanceBy(120_000L)
 
         // 503 must NOT sign the user out.
         val err503 = assertFailsWith<ControlHttpException> { auth.validAccessToken() }
@@ -195,10 +197,10 @@ class AuthAndHttpTest {
         }
 
         val secure = InMemorySecureStore()
-        var clock = 1_000_000L
-        val auth = AuthSession(secure, nowMs = { clock })
+        val fakeClock = FakeClockService(initialNowMs = 1_000_000L)
+        val auth = AuthSession(secure, httpService = OkHttpService(), clock = fakeClock)
         auth.signInLocal(baseUrl(), "a@b.c", "pw")
-        clock += 120_000L
+        fakeClock.advanceBy(120_000L)
 
         val job = launch(Dispatchers.IO) { auth.validAccessToken() }
         Thread.sleep(40)
@@ -275,7 +277,8 @@ class AuthAndHttpTest {
         }
 
         val secure = InMemorySecureStore()
-        val auth = AuthSession(secure)
+        val fakeClock = FakeClockService(initialNowMs = 1_000_000L)
+        val auth = AuthSession(secure, httpService = OkHttpService(), clock = fakeClock)
         auth.signInLocal(baseUrl(), "a@b.c", "pw")
         assertNull(auth.currentUser?.resolvedAvatarUrl(baseUrl()))
 
@@ -288,7 +291,7 @@ class AuthAndHttpTest {
         assertEquals("https://cdn.example.com/alice-v2.png", forced.avatar)
 
         // Fresh AuthSession restores the persisted avatar immediately on cold restart
-        val restored = AuthSession(secure)
+        val restored = AuthSession(secure, httpService = OkHttpService(), clock = fakeClock)
         assertEquals("https://cdn.example.com/alice-v2.png", restored.currentUser?.resolvedAvatarUrl(baseUrl()))
         assertTrue(seenPaths.contains("/auth/me"))
         assertTrue(seenPaths.contains("/auth/me?force=true"))

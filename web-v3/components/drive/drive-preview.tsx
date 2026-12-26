@@ -5,7 +5,7 @@
 // code highlighted, Markdown rendered (with a source toggle); encrypted files (the server holds ciphertext only),
 // large files and other kinds get a download instead.
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { DownloadIcon, FileIcon, Link2Icon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 
 import { RowIcon, RowMenu, driveRowLabel, type DriveRowHandlers } from "@/components/drive/drive-entry-list"
@@ -15,9 +15,9 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { HighlightedText, HTML_EXT, IMAGE_EXT, MD_EXT, PDF_EXT, languageForPath } from "@/components/workbench/file-browser"
 import { HtmlFileViewer, ImageFileViewer, PdfFileViewer } from "@/components/workbench/media-file-viewers"
-import { fetchDriveDownloadUrl } from "@/lib/api/control-http"
+import { createHostDriveClient } from "@/lib/api/host-http-client"
 import { driveExpiry, formatDriveTime, type DriveRow } from "@/lib/drive/entries"
-import { useWorkbench } from "@/lib/state/workbench-context"
+import { useHostHttp, useHostMirror } from "@/lib/kernel"
 import { formatSize } from "@/lib/workbench/time"
 import { cn } from "@/lib/utils"
 
@@ -95,8 +95,9 @@ export function DrivePreview({
   className?: string
 }) {
   const { t, locale } = useI18n()
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
-  const serverUrl = activeAccount?.serverUrl ?? null
+  const hostHttp = useHostHttp()
+  const hasAccount = useHostMirror((s) => s.accountId !== null)
+  const driveClient = useMemo(() => createHostDriveClient(hostHttp), [hostHttp])
   const kind = drivePreviewKind(row)
   const fetchable = kind === "image" || kind === "pdf" || kind === "markdown" || kind === "html" || kind === "text"
   const key = `${row.id}:${row.modifiedAt}`
@@ -117,38 +118,45 @@ export function DrivePreview({
   }, [key, row.id])
 
   useEffect(() => {
-    if (!fetchable || !serverUrl) return
+    if (!fetchable || !hasAccount) return
     const forceReload = reloadNonce > 0
     if (forceReload) clearDrivePreviewCache(row.id)
     const cached = !forceReload ? cache.get(key) : undefined
-    let alive = true
+    const controller = new AbortController()
     queueMicrotask(() => {
-      if (!alive) return
+      if (controller.signal.aborted) return
       setLoaded(cached ?? null)
       setLoading(!cached || Boolean(cached.error))
     })
-    if (cached && !cached.error) return
+    if (cached && !cached.error) {
+      return () => {
+        controller.abort()
+      }
+    }
     void (async () => {
       try {
-        const res = await fetchDriveDownloadUrl(serverUrl, await getFreshAccessToken(), row.id)
-        const response = await fetch(res.download.url, forceReload ? { cache: "reload" } : undefined)
+        const res = await driveClient.fetchDownloadUrl(row.id, controller.signal)
+        const response = await fetch(res.download.url, {
+          signal: controller.signal,
+          ...(forceReload ? { cache: "reload" as const } : {}),
+        })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const value: Loaded =
           kind === "image" || kind === "pdf"
             ? { id: key, blob: await response.blob() }
             : { id: key, text: await response.text() }
         remember(key, value)
-        if (alive) setLoaded(value)
+        if (!controller.signal.aborted) setLoaded(value)
       } catch (err) {
-        if (alive) setLoaded({ id: key, error: driveErrorMessage(err, t, row.name) })
+        if (!controller.signal.aborted) setLoaded({ id: key, error: driveErrorMessage(err, t, row.name) })
       } finally {
-        if (alive) setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     })()
     return () => {
-      alive = false
+      controller.abort()
     }
-  }, [fetchable, getFreshAccessToken, key, kind, reloadNonce, row.id, row.name, serverUrl, t])
+  }, [driveClient, fetchable, hasAccount, key, kind, reloadNonce, row.id, row.name, t])
 
   const shown = loaded?.id === key ? loaded : null
   const [blobUrl, setBlobUrl] = useState<string | null>(null)

@@ -3,7 +3,8 @@ package dev.agentsanywhere.v3.core.lan
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.security.Base64Url
 import dev.agentsanywhere.v3.core.security.SecureStore
-import java.time.Instant
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.nowIso
 
 /**
  * Account-independent persistent store for paired direct LAN / VPN devices (`docs/v3/lan-mode-spec.md` §1.2).
@@ -13,6 +14,7 @@ import java.time.Instant
  */
 class LanPeerStore(
     private val secureStore: SecureStore,
+    private val clock: ClockService,
     private val storageKey: String = DEFAULT_STORAGE_KEY,
 ) {
     private val lock = Any()
@@ -35,7 +37,7 @@ class LanPeerStore(
             cloudDeviceId = record.cloudDeviceId?.trim()?.takeIf { it.isNotEmpty() },
             deviceColor = record.deviceColor?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
             endpoints = LanCrypto.dedupeEndpoints(record.endpoints),
-            addedAt = record.addedAt.ifBlank { Instant.now().toString() },
+            addedAt = record.addedAt.ifBlank { clock.nowIso() },
         )
         val next = loadMap().toMutableMap()
         next[normalized.peerDeviceId] = normalized
@@ -48,7 +50,7 @@ class LanPeerStore(
         winningEndpoint: LanEndpoint,
         remoteEndpoints: List<LanEndpoint>?,
         hello: LanHelloPayload? = null,
-        connectedAtIso: String = Instant.now().toString(),
+        connectedAtIso: String = clock.nowIso(),
     ): LanPeerRecord? = synchronized(lock) {
         val map = loadMap().toMutableMap()
         val existing = map[peerDeviceId] ?: return@synchronized null

@@ -1,6 +1,6 @@
 # Agents Anywhere v3 Android (`android-v3`) — Agent Guidelines
 
-`android-v3/` 是原生 Kotlin + Jetpack Compose（Kyant Backdrop Liquid Glass 材质）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）、零业务依赖的 iOS 26 语义液态玻璃组件与布局模板库 `:ui-kit`（`ui-kit/`，`dev.anywherelabs.uikit`）与 Compose 原生业务外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
+`android-v3/` 是原生 Kotlin + Jetpack Compose（自研 `:ui-kit` v2 场景中心液态玻璃管线，零 `kyant:backdrop` 依赖）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）、零业务依赖的 iOS 26 语义液态玻璃组件与布局模板库 `:ui-kit`（`ui-kit/`，`dev.anywherelabs.uikit`，详见 [ui-kit/README.md](ui-kit/README.md)）、零 AA 依赖的独立校验示例 `:ui-kit-sample`（`ui-kit-sample/`）与 Compose 原生业务外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
 
 ## 目录职责地图
 
@@ -9,10 +9,19 @@
 | `core/.../generated/` | 由 `scripts/sync-contracts.sh` 生成的 6 个强类型 Kotlin MeshCall 客户端（严禁手改）。 |
 | `core/.../{auth,security,mesh,aap}/` | `ControlHttpClient` / `AuthSession`、Keystore `TrustStore` 与 `SasPairing`、`DeviceTunnelPool`（`Noise_IK` 防降级 + 7 服务白名单 + 单飞去重）、`AttachmentTransfer` 与 AAP 客户端。 |
 | `core/.../{lan,merge,sync,composer}/` | LAN 防绕路（`LanAntiDetour`）、端点探测与单跳中转、`SessionMerge` / `SidebarTree`、`DeviceSync` / `BackgroundKeepAlivePolicy`、`ComposerMentions` 与交互 Dock 逻辑。 |
+| `core/.../scope/` | `cordis-lite` Kotlin 结构化生命周期与词法 DI 微内核（`Scope`、`ServiceKey`、`whenReady`、同步触发 `disposeAsync()`，驱动 `appScope -> accountScope -> conversationScope` 三级树）。 |
 | `core/.../{bridge,push,cache,update}/` | `aa.native/3` 协议（`NativeBridgeProtocol`）、`BridgeTransportDispatcher`、发送跟底控制器、通知与 15s 手动打断抑制策略、`LocalCache` 与版本更新检查。 |
-| `app/.../{App,AppState,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush）。 |
-| `app/.../bridge/` | `NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
-| `app/.../{design,ui,platform,push,data}/` | Kyant Liquid Glass 材质/Token/图标、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
+| `app/.../{App,AppState,AppUiModels,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush，持有 `appScope -> accountScope` 根树）。 |
+| `app/.../session/` | 活跃对话运行时控制器（`ConversationRuntimeController` 持有 `conversationScope`、AAP 流监听/重连与 3 阶段同步胶囊）与会话操作执行器（`ConversationActionExecutor`）。 |
+| `app/.../topology/` | LAN 直连/1-Hop 中继拓扑控制器（`LanTopologyController` 为每个直连 peer 分配 `lanPeerScope` 替代裸 `Job` Map、`ScopedLanDeviceRouteResolver` 按 `boundAccountScope` 隔离旧池回调）与云端设备生命周期/元数据协调器（`DeviceTopologyCoordinator`）。 |
+| `app/.../sync/` | Per-Device 后台监听与工作区同步控制器（`WorkspaceSyncController` 直接挂载至 `DeviceTopologyService` 唯一权威 `device:$id` Scope 的 `WorkspaceSyncService` 槽位）、侧边栏投影/操作控制器（`SidebarProjectionController`）与无状态设备/云盘 RPC 辅助（`DeviceRpcActions`）。 |
+| `app/.../push/` | 通知偏好、JPush 延迟隐私合规注册与多任务 Live Updates 协调器（`NotificationAndLiveUpdateCoordinator`）、按需后台 FGS 保活协调器（`BackgroundKeepAliveCoordinator`）、`LiveKeepAliveService` / `LiveUpdateManager` / `JPushAdapter`。 |
+| `app/.../settings/` | 本地外观/字体/排序/Composer 偏好、云盘配额/MCP 授权与 Agent 订阅用量协调器（`SettingsPreferencesCoordinator`）。 |
+| `app/.../security/` | Commit-Reveal 8 位 SAS 配对（`sasPairingScope`）、隧道吊销响应、E2EE 信任清盘/降级确认与设备共享控制器（`DeviceTrustAndShareController`）。 |
+| `app/.../debug/` | Debug 专属可视化演示数据构造与注入器（`DebugDemoSeeder` / `DebugDemoFixtures`，Release 构建严格 no-op）。 |
+| `app/.../bridge/` | `AppBridgeCoordinator`（`aa.native/3` 双向消息路由、主/Sheet `BridgeTransportDispatcher` 挂在 `accountScope.effect` 与文件预览/下载）、`NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
+| `ui-kit/` | 零业务依赖的 `:ui-kit` v2 框架（`UIKitRoot` + `SurfaceState`、`GlassStage` + 按需条带金字塔、`Modifier.Node` 单 Pass 玻璃与柔边、`ModalSheet`、`NavigationStack`、`AdaptiveSplitShell` 等）。 |
+| `app/.../{design,ui,platform,data}/` | AA 品牌主题注入（`AATheme` / 图标 / Token）、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateCoordinator` / `AppUpdateManager`）与本地 Keystore 存储。 |
 
 ## 好例子与反例（先看邻居再动手）
 
@@ -27,8 +36,8 @@
   - Android 平台能力与桥接策略独立建类：
     - `app/src/main/java/dev/agentsanywhere/v3/bridge/ScrollStabilityPolicy.kt`（549 行）— 底部安全区计算与防闪烁「到底部」状态机，与 View 解耦可纯单测。
     - `app/src/main/java/dev/agentsanywhere/v3/platform/LanNsdDiscovery.kt`（295 行）& `app/src/main/java/dev/agentsanywhere/v3/platform/AppUpdateManager.kt`（272 行）— 系统能力封装与 `AppState.kt` 解耦。
-- **反例（历史大文件，禁止继续膨胀）**：
-  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（6773 行）— 全局状态、同步、LAN、桥接与 UI 动作高度聚合。
+- **反例（历史大文件，禁止继续膨胀，已由 `core/.../ArchitectureRatchetTest.kt` 在 CI 强制锁定天花板）**：
+  - `app/src/main/java/dev/agentsanywhere/v3/AppState.kt`（已完成 4 阶段 `cordis-lite` 拆解：7,480 → 5,900 → 4,680 → 2,950 → 1,960 行薄门面上限；严禁继续往 `AppState.kt` 回填业务逻辑）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt`（2506 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt`（2230 行）
   - `app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt`（2130 行）

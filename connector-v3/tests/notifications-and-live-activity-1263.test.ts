@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { flushTurns, makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 import {
   cap,
@@ -46,22 +46,6 @@ import { StateDb } from "../src/storage/state-db.js";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const CONTRACT_PATH = path.join(REPO_ROOT, "contracts", "aa-v3", "notifications-and-live-activity.json");
 
-function makeTempDir(t: test.TestContext, prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
-async function waitFor<T>(fn: () => T | Promise<T>, what: string, timeoutMs = 5000): Promise<NonNullable<T>> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (value) return value as NonNullable<T>;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
-
 const claudeProbe: ProbeBinary = async (programs) => {
   const hit = programs.includes("claude");
   return { path: hit ? "/usr/local/bin/claude" : undefined, version: hit ? "1.0.0" : null };
@@ -72,6 +56,9 @@ interface RichControllableAgent {
   emitSessions: (ev: SessionsWatchEvent) => void;
   emitSlots: (sessionId: string, ev: SlotsWatchEvent) => void;
   emitWatch: (sessionId: string, ev: WatchEvent) => void;
+  hasSessionsWatch: () => boolean;
+  hasSlotsWatch: (sessionId: string) => boolean;
+  hasWatch: (sessionId: string) => boolean;
   seedInitialInteractions: (sessionId: string, interactions: Interaction[]) => void;
   makeSession: (id: string, status: Session["status"], title?: string, forkedFrom?: string) => Session;
 }
@@ -390,7 +377,17 @@ function createRichControllableAgent(cwd: string): RichControllableAgent {
     onExit: () => () => undefined,
   });
 
-  return { factory, emitSessions, emitSlots, emitWatch, seedInitialInteractions, makeSession };
+  return {
+    factory,
+    emitSessions,
+    emitSlots,
+    emitWatch,
+    hasSessionsWatch: () => sessionListeners.size > 0,
+    hasSlotsWatch: (sessionId: string) => (slotListeners.get(sessionId)?.size ?? 0) > 0,
+    hasWatch: (sessionId: string) => (watchListeners.get(sessionId)?.size ?? 0) > 0,
+    seedInitialInteractions,
+    makeSession,
+  };
 }
 
 function makeInteraction(id: string, opts: { role: string; blocking: boolean; title: string }): Interaction {
@@ -582,8 +579,7 @@ test("MultiAgentAapHub emits non-blocking question, consecutive approvals with d
 
   // Start running turn -> emits `started`
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "running", "Implement 1263") });
-  await waitFor(() => events.some((e) => e.eventType === "started"), "started event");
-  await new Promise((r) => setTimeout(r, 30));
+  await waitFor(() => events.some((e) => e.eventType === "started") && agent.hasWatch("s1"), "started event & watch attached");
 
   // 1) Non-blocking question arrives while session is STILL `running` (e.g. Codex request_user_input_async)!
   const q1 = makeInteraction("q_async_1", { role: "question", blocking: false, title: "Use Postgres or SQLite?" });
@@ -615,7 +611,7 @@ test("MultiAgentAapHub emits non-blocking question, consecutive approvals with d
   const a2 = makeInteraction("int_app_2", { role: "permission", blocking: true, title: "Run alembic upgrade?" });
   agent.emitWatch("s1", { type: "interactions_upsert", interactions: [q1, a1, a2] });
   await waitFor(() => events.filter((e) => e.eventType === "approval").length >= 2, "approval #2");
-  await new Promise((r) => setTimeout(r, 80));
+  await flushTurns(6);
 
   const approvals = events.filter((e) => e.eventType === "approval");
   assert.equal(approvals.length, 2, "exact 2 approvals without fallback double-emit");
@@ -626,7 +622,7 @@ test("MultiAgentAapHub emits non-blocking question, consecutive approvals with d
 
   // 3) Re-transmitting same interaction ID does NOT re-emit
   agent.emitWatch("s1", { type: "interactions_upsert", interactions: [q1, a1, a2] });
-  await new Promise((r) => setTimeout(r, 40));
+  await flushTurns(6);
   assert.equal(events.filter((e) => e.eventType === "approval").length, 2);
 
   // 4) Resolving `q_async_1` via hub.interact removes it from `ext["aa/pending_interactions"]`
@@ -699,7 +695,7 @@ test("MultiAgentAapHub suppresses snapshot replay, forked parent interactions, a
     },
     "historical pending interaction hydrated into ext without alerting",
   );
-  await new Promise((r) => setTimeout(r, 80));
+  await flushTurns(8);
   assert.equal(events.length, 0, "snapshot hydration must emit ZERO started/progress/approval alerts");
 
   // Fork `claude:s_hist` -> child inherits `int_hist_1` in its history -> MUST emit 0 alerts for inherited interaction!
@@ -708,10 +704,10 @@ test("MultiAgentAapHub suppresses snapshot replay, forked parent interactions, a
     type: "session_upsert",
     session: agent.makeSession("s_hist_fork", "running", "Forked", "s_hist"),
   });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => agent.hasWatch("s_hist_fork"), "forked session watch attached");
   // Adapter replays parent's `int_hist_1` on forked child -> MUST be suppressed!
   agent.emitWatch("s_hist_fork", { type: "interactions_upsert", interactions: [histInt] });
-  await new Promise((r) => setTimeout(r, 40));
+  await flushTurns(6);
   assert.equal(
     events.filter((e) => e.sessionId === forked.id && (e.eventType === "approval" || e.eventType === "question")).length,
     0,
@@ -744,8 +740,8 @@ test("MultiAgentAapHub suppresses snapshot replay, forked parent interactions, a
   events.length = 0;
   agent.emitSlots("s_turn2", { type: "slots_snapshot", slots: [completedSlot] });
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_turn2", "running", "Turn 2") });
-  await waitFor(() => events.some((e) => e.eventType === "started"), "turn2 started");
-  await new Promise((r) => setTimeout(r, 50));
+  await waitFor(() => events.some((e) => e.eventType === "started") && agent.hasSlotsWatch("s_turn2"), "turn2 started & slots attached");
+  await flushTurns(6);
   assert.equal(events.filter((e) => e.eventType === "progress").length, 0, "stale Turn-1 completed checklist must not emit");
 
   // Interrupt then native CLI restarts running WITHOUT hub.send -> clears recentlyInterrupted so completion notifies!
@@ -842,7 +838,7 @@ test("SessionPushDispatcher handles event_id dedup, E2EE opaque event_id, and gr
       interactionId: "int_101",
     });
   }
-  await new Promise((r) => setTimeout(r, 30));
+  await flushTurns(6);
   assert.equal(sent.length, 2, "5x identical event_id must send once");
 
   // 3) Encrypted mode: drops progress, hashes event_id to enc:<sha256_24>, strips all plaintext
@@ -923,7 +919,7 @@ test("SessionPushDispatcher handles event_id dedup, E2EE opaque event_id, and gr
     turnKey: "1",
   });
   await waitFor(() => sent.length >= 1, "legacy activity delivered after stripping v2 fields");
-  await new Promise((r) => setTimeout(r, 40));
+  await flushTurns(6);
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.event_type, "activity");
   assert.equal(sent[0]!.event_id, undefined);

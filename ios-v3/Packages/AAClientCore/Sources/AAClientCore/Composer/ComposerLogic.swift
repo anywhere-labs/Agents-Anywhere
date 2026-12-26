@@ -594,12 +594,17 @@ public enum SlashCommandMatcher {
 // MARK: - Per-Session Composer Draft Persistence
 
 public final class ComposerDraftStore: @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let keyPrefix: String
-    private let lock = NSLock()
+    public static let canonicalPrefix = "composer.draft."
+    public static let legacyPrefix = "aa.v3.composerDraft."
 
-    public init(defaults: UserDefaults = .standard, keyPrefix: String = "aa.v3.composerDraft.") {
-        self.defaults = defaults
+    private let config: any LocalConfigDomain
+    private let keyPrefix: String
+
+    public init(
+        config: any LocalConfigDomain = LocalConfigService(storage: InMemoryKvStorage()),
+        keyPrefix: String = ComposerDraftStore.canonicalPrefix
+    ) {
+        self.config = config
         self.keyPrefix = keyPrefix
     }
 
@@ -609,27 +614,30 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     public static let newSessionKey = "new"
 
+    private func configKey(for key: String) -> ConfigKey<String> {
+        ConfigKey<String>.dynamicString(
+            prefix: keyPrefix,
+            suffix: key,
+            defaultValue: "",
+            legacyKeys: ["\(Self.legacyPrefix)\(key)"]
+        )
+    }
+
     public func load(for key: String) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return defaults.string(forKey: keyPrefix + key) ?? ""
+        config.get(configKey(for: key))
     }
 
     public func save(_ text: String, for key: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        let storageKey = keyPrefix + key
+        let draftKey = configKey(for: key)
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            defaults.removeObject(forKey: storageKey)
+            config.remove(draftKey)
         } else {
-            defaults.set(text, forKey: storageKey)
+            config.set(draftKey, text)
         }
     }
 
     public func clear(for key: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        defaults.removeObject(forKey: keyPrefix + key)
+        config.remove(configKey(for: key))
     }
 }
 

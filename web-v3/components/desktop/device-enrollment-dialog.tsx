@@ -29,7 +29,7 @@ import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dial
 import { TelemetryLearnMoreLink } from "@/components/workbench/telemetry-disclosure"
 import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { getDesktopBridge, type DesktopOwnershipMode } from "@/lib/platform/desktop"
-import { useAssistant } from "@/lib/state/assistant-context"
+import { useAccountProviders } from "@/lib/state/account-providers-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceMode } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -93,7 +93,7 @@ export function DeviceEnrollmentDialog({
     refreshDevices,
     updateDeviceAppearance,
   } = useWorkbench()
-  const { offlineProvidersMergedCount, dismissOfflineProvidersMergedNotice } = useAssistant()
+  const { offlineProvidersMergedCount, dismissOfflineProvidersMergedNotice } = useAccountProviders()
   const encryptedId = useId()
   const normalId = useId()
   const deviceNameInputId = useId()

@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.push
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
 import dev.agentsanywhere.v3.core.push.LiveUpdatePlanner
 import dev.agentsanywhere.v3.core.push.LiveUpdateSessionEntry
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.push.NotificationEventDedup
 import dev.agentsanywhere.v3.core.push.NotificationEventId
 import dev.agentsanywhere.v3.core.push.NotificationEventType
@@ -124,7 +125,7 @@ class NotificationsAndLiveUpdateApp1263Test {
 
     @Test
     fun jpushIncomingPolicyEnforcesDedupForegroundSuppressionCategoriesAndSilentQuestions() {
-        val dedup = NotificationEventDedup()
+        val dedup = NotificationEventDedup(clockService = FakeClockService(initialNowMs = 2_000_000L))
         val now = 2_000_000L
 
         val baseSnapshot = PushRuntimeSnapshot(

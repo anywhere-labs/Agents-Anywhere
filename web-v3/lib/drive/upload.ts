@@ -3,14 +3,26 @@
 // The file keeps its own name in the folder; a taken name gets a " (1)" suffix from the server.
 
 import { completeDriveUpload, createDriveUpload, deleteDriveFile } from "@/lib/api/control-http"
+import { createHostDriveTransfersClient } from "@/lib/api/host-http-client"
 import { putWithProgress, sha256HexOf, TransferError } from "@/lib/attachments/transfer"
 import { sha256HexOfBlob } from "@/lib/crypto/sha256"
 import { createServerDriveProgressReporter } from "@/lib/drive/progress-reporter"
+import type { HostHttpService } from "@/lib/kernel"
 import type { DriveFileView, DriveTransferSourceKind } from "@/lib/types/v3"
 
-export interface DriveUploadOptions {
-  serverUrl: string
-  getToken: () => Promise<string>
+export type DriveUploadTransportOptions =
+  | {
+      hostHttp: HostHttpService
+      serverUrl?: string
+      getToken?: () => Promise<string>
+    }
+  | {
+      hostHttp?: undefined
+      serverUrl: string
+      getToken: () => Promise<string>
+    }
+
+export type DriveUploadOptions = DriveUploadTransportOptions & {
   /** Folder the file goes into, e.g. "/报告/2026". */
   folder: string
   sourceKind?: DriveTransferSourceKind
@@ -22,7 +34,7 @@ export interface DriveUploadOptions {
   signal?: AbortSignal
 }
 
-export interface DriveBytesUploadOptions extends DriveUploadOptions {
+export type DriveBytesUploadOptions = DriveUploadOptions & {
   filename: string
   mimeType?: string | null
 }
@@ -34,6 +46,7 @@ async function uploadPreparedToDrive(
   opts: DriveBytesUploadOptions
 ): Promise<DriveFileView> {
   const {
+    hostHttp,
     serverUrl,
     getToken,
     folder,
@@ -51,28 +64,38 @@ async function uploadPreparedToDrive(
     if (signal?.aborted) throw new TransferError("aborted", "Upload cancelled")
   }
   check()
-  const token = await getToken()
-  const created = await createDriveUpload(serverUrl, token, {
-    purpose: "transfer",
+  const hostTransfers = hostHttp ? createHostDriveTransfersClient(hostHttp) : null
+  const createPayload = {
+    purpose: "transfer" as const,
     size_bytes: sizeBytes,
     sha256,
     filename,
     mime_type: mimeType || "application/octet-stream",
     folder,
-    on_conflict: "rename",
+    on_conflict: "rename" as const,
     ...(sourceKind ? { source_kind: sourceKind } : {}),
     ...(sourceDeviceId ? { source_device_id: sourceDeviceId } : {}),
     ...(sourceDeviceName ? { source_device_name: sourceDeviceName } : {}),
     ...(sourcePath ? { source_path: sourcePath } : {}),
-  })
+  }
+  const created = hostTransfers
+    ? await hostTransfers.createDriveUpload(createPayload, signal)
+    : await createDriveUpload(serverUrl!, await getToken!(), createPayload)
   onFileCreated?.(created.file)
-  const reporter = createServerDriveProgressReporter({
-    serverUrl,
-    getToken,
-    fileId: created.file.id,
-    totalBytes: sizeBytes,
-    signal,
-  })
+  const reporter = hostHttp
+    ? createServerDriveProgressReporter({
+        hostHttp,
+        fileId: created.file.id,
+        totalBytes: sizeBytes,
+        signal,
+      })
+    : createServerDriveProgressReporter({
+        serverUrl: serverUrl!,
+        getToken: getToken!,
+        fileId: created.file.id,
+        totalBytes: sizeBytes,
+        signal,
+      })
   try {
     onProgress?.(0, sizeBytes)
     const put = await putWithProgress(
@@ -86,20 +109,26 @@ async function uploadPreparedToDrive(
     )
     reporter.stop()
     check()
-    return await completeDriveUpload(serverUrl, await getToken(), created.file.id, put.etag)
+    if (hostTransfers) {
+      return await hostTransfers.completeDriveUpload(created.file.id, put.etag, undefined, signal)
+    }
+    return await completeDriveUpload(serverUrl!, await getToken!(), created.file.id, put.etag)
   } catch (err) {
     reporter.stop()
     const aborted =
       Boolean(signal?.aborted) || (err instanceof TransferError && err.code === "aborted")
+    const cleanupOpts = {
+      reason: (aborted ? "cancelled" : "failed") as "cancelled" | "failed",
+      ...(aborted ? {} : { error: err instanceof Error ? err.message : String(err) }),
+    }
     // The reservation would otherwise hold quota until it expires; record failure/cancellation in transfer ledger.
-    void getToken()
-      .then((tok) =>
-        deleteDriveFile(serverUrl, tok, created.file.id, {
-          reason: aborted ? "cancelled" : "failed",
-          ...(aborted ? {} : { error: err instanceof Error ? err.message : String(err) }),
-        })
-      )
-      .catch(() => undefined)
+    if (hostTransfers) {
+      void hostTransfers.cancelDriveTransfer(created.file.id, cleanupOpts).catch(() => undefined)
+    } else if (serverUrl && getToken) {
+      void getToken()
+        .then((tok) => deleteDriveFile(serverUrl, tok, created.file.id, cleanupOpts))
+        .catch(() => undefined)
+    }
     throw err
   }
 }

@@ -4,20 +4,11 @@ import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
-import kotlinx.coroutines.suspendCancellableCoroutine
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.HttpRequest
+import dev.agentsanywhere.v3.core.services.HttpResponseTooLargeException
+import dev.agentsanywhere.v3.core.services.HttpService
 import kotlinx.serialization.KSerializer
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import java.io.IOException
-import java.net.Proxy
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 class LanHttpException(
     val statusCode: Int,
@@ -41,28 +32,32 @@ data class LanOpenedTunnel(
 )
 
 /**
- * Direct LAN / VPN HTTP client (`Proxy.NO_PROXY` by default) implementing Spec §5:
+ * Direct LAN / VPN HTTP client backed by injected [HttpService] (configured with `Proxy.NO_PROXY`
+ * at the platform composition root) and [ClockService], implementing Spec §5:
  * - `GET /lan/hello`
  * - `POST /lan/pair/start`, `/lan/pair/status`, `/lan/pair/reveal`
  * - `POST /lan/tunnel/open` with X25519 + HMAC-SHA256 proof and automatic `timestamp_skew` calibration retry.
  */
 class LanHttpClient(
-    private val httpClient: OkHttpClient = defaultDirectOkHttpClient(),
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val httpService: HttpService,
+    private val clock: ClockService,
     private val nonceGenerator: () -> String = LanCrypto::generateTunnelNonce,
 ) {
     suspend fun hello(
         endpoint: LanEndpoint,
         timeoutMs: Long = LanConstants.DEFAULT_PROBE_TIMEOUT_MS,
     ): LanHelloResult {
-        val startedAt = nowMs()
+        val startedAt = clock.monotonicMs()
         val url = "${LanCrypto.formatHttpOrigin(endpoint.host, endpoint.port)}/lan/hello"
-        val req = Request.Builder()
-            .url(url)
-            .get()
-            .header("Accept", "application/json")
-            .build()
-        val (status, bodyText) = executeRaw(req, timeoutMs)
+        val (status, bodyText) = executeRaw(
+            HttpRequest(
+                method = "GET",
+                url = url,
+                headers = mapOf("Accept" to "application/json"),
+                timeoutMs = timeoutMs,
+                maxResponseBytes = MAX_LAN_HTTP_BODY_BYTES,
+            ),
+        )
         if (status != 200) {
             throw LanHttpException(status, "http_$status", "LAN hello failed (HTTP $status)")
         }
@@ -71,7 +66,7 @@ class LanHttpClient(
         } catch (err: Throwable) {
             throw LanHttpException(status, "invalid_hello_payload", "Invalid /lan/hello JSON payload", cause = err)
         }
-        val latency = (nowMs() - startedAt).coerceAtLeast(0L)
+        val latency = (clock.monotonicMs() - startedAt).coerceAtLeast(0L)
         return LanHelloResult(endpoint = endpoint, hello = payload, latencyMs = latency)
     }
 
@@ -154,7 +149,7 @@ class LanHttpClient(
         timeoutMs: Long = DEFAULT_PAIR_TIMEOUT_MS,
     ): LanOpenedTunnel {
         suspend fun attempt(offsetMs: Long): Pair<Int, LanTunnelOpenResponse> {
-            val timestampMs = nowMs() + offsetMs
+            val timestampMs = clock.nowMs() + offsetMs
             val nonce = nonceGenerator()
             val proof = LanCrypto.computeLanTunnelProof(
                 privateKeyBase64Url = clientPrivateKey,
@@ -182,7 +177,7 @@ class LanHttpClient(
         var effectiveOffset = initialClockOffsetMs
         var (status, resp) = attempt(effectiveOffset)
         if (status == 401 && resp.error == "timestamp_skew" && resp.serverTimeMs != null) {
-            effectiveOffset = resp.serverTimeMs - nowMs()
+            effectiveOffset = resp.serverTimeMs - clock.nowMs()
             val retry = attempt(effectiveOffset)
             status = retry.first
             resp = retry.second
@@ -240,12 +235,19 @@ class LanHttpClient(
     ): Pair<Int, Resp> {
         val url = "${LanCrypto.formatHttpOrigin(endpoint.host, endpoint.port)}$path"
         val jsonBody = AAJsonWithDefaults.encodeToString(reqSerializer, request)
-        val req = Request.Builder()
-            .url(url)
-            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
-            .header("Accept", "application/json")
-            .build()
-        val (status, bodyText) = executeRaw(req, timeoutMs)
+        val (status, bodyText) = executeRaw(
+            HttpRequest(
+                method = "POST",
+                url = url,
+                headers = mapOf(
+                    "Accept" to "application/json",
+                    "Content-Type" to JSON_MEDIA_TYPE,
+                ),
+                body = jsonBody.toByteArray(Charsets.UTF_8),
+                timeoutMs = timeoutMs,
+                maxResponseBytes = MAX_LAN_HTTP_BODY_BYTES,
+            ),
+        )
         val parsed = try {
             AAJson.decodeFromString(respSerializer, bodyText.ifBlank { "{}" })
         } catch (err: Throwable) {
@@ -254,36 +256,25 @@ class LanHttpClient(
         return status to parsed
     }
 
-    private suspend fun executeRaw(request: Request, timeoutMs: Long): Pair<Int, String> {
-        val callClient = httpClient.newBuilder()
-            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .callTimeout(timeoutMs + 500L, TimeUnit.MILLISECONDS)
-            .build()
-        val call = callClient.newCall(request)
-        val response = call.awaitResponse()
-        return response.use { res ->
-            val bodyBytes = readBounded(res, MAX_LAN_HTTP_BODY_BYTES)
-            res.code to bodyBytes.toString(Charsets.UTF_8)
+    private suspend fun executeRaw(request: HttpRequest): Pair<Int, String> {
+        val response = try {
+            httpService.request(request)
+        } catch (err: HttpResponseTooLargeException) {
+            throw LanHttpException(
+                statusCode = err.statusCode,
+                errorCode = "response_too_large",
+                message = "LAN HTTP response exceeded ${err.maxBytes} bytes",
+                cause = err,
+            )
         }
-    }
-
-    private fun readBounded(response: Response, maxBytes: Int): ByteArray {
-        val stream = response.body.byteStream()
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(4096)
-        var total = 0
-        while (true) {
-            val read = stream.read(buf)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                throw LanHttpException(response.code, "response_too_large", "LAN HTTP response exceeded $maxBytes bytes")
-            }
-            out.write(buf, 0, read)
+        if (response.body.size > MAX_LAN_HTTP_BODY_BYTES) {
+            throw LanHttpException(
+                statusCode = response.status,
+                errorCode = "response_too_large",
+                message = "LAN HTTP response exceeded $MAX_LAN_HTTP_BODY_BYTES bytes",
+            )
         }
-        return out.toByteArray()
+        return response.status to response.bodyString()
     }
 
     private fun classifyPairHttpError(status: Int, error: String?, message: String?): PairingException {
@@ -300,49 +291,9 @@ class LanHttpClient(
         return PairingException(code, msg)
     }
 
-    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { cancel() }
-        enqueue(
-            object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    if (cont.isActive) {
-                        cont.resume(response)
-                    } else {
-                        response.close()
-                    }
-                }
-            },
-        )
-    }
-
     companion object {
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val JSON_MEDIA_TYPE = "application/json; charset=utf-8"
         private const val MAX_LAN_HTTP_BODY_BYTES = 256 * 1024
         private const val DEFAULT_PAIR_TIMEOUT_MS = 6_000L
-
-        /**
-         * Direct OkHttpClient with `Proxy.NO_PROXY` so global/system HTTP proxies never intercept
-         * LAN/VPN probes, pairing, or tunnel opens.
-         */
-        fun defaultDirectOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .proxy(Proxy.NO_PROXY)
-            .connectTimeout(LanConstants.DEFAULT_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(6_000L, TimeUnit.MILLISECONDS)
-            .writeTimeout(6_000L, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
-
-        /** Direct OkHttpClient for LAN WebSocket `/mesh` tunnels (`readTimeout = 0` for long-lived WS). */
-        fun defaultDirectMeshOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .proxy(Proxy.NO_PROXY)
-            .connectTimeout(8_000L, TimeUnit.MILLISECONDS)
-            .readTimeout(0L, TimeUnit.MILLISECONDS)
-            .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
-            .pingInterval(25L, TimeUnit.SECONDS)
-            .build()
     }
 }

@@ -3,7 +3,8 @@
  *
  * Implements the cross-stack SSOT contract (`contracts/aa-v3/telemetry.json`) 1:1 in pure JVM Kotlin:
  * - Strict allowlists for event names, built-in agent IDs, error codes, features, and dimensions.
- * - Privacy by construction: uses an isolated anonymous OkHttpClient (`CookieJar.NO_COOKIES`) that
+ * - Privacy by construction: uses an isolated anonymous [HttpService] driver carrying zero cookies
+ *   or auth headers, wired at the platform composition root.
  *   NEVER attaches `Authorization`, `Cookie`, `user_id`, `device_id`, `device_name`, `hostname`,
  *   prompts, paths, titles, or custom agent names.
  * - Monthly UTC rotating 32-hex `anon_id` via pluggable [TelemetryStore].
@@ -15,8 +16,13 @@ package dev.agentsanywhere.v3.core.telemetry
 import dev.agentsanywhere.v3.core.AAJsonExplicitNulls
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.scope.ScopedTaskSlot
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.HttpRequest
+import dev.agentsanywhere.v3.core.services.HttpService
 import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.MethodNotFoundException
 import io.github.t4wefan.meshcall.PermissionDeniedException
@@ -24,23 +30,11 @@ import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.CookieJar
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
@@ -48,7 +42,6 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 const val TELEMETRY_SCHEMA_VERSION: Int = 1
@@ -67,7 +60,6 @@ val TELEMETRY_ANON_ID_REGEX: Regex = Regex("^[0-9a-f]{32}$")
 private val SAFE_SHORT_VERSION_REGEX: Regex = Regex("^[A-Za-z0-9._+\\- ]{1,32}$")
 private val WEBVIEW_MAJOR_LEADING_REGEX: Regex = Regex("^[Mm]?(\\d{1,4})(?:\\D.*)?$")
 private val UTC_MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM").withZone(ZoneOffset.UTC)
-private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
 val TELEMETRY_CHANNELS: Set<String> = setOf("release", "beta", "alpha")
 
@@ -239,7 +231,7 @@ fun bucketTurnCount(turns: Int): String = when {
  * - `AA_TELEMETRY` in `0 | false | off | no` (case-insensitive)
  * - `DO_NOT_TRACK` in `1 | true` (case-insensitive)
  */
-fun isTelemetryDisabledByEnv(env: Map<String, String> = System.getenv()): Boolean {
+fun isTelemetryDisabledByEnv(env: Map<String, String>): Boolean {
     val aaVal = env["AA_TELEMETRY"]?.trim()?.lowercase()
     if (aaVal != null && aaVal in AA_TELEMETRY_OPT_OUT_VALUES) return true
     val dntVal = env["DO_NOT_TRACK"]?.trim()?.lowercase()
@@ -388,7 +380,7 @@ class RotatingAnonIdProvider(
     private val random: SecureRandom = SecureRandom(),
 ) {
     @Synchronized
-    fun getOrRotate(nowMs: Long = System.currentTimeMillis()): String {
+    fun getOrRotate(nowMs: Long): String {
         val currentMonth = utcMonthKey(nowMs)
         val storedMonth = store.getString(TELEMETRY_PREF_ANON_MONTH)
         val storedId = store.getString(TELEMETRY_PREF_ANON_ID)
@@ -444,27 +436,29 @@ data class TelemetryBatchPayload(
  * Anonymous, privacy-preserving batching telemetry reporter.
  *
  * All public recording methods are lock-light, non-blocking, and safe to call from any thread.
- * Network flushes run strictly on [ioDispatcher] with an isolated [OkHttpClient] carrying zero
- * authentication or cookies, and silently swallow every failure.
+ * Network flushes run strictly on [ioDispatcher] with an injected anonymous [HttpService] carrying
+ * zero authentication or cookies, and silently swallow every failure.
  */
 class TelemetryReporter(
     private val isEnabledProvider: () -> Boolean,
     private val serverUrlProvider: () -> String?,
     private val anonIdProvider: (Long) -> String,
+    private val httpService: HttpService,
+    private val clock: ClockService,
+    private val ownerScope: Scope,
     private val channelProvider: () -> String = { resolveTelemetryChannel(AppChannelConfig.current.channel) },
     private val platform: String = "android",
     private val appVersionProvider: () -> String = { "unknown" },
     private val osVersionProvider: () -> String = { "unknown" },
     private val webviewMajorProvider: () -> Int? = { null },
     private val formFactorProvider: () -> String = { "unknown" },
-    private val envProvider: () -> Map<String, String> = { System.getenv() },
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val envProvider: () -> Map<String, String> = { emptyMap() },
     private val flushIntervalMs: Long = TELEMETRY_DEFAULT_FLUSH_INTERVAL_MS,
     private val activeDedupWindowMs: Long = TELEMETRY_ACTIVE_DEDUP_WINDOW_MS,
-    private val httpClient: OkHttpClient = createAnonymousOkHttpClient(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onDrop: ((String) -> Unit)? = null,
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     private data class MutableBucket(
         val name: String,
         val dims: Map<String, String>,
@@ -475,10 +469,13 @@ class TelemetryReporter(
     private val buffer = LinkedHashMap<String, MutableBucket>()
     private val flushMutex = Mutex()
     private val lastActiveRecordedAtMs = AtomicLong(Long.MIN_VALUE)
-    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val periodicSlot = ScopedTaskSlot()
 
-    @Volatile private var periodicJob: Job? = null
     @Volatile private var stopped: Boolean = false
+
+    init {
+        ownerScope.onAbort { stop() }
+    }
 
     /** Returns `true` only when neither environment opt-out nor user preference disables telemetry. */
     fun isEffectivelyEnabled(): Boolean {
@@ -501,12 +498,12 @@ class TelemetryReporter(
 
     /** Starts periodic background flushing if [flushIntervalMs] > 0. Safe to call multiple times. */
     fun start() {
-        if (stopped || flushIntervalMs <= 0L) return
-        if (periodicJob?.isActive == true) return
-        periodicJob = scope.launch {
-            while (isActive && !stopped) {
-                delay(flushIntervalMs)
-                if (stopped) break
+        if (stopped || ownerScope.isDisposed || flushIntervalMs <= 0L) return
+        if (periodicSlot.isActive) return
+        periodicSlot.replace(ownerScope, "telemetry-flush", dispatcher = ioDispatcher) { slotScope ->
+            while (!stopped && !slotScope.isDisposed) {
+                clock.sleep(flushIntervalMs, slotScope)
+                if (stopped || slotScope.isDisposed) break
                 flushNow()
             }
         }
@@ -515,8 +512,7 @@ class TelemetryReporter(
     /** Stops periodic flushing. */
     fun stop() {
         stopped = true
-        periodicJob?.cancel()
-        periodicJob = null
+        periodicSlot.clear()
     }
 
     /** Records a deduped `client.active` heartbeat (at most once per [activeDedupWindowMs] unless [force]). */
@@ -616,10 +612,13 @@ class TelemetryReporter(
         enqueue("agent.turn_sent", dims, 1)
     }
 
-    /** Triggers a non-blocking flush on the internal IO scope. */
+    /** Triggers a non-blocking flush on the owner Scope's IO dispatcher. */
     fun flushAsync() {
-        scope.launch {
-            flushNow()
+        if (ownerScope.isDisposed) return
+        runCatching {
+            ownerScope.launch(ioDispatcher) {
+                flushNow()
+            }
         }
     }
 
@@ -628,6 +627,7 @@ class TelemetryReporter(
      * Never throws; silently returns `false` on opt-out, unconfigured server URL, 404/422/5xx, or offline.
      */
     suspend fun flushNow(): Boolean = flushMutex.withLock {
+        if (ownerScope.isDisposed) return@withLock false
         if (!isEffectivelyEnabled()) {
             clearBuffer()
             return@withLock false
@@ -691,20 +691,24 @@ class TelemetryReporter(
         }
 
         return@withLock try {
-            withContext(ioDispatcher) {
-                val request = Request.Builder()
-                    .url(endpoint)
-                    .header("Accept", "application/json")
-                    .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    val ok = response.isSuccessful
-                    if (!ok) {
-                        onDrop?.invoke("http_${response.code}")
-                    }
-                    ok
-                }
+            val response = httpService.request(
+                HttpRequest(
+                    method = "POST",
+                    url = endpoint,
+                    headers = mapOf(
+                        "Accept" to "application/json",
+                        "Content-Type" to "application/json; charset=utf-8",
+                    ),
+                    body = bodyJson.toByteArray(Charsets.UTF_8),
+                    timeoutMs = TELEMETRY_DEFAULT_TIMEOUT_MS,
+                ),
+                scope = ownerScope,
+            )
+            val ok = response.isSuccessful
+            if (!ok) {
+                onDrop?.invoke("http_${response.status}")
             }
+            ok
         } catch (err: CancellationException) {
             throw err
         } catch (_: Throwable) {
@@ -751,19 +755,6 @@ class TelemetryReporter(
             val lower = trimmed.lowercase()
             if (!lower.startsWith("https://") && !lower.startsWith("http://")) return null
             return "$trimmed$TELEMETRY_ENDPOINT_PATH"
-        }
-
-        /** Dedicated anonymous OkHttpClient: zero cookies, zero auth interceptors, short timeouts. */
-        fun createAnonymousOkHttpClient(timeoutMs: Long = TELEMETRY_DEFAULT_TIMEOUT_MS): OkHttpClient {
-            val safeTimeout = timeoutMs.coerceAtLeast(500L)
-            return OkHttpClient.Builder()
-                .cookieJar(CookieJar.NO_COOKIES)
-                .connectTimeout(safeTimeout, TimeUnit.MILLISECONDS)
-                .readTimeout(safeTimeout, TimeUnit.MILLISECONDS)
-                .writeTimeout(safeTimeout, TimeUnit.MILLISECONDS)
-                .callTimeout(safeTimeout, TimeUnit.MILLISECONDS)
-                .retryOnConnectionFailure(false)
-                .build()
         }
     }
 }

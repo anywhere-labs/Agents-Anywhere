@@ -80,6 +80,34 @@ public enum NotificationEventID {
 ///    Two distinct `eventID`s for the same session 2 seconds apart BOTH return `true` (never collapsed).
 /// 2. Retransmitting the same `eventID` 5x within TTL returns `true` ONLY on the first call.
 /// 3. Legacy payloads omitting `eventID` fall back to `legacyWindowSeconds` (default 5s) keyed by content/target.
+/// Opaque rollback token returned by `claimWithToken` / `claimTurnCompletionBridgeWithToken`
+/// recording only the `(key, timestamp)` entries newly inserted by that claim so a failed delivery
+/// can release its own reservation without ever deleting an earlier committed or newer claim.
+public struct NotificationDedupClaimToken: Sendable, Equatable {
+    fileprivate let eventEntry: (key: String, timestamp: Date)?
+    fileprivate let legacyEntry: (key: String, timestamp: Date)?
+    fileprivate let turnBridgeEntry: (key: String, timestamp: Date)?
+
+    fileprivate init(
+        eventEntry: (String, Date)? = nil,
+        legacyEntry: (String, Date)? = nil,
+        turnBridgeEntry: (String, Date)? = nil
+    ) {
+        self.eventEntry = eventEntry
+        self.legacyEntry = legacyEntry
+        self.turnBridgeEntry = turnBridgeEntry
+    }
+
+    public static func == (lhs: NotificationDedupClaimToken, rhs: NotificationDedupClaimToken) -> Bool {
+        lhs.eventEntry?.key == rhs.eventEntry?.key &&
+            lhs.eventEntry?.timestamp == rhs.eventEntry?.timestamp &&
+            lhs.legacyEntry?.key == rhs.legacyEntry?.key &&
+            lhs.legacyEntry?.timestamp == rhs.legacyEntry?.timestamp &&
+            lhs.turnBridgeEntry?.key == rhs.turnBridgeEntry?.key &&
+            lhs.turnBridgeEntry?.timestamp == rhs.turnBridgeEntry?.timestamp
+    }
+}
+
 public struct NotificationEventDedup: Sendable {
     public static let defaultEventTTLSeconds: TimeInterval = 900 // 15 minutes (contract: 5–15 min)
     public static let defaultLegacyWindowSeconds: TimeInterval = 5
@@ -108,20 +136,30 @@ public struct NotificationEventDedup: Sendable {
     public mutating func claim(
         eventID: String?,
         legacyKey: String? = nil,
-        now: Date = Date()
+        now: Date
     ) -> Bool {
+        claimWithToken(eventID: eventID, legacyKey: legacyKey, now: now) != nil
+    }
+
+    /// Claims an event for delivery and returns a rollback token if newly seen, or `nil` if
+    /// duplicate. On delivery failure, pass the token to `release(_:)` so retries can succeed.
+    public mutating func claimWithToken(
+        eventID: String?,
+        legacyKey: String? = nil,
+        now: Date
+    ) -> NotificationDedupClaimToken? {
         let cleanedEventID = eventID?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cleanedEventID, !cleanedEventID.isEmpty {
-            guard eventTTLSeconds > 0 else { return true }
+            guard eventTTLSeconds > 0 else { return NotificationDedupClaimToken() }
             if let existing = eventEntries[cleanedEventID] {
                 let elapsed = now.timeIntervalSince(existing)
                 if elapsed >= 0 && elapsed < eventTTLSeconds {
-                    return false
+                    return nil
                 }
             }
             eventEntries[cleanedEventID] = now
             pruneIfNeeded(&eventEntries, ttl: eventTTLSeconds, now: now)
-            return true
+            return NotificationDedupClaimToken(eventEntry: (cleanedEventID, now))
         }
 
         let cleanedLegacy = legacyKey?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,18 +167,18 @@ public struct NotificationEventDedup: Sendable {
             if let existing = legacyEntries[cleanedLegacy] {
                 let elapsed = now.timeIntervalSince(existing)
                 if elapsed >= 0 && elapsed < legacyWindowSeconds {
-                    return false
+                    return nil
                 }
             }
             legacyEntries[cleanedLegacy] = now
             pruneIfNeeded(&legacyEntries, ttl: legacyWindowSeconds, now: now)
-            return true
+            return NotificationDedupClaimToken(legacyEntry: (cleanedLegacy, now))
         }
-        return true
+        return NotificationDedupClaimToken()
     }
 
     /// Non-consuming check for whether `eventID` was already claimed within its TTL.
-    public func hasSeen(eventID: String, now: Date = Date()) -> Bool {
+    public func hasSeen(eventID: String, now: Date) -> Bool {
         let cleaned = eventID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let ts = eventEntries[cleaned] else { return false }
         let elapsed = now.timeIntervalSince(ts)
@@ -156,22 +194,50 @@ public struct NotificationEventDedup: Sendable {
         deviceID: String,
         sessionID: String?,
         eventType: String,
-        now: Date = Date()
+        now: Date
     ) -> Bool {
+        claimTurnCompletionBridgeWithToken(
+            deviceID: deviceID,
+            sessionID: sessionID,
+            eventType: eventType,
+            now: now
+        ) != nil
+    }
+
+    public mutating func claimTurnCompletionBridgeWithToken(
+        deviceID: String,
+        sessionID: String?,
+        eventType: String,
+        now: Date
+    ) -> NotificationDedupClaimToken? {
         let lower = eventType.lowercased()
         guard lower == "activity" || lower == "error", legacyWindowSeconds > 0 else {
-            return true
+            return NotificationDedupClaimToken()
         }
         let key = "\(deviceID):\(sessionID ?? "*"):\(lower)"
         if let existing = turnChannelEntries[key] {
             let elapsed = now.timeIntervalSince(existing)
             if elapsed >= 0 && elapsed < legacyWindowSeconds {
-                return false
+                return nil
             }
         }
         turnChannelEntries[key] = now
         pruneIfNeeded(&turnChannelEntries, ttl: legacyWindowSeconds, now: now)
-        return true
+        return NotificationDedupClaimToken(turnBridgeEntry: (key, now))
+    }
+
+    /// Releases only entries written by `token` whose stored timestamp still matches the token,
+    /// never removing a previously committed or subsequently overwritten entry.
+    public mutating func release(_ token: NotificationDedupClaimToken) {
+        if let entry = token.eventEntry, eventEntries[entry.key] == entry.timestamp {
+            eventEntries.removeValue(forKey: entry.key)
+        }
+        if let entry = token.legacyEntry, legacyEntries[entry.key] == entry.timestamp {
+            legacyEntries.removeValue(forKey: entry.key)
+        }
+        if let entry = token.turnBridgeEntry, turnChannelEntries[entry.key] == entry.timestamp {
+            turnChannelEntries.removeValue(forKey: entry.key)
+        }
     }
 
     /// Records a legacy fallback key helper formatted consistently across local watch and APNs.
@@ -208,16 +274,19 @@ public struct NotificationEventDedup: Sendable {
 }
 
 /// Thread-safe reference wrapper around `NotificationEventDedup` shared jointly across
-/// `AppModel`, `LiveActivityCoordinator`, and `AppDelegate.willPresent`.
+/// `NotificationPolicyEngine`, `LiveActivityCoordinator`, and `AppDelegate.willPresent`.
 public final class SharedNotificationEventDedup: @unchecked Sendable {
     private let lock = NSLock()
+    private let clock: any ClockService
     private var dedup: NotificationEventDedup
 
     public init(
+        clock: any ClockService,
         eventTTLSeconds: TimeInterval = NotificationEventDedup.defaultEventTTLSeconds,
         legacyWindowSeconds: TimeInterval = NotificationEventDedup.defaultLegacyWindowSeconds,
         maxEntries: Int = NotificationEventDedup.defaultMaxEntries
     ) {
+        self.clock = clock
         self.dedup = NotificationEventDedup(
             eventTTLSeconds: eventTTLSeconds,
             legacyWindowSeconds: legacyWindowSeconds,
@@ -229,16 +298,26 @@ public final class SharedNotificationEventDedup: @unchecked Sendable {
     public func claim(
         eventID: String?,
         legacyKey: String? = nil,
-        now: Date = Date()
+        now: Date? = nil
     ) -> Bool {
-        lock.withLock {
-            dedup.claim(eventID: eventID, legacyKey: legacyKey, now: now)
+        claimWithToken(eventID: eventID, legacyKey: legacyKey, now: now) != nil
+    }
+
+    public func claimWithToken(
+        eventID: String?,
+        legacyKey: String? = nil,
+        now: Date? = nil
+    ) -> NotificationDedupClaimToken? {
+        let resolvedNow = now ?? clock.nowDate()
+        return lock.withLock {
+            dedup.claimWithToken(eventID: eventID, legacyKey: legacyKey, now: resolvedNow)
         }
     }
 
-    public func hasSeen(eventID: String, now: Date = Date()) -> Bool {
-        lock.withLock {
-            dedup.hasSeen(eventID: eventID, now: now)
+    public func hasSeen(eventID: String, now: Date? = nil) -> Bool {
+        let resolvedNow = now ?? clock.nowDate()
+        return lock.withLock {
+            dedup.hasSeen(eventID: eventID, now: resolvedNow)
         }
     }
 
@@ -247,15 +326,36 @@ public final class SharedNotificationEventDedup: @unchecked Sendable {
         deviceID: String,
         sessionID: String?,
         eventType: String,
-        now: Date = Date()
+        now: Date? = nil
     ) -> Bool {
-        lock.withLock {
-            dedup.claimTurnCompletionBridge(
+        claimTurnCompletionBridgeWithToken(
+            deviceID: deviceID,
+            sessionID: sessionID,
+            eventType: eventType,
+            now: now
+        ) != nil
+    }
+
+    public func claimTurnCompletionBridgeWithToken(
+        deviceID: String,
+        sessionID: String?,
+        eventType: String,
+        now: Date? = nil
+    ) -> NotificationDedupClaimToken? {
+        let resolvedNow = now ?? clock.nowDate()
+        return lock.withLock {
+            dedup.claimTurnCompletionBridgeWithToken(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 eventType: eventType,
-                now: now
+                now: resolvedNow
             )
+        }
+    }
+
+    public func release(_ token: NotificationDedupClaimToken) {
+        lock.withLock {
+            dedup.release(token)
         }
     }
 

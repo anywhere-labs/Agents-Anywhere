@@ -36,7 +36,10 @@ import (
 	"github.com/coder/websocket"
 )
 
-const bridgeVersion = "0.2.0"
+const (
+	bridgeVersion = "0.2.1"
+	maxClients    = 16
+)
 
 func secret() string { return rand.Text() + rand.Text() }
 
@@ -48,12 +51,15 @@ type bridge struct {
 	stopping                             bool
 	port                                 int
 	prefix, key, serverID, environmentID string
+	serviceDir                           string
+	cfg                                  *serviceConfig
+	cfgMu                                sync.Mutex
 	upstream                             http.Handler
 	logger                               *log.Logger
 	mu                                   sync.Mutex
 	token                                string
 	host                                 *websocket.Conn
-	client                               *stream
+	clients                              map[string]*stream
 }
 
 type splitTransport struct {
@@ -283,6 +289,7 @@ func newBridge() *bridge {
 		environmentID: secret(),
 		upstream:      newUpstreamProxy(upstream, base, logger),
 		logger:        logger,
+		clients:       make(map[string]*stream),
 	}
 }
 
@@ -362,37 +369,65 @@ func (b *bridge) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := sha256.Sum256([]byte(r.Header.Get("chatgpt-account-id")))
+	var persistCfg *serviceConfig
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.stopping {
+		b.mu.Unlock()
 		w.WriteHeader(503)
 		return
 	}
 	if b.installation != "" && (body.Installation != b.installation || account != b.account) {
+		b.mu.Unlock()
 		w.WriteHeader(403)
 		return
 	}
 	if r.URL.Path == control+"/refresh" {
-		if b.installation == "" || body.Server != b.serverID || hmac.Equal([]byte(bearer), []byte(b.token)) {
+		// Return 404 when enrollment is unknown or server_id no longer matches so Codex Desktop
+		// automatically replaces the stale enrollment via /enroll instead of stalling on 403.
+		if b.installation == "" || body.Server != b.serverID {
+			b.mu.Unlock()
+			b.logf("remote_control refresh status=404 reason=stale_enrollment")
+			w.WriteHeader(404)
+			return
+		}
+		if hmac.Equal([]byte(bearer), []byte(b.token)) {
+			b.mu.Unlock()
 			w.WriteHeader(403)
 			return
 		}
-	} else if b.host != nil {
-		w.WriteHeader(409)
-		return
 	}
+	enrollmentChanged := b.installation != body.Installation || b.account != account
 	b.installation = body.Installation
 	b.account = account
 	b.token = secret()
 	b.expires = time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	serverID := b.serverID
+	environmentID := b.environmentID
+	token := b.token
+	expires := b.expires
+	if enrollmentChanged && b.serviceDir != "" && b.cfg != nil {
+		cp := *b.cfg
+		cp.Installation = b.installation
+		cp.AccountHash = hex.EncodeToString(b.account[:])
+		b.cfg = &cp
+		persistCfg = &cp
+	}
+	b.mu.Unlock()
+	if persistCfg != nil {
+		b.cfgMu.Lock()
+		if err := saveServiceConfig(b.serviceDir, persistCfg); err != nil {
+			b.logf("failed to persist enrollment binding: %v", err)
+		}
+		b.cfgMu.Unlock()
+	}
 	b.logf("remote_control %s status=200", strings.TrimPrefix(r.URL.Path, control+"/"))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]string{"server_id": b.serverID, "environment_id": b.environmentID,
-		"remote_control_token": b.token, "expires_at": b.expires.Format(time.RFC3339)})
+	json.NewEncoder(w).Encode(map[string]string{"server_id": serverID, "environment_id": environmentID,
+		"remote_control_token": token, "expires_at": expires.Format(time.RFC3339)})
 }
 
-func (b *bridge) heartbeat(ctx context.Context, c *websocket.Conn) {
+func (b *bridge) heartbeat(ctx context.Context, c *websocket.Conn, setReason func(string)) {
 	t := time.NewTicker(b.pingInterval)
 	defer t.Stop()
 	for {
@@ -404,6 +439,9 @@ func (b *bridge) heartbeat(ctx context.Context, c *websocket.Conn) {
 			err := c.Ping(ping)
 			cancel()
 			if err != nil {
+				if ctx.Err() == nil {
+					setReason("ping_timeout")
+				}
 				c.CloseNow()
 				return
 			}
@@ -414,21 +452,52 @@ func (b *bridge) heartbeat(ctx context.Context, c *websocket.Conn) {
 // The host reader and the adapter reader may both notice the same disconnect.
 func (b *bridge) detach(host *websocket.Conn, s *stream) {
 	b.mu.Lock()
-	if b.client != s || b.host != host {
+	if b.host != host || b.clients[s.id] != s {
 		b.mu.Unlock()
+		s.closeLocal()
 		return
 	}
-	b.client = nil
+	delete(b.clients, s.id)
 	b.mu.Unlock()
 	if s.stop(host) != nil {
 		host.CloseNow()
 	}
 }
 
+func (b *bridge) takeAllClientsLocked() []*stream {
+	if len(b.clients) == 0 {
+		return nil
+	}
+	out := make([]*stream, 0, len(b.clients))
+	for id, cl := range b.clients {
+		out = append(out, cl)
+		delete(b.clients, id)
+	}
+	return out
+}
+
 func (b *bridge) serveHost(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
-	if b.stopping || b.host != nil || !time.Now().Before(b.expires) || b.token == "" || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+b.token)) {
+	if b.stopping {
 		b.mu.Unlock()
+		w.WriteHeader(503)
+		return
+	}
+	authHeader := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authHeader, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer ")) == "" {
+		b.mu.Unlock()
+		w.WriteHeader(403)
+		return
+	}
+	if b.installation == "" || b.token == "" {
+		b.mu.Unlock()
+		b.logf("remote_control host rejected status=404 reason=no_enrollment")
+		w.WriteHeader(404)
+		return
+	}
+	if !time.Now().Before(b.expires) || !hmac.Equal([]byte(authHeader), []byte("Bearer "+b.token)) {
+		b.mu.Unlock()
+		b.logf("remote_control host rejected status=403 reason=invalid_or_expired_token")
 		w.WriteHeader(403)
 		return
 	}
@@ -438,39 +507,81 @@ func (b *bridge) serveHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.SetReadLimit(maxMessage * 2)
+	oldHost := b.host
 	b.host = c
+	var oldClients []*stream
+	if oldHost != nil {
+		// Replacing a stale/reconnecting host invalidates streams bound to the previous host session.
+		oldClients = b.takeAllClientsLocked()
+	}
 	b.mu.Unlock()
-	b.logf("remote_control host connected")
+
+	if oldHost != nil {
+		b.logf("remote_control host replaced old_clients=%d", len(oldClients))
+		oldHost.CloseNow()
+		for _, cl := range oldClients {
+			cl.closeLocal()
+		}
+	} else {
+		b.logf("remote_control host connected")
+	}
+
+	var reasonMu sync.Mutex
+	disconnectReason := ""
+	setReason := func(reason string) {
+		reasonMu.Lock()
+		if disconnectReason == "" {
+			disconnectReason = reason
+		}
+		reasonMu.Unlock()
+	}
+	getReason := func() string {
+		reasonMu.Lock()
+		defer reasonMu.Unlock()
+		return disconnectReason
+	}
+
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	go b.heartbeat(ctx, c)
+	go b.heartbeat(ctx, c, setReason)
 	defer func() {
-		b.logf("remote_control host disconnected")
 		b.mu.Lock()
-		b.host = nil
-		client := b.client
-		b.client = nil
+		replaced := b.host != c
+		var clients []*stream
+		if !replaced {
+			b.host = nil
+			clients = b.takeAllClientsLocked()
+		}
 		b.mu.Unlock()
+		reason := getReason()
+		if replaced {
+			reason = "replaced"
+		} else if reason == "" {
+			reason = "closed"
+		}
+		b.logf("remote_control host disconnected reason=%s", reason)
 		c.CloseNow()
-		if client != nil {
-			client.conn.CloseNow()
+		for _, cl := range clients {
+			cl.closeLocal()
 		}
 	}()
 	for {
 		var e envelope
 		if err := read(c, &e); err != nil {
+			setReason("read_error: " + err.Error())
 			return
 		}
 		b.mu.Lock()
-		client := b.client
+		client := b.clients[e.Client]
 		b.mu.Unlock()
-		if client != nil && e.Client == client.id && e.Stream == client.id {
+		if client != nil && e.Stream == client.id {
 			if err := client.deliver(e); err != nil {
 				b.detach(c, client)
 			}
 		}
 		if e.Type == "server_message" || e.Type == "server_message_chunk" {
 			if err := send(c, envelope{Type: "ack", Client: e.Client, Stream: e.Stream, Seq: e.Seq, Segment: e.Segment}); err != nil {
+				setReason("ack_write_error: " + err.Error())
 				return
 			}
 		}
@@ -507,17 +618,47 @@ func (b *bridge) attach(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !hmac.Equal(raw, []byte(proof(b.key, "client:"+nonce))) {
 		return
 	}
-	s := &stream{id: secret(), conn: c}
+	instance := strings.TrimSpace(r.Header.Get("X-AA-Client-Instance"))
+	if len(instance) > 128 {
+		instance = instance[:128]
+	}
+	s := newStream(secret(), instance, c)
+	var evicted []*stream
 	b.mu.Lock()
 	if b.stopping || b.host != host {
 		b.mu.Unlock()
+		s.closeLocal()
 		return
 	}
-	previous := b.client
-	b.client = s
+	// Replace any previous stream belonging to the same client instance; distinct instances coexist.
+	if instance != "" {
+		for id, existing := range b.clients {
+			if existing.instance == instance {
+				evicted = append(evicted, existing)
+				delete(b.clients, id)
+			}
+		}
+	}
+	for len(b.clients) >= maxClients {
+		var oldestID string
+		var oldest *stream
+		for id, existing := range b.clients {
+			if oldest == nil || existing.createdAt.Before(oldest.createdAt) {
+				oldestID = id
+				oldest = existing
+			}
+		}
+		if oldest == nil {
+			break
+		}
+		evicted = append(evicted, oldest)
+		delete(b.clients, oldestID)
+	}
+	b.clients[s.id] = s
+	clientCount := len(b.clients)
 	b.mu.Unlock()
 	defer b.detach(host, s)
-	if previous != nil {
+	for _, previous := range evicted {
 		if previous.stop(host) != nil {
 			host.CloseNow()
 			return
@@ -526,7 +667,7 @@ func (b *bridge) attach(w http.ResponseWriter, r *http.Request) {
 	if send(c, map[string]string{"proof": proof(b.key, "server:"+nonce)}) != nil {
 		return
 	}
-	b.logf("adapter attached")
+	b.logf("adapter attached clients=%d", clientCount)
 	defer b.logf("adapter detached")
 	c.SetReadLimit(maxMessage)
 	for seq := uint64(1); ; seq++ {
@@ -534,9 +675,9 @@ func (b *bridge) attach(w http.ResponseWriter, r *http.Request) {
 		if err != nil || typ != websocket.MessageText || !json.Valid(data) {
 			return
 		}
-	if err = s.forward(host, seq, data); err != nil {
-		return
-	}
+		if err = s.forward(host, seq, data); err != nil {
+			return
+		}
 	}
 }
 
@@ -549,7 +690,11 @@ func (b *bridge) health(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	hostConnected := b.host != nil && !b.stopping
-	adapterAttached := b.client != nil && !b.stopping
+	adapterCount := 0
+	if !b.stopping {
+		adapterCount = len(b.clients)
+	}
+	adapterAttached := adapterCount > 0
 	port := b.port
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
@@ -560,6 +705,7 @@ func (b *bridge) health(w http.ResponseWriter, r *http.Request) {
 		"port":             port,
 		"host_connected":   hostConnected,
 		"adapter_attached": adapterAttached,
+		"adapter_count":    adapterCount,
 		"chatgpt_base_url": fmt.Sprintf("http://127.0.0.1:%d%s/backend-api/", port, b.prefix),
 	})
 }
@@ -570,6 +716,8 @@ type serviceConfig struct {
 	Key           string `json:"key"`
 	ServerID      string `json:"serverId"`
 	EnvironmentID string `json:"environmentId"`
+	Installation  string `json:"installation,omitempty"`
+	AccountHash   string `json:"accountHash,omitempty"`
 }
 
 type serviceDescriptor struct {
@@ -655,6 +803,14 @@ func run() error {
 		b.key = cfg.Key
 		b.serverID = cfg.ServerID
 		b.environmentID = cfg.EnvironmentID
+		b.serviceDir = *serviceDir
+		b.cfg = cfg
+		if cfg.Installation != "" && len(cfg.AccountHash) == 64 {
+			if decoded, err := hex.DecodeString(cfg.AccountHash); err == nil && len(decoded) == 32 {
+				b.installation = cfg.Installation
+				copy(b.account[:], decoded)
+			}
+		}
 		if cfg.Port > 0 {
 			listenAddr = fmt.Sprintf("127.0.0.1:%d", cfg.Port)
 		} else {
@@ -727,10 +883,11 @@ func run() error {
 		<-ctx.Done()
 		b.mu.Lock()
 		b.stopping = true
-		host, client := b.host, b.client
+		host := b.host
+		clients := b.takeAllClientsLocked()
 		b.mu.Unlock()
-		if client != nil {
-			client.conn.CloseNow()
+		for _, cl := range clients {
+			cl.closeLocal()
 		}
 		if host != nil {
 			host.CloseNow()

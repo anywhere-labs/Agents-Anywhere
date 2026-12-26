@@ -23,7 +23,8 @@ final class ChromeLayerView: UIView {
 /// while the composer glides smoothly up and down with `view.keyboardLayoutGuide`.
 struct ConversationBannerOverlay: View {
     @Bindable var conversation: ConversationModel
-    @Bindable var appModel: AppModel
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
     let onRegionsChanged: ([CGRect]) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -41,23 +42,23 @@ struct ConversationBannerOverlay: View {
     }
 
     private var deviceRecord: ListDevicesResponseDeviceRecord? {
-        appModel.devices.first(where: { $0.id == conversation.deviceID })
+        workspace.devices.first(where: { $0.id == conversation.deviceID })
     }
 
     private var deviceOnline: Bool {
         guard let dev = deviceRecord else {
-            return !appModel.devicesLoaded
+            return !workspace.devicesLoaded
         }
         return dev.presence == "online"
     }
 
     private var isDeviceDowngraded: Bool {
-        deviceRecord.map { appModel.isDeviceDowngraded($0) } ?? false
+        deviceRecord.map { workspace.isDeviceDowngraded($0) } ?? false
     }
 
     private var isDeviceUnpairedEncrypted: Bool {
         guard let dev = deviceRecord else { return false }
-        return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
+        return dev.modeHint == "encrypted" && !workspace.isDevicePaired(dev.id)
     }
 
     private var showsOfflineCachedNotice: Bool {
@@ -76,7 +77,7 @@ struct ConversationBannerOverlay: View {
                         .lineLimit(1)
                     Button("以标准保护重新连接") {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        appModel.requestNormalModeFallbackPrompt(deviceID: conversation.deviceID)
+                        navigation.requestNormalModeFallbackPrompt(deviceID: conversation.deviceID)
                     }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.orange)
@@ -100,7 +101,7 @@ struct ConversationBannerOverlay: View {
                     if dev.presence == "online" {
                         Button("重新配对") {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            appModel.pairingDeviceTarget = dev
+                            navigation.pairingDeviceTarget = dev
                         }
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -445,7 +446,8 @@ final class ConversationChromePresentation {
 
 struct ConversationChromeOverlay: View {
     @Bindable var conversation: ConversationModel
-    @Bindable var appModel: AppModel
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var settings: SettingsStore
     @Bindable var presentation: ConversationChromePresentation
     let webHost: NativeWebViewHost
     let editor: ComposerEditorController
@@ -498,18 +500,18 @@ struct ConversationChromeOverlay: View {
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     private var deviceRecord: ListDevicesResponseDeviceRecord? {
-        appModel.devices.first(where: { $0.id == conversation.deviceID })
+        workspace.devices.first(where: { $0.id == conversation.deviceID })
     }
 
     private var deviceOnline: Bool {
         guard let dev = deviceRecord else {
-            return !appModel.devicesLoaded
+            return !workspace.devicesLoaded
         }
         return dev.presence == "online"
     }
 
     private var deviceAccessible: Bool {
-        deviceRecord.map { appModel.isDeviceAccessible($0) } ?? deviceOnline
+        deviceRecord.map { workspace.isDeviceAccessible($0) } ?? deviceOnline
     }
 
     private var agentID: String {
@@ -602,7 +604,8 @@ struct ConversationChromeOverlay: View {
                     deviceID: conversation.deviceID,
                     agentID: agentID.isEmpty ? nil : agentID,
                     agentLabel: agentLabel,
-                    appModel: appModel,
+                    workspace: workspace,
+                    settings: settings,
                     canCompact: conversation.canCompact,
                     canEditSelections: conversation.canEditSelections,
                     selectionError: conversation.selectionErrorMessage,
@@ -615,7 +618,7 @@ struct ConversationChromeOverlay: View {
                 )
             case .deviceFilePicker:
                 DeviceFilePickerSheet(
-                    model: appModel,
+                    tunnels: workspace.kernel.tunnels,
                     deviceID: conversation.deviceID,
                     initialPath: conversation.session?.cwd ?? "~"
                 ) { path, filename, sizeBytes in
@@ -643,7 +646,7 @@ struct ConversationChromeOverlay: View {
                 .ignoresSafeArea()
             case .mentionFilePicker(let device, let cwd):
                 DeviceFilePickerSheet(
-                    model: appModel,
+                    tunnels: workspace.kernel.tunnels,
                     deviceID: device.id,
                     initialPath: cwd
                 ) { path, filename, _ in
@@ -653,8 +656,8 @@ struct ConversationChromeOverlay: View {
                         isDir: false,
                         deviceId: device.id,
                         deviceName: device.name,
-                        deviceColor: device.color ?? appModel.deviceInfos[device.id]?.settings.deviceColor,
-                        deviceEncrypted: device.modeHint == "encrypted" || appModel.isDevicePaired(device.id)
+                        deviceColor: device.color ?? workspace.deviceInfos[device.id]?.settings.deviceColor,
+                        deviceEncrypted: device.modeHint == "encrypted" || workspace.isDevicePaired(device.id)
                     )
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         editor.replaceActiveTrigger(with: mention)
@@ -883,8 +886,8 @@ struct ConversationChromeOverlay: View {
     }
 
     private func bottomBar(maximumEditorHeight: CGFloat) -> some View {
-        let isDowngraded = deviceRecord.map { appModel.isDeviceDowngraded($0) } ?? false
-        let isUnpairedEncrypted = deviceRecord.map { $0.modeHint == "encrypted" && !appModel.isDevicePaired($0.id) } ?? false
+        let isDowngraded = deviceRecord.map { workspace.isDeviceDowngraded($0) } ?? false
+        let isUnpairedEncrypted = deviceRecord.map { $0.modeHint == "encrypted" && !workspace.isDevicePaired($0.id) } ?? false
         let canSend = deviceOnline && deviceAccessible && !conversation.isStaleOffline && !conversation.isSessionReadOnly
         let canInteract = deviceOnline && deviceAccessible && conversation.canInteract
         let composerPlaceholderCandidates: [String] = {
@@ -977,7 +980,7 @@ struct ConversationChromeOverlay: View {
                         canSend: canSend,
                         canQueue: conversation.canQueue,
                         canSteer: conversation.canSteer,
-                        sendWhileRunning: appModel.sendWhileRunning,
+                        sendWhileRunning: settings.sendWhileRunning,
                         agentLabel: agentLabel,
                         placeholder: composerPlaceholderCandidates.first ?? "\(agentLabel)…",
                         placeholderCandidates: composerPlaceholderCandidates,
@@ -990,7 +993,7 @@ struct ConversationChromeOverlay: View {
                         usage: conversation.session?.usage,
                         canReferenceDeviceFile: deviceOnline && deviceAccessible,
                         canCompact: conversation.canCompact,
-                        mentionAppModel: appModel,
+                        mentionWorkspace: workspace,
                         mentionContext: MentionContextInfo(
                             deviceID: conversation.deviceID,
                             cwd: conversation.session?.cwd,

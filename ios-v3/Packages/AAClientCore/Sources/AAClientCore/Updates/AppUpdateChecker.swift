@@ -11,7 +11,6 @@
 // - Keep receipt/channel classification in pure helpers so `swift test` covers it on macOS/Linux.
 
 import Foundation
-import StoreKit
 
 /// Distribution channel of the running iOS binary, used to pick an App Store–policy-compliant
 /// update destination (never downloads or side-loads IPA files).
@@ -49,24 +48,6 @@ public enum AppInstallChannel: String, Sendable, Equatable, Hashable {
         default:
             return .direct
         }
-    }
-
-    /// Detects the live install channel via StoreKit 2 `AppTransaction.shared` (read-only,
-    /// never triggers an Apple ID login prompt).
-    public static func detectCurrentApp() async -> AppInstallChannel {
-        #if targetEnvironment(simulator)
-        return .direct
-        #else
-        do {
-            let result = try await AppTransaction.shared
-            switch result {
-            case .verified(let tx), .unverified(let tx, _):
-                return fromStoreKitEnvironment(tx.environment.rawValue)
-            }
-        } catch {
-            return .direct
-        }
-        #endif
     }
 }
 
@@ -169,7 +150,7 @@ public struct AppUpdateState: Sendable, Equatable {
     }
 }
 
-/// Persistence abstraction for update preferences (backed by `UserDefaults` in app, in-memory in tests).
+/// Persistence abstraction for update preferences (backed by `LocalConfigDomain` in app, in-memory in tests).
 public protocol AppUpdatePreferencesStore: Sendable {
     func loadAllowPrerelease() -> Bool?
     func saveAllowPrerelease(_ allow: Bool)
@@ -179,43 +160,37 @@ public protocol AppUpdatePreferencesStore: Sendable {
     func saveLastCheckedAt(_ date: Date)
 }
 
-public final class UserDefaultsAppUpdatePreferencesStore: AppUpdatePreferencesStore, @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let keyPrefix: String
+public final class LocalConfigAppUpdatePreferencesStore: AppUpdatePreferencesStore, @unchecked Sendable {
+    private let config: any LocalConfigDomain
 
-    public init(defaults: UserDefaults = .standard, keyPrefix: String = "aa.v3.updates.") {
-        self.defaults = defaults
-        self.keyPrefix = keyPrefix
+    public init(config: any LocalConfigDomain = LocalConfigService(storage: InMemoryKvStorage())) {
+        self.config = config
     }
 
     public func loadAllowPrerelease() -> Bool? {
-        let key = keyPrefix + "allowPrerelease"
-        guard defaults.object(forKey: key) != nil else { return nil }
-        return defaults.bool(forKey: key)
+        config.get(ClientConfigKeys.updatesAllowPrerelease)
     }
 
     public func saveAllowPrerelease(_ allow: Bool) {
-        defaults.set(allow, forKey: keyPrefix + "allowPrerelease")
+        config.set(ClientConfigKeys.updatesAllowPrerelease, allow)
     }
 
     public func loadIgnoredVersions() -> Set<String> {
-        let list = defaults.stringArray(forKey: keyPrefix + "ignoredVersions") ?? []
-        return Set(list)
+        Set(config.get(ClientConfigKeys.updatesIgnoredVersions))
     }
 
     public func saveIgnoredVersions(_ versions: Set<String>) {
-        defaults.set(Array(versions).sorted(), forKey: keyPrefix + "ignoredVersions")
+        config.set(ClientConfigKeys.updatesIgnoredVersions, Array(versions).sorted())
     }
 
     public func loadLastCheckedAt() -> Date? {
-        let key = keyPrefix + "lastCheckedAt"
-        guard defaults.object(forKey: key) != nil else { return nil }
-        let ts = defaults.double(forKey: key)
-        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        guard let ms = config.get(ClientConfigKeys.updatesLastCheckedAtMs), ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
     }
 
     public func saveLastCheckedAt(_ date: Date) {
-        defaults.set(date.timeIntervalSince1970, forKey: keyPrefix + "lastCheckedAt")
+        let ms = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        config.set(ClientConfigKeys.updatesLastCheckedAtMs, ms > 0 ? ms : nil)
     }
 }
 
@@ -254,6 +229,7 @@ public actor AppUpdateChecker {
     private let preferences: any AppUpdatePreferencesStore
     private let fetchAtom: FetchAtomHandler
     private let now: Clock
+    private let ownerScope: Scope
     private let periodicInterval: TimeInterval
     private let alphaOnly: Bool
 
@@ -264,22 +240,70 @@ public actor AppUpdateChecker {
     private var inFlightNewlyIgnoredVersions: Set<String> = []
 
     public init(
+        ownerScope: Scope,
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
-        preferences: any AppUpdatePreferencesStore = UserDefaultsAppUpdatePreferencesStore(),
+        preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
+        httpService: any HttpService,
+        clock: any ClockService,
+        periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha
+    ) {
+        self.init(
+            ownerScope: ownerScope,
+            currentVersion: currentVersion,
+            atomFeedURL: atomFeedURL,
+            preferences: preferences,
+            periodicInterval: periodicInterval,
+            alphaOnly: alphaOnly,
+            now: { clock.nowDate() },
+            fetchAtom: { url in
+                try await Self.fetchAtom(url, via: httpService, scope: ownerScope)
+            }
+        )
+    }
+
+    public init(
+        ownerScope: Scope,
+        currentVersion: String,
+        atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
+        preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
         periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
         alphaOnly: Bool = AppChannelConfig.current.isAlpha,
-        now: @escaping Clock = Date.init,
-        fetchAtom: FetchAtomHandler? = nil
+        clock: any ClockService,
+        fetchAtom: @escaping FetchAtomHandler
+    ) {
+        self.init(
+            ownerScope: ownerScope,
+            currentVersion: currentVersion,
+            atomFeedURL: atomFeedURL,
+            preferences: preferences,
+            periodicInterval: periodicInterval,
+            alphaOnly: alphaOnly,
+            now: { clock.nowDate() },
+            fetchAtom: fetchAtom
+        )
+    }
+
+    public init(
+        ownerScope: Scope,
+        currentVersion: String,
+        atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
+        preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
+        periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha,
+        now: @escaping Clock,
+        fetchAtom: @escaping FetchAtomHandler
     ) {
         let trimmedVersion = currentVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         self.currentVersion = trimmedVersion
         self.atomFeedURL = atomFeedURL
         self.preferences = preferences
+        self.ownerScope = ownerScope
         self.periodicInterval = periodicInterval
         self.alphaOnly = alphaOnly
         self.now = now
-        self.fetchAtom = fetchAtom ?? Self.defaultFetchAtom
+        self.fetchAtom = fetchAtom
 
         let defaultPrerelease = alphaOnly
             ? true
@@ -330,6 +354,8 @@ public actor AppUpdateChecker {
             return state
         }
 
+        guard !ownerScope.isDisposed else { return state }
+
         let previousStatus = state.status
         let previousRelease = state.latestRelease
         let previousIgnored = state.isIgnored
@@ -349,8 +375,22 @@ public actor AppUpdateChecker {
             )
         }
 
-        let task = Task<AppUpdateState, Never> { [self] in
-            await self.performCheck(previousRelease: previousRelease)
+        guard let task = try? ownerScope.launchValue({ [self] in
+            await self.performCheck(previousStatus: previousStatus, previousRelease: previousRelease)
+        }) else {
+            if state.status == .checking {
+                state = AppUpdateState(
+                    currentVersion: state.currentVersion,
+                    status: previousStatus,
+                    latestRelease: previousRelease,
+                    allowPrerelease: state.allowPrerelease,
+                    ignoredVersions: state.ignoredVersions,
+                    isIgnored: previousIgnored,
+                    lastCheckedAt: state.lastCheckedAt,
+                    errorMessage: nil
+                )
+            }
+            return state
         }
         inFlightTask = task
         _ = await task.value
@@ -464,12 +504,34 @@ public actor AppUpdateChecker {
 
     // MARK: - Internal
 
+    private func restoreAfterCancellation(previousStatus: AppUpdateStatus, previousRelease: GitHubReleaseEntry?) -> AppUpdateState {
+        if state.status == .checking {
+            let liveRelease = resolvedLiveRelease(fallback: state.latestRelease ?? previousRelease)
+            let liveIgnored = isReleaseIgnored(liveRelease, ignoredVersions: state.ignoredVersions)
+            state = AppUpdateState(
+                currentVersion: state.currentVersion,
+                status: previousStatus,
+                latestRelease: liveRelease,
+                allowPrerelease: state.allowPrerelease,
+                ignoredVersions: state.ignoredVersions,
+                isIgnored: liveIgnored,
+                lastCheckedAt: state.lastCheckedAt,
+                errorMessage: nil
+            )
+        }
+        return state
+    }
+
     private func performCheck(
+        previousStatus: AppUpdateStatus,
         previousRelease: GitHubReleaseEntry?
     ) async -> AppUpdateState {
         let checkedAt = now()
         do {
             let data = try await fetchAtom(atomFeedURL)
+            guard !ownerScope.isDisposed && !Task.isCancelled else {
+                return restoreAfterCancellation(previousStatus: previousStatus, previousRelease: previousRelease)
+            }
             if data.count > Self.maxAtomBodyBytes {
                 throw AppUpdateError.responseTooLarge(data.count)
             }
@@ -491,6 +553,9 @@ public actor AppUpdateChecker {
             )
             return state
         } catch {
+            if ownerScope.isDisposed || Task.isCancelled {
+                return restoreAfterCancellation(previousStatus: previousStatus, previousRelease: previousRelease)
+            }
             // Always re-evaluate cached/fallback release strictly against LIVE user preferences
             // (`state.allowPrerelease` and `state.ignoredVersions`) so toggling prereleases off or
             // ignoring a version while a check is in flight is NEVER undone by failure recovery.
@@ -647,16 +712,17 @@ public actor AppUpdateChecker {
         return trimmed.lowercased()
     }
 
-    private static func defaultFetchAtom(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 12
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/atom+xml, application/xml, text/xml, */*", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw AppUpdateError.httpStatus(http.statusCode)
+    private static func fetchAtom(_ url: URL, via httpService: any HttpService, scope: Scope) async throws -> Data {
+        let req = HttpRequest(
+            method: "GET",
+            url: url.absoluteString,
+            headers: ["Accept": "application/atom+xml, application/xml, text/xml, */*"],
+            timeoutMs: 12_000
+        )
+        let response = try await httpService.request(req, scope: scope)
+        guard response.isSuccessful else {
+            throw AppUpdateError.httpStatus(response.status)
         }
-        return data
+        return response.body
     }
 }

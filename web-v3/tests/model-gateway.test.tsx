@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { fallbackProviderCapabilities } from "@/components/workbench/agent-models"
-import { buildTokensProfile, fetchTokensCatalog } from "@/lib/assistant/tokens"
+import { buildTokensProfile, fetchTokensCatalog } from "@/lib/providers/tokens"
 import {
   applyProfileToDeviceAgent,
   buildLegacyByokMigrationPlans,

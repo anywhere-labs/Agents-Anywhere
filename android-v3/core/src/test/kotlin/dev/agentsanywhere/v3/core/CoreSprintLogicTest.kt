@@ -59,8 +59,10 @@ import dev.agentsanywhere.v3.core.push.PushCoordinator
 import dev.agentsanywhere.v3.core.push.PushPayloadParser
 import dev.agentsanywhere.v3.core.push.PushTokenProvider
 import dev.agentsanywhere.v3.core.push.PushTokenRegistrar
+import dev.agentsanywhere.v3.core.scope.Scope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -567,25 +569,30 @@ class CoreSprintLogicTest {
         // 2. Zero-Base64 binary bypass in BridgeTransportDispatcher
         val sent = mutableListOf<NativeToWebMessage>()
         val blobBytes = ByteArray(1024) { it.toByte() }
-        val dispatcher = BridgeTransportDispatcher(
-            scope = this,
-            sendToWeb = { sent += it },
-            invokeUnary = { _, _, _, _ -> JsonObject(emptyMap()) },
-            openStream = { _, _, _, _ -> flowOf() },
-            proxyHttp = { _, _, _, _ ->
-                ProxiedHttpResponse(200, mapOf("Content-Type" to "image/png"), blobBytes)
-            },
-            registerHttpBlob = { bytes, mime ->
-                assertEquals("image/png", mime)
-                assertEquals(1024, bytes.size)
-                "https://appassets.androidplatform.net/__aa/blob/tok-1"
-            },
-        )
-        dispatcher.handle(WebToNativeMessage.HttpRequest("req-img", "GET", "/drive/file?path=/a.png"))
-        advanceUntilIdle()
-        val resp = assertIs<NativeToWebMessage.HttpResponse>(sent.single())
-        assertEquals("", resp.bodyBase64)
-        assertEquals("https://appassets.androidplatform.net/__aa/blob/tok-1", resp.bodyBlobUrl)
+        val bridgeScope = Scope.root("bridge-test", dispatcher = StandardTestDispatcher(testScheduler))
+        try {
+            val dispatcher = BridgeTransportDispatcher(
+                bridgeScope = bridgeScope,
+                sendToWeb = { sent += it },
+                invokeUnary = { _, _, _, _ -> JsonObject(emptyMap()) },
+                openStream = { _, _, _, _ -> flowOf() },
+                proxyHttp = { _, _, _, _ ->
+                    ProxiedHttpResponse(200, mapOf("Content-Type" to "image/png"), blobBytes)
+                },
+                registerHttpBlob = { bytes, mime ->
+                    assertEquals("image/png", mime)
+                    assertEquals(1024, bytes.size)
+                    "https://appassets.androidplatform.net/__aa/blob/tok-1"
+                },
+            )
+            dispatcher.handle(WebToNativeMessage.HttpRequest("req-img", "GET", "/drive/file?path=/a.png"))
+            advanceUntilIdle()
+            val resp = assertIs<NativeToWebMessage.HttpResponse>(sent.single())
+            assertEquals("", resp.bodyBase64)
+            assertEquals("https://appassets.androidplatform.net/__aa/blob/tok-1", resp.bodyBlobUrl)
+        } finally {
+            bridgeScope.dispose()
+        }
 
         // 3. New Web -> Native messages parse cleanly
         assertIs<WebToNativeMessage.ChromeModal>(WebToNativeMessage.parseJson("""{"v":3,"type":"chrome.modal","open":true}"""))

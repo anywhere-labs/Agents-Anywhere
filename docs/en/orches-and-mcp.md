@@ -66,5 +66,5 @@ npx skills add anywhere-labs/Agents-Anywhere --skill agents-anywhere
 (cd connector-v3 && node scripts/sync-orches-skill.mjs generate)
 ```
 
-> The experimental built-in Orches Assistant dynamically assembles its matching system prompt in [`web-v3/lib/assistant/system-prompt.ts`](../../web-v3/lib/assistant/system-prompt.ts) based on mounted local/cloud MCP, Cloud VFS, and `js_run` capabilities.
+> Note: The legacy experimental built-in Orches chat assistant has been retired; multi-agent orchestration is now performed directly via the `orches` CLI, MCP endpoints, and the official Agent Skill above.
 <!-- /aa:block -->

@@ -19,7 +19,7 @@ internal data class DebugDemoExtraPatch(
 
 /**
  * Debug-only extra demo screen fixtures for AVD visual verification (`BuildConfig.DEBUG` gated).
- * Kept out of `AppState.kt` to avoid inflating the main state class.
+ * Kept out of [AppShellAssembly] to keep the process assembly root minimal.
  */
 internal fun buildDebugDemoExtraPatch(screen: String): DebugDemoExtraPatch? {
     if (!BuildConfig.DEBUG) return null

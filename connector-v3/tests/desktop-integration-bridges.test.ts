@@ -189,6 +189,16 @@ test("CodexBridgeManager installs, preserves identity across restart, exposes li
       headers: { Authorization: `Bearer ${ep1.key}` },
     });
     assert.equal(healthRes.status, 200);
+    const healthPayload = (await healthRes.json()) as {
+      ok: boolean;
+      version: string;
+      host_connected: boolean;
+      adapter_attached: boolean;
+      adapter_count?: number;
+    };
+    assert.equal(healthPayload.ok, true);
+    assert.equal(healthPayload.version, CODEX_BRIDGE_EXPECTED_VERSION);
+    assert.equal(healthPayload.adapter_count, 0);
 
     // Second install is idempotent (`outcome: "current"`) and preserves the exact same port & URL.
     const again = await mgr.installService({ enabled: true, env: testEnv });

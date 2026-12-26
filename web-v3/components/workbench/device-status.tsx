@@ -15,7 +15,13 @@ import { useI18n } from "@/components/i18n-provider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
 import type { DeviceMergeState } from "@/lib/mesh/session-merge"
-import { useWorkbench, type EncryptedMeshState } from "@/lib/state/workbench-context"
+import {
+  useAuthSlice,
+  useConnectionSlice,
+  useProjectionSlice,
+  useTopologySlice,
+  type EncryptedMeshState,
+} from "@/lib/state/workbench-context"
 import {
   isCloudRelayedLanDevice,
   isLanDevice,
@@ -248,7 +254,21 @@ export function useDeviceState(
   cloudRelayed: boolean
 } {
   const { t } = useI18n()
-  const { tunnelManager, deviceTrusts, encryptedMeshStates, mergeState, isLocalDevice, preferences } = useWorkbench()
+  const { tunnelManager, hasTrust, encryptedMeshState } = useConnectionSlice((st) => ({
+    tunnelManager: st.tunnelManager,
+    hasTrust: Boolean(st.deviceTrusts[device.id]),
+    encryptedMeshState: st.encryptedMeshStates[device.id] ?? null,
+  }))
+  const mergeSlice = useProjectionSlice((st) => {
+    const slice = st.mergeState.byDevice[device.id]
+    return {
+      status: slice?.status ?? null,
+      error_code: slice?.error_code,
+      error_message: slice?.error_message,
+    }
+  })
+  const isLocal = useTopologySlice((st) => st.localDevice?.id === device.id)
+  const prefColor = useAuthSlice((st) => st.preferences.deviceColors?.[device.id])
   const cachedInfo = useSyncExternalStore(
     deviceInfoCache.subscribe,
     () => deviceInfoCache.get(tunnelManager, device.id),
@@ -256,19 +276,25 @@ export function useDeviceState(
   )
   const error = resolveDeviceError({
     infoError: cachedInfo?.error ?? null,
-    encryptedMeshState: encryptedMeshStates[device.id] ?? null,
-    mergeSlice: mergeState.byDevice[device.id] ?? null,
+    encryptedMeshState,
+    mergeSlice: mergeSlice.status
+      ? {
+          status: mergeSlice.status,
+          error_code: mergeSlice.error_code,
+          error_message: mergeSlice.error_message,
+        }
+      : null,
   })
   const shared = isSharedDevice(device)
   const lan = isLanDevice(device)
   const cloudRelayed = isCloudRelayedLanDevice(device)
-  const local = Boolean(device.is_local || isLocalDevice(device.id))
-  const paired = Boolean(deviceTrusts[device.id]) || lan || (local && device.mode_hint === "encrypted")
+  const local = Boolean(device.is_local || isLocal)
+  const paired = hasTrust || lan || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
   // Collaborators personalize shared device colors locally without mutating the owner's device color.
   const persistedColor = shared
-    ? (preferences.deviceColors?.[device.id] ?? device.color)
-    : (device.color ?? cachedInfo?.settings?.device_color ?? preferences.deviceColors?.[device.id])
+    ? (prefColor ?? device.color)
+    : (device.color ?? cachedInfo?.settings?.device_color ?? prefColor)
   const color = resolveDeviceColor(device.id, persistedColor)
   const baseLabel =
     state === "offline"

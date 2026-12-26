@@ -2,7 +2,6 @@ package dev.agentsanywhere.v3.platform
 
 import android.app.Application
 import android.content.Context
-import android.content.SharedPreferences
 import android.os.Build
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
@@ -11,6 +10,11 @@ import androidx.compose.runtime.setValue
 import androidx.webkit.WebViewCompat
 import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.AppChannelConfig
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.HttpService
+import dev.agentsanywhere.v3.core.services.LocalConfigDomain
+import dev.agentsanywhere.v3.core.telemetry.LocalConfigTelemetryStore
 import dev.agentsanywhere.v3.core.telemetry.RotatingAnonIdProvider
 import dev.agentsanywhere.v3.core.telemetry.TELEMETRY_PREF_ENABLED
 import dev.agentsanywhere.v3.core.telemetry.TelemetryReporter
@@ -21,36 +25,22 @@ import dev.agentsanywhere.v3.core.telemetry.parseWebViewMajorVersion
 import dev.agentsanywhere.v3.core.telemetry.resolveTelemetryChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** [SharedPreferences]-backed [TelemetryStore] for Android opt-in state and monthly rotating `anon_id`. */
-internal class SharedPrefsTelemetryStore(
-    private val prefs: SharedPreferences,
-) : TelemetryStore {
-    override fun getString(key: String): String? = prefs.getString(key, null)
-
-    override fun putString(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
-    }
-
-    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = prefs.getBoolean(key, defaultValue)
-
-    override fun putBoolean(key: String, value: Boolean) {
-        prefs.edit().putBoolean(key, value).apply()
-    }
-}
-
 /**
  * Android runtime host for the Product Improvement Program (anonymous telemetry & diagnostics).
  *
- * Keeps Android Framework concerns (`SharedPreferences`, `WebViewCompat.getCurrentWebViewPackage`,
- * `smallestScreenWidthDp` / foldable posture, `BuildConfig.AA_APP_CHANNEL`) completely decoupled
- * from [AppState] and pure-JVM `:core` [TelemetryReporter].
+ * Keeps Android Framework concerns (`WebViewCompat.getCurrentWebViewPackage`,
+ * `smallestScreenWidthDp` / foldable posture, `BuildConfig.AA_APP_CHANNEL`) decoupled from
+ * the UI shell and persists opt-in / monthly rotating `anon_id` via [LocalConfigDomain].
  */
 class AndroidTelemetryHost(
     private val app: Application,
     private val serverUrlProvider: () -> String?,
-    prefs: SharedPreferences = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE),
+    config: LocalConfigDomain,
+    httpService: HttpService,
+    clock: ClockService,
+    ownerScope: Scope,
 ) {
-    private val store: TelemetryStore = SharedPrefsTelemetryStore(prefs)
+    private val store: TelemetryStore = LocalConfigTelemetryStore(config)
     private val anonIds = RotatingAnonIdProvider(store)
     private val foldableObserved = AtomicBoolean(false)
 
@@ -65,6 +55,9 @@ class AndroidTelemetryHost(
         isEnabledProvider = { enabled },
         serverUrlProvider = serverUrlProvider,
         anonIdProvider = { nowMs -> anonIds.getOrRotate(nowMs) },
+        httpService = httpService,
+        clock = clock,
+        ownerScope = ownerScope,
         channelProvider = {
             val activeChannel = AppChannelConfig.current.channel.ifBlank { BuildConfig.AA_APP_CHANNEL }
             resolveTelemetryChannel(channel = activeChannel, appVersion = BuildConfig.VERSION_NAME)
@@ -74,6 +67,7 @@ class AndroidTelemetryHost(
         osVersionProvider = { formatAndroidOsVersion(Build.VERSION.RELEASE) },
         webviewMajorProvider = { detectWebViewMajorCached() },
         formFactorProvider = { detectFormFactor() },
+        envProvider = { System.getenv() },
     )
 
     fun start() {

@@ -8,10 +8,14 @@
  */
 
 import { createPreviewAuthCode, type PreviewAuthCodeResponse } from "@/lib/api/control-http"
+import { createHostPreviewsClient } from "@/lib/api/host-http-client"
+import type { HostHttpService } from "@/lib/kernel"
 import type { PreviewInfo } from "@/lib/mesh/device-tunnel"
 
 export interface ResolvePreviewOpenUrlOptions {
   preview: Pick<PreviewInfo, "preview_id" | "url" | "visibility">
+  /** Preferred host-agnostic HTTP capability service (avoids raw serverUrl/Bearer tokens). */
+  hostHttp?: HostHttpService | null
   serverUrl?: string | null
   getFreshAccessToken?: () => Promise<string>
   nextPath?: string
@@ -25,15 +29,31 @@ export interface ResolvePreviewOpenUrlOptions {
 
 export async function resolvePreviewOpenUrl({
   preview,
+  hostHttp,
   serverUrl,
   getFreshAccessToken,
   nextPath = "/",
-  issueAuthCode = createPreviewAuthCode,
+  issueAuthCode,
 }: ResolvePreviewOpenUrlOptions): Promise<string> {
-  if (preview.visibility !== "private" || !serverUrl || !getFreshAccessToken) {
+  if (preview.visibility !== "private") {
+    return preview.url
+  }
+  if (hostHttp && !issueAuthCode) {
+    const auth = await createHostPreviewsClient(hostHttp).createPreviewAuthCode(
+      preview.preview_id,
+      nextPath,
+    )
+    return auth.redirect_url || preview.url
+  }
+  if (!serverUrl || !getFreshAccessToken) {
     return preview.url
   }
   const token = await getFreshAccessToken()
-  const auth = await issueAuthCode(serverUrl, token, preview.preview_id, nextPath)
+  const auth = await (issueAuthCode ?? createPreviewAuthCode)(
+    serverUrl,
+    token,
+    preview.preview_id,
+    nextPath,
+  )
   return auth.redirect_url || preview.url
 }
