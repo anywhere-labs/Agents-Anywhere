@@ -158,7 +158,7 @@ public enum SubscriptionUsageLogic {
 
     private nonisolated(unsafe) static let isoBasic = ISO8601DateFormatter()
 
-    public static func formatResetLabel(_ iso: String?, now: Date = Date()) -> String? {
+    public static func formatResetLabel(_ iso: String?, now: Date) -> String? {
         guard let iso, !iso.isEmpty else { return nil }
         guard let date = isoWithFractional.date(from: iso) ?? isoBasic.date(from: iso) else { return nil }
         let diff = date.timeIntervalSince(now)
@@ -257,10 +257,11 @@ public final class SubscriptionUsageStore {
     @ObservationIgnored private var generations: [String: Int] = [:]
     @ObservationIgnored private var persistedMap: [String: PersistedSubscriptionUsage] = [:]
     @ObservationIgnored private var persistence: (any SubscriptionUsagePersisting)?
-    @ObservationIgnored public var nowProvider: () -> TimeInterval = { Date().timeIntervalSince1970 }
+    @ObservationIgnored public var nowProvider: () -> TimeInterval
 
-    public init(persistence: (any SubscriptionUsagePersisting)? = nil) {
+    public init(clock: any ClockService, persistence: (any SubscriptionUsagePersisting)? = nil) {
         self.persistence = persistence
+        self.nowProvider = { Double(clock.nowMs()) / 1000.0 }
         if let persistence {
             hydrate(from: persistence)
         }

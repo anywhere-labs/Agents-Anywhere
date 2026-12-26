@@ -320,7 +320,7 @@ public final class AccountSessionService: @unchecked Sendable {
     public init(
         appScope: Scope,
         auth: AuthSession,
-        clock: any ClockService = SystemClockService(),
+        clock: any ClockService,
         freshMarginMs: Int64 = AccountSessionStateMachine.defaultFreshMarginMs
     ) {
         self.appScope = appScope

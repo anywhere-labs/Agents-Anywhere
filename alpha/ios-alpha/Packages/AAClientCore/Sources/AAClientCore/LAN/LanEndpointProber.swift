@@ -58,12 +58,12 @@ public enum LanProbeResult: Sendable, Hashable {
 public struct LanEndpointProber: Sendable {
     public let client: LanHTTPClient
 
-    public init(client: LanHTTPClient = LanHTTPClient()) {
+    public init(client: LanHTTPClient) {
         self.client = client
     }
 
-    public init(transport: any LanHTTPTransport) {
-        self.client = LanHTTPClient(transport: transport)
+    public init(transport: any LanHTTPTransport, clock: any ClockService) {
+        self.client = LanHTTPClient(transport: transport, clock: clock)
     }
 
     /// Builds the ordered, deduped candidate list for probing (exposed for direct unit testing).

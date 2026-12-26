@@ -222,7 +222,6 @@ class ArchitectureRatchetTest {
             "app/src/main/java/dev/agentsanywhere/v3/data/Stores.kt",
             "app/src/main/java/dev/agentsanywhere/v3/platform/AAGlassConfigStore.kt",
             "app/src/main/java/dev/agentsanywhere/v3/push/PushRuntimeBridge.kt",
-            "app/src/main/java/dev/agentsanywhere/v3/ui/Composer.kt",
         )
         val statePrefsRegex = Regex("""\bstate\.prefs\b""")
         val sharedPrefsApiRegex = Regex("""\b(?:getSharedPreferences|SharedPreferences)\b""")
@@ -230,6 +229,7 @@ class ArchitectureRatchetTest {
         val violations = mutableListOf<String>()
         var observedKvDriver = false
         var observedDomainKeyMount = false
+        var observedComposerDraftStore = false
         for (file in ktFiles.sortedBy { it.invariantSeparatorsPath }) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val raw = file.readText()
@@ -238,6 +238,11 @@ class ArchitectureRatchetTest {
                 .replace(Regex("""(?m)//.*$"""), "")
             if (rel == "app/src/main/java/dev/agentsanywhere/v3/data/SharedPreferencesKvStorage.kt") {
                 observedKvDriver = true
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/ui/Composer.kt" &&
+                stripped.contains("composerDraftStore")
+            ) {
+                observedComposerDraftStore = true
             }
             if (stripped.contains("DomainKeys.localConfig") || stripped.contains("localConfigService")) {
                 observedDomainKeyMount = true
@@ -252,8 +257,189 @@ class ArchitectureRatchetTest {
         assertTrue(observedKvDriver, "Guard must observe SharedPreferencesKvStorage.kt (non-vacuous check)")
         assertTrue(observedDomainKeyMount, "Guard must observe LocalConfigDomain production wiring (non-vacuous check)")
         assertTrue(
+            observedComposerDraftStore,
+            "Guard must observe Composer.kt using composerDraftStore instead of raw SharedPreferences",
+        )
+        assertTrue(
             violations.isEmpty(),
             "Android LocalConfigService boundary guard violated:\n${violations.joinToString("\n")}",
         )
     }
+
+    /**
+     * Gate 1 (Import & Symbol Gate): Core `:core` source files must stay platform-neutral.
+     *
+     * Exemptions are strictly file-level (NEVER directory-wide `services/` or `mesh/` exemptions)
+     * and every shrinking Wave B allowlist entry is verified to still exist and match so entries
+     * are deleted as soon as the underlying platform dependency is extracted.
+     */
+    @Test
+    fun coreImportAndSymbolIsolationGateHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val coreMainDir = File(androidRoot, "core/src/main")
+        assertTrue(coreMainDir.isDirectory)
+        val coreFiles = coreMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .sortedBy { it.invariantSeparatorsPath }
+            .toList()
+        assertTrue(coreFiles.size > 40, "Expected > 40 Android :core Kotlin files, found ${coreFiles.size}")
+
+        // Layer 2 driver file allowed to depend on OkHttp/Okio.
+        val httpDriverAllowlist = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/services/HttpService.kt",
+        )
+        // WebSocket tunnel clients accept an optional injected OkHttpClient for MeshCall WS upgrades
+        // (never construct default OkHttpClient internally; REST traffic routes through HttpService).
+        val wsTransportOkHttpAllowlist = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/ControlPlaneClient.kt",
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/DeviceTunnelPool.kt",
+        )
+        // Wave B shrinking allowlist: streaming APK updater uses OkHttp streaming + java.io.File/NIO.
+        val waveBUpdateOkHttpAllowlist = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/update/AppUpdateClient.kt",
+        )
+        val waveBFileIoAllowlist = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/update/AppUpdateClient.kt",
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/update/AppUpdateController.kt",
+        )
+        // Wave B shrinking allowlist: crypto primitives awaiting cross-platform CryptoService decision.
+        val waveBCryptoAllowlist = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/lan/LanCrypto.kt",
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/AttachmentTransfer.kt",
+        )
+
+        val allowedOkHttpFiles = httpDriverAllowlist + wsTransportOkHttpAllowlist + waveBUpdateOkHttpAllowlist
+        val androidPlatformRegex = Regex(
+            """(?m)^\s*import\s+android(?:x)?\.|(?<![.\-/"'A-Za-z0-9_])android(?:x)?\.[a-z][a-z0-9_]*\.[A-Z]""",
+        )
+        val rawStorageRegex = Regex("""\b(?:SharedPreferences|getSharedPreferences)\b""")
+        val httpUrlConnectionRegex = Regex("""\bHttpURLConnection\b""")
+        val okHttpRegex = Regex("""(?m)^\s*import\s+(?:okhttp3|okio)\.|\bOkHttpClient\b""")
+        val fileIoRegex = Regex("""(?m)^\s*import\s+(?:java\.io\.File\b|java\.nio\.file\.)|\bjava\.io\.File\b|\bjava\.nio\.file\.""")
+        val cryptoRegex = Regex("""(?m)^\s*import\s+javax\.crypto\.|\bjavax\.crypto\.""")
+
+        val violations = mutableListOf<String>()
+        val matchedOkHttp = mutableSetOf<String>()
+        val matchedFileIo = mutableSetOf<String>()
+        val matchedCrypto = mutableSetOf<String>()
+        var observedHttpDriver = false
+
+        for (file in coreFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+            if (rel in httpDriverAllowlist) observedHttpDriver = true
+
+            if (androidPlatformRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden Android framework import/symbol inside :core"
+            }
+            if (rawStorageRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden SharedPreferences reference inside :core"
+            }
+            if (httpUrlConnectionRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden HttpURLConnection inside :core — inject HttpService"
+            }
+            if (okHttpRegex.containsMatchIn(stripped)) {
+                matchedOkHttp += rel
+                if (rel !in allowedOkHttpFiles) {
+                    violations += "$rel: forbidden okhttp3/okio/OkHttpClient inside :core — inject HttpService"
+                }
+            }
+            if (fileIoRegex.containsMatchIn(stripped)) {
+                matchedFileIo += rel
+                if (rel !in waveBFileIoAllowlist) {
+                    violations += "$rel: forbidden java.io.File/java.nio.file inside :core — route via CacheStorageService/FileStorageService"
+                }
+            }
+            if (cryptoRegex.containsMatchIn(stripped)) {
+                matchedCrypto += rel
+                if (rel !in waveBCryptoAllowlist) {
+                    violations += "$rel: forbidden javax.crypto inside :core — only Wave B allowlisted crypto files permitted"
+                }
+            }
+        }
+
+        // Ratchet freshness: fail if an allowlisted file no longer matches so allowlists strictly shrink.
+        for (stale in allowedOkHttpFiles - matchedOkHttp) {
+            violations += "$stale: stale OkHttp allowlist entry (no longer uses okhttp3/OkHttpClient — remove from allowlist)"
+        }
+        for (stale in waveBFileIoAllowlist - matchedFileIo) {
+            violations += "$stale: stale File I/O allowlist entry (no longer uses java.io.File/NIO — remove from allowlist)"
+        }
+        for (stale in waveBCryptoAllowlist - matchedCrypto) {
+            violations += "$stale: stale javax.crypto allowlist entry (no longer uses javax.crypto — remove from allowlist)"
+        }
+
+        assertTrue(observedHttpDriver, "Guard must observe services/HttpService.kt (non-vacuous check)")
+        assertTrue(
+            violations.isEmpty(),
+            "Android Gate 1 (Core Import & Symbol Isolation) violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    /**
+     * Gate 2 (Default-Constructor Bypass Gate): Core business files must NEVER instantiate
+     * default HTTP clients, system clocks, or read `System.getenv()` implicitly.
+     * Platform roots (`AppState`) compose real drivers and inject them explicitly.
+     */
+    @Test
+    fun coreDefaultConstructorBypassGateHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val coreMainDir = File(androidRoot, "core/src/main")
+        assertTrue(coreMainDir.isDirectory)
+        val coreFiles = coreMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .sortedBy { it.invariantSeparatorsPath }
+            .toList()
+        assertTrue(coreFiles.size > 40, "Expected > 40 Android :core Kotlin files, found ${coreFiles.size}")
+
+        val httpDriverFiles = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/services/HttpService.kt",
+        )
+        val clockDriverFiles = setOf(
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/services/ClockService.kt",
+        )
+
+        val forbiddenHttpInstantiation = Regex(
+            """\b(?:OkHttpClient\s*\(|OkHttpClient\.Builder\b|OkHttpService\s*\(|OkHttpService\.(?:default|directLan|anonymousTelemetry|createAnonymous))""",
+        )
+        val forbiddenClockCalls = Regex(
+            """\b(?:SystemClockService\s*\(|System\.currentTimeMillis\s*\(|System\.nanoTime\s*\(|Instant\.now\s*\(|LocalDate\.now\s*\(|ZonedDateTime\.now\s*\(|Clock\.system)""",
+        )
+        val forbiddenSystemEnv = Regex("""\bSystem\.getenv\s*\(""")
+
+        val violations = mutableListOf<String>()
+        var observedHttpDriver = false
+        var observedClockDriver = false
+
+        for (file in coreFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+            if (rel in httpDriverFiles && stripped.contains("class OkHttpService")) {
+                observedHttpDriver = true
+            }
+            if (rel in clockDriverFiles && stripped.contains("class SystemClockService")) {
+                observedClockDriver = true
+            }
+            if (rel !in httpDriverFiles && forbiddenHttpInstantiation.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden OkHttpClient/OkHttpService instantiation in :core business code — inject HttpService"
+            }
+            if (rel !in clockDriverFiles && forbiddenClockCalls.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden SystemClockService/System.currentTimeMillis/nanoTime/Instant.now in :core business code — inject ClockService"
+            }
+            if (forbiddenSystemEnv.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden System.getenv() in :core business code — inject envProvider from platform root"
+            }
+        }
+
+        assertTrue(observedHttpDriver, "Guard must observe OkHttpService driver in services/HttpService.kt (non-vacuous check)")
+        assertTrue(observedClockDriver, "Guard must observe SystemClockService driver in services/ClockService.kt (non-vacuous check)")
+        assertTrue(
+            violations.isEmpty(),
+            "Android Gate 2 (Default-Constructor Bypass Gate) violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    private fun stripKotlinComments(raw: String): String =
+        raw.replace(Regex("""/\*[\s\S]*?\*/"""), "")
+            .replace(Regex("""(?m)//.*$"""), "")
 }

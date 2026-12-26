@@ -56,6 +56,7 @@ import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.ExportContextFilters
 import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
+import dev.agentsanywhere.v3.core.composer.ComposerDraftStore
 import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.anywherelabs.uikit.MenuRequest
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
@@ -208,24 +209,24 @@ class AppState(
         clock = SystemClockService(),
         kvStorage = kvStorage ?: AndroidConfigMigrations.defaultKvStorage(app, ioDispatcher),
     )
-    val localConfigService: LocalConfigDomain =
-        AndroidConfigMigrations.createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
+    val localConfigService: LocalConfigDomain = AndroidConfigMigrations
+        .createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
+        .also { AndroidConfigMigrations.migrateLegacyDraftsIfNeeded(app, it) }
+    val composerDraftStore = ComposerDraftStore(localConfigService)
     val currentAccountConfig: LocalConfigDomain
         get() = accountScope.get(DomainKeys.localConfig) ?: localConfigService
 
     val identityStore = ClientIdentityStore(secureStore)
     val auth = AuthSession.fromScope(appScope, fallbackSecureStore = secureStore)
-    val accountSessionService = AccountSessionService(
-        appScope = appScope,
-        auth = auth,
-        clock = peripheralServices.clock,
-    )
+    val accountSessionService = AccountSessionService(appScope, auth, peripheralServices.clock)
     val liveUpdates = LiveUpdateManager(app)
 
     val telemetry = AndroidTelemetryHost(
         app = app,
         serverUrlProvider = { if (debugDemoActive) null else auth.serverUrl },
         config = localConfigService,
+        httpService = OkHttpService.anonymousTelemetry(ioDispatcher = ioDispatcher),
+        clock = peripheralServices.clock,
     )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
@@ -239,22 +240,20 @@ class AppState(
     private val detachedUsageScopeContainer: Scope = appScope.fork("usage", dispatcher = ioDispatcher)
     private val detachedUsageScope: CoroutineScope
         get() = detachedUsageScopeContainer.coroutineScope
-    private val settingsPreferences: SettingsPreferencesCoordinator = SettingsPreferencesCoordinator(this, ioDispatcher)
+    private val settingsPreferences = SettingsPreferencesCoordinator(this, ioDispatcher)
     var subscriptionUsageStore: SubscriptionUsageStore =
         settingsPreferences.createSubscriptionUsageStore(detachedUsageScope, accountCacheStore)
         internal set
 
-    val control = ControlPlaneClient(
-        auth = auth,
-        accessTokenProvider = { force -> accountSessionService.validAccessToken(forceRefresh = force) },
-    )
-    private val accountLifecycleCoordinator: AccountLifecycleCoordinator =
-        AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
-    val lanPeerStore = LanPeerStore(secureStore)
-    val lanHttpClient = LanHttpClient()
+    val control = ControlPlaneClient(auth, peripheralServices.clock) { force ->
+        accountSessionService.validAccessToken(forceRefresh = force)
+    }
+    private val accountLifecycleCoordinator = AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
+    val lanPeerStore = LanPeerStore(secureStore, peripheralServices.clock)
+    val lanHttpClient = LanHttpClient(OkHttpService.directLan(ioDispatcher = ioDispatcher), peripheralServices.clock)
     val lanProber = LanEndpointProber(lanHttpClient)
-    private val lanMeshHttpClient = LanHttpClient.defaultDirectMeshOkHttpClient()
-    val lanPairingCoordinator = LanPairingCoordinator(lanHttpClient, lanProber, identityStore)
+    private val lanMeshHttpClient = OkHttpService.defaultDirectLanMeshOkHttpClient()
+    val lanPairingCoordinator = LanPairingCoordinator(lanHttpClient, lanProber, identityStore, peripheralServices.clock)
 
     internal val lanTopology: LanTopologyController = LanTopologyController(AppStateLanTopologyHost(this))
     private val deviceTopology: DeviceTopologyCoordinator = DeviceTopologyCoordinator(this, ioDispatcher)
@@ -290,6 +289,7 @@ class AppState(
         app = app,
         config = localConfigService,
         appScope = appScope,
+        clock = peripheralServices.clock,
         ioDispatcher = ioDispatcher,
         isDebugDemoActive = { debugDemoActive },
         isAppForegrounded = { isAppForegrounded },
@@ -311,6 +311,7 @@ class AppState(
         issuer = control,
         trustStore = targetTrustStore,
         identityStore = identityStore,
+        clock = peripheralServices.clock,
         userDisplayNameProvider = ::currentUserDisplayName,
         lanRouteResolver = ScopedLanDeviceRouteResolver(
             boundAccountScope = boundAccountScope,
@@ -356,11 +357,13 @@ class AppState(
     val coreDomains = mountCoreDomainServices(
         appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService, localConfigService,
     )
-    var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
+    var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore, peripheralServices.clock)
         internal set
     var attachmentTransfer: AttachmentTransferService = AttachmentTransferService(
         auth = auth,
         tunnels = tunnelPool,
+        httpService = peripheralServices.http,
+        clock = peripheralServices.clock,
         onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
     )
         internal set
@@ -534,7 +537,7 @@ class AppState(
     private var pendingOidcState: String? = null
 
     internal val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
-    internal val manualInterrupts = ManualInterruptTracker()
+    internal val manualInterrupts = ManualInterruptTracker(clock = peripheralServices.clock)
     internal val watchNotificationTracker = SessionWatchNotificationTracker()
     private var backgroundedAtMs: Long? = null
     private var lastProfileSyncAccountKey: String? = null

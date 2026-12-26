@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.push
 
+import dev.agentsanywhere.v3.core.services.ClockService
+
 import java.util.concurrent.ConcurrentHashMap
 
 enum class LocalSessionNotificationKind {
@@ -222,9 +224,10 @@ object NotificationPolicy {
  * so the resulting `running/waiting -> idle|error` transition stays silent.
  */
 class ManualInterruptTracker(
+    private val clock: ClockService,
     private val windowMs: Long = NotificationPolicy.MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     private val recent = ConcurrentHashMap<String, Long>()
 
     private fun key(deviceId: String, sessionId: String): String = "$deviceId::$sessionId"

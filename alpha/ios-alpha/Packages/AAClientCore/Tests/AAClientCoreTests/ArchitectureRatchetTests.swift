@@ -324,4 +324,262 @@ struct ArchitectureRatchetTests {
         #expect(observedDomainKeyMount, "Guard must observe LocalConfigDomain production wiring (non-vacuous check)")
         #expect(violations.isEmpty, "iOS LocalConfigService boundary guard violated:\n\(violations.joined(separator: "\n"))")
     }
+
+    private static func stripSwiftComments(_ raw: String) -> String {
+        let withoutBlockComments = raw.replacingOccurrences(
+            of: #"/\*[\s\S]*?\*/"#,
+            with: "",
+            options: .regularExpression
+        )
+        return withoutBlockComments.replacingOccurrences(
+            of: #"(?m)//.*$"#,
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    private static func collectAAClientCoreSwiftFiles(root: URL) -> [(rel: String, url: URL)] {
+        let fm = FileManager.default
+        let coreDir = root.appendingPathComponent("Packages/AAClientCore/Sources/AAClientCore")
+        guard fm.fileExists(atPath: coreDir.path),
+              let enumerator = fm.enumerator(
+                  at: coreDir,
+                  includingPropertiesForKeys: [.isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            return []
+        }
+        let rootPrefix = root.standardizedFileURL.path.hasSuffix("/")
+            ? root.standardizedFileURL.path
+            : root.standardizedFileURL.path + "/"
+        var out: [(String, URL)] = []
+        for case let fileURL as URL in enumerator {
+            let path = fileURL.path
+            if path.contains("/Generated/") || path.contains("/Vendor/")
+                || path.contains("/.build/") || path.contains("/DerivedData/") {
+                continue
+            }
+            guard fileURL.pathExtension == "swift" else { continue }
+            let fullPath = fileURL.standardizedFileURL.path
+            let rel = fullPath.hasPrefix(rootPrefix)
+                ? String(fullPath.dropFirst(rootPrefix.count))
+                : fileURL.lastPathComponent
+            out.append((rel, fileURL))
+        }
+        return out.sorted { $0.0 < $1.0 }
+    }
+
+    /// Gate 1 (Import & Symbol Gate): `AAClientCore` must stay free of iOS app frameworks
+    /// (`UIKit`, `SwiftUI`, `Network`, `StoreKit`, `Security`) and implicit Foundation singletons.
+    /// Exemptions are strictly file-level (NEVER directory-wide `Services/` or `Mesh/` exemptions)
+    /// and every shrinking Wave B allowlist entry is checked for freshness so lists strictly shrink.
+    @Test("Gate 1: AAClientCore platform import and symbol isolation holds")
+    func coreImportAndSymbolIsolationGateHolds() throws {
+        let root = Self.iosProjectRoot()
+        let coreFiles = Self.collectAAClientCoreSwiftFiles(root: root)
+        #expect(coreFiles.count > 40, "Expected > 40 AAClientCore Swift files, found \(coreFiles.count)")
+
+        // Permanent Layer 2 HTTP driver file.
+        let httpDriverAllowlist: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Services/HttpService.swift",
+        ]
+        // Wave B shrinking allowlist: file-based cache / extension temp storage (awaiting CacheStorageService).
+        let waveBFileManagerAllowlist: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Cache/LocalCache.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Cache/SubscriptionUsageStore.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
+        ]
+        // Wave B shrinking allowlist: shared with `NotificationServiceExtension` target (imports AAClientCore only).
+        let waveBUserNotificationsAllowlist: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
+        ]
+        // Wave B shrinking allowlist: crypto primitives awaiting cross-platform CryptoService decision.
+        let waveBCryptoKitAllowlist: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/LAN/LanCrypto.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Mesh/AttachmentTransfer.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationEventDedup.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Security/SASPairing.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Telemetry/TelemetryReporter.swift",
+        ]
+        // Wave B shrinking allowlist: Apple image transcoding & NotificationServiceExtension icon rasterization.
+        let waveBGraphicsAllowlist: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Composer/ImageCompatibility.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationAgentMarks.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationIconRenderer.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/SVGPathParser.swift",
+        ]
+
+        // Zero-tolerance bans across all of `AAClientCore`.
+        let hardBannedImports = try NSRegularExpression(
+            pattern: #"(?m)^\s*import\s+(?:UIKit|SwiftUI|Network|StoreKit|Security)\b"#
+        )
+        let hardBannedSymbols = try NSRegularExpression(
+            pattern: #"\b(?:SecRandomCopyBytes|AppTransaction|UserDefaults|UNUserNotificationCenter)\b"#
+        )
+        let urlSessionRegex = try NSRegularExpression(
+            pattern: #"\bURLSession(?:Configuration|TaskDelegate|DataTask|UploadTask)?\b"#
+        )
+        let fileManagerRegex = try NSRegularExpression(pattern: #"\bFileManager\b"#)
+        let userNotificationsImportRegex = try NSRegularExpression(pattern: #"(?m)^\s*import\s+UserNotifications\b"#)
+        let cryptoKitImportRegex = try NSRegularExpression(pattern: #"(?m)^\s*import\s+CryptoKit\b"#)
+        let graphicsImportRegex = try NSRegularExpression(
+            pattern: #"(?m)^\s*import\s+(?:CoreGraphics|ImageIO|UniformTypeIdentifiers)\b"#
+        )
+
+        func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+            let ns = text as NSString
+            return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+        }
+
+        var violations: [String] = []
+        var matchedHttp: Set<String> = []
+        var matchedFileManager: Set<String> = []
+        var matchedUserNotifications: Set<String> = []
+        var matchedCryptoKit: Set<String> = []
+        var matchedGraphics: Set<String> = []
+
+        for (rel, url) in coreFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if matches(hardBannedImports, in: stripped) {
+                violations.append("\(rel): forbidden platform framework import (UIKit/SwiftUI/Network/StoreKit/Security) inside AAClientCore")
+            }
+            if matches(hardBannedSymbols, in: stripped) {
+                violations.append("\(rel): forbidden platform symbol (SecRandomCopyBytes/AppTransaction/UserDefaults/UNUserNotificationCenter) inside AAClientCore")
+            }
+            if matches(urlSessionRegex, in: stripped) {
+                matchedHttp.insert(rel)
+                if !httpDriverAllowlist.contains(rel) {
+                    violations.append("\(rel): forbidden URLSession usage inside AAClientCore — inject HttpService")
+                }
+            }
+            if matches(fileManagerRegex, in: stripped) {
+                matchedFileManager.insert(rel)
+                if !waveBFileManagerAllowlist.contains(rel) {
+                    violations.append("\(rel): forbidden FileManager usage inside AAClientCore — route via CacheStorageService")
+                }
+            }
+            if matches(userNotificationsImportRegex, in: stripped) {
+                matchedUserNotifications.insert(rel)
+                if !waveBUserNotificationsAllowlist.contains(rel) {
+                    violations.append("\(rel): forbidden UserNotifications import inside AAClientCore")
+                }
+            }
+            if matches(cryptoKitImportRegex, in: stripped) {
+                matchedCryptoKit.insert(rel)
+                if !waveBCryptoKitAllowlist.contains(rel) {
+                    violations.append("\(rel): forbidden CryptoKit import inside AAClientCore")
+                }
+            }
+            if matches(graphicsImportRegex, in: stripped) {
+                matchedGraphics.insert(rel)
+                if !waveBGraphicsAllowlist.contains(rel) {
+                    violations.append("\(rel): forbidden CoreGraphics/ImageIO/UniformTypeIdentifiers import inside AAClientCore")
+                }
+            }
+        }
+
+        for stale in httpDriverAllowlist.subtracting(matchedHttp) {
+            violations.append("\(stale): stale URLSession allowlist entry — remove from allowlist")
+        }
+        for stale in waveBFileManagerAllowlist.subtracting(matchedFileManager) {
+            violations.append("\(stale): stale FileManager allowlist entry — remove from allowlist")
+        }
+        for stale in waveBUserNotificationsAllowlist.subtracting(matchedUserNotifications) {
+            violations.append("\(stale): stale UserNotifications allowlist entry — remove from allowlist")
+        }
+        for stale in waveBCryptoKitAllowlist.subtracting(matchedCryptoKit) {
+            violations.append("\(stale): stale CryptoKit allowlist entry — remove from allowlist")
+        }
+        for stale in waveBGraphicsAllowlist.subtracting(matchedGraphics) {
+            violations.append("\(stale): stale graphics allowlist entry — remove from allowlist")
+        }
+
+        #expect(
+            violations.isEmpty,
+            "iOS Gate 1 (Core Import & Symbol Isolation) violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    /// Gate 2 (Default-Constructor Bypass Gate): `AAClientCore` business files must NEVER
+    /// instantiate default HTTP transports, system clocks, `Date()`, `ContinuousClock`,
+    /// `ProcessInfo.processInfo`, or platform singletons implicitly.
+    @Test("Gate 2: AAClientCore default-constructor and singleton bypass gate holds")
+    func coreDefaultConstructorBypassGateHolds() throws {
+        let root = Self.iosProjectRoot()
+        let coreFiles = Self.collectAAClientCoreSwiftFiles(root: root)
+        #expect(coreFiles.count > 40, "Expected > 40 AAClientCore Swift files, found \(coreFiles.count)")
+
+        let httpDriverFiles: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Services/HttpService.swift",
+        ]
+        let clockDriverFiles: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Services/ClockService.swift",
+        ]
+        // Single-file Wave B exception shared with `NotificationServiceExtension` (does not receive AppModel scope).
+        let waveBExtensionDecoratorFiles: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
+        ]
+        let waveBFileManagerDefaultFiles: Set<String> = [
+            "Packages/AAClientCore/Sources/AAClientCore/Cache/LocalCache.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Cache/SubscriptionUsageStore.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
+        ]
+
+        let forbiddenHttpBypass = try NSRegularExpression(
+            pattern: #"\b(?:URLSession\.shared|URLSession\s*\(|URLSessionHttpService\s*\(|URLSessionHttpService\.(?:directLan|ephemeralAnonymous)|URLSessionLanHTTPTransport|EphemeralTelemetryHTTPTransport)\b"#
+        )
+        let forbiddenClockBypass = try NSRegularExpression(
+            pattern: #"\b(?:SystemClockService\s*\(|Date\s*\(\)|Date\.init\b|Date\.now\b|ContinuousClock\b|DispatchTime\.now\b)"#
+        )
+        let forbiddenProcessInfo = try NSRegularExpression(pattern: #"\bProcessInfo\.processInfo\b"#)
+        let forbiddenFileManagerDefault = try NSRegularExpression(pattern: #"\bFileManager\.default\b"#)
+        let forbiddenSingletons = try NSRegularExpression(
+            pattern: #"\b(?:UserDefaults\.standard|AppTransaction\.shared|UNUserNotificationCenter\.current)\b"#
+        )
+
+        func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+            let ns = text as NSString
+            return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+        }
+
+        var violations: [String] = []
+        var observedHttpDriver = false
+        var observedClockDriver = false
+
+        for (rel, url) in coreFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if httpDriverFiles.contains(rel) && stripped.contains("class URLSessionHttpService") {
+                observedHttpDriver = true
+            }
+            if clockDriverFiles.contains(rel) && stripped.contains("class SystemClockService") {
+                observedClockDriver = true
+            }
+            if !httpDriverFiles.contains(rel) && matches(forbiddenHttpBypass, in: stripped) {
+                violations.append("\(rel): forbidden URLSession/URLSessionHttpService default bypass — inject HttpService")
+            }
+            if !clockDriverFiles.contains(rel) && !waveBExtensionDecoratorFiles.contains(rel)
+                && matches(forbiddenClockBypass, in: stripped)
+            {
+                violations.append("\(rel): forbidden SystemClockService/Date()/Date.init/ContinuousClock default bypass — inject ClockService")
+            }
+            if !waveBExtensionDecoratorFiles.contains(rel) && matches(forbiddenProcessInfo, in: stripped) {
+                violations.append("\(rel): forbidden ProcessInfo.processInfo in AAClientCore — inject env/OS version from platform root")
+            }
+            if !waveBFileManagerDefaultFiles.contains(rel) && matches(forbiddenFileManagerDefault, in: stripped) {
+                violations.append("\(rel): forbidden FileManager.default in AAClientCore — inject storage abstraction")
+            }
+            if matches(forbiddenSingletons, in: stripped) {
+                violations.append("\(rel): forbidden platform singleton (UserDefaults.standard/AppTransaction.shared/UNUserNotificationCenter.current) in AAClientCore")
+            }
+        }
+
+        #expect(observedHttpDriver, "Guard must observe URLSessionHttpService in Services/HttpService.swift (non-vacuous check)")
+        #expect(observedClockDriver, "Guard must observe SystemClockService in Services/ClockService.swift (non-vacuous check)")
+        #expect(
+            violations.isEmpty,
+            "iOS Gate 2 (Default-Constructor Bypass Gate) violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
 }

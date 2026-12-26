@@ -6,6 +6,9 @@ import dev.agentsanywhere.v3.core.generated.DeviceInfo
 import dev.agentsanywhere.v3.core.generated.DeviceInfoDeviceSettings
 import dev.agentsanywhere.v3.core.generated.DeviceSettings
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.HttpResponse
+import dev.agentsanywhere.v3.core.services.MockHttpService
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -182,235 +185,231 @@ class TelemetryReporterTest {
     @Test
     fun flushesCanonicalWirePayloadWithoutAuthHeadersOrForbiddenFields() = runTest {
         val contract = loadContract()
-        val server = MockWebServer()
-        server.enqueue(
-            MockResponse(
-                code = 200,
-                body = """{"ok":true,"accepted":4,"dropped":0,"bucket_date":"2026-12-19"}""",
-            ),
+        val mockHttp = MockHttpService()
+        mockHttp.enqueueJson(
+            status = 200,
+            json = """{"ok":true,"accepted":4,"dropped":0,"bucket_date":"2026-12-19"}""",
         )
-        server.start()
-        try {
-            AppChannelConfig.configure(channel = "release")
-            val store = InMemoryTelemetryStore()
-            val anonIds = RotatingAnonIdProvider(store)
-            val baseUrl = server.url("/api/control").toString().trimEnd('/')
-            var clock = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli()
+        AppChannelConfig.configure(channel = "release")
+        val store = InMemoryTelemetryStore()
+        val anonIds = RotatingAnonIdProvider(store)
+        val baseUrl = "https://telemetry.example.test/api/control"
+        val fakeClock = FakeClockService(initialNowMs = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli())
 
-            val reporter = TelemetryReporter(
-                isEnabledProvider = { true },
-                serverUrlProvider = { baseUrl },
-                anonIdProvider = { anonIds.getOrRotate(it) },
-                channelProvider = { resolveTelemetryChannel(AppChannelConfig.current.channel, "3.0.0") },
-                platform = "android",
-                appVersionProvider = { "3.0.0" },
-                osVersionProvider = { "Android 15" },
-                webviewMajorProvider = { parseWebViewMajorVersion("144.0.7559.109") },
-                formFactorProvider = { "phone" },
-                envProvider = { emptyMap() },
-                nowMs = { clock },
-                flushIntervalMs = 0L,
-            )
+        val reporter = TelemetryReporter(
+            isEnabledProvider = { true },
+            serverUrlProvider = { baseUrl },
+            anonIdProvider = { anonIds.getOrRotate(it) },
+            httpService = mockHttp,
+            clock = fakeClock,
+            channelProvider = { resolveTelemetryChannel(AppChannelConfig.current.channel, "3.0.0") },
+            platform = "android",
+            appVersionProvider = { "3.0.0" },
+            osVersionProvider = { "Android 15" },
+            webviewMajorProvider = { parseWebViewMajorVersion("144.0.7559.109") },
+            formFactorProvider = { "phone" },
+            envProvider = { emptyMap() },
+            flushIntervalMs = 0L,
+        )
 
-            // Deduped client.active: second call within dedup window must not increment
-            reporter.recordClientActive()
-            reporter.recordClientActive()
-            // Aggregated feature.used
-            reporter.recordFeatureUsed("terminal")
-            reporter.recordFeatureUsed("terminal")
-            reporter.recordFeatureUsed("not_in_allowlist") // dropped
-            // Connection result with latency bucket + error_code
-            reporter.recordConnectionResult(
-                connection = "lan",
-                outcome = "ok",
-                latencyMs = 120L,
-            )
-            // Client error with arbitrary path collapsed to unknown
-            reporter.recordClientError(
-                module = "webview",
-                errorCode = "webview_crash",
-            )
-            reporter.recordClientError(
-                module = "unknown_mod",
-                errorCode = "/Users/alice/secret/repo failed",
-            )
+        // Deduped client.active: second call within dedup window must not increment
+        reporter.recordClientActive()
+        reporter.recordClientActive()
+        // Aggregated feature.used
+        reporter.recordFeatureUsed("terminal")
+        reporter.recordFeatureUsed("terminal")
+        reporter.recordFeatureUsed("not_in_allowlist") // dropped
+        // Connection result with latency bucket + error_code
+        reporter.recordConnectionResult(
+            connection = "lan",
+            outcome = "ok",
+            latencyMs = 120L,
+        )
+        // Client error with arbitrary path collapsed to unknown
+        reporter.recordClientError(
+            module = "webview",
+            errorCode = "webview_crash",
+        )
+        reporter.recordClientError(
+            module = "unknown_mod",
+            errorCode = "/Users/alice/secret/repo failed",
+        )
 
-            assertEquals(5, reporter.bufferedCount)
-            val ok = reporter.flushNow()
-            assertTrue(ok)
-            assertEquals(0, reporter.bufferedCount)
+        assertEquals(5, reporter.bufferedCount)
+        val ok = reporter.flushNow()
+        assertTrue(ok)
+        assertEquals(0, reporter.bufferedCount)
 
-            val recorded = assertNotNull(server.takeRequest())
-            assertEquals("POST", recorded.method)
-            assertEquals("/api/control/telemetry/batch", recorded.target)
-            assertNull(recorded.headers["Authorization"], "Telemetry MUST NEVER send Authorization header")
-            assertNull(recorded.headers["Cookie"], "Telemetry MUST NEVER send Cookie header")
+        assertEquals(1, mockHttp.recordedRequests.size)
+        val recorded = mockHttp.recordedRequests.first()
+        assertEquals("POST", recorded.method)
+        assertEquals("$baseUrl/telemetry/batch", recorded.url)
+        assertNull(recorded.header("Authorization"), "Telemetry MUST NEVER send Authorization header")
+        assertNull(recorded.header("Cookie"), "Telemetry MUST NEVER send Cookie header")
 
-            val rawBody = recorded.body?.utf8().orEmpty()
-            val json = AAJson.parseToJsonElement(rawBody).jsonObject
+        val rawBody = recorded.body?.toString(Charsets.UTF_8).orEmpty()
+        val json = AAJson.parseToJsonElement(rawBody).jsonObject
 
-            // Exact top-level wire keys matching SSOT contract
-            assertEquals(contract.batchRequestFields.toSet(), json.keys)
-            assertEquals(1, json["schema_version"]?.jsonPrimitive?.int)
-            val anonId = json["anon_id"]?.jsonPrimitive?.content.orEmpty()
-            assertTrue(TELEMETRY_ANON_ID_REGEX.matches(anonId))
-            assertEquals("release", json["channel"]?.jsonPrimitive?.content)
-            assertEquals("android", json["platform"]?.jsonPrimitive?.content)
-            assertEquals("3.0.0", json["app_version"]?.jsonPrimitive?.content)
-            assertEquals("Android 15", json["os_version"]?.jsonPrimitive?.content)
-            assertEquals(144, json["webview_major"]?.jsonPrimitive?.int)
-            assertEquals("phone", json["form_factor"]?.jsonPrimitive?.content)
+        // Exact top-level wire keys matching SSOT contract
+        assertEquals(contract.batchRequestFields.toSet(), json.keys)
+        assertEquals(1, json["schema_version"]?.jsonPrimitive?.int)
+        val anonId = json["anon_id"]?.jsonPrimitive?.content.orEmpty()
+        assertTrue(TELEMETRY_ANON_ID_REGEX.matches(anonId))
+        assertEquals("release", json["channel"]?.jsonPrimitive?.content)
+        assertEquals("android", json["platform"]?.jsonPrimitive?.content)
+        assertEquals("3.0.0", json["app_version"]?.jsonPrimitive?.content)
+        assertEquals("Android 15", json["os_version"]?.jsonPrimitive?.content)
+        assertEquals(144, json["webview_major"]?.jsonPrimitive?.int)
+        assertEquals("phone", json["form_factor"]?.jsonPrimitive?.content)
 
-            // Recursive check: ZERO forbidden fields anywhere in payload
-            assertNoForbiddenKeys(json, contract.forbiddenFields.toSet())
+        // Recursive check: ZERO forbidden fields anywhere in payload
+        assertNoForbiddenKeys(json, contract.forbiddenFields.toSet())
 
-            val events = json["events"]!!.jsonArray
-            assertEquals(5, events.size)
-            for (el in events) {
-                assertEquals(contract.eventItemFields.toSet(), el.jsonObject.keys)
-            }
-
-            val byNameAndDims = events.associate { el ->
-                val obj = el.jsonObject
-                val name = obj["name"]!!.jsonPrimitive.content
-                val dims = obj["dims"]!!.jsonObject.mapValues { (_, v) -> v.jsonPrimitive.content }
-                (name to dims) to obj["count"]!!.jsonPrimitive.int
-            }
-            assertEquals(1, byNameAndDims["client.active" to emptyMap()])
-            assertEquals(2, byNameAndDims["feature.used" to mapOf("feature" to "terminal")])
-            assertEquals(
-                1,
-                byNameAndDims["connection.result" to mapOf("connection" to "lan", "latency_bucket" to "<300ms", "outcome" to "ok")],
-            )
-            assertEquals(
-                1,
-                byNameAndDims["client.error" to mapOf("error_code" to "webview_crash", "module" to "webview")],
-            )
-            assertEquals(
-                1,
-                byNameAndDims["client.error" to mapOf("error_code" to "unknown", "module" to "other")],
-            )
-
-            // Advancing clock past dedup window records a fresh client.active
-            clock += TELEMETRY_ACTIVE_DEDUP_WINDOW_MS + 1_000L
-            reporter.recordClientActive()
-            assertEquals(1, reporter.bufferedCount)
-        } finally {
-            server.close()
+        val events = json["events"]!!.jsonArray
+        assertEquals(5, events.size)
+        for (el in events) {
+            assertEquals(contract.eventItemFields.toSet(), el.jsonObject.keys)
         }
+
+        val byNameAndDims = events.associate { el ->
+            val obj = el.jsonObject
+            val name = obj["name"]!!.jsonPrimitive.content
+            val dims = obj["dims"]!!.jsonObject.mapValues { (_, v) -> v.jsonPrimitive.content }
+            (name to dims) to obj["count"]!!.jsonPrimitive.int
+        }
+        assertEquals(1, byNameAndDims["client.active" to emptyMap()])
+        assertEquals(2, byNameAndDims["feature.used" to mapOf("feature" to "terminal")])
+        assertEquals(
+            1,
+            byNameAndDims["connection.result" to mapOf("connection" to "lan", "latency_bucket" to "<300ms", "outcome" to "ok")],
+        )
+        assertEquals(
+            1,
+            byNameAndDims["client.error" to mapOf("error_code" to "webview_crash", "module" to "webview")],
+        )
+        assertEquals(
+            1,
+            byNameAndDims["client.error" to mapOf("error_code" to "unknown", "module" to "other")],
+        )
+
+        // Advancing clock past dedup window records a fresh client.active
+        fakeClock.advanceBy(TELEMETRY_ACTIVE_DEDUP_WINDOW_MS + 1_000L)
+        reporter.recordClientActive()
+        assertEquals(1, reporter.bufferedCount)
     }
 
     @Test
     fun channelResolutionFollowsAppChannelConfigAndWebViewNullEmitsExplicitNull() = runTest {
-        val server = MockWebServer()
-        server.enqueue(MockResponse(code = 200, body = """{"ok":true,"accepted":1,"dropped":0,"bucket_date":"2026-12-19"}"""))
-        server.start()
-        try {
-            AppChannelConfig.configure(channel = AppChannelConfig.ALPHA_CHANNEL)
-            val store = InMemoryTelemetryStore()
-            val anonIds = RotatingAnonIdProvider(store)
-            val baseUrl = server.url("/api/control").toString().trimEnd('/')
+        val mockHttp = MockHttpService()
+        mockHttp.enqueueJson(status = 200, json = """{"ok":true,"accepted":1,"dropped":0,"bucket_date":"2026-12-19"}""")
+        AppChannelConfig.configure(channel = AppChannelConfig.ALPHA_CHANNEL)
+        val store = InMemoryTelemetryStore()
+        val anonIds = RotatingAnonIdProvider(store)
+        val baseUrl = "https://alpha.example.test/api/control"
+        val fakeClock = FakeClockService(initialNowMs = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli())
 
-            val reporter = TelemetryReporter(
-                isEnabledProvider = { true },
-                serverUrlProvider = { baseUrl },
-                anonIdProvider = { anonIds.getOrRotate(it) },
-                channelProvider = { resolveTelemetryChannel(AppChannelConfig.current.channel, "3.0.0-beta.11") },
-                appVersionProvider = { "3.0.0-beta.11" },
-                osVersionProvider = { "Android 16" },
-                webviewMajorProvider = { null },
-                formFactorProvider = { "foldable" },
-                envProvider = { emptyMap() },
-                flushIntervalMs = 0L,
-            )
-            reporter.recordClientActive()
-            assertTrue(reporter.flushNow())
+        val reporter = TelemetryReporter(
+            isEnabledProvider = { true },
+            serverUrlProvider = { baseUrl },
+            anonIdProvider = { anonIds.getOrRotate(it) },
+            httpService = mockHttp,
+            clock = fakeClock,
+            channelProvider = { resolveTelemetryChannel(AppChannelConfig.current.channel, "3.0.0-beta.11") },
+            appVersionProvider = { "3.0.0-beta.11" },
+            osVersionProvider = { "Android 16" },
+            webviewMajorProvider = { null },
+            formFactorProvider = { "foldable" },
+            envProvider = { emptyMap() },
+            flushIntervalMs = 0L,
+        )
+        reporter.recordClientActive()
+        assertTrue(reporter.flushNow())
 
-            val body = assertNotNull(server.takeRequest().body?.utf8())
-            val obj = AAJson.parseToJsonElement(body).jsonObject
-            assertEquals(AppChannelConfig.ALPHA_CHANNEL, obj["channel"]?.jsonPrimitive?.content)
-            assertEquals("foldable", obj["form_factor"]?.jsonPrimitive?.content)
-            assertTrue(obj["webview_major"] is JsonNull, "webview_major should be emitted as explicit JSON null")
-        } finally {
-            server.close()
-        }
+        val body = assertNotNull(mockHttp.recordedRequests.firstOrNull()?.body?.toString(Charsets.UTF_8))
+        val obj = AAJson.parseToJsonElement(body).jsonObject
+        assertEquals(AppChannelConfig.ALPHA_CHANNEL, obj["channel"]?.jsonPrimitive?.content)
+        assertEquals("foldable", obj["form_factor"]?.jsonPrimitive?.content)
+        assertTrue(obj["webview_major"] is JsonNull, "webview_major should be emitted as explicit JSON null")
     }
 
     @Test
     fun respectsOptOutBatchCapAndSwallowsServerErrorsSilently() = runTest {
-        val server = MockWebServer()
-        server.enqueue(MockResponse(code = 404, body = "not found"))
-        server.enqueue(MockResponse(code = 422, body = "unprocessable"))
-        server.enqueue(MockResponse(code = 500, body = "internal error"))
-        server.start()
-        try {
-            val baseUrl = server.url("/api/control").toString().trimEnd('/')
-            val store = InMemoryTelemetryStore()
-            val anonIds = RotatingAnonIdProvider(store)
+        val mockHttp = MockHttpService()
+        mockHttp.enqueue(HttpResponse(status = 404, body = "not found".toByteArray()))
+        mockHttp.enqueue(HttpResponse(status = 422, body = "unprocessable".toByteArray()))
+        mockHttp.enqueue(HttpResponse(status = 500, body = "internal error".toByteArray()))
+        val baseUrl = "https://telemetry.example.test/api/control"
+        val store = InMemoryTelemetryStore()
+        val anonIds = RotatingAnonIdProvider(store)
+        val fakeClock = FakeClockService(initialNowMs = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli())
 
-            // 1. User opt-out sends ZERO requests
-            var enabled = false
-            val optedOut = TelemetryReporter(
-                isEnabledProvider = { enabled },
-                serverUrlProvider = { baseUrl },
-                anonIdProvider = { anonIds.getOrRotate(it) },
-                envProvider = { emptyMap() },
-                flushIntervalMs = 0L,
-            )
-            optedOut.recordFeatureUsed("terminal")
-            assertEquals(0, optedOut.bufferedCount)
-            assertFalse(optedOut.flushNow())
-            assertEquals(0, server.requestCount)
-
-            // 2. Env opt-out sends ZERO requests even when user toggle is enabled
-            val envOptedOut = TelemetryReporter(
-                isEnabledProvider = { true },
-                serverUrlProvider = { baseUrl },
-                anonIdProvider = { anonIds.getOrRotate(it) },
-                envProvider = { mapOf("DO_NOT_TRACK" to "1") },
-                flushIntervalMs = 0L,
-            )
-            envOptedOut.recordFeatureUsed("files")
-            assertEquals(0, envOptedOut.bufferedCount)
-            assertFalse(envOptedOut.flushNow())
-            assertEquals(0, server.requestCount)
-
-            // 3. Batch cap at 50 distinct buckets
-            enabled = true
-            val capped = TelemetryReporter(
-                isEnabledProvider = { enabled },
-                serverUrlProvider = { baseUrl },
-                anonIdProvider = { anonIds.getOrRotate(it) },
-                envProvider = { emptyMap() },
-                flushIntervalMs = 0L,
-            )
-            for (mod in TELEMETRY_CLIENT_ERROR_MODULES) {
-                for (code in TELEMETRY_ERROR_CODES) {
-                    capped.recordClientError(mod, code)
-                }
-            }
-            assertEquals(TELEMETRY_MAX_EVENTS_PER_BATCH, capped.bufferedCount)
-
-            // 4. Silent error swallowing on 404, 422, 500
-            assertFalse(capped.flushNow()) // 404
-            capped.recordFeatureUsed("files")
-            assertFalse(capped.flushNow()) // 422
-            capped.recordFeatureUsed("terminal")
-            assertFalse(capped.flushNow()) // 500
-            assertEquals(3, server.requestCount)
-        } finally {
-            server.close()
-        }
-
-        // 5. Unreachable server after shutdown is swallowed silently without throwing
-        val deadUrl = "http://127.0.0.1:1/api/control"
-        val offlineReporter = TelemetryReporter(
-            isEnabledProvider = { true },
-            serverUrlProvider = { deadUrl },
-            anonIdProvider = { "a".repeat(32) },
+        // 1. User opt-out sends ZERO requests
+        var enabled = false
+        val optedOut = TelemetryReporter(
+            isEnabledProvider = { enabled },
+            serverUrlProvider = { baseUrl },
+            anonIdProvider = { anonIds.getOrRotate(it) },
+            httpService = mockHttp,
+            clock = fakeClock,
             envProvider = { emptyMap() },
             flushIntervalMs = 0L,
-            httpClient = TelemetryReporter.createAnonymousOkHttpClient(timeoutMs = 500L),
+        )
+        optedOut.recordFeatureUsed("terminal")
+        assertEquals(0, optedOut.bufferedCount)
+        assertFalse(optedOut.flushNow())
+        assertEquals(0, mockHttp.recordedRequests.size)
+
+        // 2. Env opt-out sends ZERO requests even when user toggle is enabled
+        val envOptedOut = TelemetryReporter(
+            isEnabledProvider = { true },
+            serverUrlProvider = { baseUrl },
+            anonIdProvider = { anonIds.getOrRotate(it) },
+            httpService = mockHttp,
+            clock = fakeClock,
+            envProvider = { mapOf("DO_NOT_TRACK" to "1") },
+            flushIntervalMs = 0L,
+        )
+        envOptedOut.recordFeatureUsed("files")
+        assertEquals(0, envOptedOut.bufferedCount)
+        assertFalse(envOptedOut.flushNow())
+        assertEquals(0, mockHttp.recordedRequests.size)
+
+        // 3. Batch cap at 50 distinct buckets
+        enabled = true
+        val capped = TelemetryReporter(
+            isEnabledProvider = { enabled },
+            serverUrlProvider = { baseUrl },
+            anonIdProvider = { anonIds.getOrRotate(it) },
+            httpService = mockHttp,
+            clock = fakeClock,
+            envProvider = { emptyMap() },
+            flushIntervalMs = 0L,
+        )
+        for (mod in TELEMETRY_CLIENT_ERROR_MODULES) {
+            for (code in TELEMETRY_ERROR_CODES) {
+                capped.recordClientError(mod, code)
+            }
+        }
+        assertEquals(TELEMETRY_MAX_EVENTS_PER_BATCH, capped.bufferedCount)
+
+        // 4. Silent error swallowing on 404, 422, 500
+        assertFalse(capped.flushNow()) // 404
+        capped.recordFeatureUsed("files")
+        assertFalse(capped.flushNow()) // 422
+        capped.recordFeatureUsed("terminal")
+        assertFalse(capped.flushNow()) // 500
+        assertEquals(3, mockHttp.recordedRequests.size)
+
+        // 5. Network failure is swallowed silently without throwing
+        val offlineHttp = MockHttpService { throw java.io.IOException("network unreachable") }
+        val offlineReporter = TelemetryReporter(
+            isEnabledProvider = { true },
+            serverUrlProvider = { "https://offline.example.test/api/control" },
+            anonIdProvider = { "a".repeat(32) },
+            httpService = offlineHttp,
+            clock = fakeClock,
+            envProvider = { emptyMap() },
+            flushIntervalMs = 0L,
         )
         offlineReporter.recordFeatureUsed("terminal")
         assertFalse(offlineReporter.flushNow())

@@ -9,6 +9,8 @@ import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.security.PairingException
+import dev.agentsanywhere.v3.core.services.PeripheralKeys
+import dev.agentsanywhere.v3.core.services.nowIso
 import dev.agentsanywhere.v3.core.services.BridgeTransportDomain
 import dev.agentsanywhere.v3.core.str
 import io.github.t4wefan.meshcall.DuplexCall
@@ -505,7 +507,11 @@ class BridgeTransportDispatcher(
 
                             duplex.output.collect { frame ->
                                 if (entry.detachedLocally) return@collect
-                                val translated = TerminalWireFrameMapper.inboundBridgeFrame(frame, terminalId) ?: return@collect
+                                val translated = TerminalWireFrameMapper.inboundBridgeFrame(
+                                    frame,
+                                    terminalId,
+                                    nowIso = { bridgeScope.get(PeripheralKeys.clock)?.nowIso() ?: "" },
+                                ) ?: return@collect
                                 sendToWeb(NativeToWebMessage.TermFrame(type = translated.type, payload = translated.payload))
                             }
                             if (!entry.detachedLocally) {

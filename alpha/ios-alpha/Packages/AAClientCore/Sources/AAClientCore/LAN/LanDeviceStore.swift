@@ -132,7 +132,7 @@ public final class LanDeviceStore: @unchecked Sendable {
         name: String? = nil,
         color: String? = nil,
         updateColor: Bool = false,
-        nowISO: String = ISO8601DateFormatter().string(from: Date())
+        nowISO: String
     ) -> LanDirectDeviceRecord? {
         lock.withLock {
             guard var rec = records[deviceID] else { return nil }

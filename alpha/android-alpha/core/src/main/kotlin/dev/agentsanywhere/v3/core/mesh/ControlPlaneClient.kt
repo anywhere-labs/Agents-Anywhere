@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import dev.agentsanywhere.v3.core.services.ClockService
 import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
@@ -52,12 +53,13 @@ interface TunnelIssuer {
  */
 class ControlPlaneClient(
     private val auth: AuthSession,
+    private val clock: ClockService,
     private val okHttpClient: OkHttpClient? = null,
     private val tokenIssuer: (suspend () -> List<RouterTokenEntry>)? = null,
     private val meshFactory: ((List<String>, String) -> Mesh)? = null,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val accessTokenProvider: (suspend (Boolean) -> String)? = null,
 ) : TunnelIssuer, SasPairingRelay {
+    private fun nowMs(): Long = clock.nowMs()
 
     private data class ActiveControlMesh(
         val id: String,

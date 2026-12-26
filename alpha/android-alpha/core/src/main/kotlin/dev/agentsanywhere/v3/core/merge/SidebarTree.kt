@@ -492,7 +492,7 @@ object SidebarTree {
         if (cmp != 0) cmp else a.id.compareTo(b.id)
     }
 
-    fun timeBucket(updatedAtIso: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): SessionTimeBucket {
+    fun timeBucket(updatedAtIso: String, now: Instant, zone: ZoneId = ZoneId.systemDefault()): SessionTimeBucket {
         val instant = runCatching { Instant.parse(updatedAtIso) }.getOrNull() ?: return SessionTimeBucket.OLDER
         val today = ZonedDateTime.ofInstant(now, zone).toLocalDate()
         val date = ZonedDateTime.ofInstant(instant, zone).toLocalDate()

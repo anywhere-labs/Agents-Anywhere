@@ -5,6 +5,7 @@ import dev.agentsanywhere.v3.core.aap.AapSessionsClient
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
 import dev.agentsanywhere.v3.core.mesh.DeviceBusinessServices
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelInfo
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.TunnelIssuer
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -103,6 +104,7 @@ class AapMutationRetryTest {
             issuer = issuer,
             trustStore = TrustStore(secure, "acct"),
             identityStore = ClientIdentityStore(secure),
+            clock = FakeClockService(),
         )
         val openedCount = AtomicInteger(0)
         pool.tunnelOpenerForTest = { deviceId ->

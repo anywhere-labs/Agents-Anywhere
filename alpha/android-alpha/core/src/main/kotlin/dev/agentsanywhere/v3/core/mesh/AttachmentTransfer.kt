@@ -4,10 +4,12 @@ import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.aap.AapContentPart
 import dev.agentsanywhere.v3.core.asObj
 import dev.agentsanywhere.v3.core.auth.AuthSession
-import dev.agentsanywhere.v3.core.auth.ControlHttpClient
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
 import dev.agentsanywhere.v3.core.security.Base64Url
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.HttpRequest
+import dev.agentsanywhere.v3.core.services.HttpService
 import dev.agentsanywhere.v3.core.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,17 +17,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -33,8 +27,6 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.coroutineContext
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 data class AttachmentUploadInput(
     val filename: String,
@@ -112,27 +104,29 @@ object AttachmentCrypto {
 class AttachmentTransferService(
     private val controlHttp: DriveControlHttpTransport,
     private val tunnels: DeviceTunnelPool?,
+    private val httpService: HttpService,
+    private val clock: ClockService,
     private val inlineMaxBytes: Int = DEFAULT_INLINE_MAX_BYTES,
-    private val httpClient: OkHttpClient = ControlHttpClient.defaultOkHttpClient(),
     private val progressScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val progressIntervalMs: Long = ThrottledDriveProgressReporter.DEFAULT_INTERVAL_MS,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
-    private val chunkSizeBytes: Int = ProgressReportingRequestBody.DEFAULT_CHUNK_SIZE_BYTES,
+    private val chunkSizeBytes: Int = HttpService.DEFAULT_UPLOAD_CHUNK_SIZE_BYTES,
     private val onProgressError: (Throwable) -> Unit = {},
 ) {
     constructor(
         auth: AuthSession,
         tunnels: DeviceTunnelPool,
+        httpService: HttpService,
+        clock: ClockService,
         inlineMaxBytes: Int = DEFAULT_INLINE_MAX_BYTES,
-        httpClient: OkHttpClient = ControlHttpClient.defaultOkHttpClient(),
         onProgressError: (Throwable) -> Unit = {},
     ) : this(
         controlHttp = DriveControlHttpTransport { method, relativePath, headers, body ->
             auth.proxyAuthenticatedHttp(method, relativePath, headers, body)
         },
         tunnels = tunnels,
+        httpService = httpService,
+        clock = clock,
         inlineMaxBytes = inlineMaxBytes,
-        httpClient = httpClient,
         onProgressError = onProgressError,
     )
 
@@ -334,8 +328,8 @@ class AttachmentTransferService(
         ThrottledDriveProgressReporter(
             totalBytes = totalBytes,
             scope = progressScope,
+            clock = clock,
             intervalMs = progressIntervalMs,
-            nowMs = nowMs,
             onError = onProgressError,
             send = { payload ->
                 controlHttp.proxyAuthenticatedHttp(
@@ -373,52 +367,37 @@ class AttachmentTransferService(
         headers: Map<String, String>,
         bytes: ByteArray,
         onBytesWritten: (Long) -> Unit,
-    ): String? = withContext(Dispatchers.IO) {
-        val reqBuilder = Request.Builder().url(url)
-        headers.forEach { (k, v) ->
-            if (!k.equals("Content-Length", ignoreCase = true)) {
-                reqBuilder.header(k, v)
+    ): String? {
+        val filteredHeaders = buildMap {
+            var hasContentType = false
+            headers.forEach { (k, v) ->
+                if (!k.equals("Content-Length", ignoreCase = true)) {
+                    put(k, v)
+                    if (k.equals("Content-Type", ignoreCase = true)) hasContentType = true
+                }
+            }
+            if (!hasContentType) {
+                put("Content-Type", "application/octet-stream")
             }
         }
-        val ct = headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
-            ?.value?.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
-        reqBuilder.put(
-            ProgressReportingRequestBody(
-                bytes = bytes,
-                mediaType = ct,
-                chunkSizeBytes = chunkSizeBytes,
-                onBytesWritten = onBytesWritten,
+        val resp = httpService.upload(
+            req = HttpRequest(
+                method = "PUT",
+                url = url,
+                headers = filteredHeaders,
+                body = bytes,
             ),
+            chunkSizeBytes = chunkSizeBytes,
+            onBytesSent = { sent, _ -> onBytesWritten(sent) },
         )
-        val call = httpClient.newCall(reqBuilder.build())
-        suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        response.use { resp ->
-                            if (!resp.isSuccessful) {
-                                if (cont.isActive) {
-                                    cont.resumeWithException(
-                                        ControlHttpException(
-                                            resp.code,
-                                            "presigned_put_failed",
-                                            "云盘直传文件失败 (${resp.code})",
-                                        ),
-                                    )
-                                }
-                                return
-                            }
-                            if (cont.isActive) cont.resume(resp.header("ETag"))
-                        }
-                    }
-                },
+        if (!resp.isSuccessful) {
+            throw ControlHttpException(
+                resp.status,
+                "presigned_put_failed",
+                "云盘直传文件失败 (${resp.status})",
             )
         }
+        return resp.header("ETag")
     }
 
     companion object {

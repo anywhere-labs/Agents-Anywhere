@@ -199,6 +199,7 @@ struct AppChannelConfigTests {
             currentVersion: "3.0.0-alpha.2",
             preferences: InMemoryAlphaUpdatePreferencesStore(),
             alphaOnly: true,
+            clock: FakeClockService(),
             fetchAtom: { _ in feedData }
         )
         let behindState = await alphaBehind.check(manual: true)
@@ -210,6 +211,7 @@ struct AppChannelConfigTests {
             currentVersion: "3.0.0-alpha.4",
             preferences: InMemoryAlphaUpdatePreferencesStore(),
             alphaOnly: true,
+            clock: FakeClockService(),
             fetchAtom: { _ in feedData }
         )
         let latestState = await alphaLatest.check(manual: true)
@@ -221,6 +223,7 @@ struct AppChannelConfigTests {
             currentVersion: "3.0.0-beta.11",
             preferences: InMemoryAlphaUpdatePreferencesStore(),
             alphaOnly: false,
+            clock: FakeClockService(),
             fetchAtom: { _ in feedData }
         )
         let betaState = await betaBuild.check(manual: true)

@@ -205,7 +205,12 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("aa-cache-test-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: tmpDir) }
     let cache = LocalCache(directory: tmpDir)
-    let cached = CachedAAPSnapshot(deviceID: "dev-1", sessionID: "claude:s1", snapshot: rawEvent["snapshot"]!)
+    let cached = CachedAAPSnapshot(
+        deviceID: "dev-1",
+        sessionID: "claude:s1",
+        snapshot: rawEvent["snapshot"]!,
+        savedAt: Date(timeIntervalSince1970: 1_800_000_000)
+    )
     await cache.saveConversationSnapshot(cached)
     let loaded = await cache.conversationSnapshot(deviceID: "dev-1", sessionID: "claude:s1")
     #expect(loaded?.metadata?.session.title == "重构 iOS 架构")
@@ -660,7 +665,7 @@ func pushPermissionPolicyGatesPromptByServerCapability() {
 
 @Test("SessionInterruptTracker non-consuming peek preserves subsequent consumeIfRecent")
 func sessionInterruptTrackerPeekPreservesConsume() {
-    var tracker = SessionInterruptTracker()
+    var tracker = SessionInterruptTracker(clock: FakeClockService())
     let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     tracker.markInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0)
 

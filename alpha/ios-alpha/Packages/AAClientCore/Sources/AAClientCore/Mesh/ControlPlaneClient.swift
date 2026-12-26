@@ -15,13 +15,14 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         let token: RouterTokenEntry
         let expiry: Date?
 
-        func isFresh(margin: TimeInterval = 60, now: Date = Date()) -> Bool {
+        func isFresh(margin: TimeInterval = 60, now: Date) -> Bool {
             guard let expiry else { return true }
             return expiry.timeIntervalSince(now) > margin
         }
     }
 
     private let auth: AuthSession
+    private let clock: any ClockService
     private let accessTokenProvider: (@Sendable (Bool) async throws -> String)?
     private var active: ActiveConnection?
     private var opening: (id: UUID, task: Task<ActiveConnection, Error>)?
@@ -29,9 +30,11 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
 
     public init(
         auth: AuthSession,
+        clock: any ClockService,
         accessTokenProvider: (@Sendable (Bool) async throws -> String)? = nil
     ) {
         self.auth = auth
+        self.clock = clock
         self.accessTokenProvider = accessTokenProvider
     }
 
@@ -83,10 +86,11 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     }
 
     private func acquireConnection() async throws -> ActiveConnection {
-        if let active, active.isFresh() {
+        let now = clock.nowDate()
+        if let active, active.isFresh(now: now) {
             return active
         }
-        if let existing = active, !existing.isFresh() {
+        if let existing = active, !existing.isFresh(now: now) {
             // Detach expired connection; retire asynchronously so concurrent callers still finish or cleanly retry.
             self.active = nil
             Task { await existing.mesh.close() }
@@ -228,7 +232,7 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
     @discardableResult
     public func checkConnection(timeout: Duration = .seconds(3)) async -> Bool {
         guard let current = active else { return false }
-        if !current.isFresh() {
+        if !current.isFresh(now: clock.nowDate()) {
             await invalidate(ifMatching: current.id)
             return false
         }

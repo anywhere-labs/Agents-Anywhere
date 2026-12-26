@@ -5,7 +5,9 @@
 package dev.agentsanywhere.v3.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
+import dev.agentsanywhere.v3.core.composer.ComposerDraftStore
 import dev.agentsanywhere.v3.core.config.ClientConfigMigrations
 import dev.agentsanywhere.v3.core.config.ConfigKey
 import dev.agentsanywhere.v3.core.config.ConfigMigration
@@ -55,6 +57,13 @@ internal object AndroidConfigKeys {
             legacyKeys = listOf("$LEGACY_PICKER_USAGE_PREFIX$deviceId:$agentId"),
         )
 
+    /** One-shot marker recording that legacy `aa.v3.drafts` entries were migrated into `LocalConfigService`. */
+    val legacyDraftsMigrated: ConfigKey<Boolean> = ConfigKey.boolean(
+        id = "android.legacy_drafts_migrated",
+        defaultValue = false,
+    )
+
+    const val LEGACY_DRAFTS_PREFS_NAME: String = "aa.v3.drafts"
     const val LEGACY_PICKER_USAGE_PREFIX: String = "aa.v3.pickerUsageExpanded."
     const val SCOPED_PICKER_USAGE_PREFIX: String = "ui.picker_usage_expanded."
 }
@@ -103,4 +112,27 @@ internal object AndroidConfigMigrations {
         ioDispatcher = ioDispatcher,
         onError = { err, ctx -> Log.w("AAv3Config", "LocalConfig error ($ctx): ${err.message}", err) },
     ).also { it.hydrateSync() }
+
+    /**
+     * One-shot, idempotent migration of legacy `aa.v3.drafts` SharedPreferences entries into
+     * [LocalConfigDomain] (`composer.draft.*`). Preserves any newer canonical draft already saved.
+     */
+    fun migrateLegacyDraftsIfNeeded(context: Context, config: LocalConfigDomain) {
+        if (config.get(AndroidConfigKeys.legacyDraftsMigrated)) return
+        val legacyPrefs = context.getSharedPreferences(AndroidConfigKeys.LEGACY_DRAFTS_PREFS_NAME, Context.MODE_PRIVATE)
+        migrateLegacyDraftsFromPrefsIfNeeded(legacyPrefs, config)
+    }
+
+    internal fun migrateLegacyDraftsFromPrefsIfNeeded(legacyPrefs: SharedPreferences, config: LocalConfigDomain) {
+        if (config.get(AndroidConfigKeys.legacyDraftsMigrated)) return
+        val draftStore = ComposerDraftStore(config)
+        for ((key, raw) in legacyPrefs.all) {
+            val value = raw as? String ?: continue
+            if (key.isBlank() || value.isEmpty()) continue
+            if (draftStore.load(key).isEmpty()) {
+                runCatching { draftStore.save(key, value) }
+            }
+        }
+        config.set(AndroidConfigKeys.legacyDraftsMigrated, true)
+    }
 }

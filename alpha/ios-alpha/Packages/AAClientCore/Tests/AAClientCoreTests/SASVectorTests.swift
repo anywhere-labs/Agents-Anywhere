@@ -184,7 +184,7 @@ private actor FakeSASRelay: SASRelayClient {
     let identity = ClientIdentityStore(store: secrets)
     let trust = TrustStore(store: secrets)
     let relay = FakeSASRelay()
-    let coordinator = SASPairingCoordinator(relay: relay, identity: identity, trust: trust)
+    let coordinator = SASPairingCoordinator(relay: relay, identity: identity, trust: trust, clock: FakeClockService())
 
     let challenge = try await coordinator.requestChallenge(
         deviceID: "dev-123",

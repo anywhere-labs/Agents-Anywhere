@@ -22,7 +22,6 @@ import dev.agentsanywhere.v3.core.int
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.HttpRequest
 import dev.agentsanywhere.v3.core.services.HttpService
-import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.services.PeripheralKeys
 import dev.agentsanywhere.v3.core.str
 import kotlinx.coroutines.CancellationException
@@ -32,11 +31,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
-import okhttp3.Interceptor
-import okhttp3.OkHttpClient
 import java.io.IOException
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 /**
  * Validates relative paths supplied by WebView `http.request` so Access Tokens can NEVER be
@@ -78,12 +74,6 @@ class ControlHttpClient(
     private val httpService: HttpService,
     private val json: Json = AAJson,
 ) {
-    constructor(
-        rawServerUrl: String,
-        httpClient: OkHttpClient = defaultOkHttpClient(),
-        json: Json = AAJson,
-    ) : this(rawServerUrl, OkHttpService(httpClient), json)
-
     val baseUrl: String = normalizeServerUrl(rawServerUrl)
 
     suspend fun authConfig(scope: Scope? = null): AuthConfigResponse =
@@ -690,20 +680,5 @@ class ControlHttpClient(
             val clean = host.trim().lowercase().removePrefix("[").removeSuffix("]")
             return clean == "127.0.0.1" || clean == "localhost" || clean == "::1" || clean == "10.0.2.2"
         }
-
-        val cleartextControlGuardInterceptor = Interceptor { chain ->
-            val req = chain.request()
-            if (!req.url.isHttps && !isCleartextControlHostAllowed(req.url.host)) {
-                throw IOException("Cleartext HTTP is not permitted for non-loopback control server '${req.url.host}'")
-            }
-            chain.proceed(req)
-        }
-
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .addInterceptor(cleartextControlGuardInterceptor)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
     }
 }

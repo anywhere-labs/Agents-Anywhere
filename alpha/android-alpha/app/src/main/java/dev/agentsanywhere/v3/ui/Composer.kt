@@ -187,11 +187,10 @@ fun Composer(
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
 
-    val draftPrefs = remember(ctx) { ctx.getSharedPreferences("aa.v3.drafts", Context.MODE_PRIVATE) }
-    val initialDraft = remember(draftKey) {
-        if (draftKey.isNullOrBlank()) null
+    val initialDraft = remember(draftKey, state) {
+        if (draftKey.isNullOrBlank() || state == null) null
         else {
-            val raw = draftPrefs.getString(draftKey, "").orEmpty()
+            val raw = state.composerDraftStore.load(draftKey)
             if (raw.isEmpty()) null else ComposerMentions.tokenTextFromSegments(ComposerMentions.decodeComposerDraft(raw))
         }
     }
@@ -221,17 +220,13 @@ fun Composer(
 
     // Persist structured draft (plain-text & v1 mention envelope compatible) per conversation/new-session.
     // Skip while IME is composing so Pinyin/CJK composition never triggers disk serialization churn.
-    LaunchedEffect(draftKey, textValue.text, isComposing, mentions) {
-        if (draftKey.isNullOrBlank() || isComposing) return@LaunchedEffect
+    LaunchedEffect(draftKey, state, textValue.text, isComposing, mentions) {
+        if (draftKey.isNullOrBlank() || isComposing || state == null) return@LaunchedEffect
         delay(220L)
         val encoded = ComposerMentions.encodeComposerDraft(
             ComposerMentions.segmentsFromTokenText(textValue.text, mentions),
         )
-        if (encoded.isEmpty()) {
-            draftPrefs.edit().remove(draftKey).apply()
-        } else {
-            draftPrefs.edit().putString(draftKey, encoded).apply()
-        }
+        state.composerDraftStore.save(draftKey, encoded)
     }
 
     // Stage newly picked photos/files as draft chips so user can type alongside them before sending
@@ -400,7 +395,7 @@ fun Composer(
             if (slash != null && slash.command.execution == "action" && attachments.isEmpty()) {
                 textValue = TextFieldValue("")
                 slashMenuForced = false
-                if (!draftKey.isNullOrBlank()) draftPrefs.edit().remove(draftKey).apply()
+                if (!draftKey.isNullOrBlank()) state?.composerDraftStore?.clear(draftKey)
                 onExecuteSlashCommand(slash.command, slash.args)
                 return
             }
@@ -428,7 +423,7 @@ fun Composer(
         mentions = emptyList()
         attachments = emptyList()
         slashMenuForced = false
-        if (!draftKey.isNullOrBlank()) draftPrefs.edit().remove(draftKey).apply()
+        if (!draftKey.isNullOrBlank()) state?.composerDraftStore?.clear(draftKey)
         focusManager.clearFocus()
         if (onSendWithRestore != null) {
             onSendWithRestore(compiledText, outAtts, delivery, restoreSnapshot)

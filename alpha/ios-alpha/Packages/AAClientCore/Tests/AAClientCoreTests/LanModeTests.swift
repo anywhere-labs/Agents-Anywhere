@@ -308,7 +308,7 @@ struct LanModeTests {
             throw LanError(.unreachable, "unreachable")
         }
 
-        let prober = LanEndpointProber(transport: transport)
+        let prober = LanEndpointProber(transport: transport, clock: FakeClockService())
         let endpoints = [
             LanEndpointSpec(host: "192.168.1.42", port: 17420, kind: "lan"),
             LanEndpointSpec(host: "100.88.1.9", port: 17420, kind: "vpn"),
@@ -395,7 +395,7 @@ struct LanModeTests {
             return LanHTTPResponse(statusCode: 200, data: resp, latencyMs: 6)
         }
 
-        let client = LanHTTPClient(transport: transport)
+        let client = LanHTTPClient(transport: transport, clock: FakeClockService())
         let (opened, offset) = try await client.openTunnel(
             endpoint: LanEndpointSpec(host: "100.88.1.9", port: 17420, kind: "vpn"),
             deviceID: deviceID,
@@ -538,7 +538,13 @@ struct LanModeTests {
         let identity = ClientIdentityStore(store: secrets)
         let trust = TrustStore(store: secrets)
         let lanStore = LanDeviceStore(store: secrets)
-        let coordinator = LanPairingCoordinator(transport: qrTransport, identity: identity, trust: trust, lanStore: lanStore)
+        let coordinator = LanPairingCoordinator(
+            transport: qrTransport,
+            clock: FakeClockService(),
+            identity: identity,
+            trust: trust,
+            lanStore: lanStore
+        )
 
         let qrURI = LanCrypto.encodePairingURI(LanPairingURIPayload(
             deviceID: hello.deviceID,
@@ -631,6 +637,7 @@ struct LanModeTests {
 
         let sasCoordinator = LanPairingCoordinator(
             transport: sasTransport,
+            clock: FakeClockService(),
             identity: sasIdentity,
             trust: sasTrust,
             lanStore: sasLanStore
@@ -639,7 +646,7 @@ struct LanModeTests {
             manualEndpoints: [LanEndpointSpec(host: "100.88.1.9", port: 17420, kind: "custom")],
             clientLabel: "iPhone",
             existingFirstLevelDeviceIDs: [],
-            pollInterval: .milliseconds(10)
+            pollInterval: .zero
         )
         guard case .awaitingSASConfirmation(let challenge) = sasOutcome else {
             Issue.record("Expected SAS challenge")
@@ -648,7 +655,7 @@ struct LanModeTests {
         #expect(challenge.sasCode.count == 9 && challenge.sasCode.contains("-"))
         #expect(sasTrust.record(for: hello.deviceID) == nil) // Never pinned before confirmation!
 
-        let confirmed = try await sasCoordinator.confirmSASAndPersist(challenge, pollInterval: .milliseconds(10))
+        let confirmed = try await sasCoordinator.confirmSASAndPersist(challenge, pollInterval: .zero)
         #expect(confirmed.deviceID == hello.deviceID)
         #expect(sasTrust.record(for: hello.deviceID)?.devicePub == hostPub)
         #expect(sasLanStore.device(for: hello.deviceID) != nil)
@@ -738,7 +745,8 @@ struct LanModeTests {
             cloudDeviceID: "cloud-1",
             name: "Studio Mac",
             color: "blue",
-            updateColor: true
+            updateColor: true,
+            nowISO: "2026-12-16T00:00:00Z"
         )
         #expect(updated?.name == "Studio Mac")
         #expect(updated?.color == "blue")
@@ -904,7 +912,13 @@ struct LanModeTests {
                 throw MeshCallError(.unavailable, "offline")
             }
         }
-        let pool = DeviceTunnelPool(issuer: DummyIssuer(), trust: trust, identity: identity)
+        let pool = DeviceTunnelPool(
+            issuer: DummyIssuer(),
+            trust: trust,
+            identity: identity,
+            lanHttpService: MockHttpService(),
+            clock: FakeClockService()
+        )
         let meta = LanRelayedDeviceMeta(
             peerDeviceID: "lan-gpu-1",
             name: "GPU Rig",

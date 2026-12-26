@@ -964,7 +964,12 @@ final class ConversationModel {
                 if !localFiles.isEmpty {
                     isUploadingAttachment = true
                 }
-                let uploader = AttachmentTransferService(auth: appModel.auth, tunnels: appModel.tunnels)
+                let uploader = AttachmentTransferService(
+                    auth: appModel.auth,
+                    tunnels: appModel.tunnels,
+                    httpService: appModel.httpService,
+                    clock: appModel.clockService
+                )
                 for att in pendingAttachments {
                     switch att.source {
                     case .workspaceFile(let path, _):

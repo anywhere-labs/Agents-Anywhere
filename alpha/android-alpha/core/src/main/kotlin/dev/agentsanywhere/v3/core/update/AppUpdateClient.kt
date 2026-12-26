@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.core.update
 
+import dev.agentsanywhere.v3.core.services.ClockService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,7 +60,8 @@ sealed interface UpdateCheckResult {
  * Zero Android dependencies so every network/hash/cancellation branch is unit-tested with MockWebServer.
  */
 class AppUpdateClient(
-    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val httpClient: OkHttpClient,
+    private val clock: ClockService,
     private val atomUrl: String = GitHubReleaseFeed.DEFAULT_ATOM_URL,
     private val downloadBaseUrl: String = GitHubReleaseFeed.DEFAULT_DOWNLOAD_BASE_URL,
     private val releasesWebUrl: String = GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL,
@@ -199,8 +201,9 @@ class AppUpdateClient(
                     val digest = MessageDigest.getInstance("SHA-256")
                     val buffer = ByteArray(32 * 1024)
                     var downloaded = 0L
-                    val startedAtMs = System.currentTimeMillis()
-                    var lastEmitMs = 0L
+                    val startedAtMs = clock.monotonicMs()
+                    var hasEmittedProgress = false
+                    var lastEmitMs = startedAtMs
 
                     body.byteStream().use { input ->
                         FileOutputStream(partFile).use { output ->
@@ -213,8 +216,9 @@ class AppUpdateClient(
                                 output.write(buffer, 0, read)
                                 digest.update(buffer, 0, read)
                                 downloaded += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes != null && downloaded >= totalBytes)) {
+                                val now = clock.monotonicMs()
+                                if (!hasEmittedProgress || now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes != null && downloaded >= totalBytes)) {
+                                    hasEmittedProgress = true
                                     lastEmitMs = now
                                     val elapsedMs = (now - startedAtMs).coerceAtLeast(1L)
                                     val bps = if (elapsedMs >= 200L) (downloaded * 1000L) / elapsedMs else null
@@ -420,12 +424,5 @@ class AppUpdateClient(
             }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
-
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
     }
 }

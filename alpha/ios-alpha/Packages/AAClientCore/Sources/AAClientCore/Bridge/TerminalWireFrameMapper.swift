@@ -67,7 +67,7 @@ public enum TerminalWireFrameMapper {
     public static func inboundBridgeFrame(
         from connectorFrame: JSONValue,
         terminalID: String,
-        nowISO: @autoclosure () -> String = ISO8601DateFormatter().string(from: Date())
+        nowISO: @autoclosure () -> String
     ) -> (type: String, payload: [String: JSONValue])? {
         guard let obj = connectorFrame.objectValue,
               let kind = obj["type"]?.stringValue

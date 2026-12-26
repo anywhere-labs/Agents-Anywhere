@@ -61,7 +61,7 @@ struct SubscriptionUsageStoreTests {
             ),
         ])
 
-        let store = SubscriptionUsageStore(persistence: persistence)
+        let store = SubscriptionUsageStore(clock: FakeClockService(), persistence: persistence)
         store.nowProvider = { clock }
 
         // 0ms instant warm preload before any RPC.
@@ -111,7 +111,7 @@ struct SubscriptionUsageStoreTests {
         let clock: TimeInterval = 1_750_000_000
         let staleQueriedAt = clock - 12 * 60 // 12 minutes old (>= 10m TTL)
 
-        let store = SubscriptionUsageStore(persistence: persistence)
+        let store = SubscriptionUsageStore(clock: FakeClockService(), persistence: persistence)
         store.nowProvider = { clock }
 
         let recorder = CallRecorder()
@@ -155,7 +155,7 @@ struct SubscriptionUsageStoreTests {
     func errorPreservationAndInvalidation() async {
         let persistence = MemoryUsagePersistence()
         let clock: TimeInterval = 1_750_000_000
-        let store = SubscriptionUsageStore(persistence: persistence)
+        let store = SubscriptionUsageStore(clock: FakeClockService(), persistence: persistence)
         store.nowProvider = { clock }
 
         // 1. Cold-start error is never cached (fetchedAt stays 0 so next open retries).
@@ -220,7 +220,7 @@ struct SubscriptionUsageStoreTests {
     @Test("Concurrent non-forced loads deduplicate into a single RPC and formatAge matches compact Chinese buckets")
     @MainActor
     func concurrentDeduplicationAndFormatting() async {
-        let store = SubscriptionUsageStore()
+        let store = SubscriptionUsageStore(clock: FakeClockService())
         let clock: TimeInterval = 1_750_000_000
         store.nowProvider = { clock }
 

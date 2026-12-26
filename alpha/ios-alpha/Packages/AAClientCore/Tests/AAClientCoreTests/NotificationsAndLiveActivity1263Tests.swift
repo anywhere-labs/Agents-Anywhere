@@ -469,7 +469,7 @@ struct NotificationsAndLiveActivity1263Tests {
                 let forkAlerts = tracker.evaluateUpsert(deviceID: "dev_1", session: forked)
                 #expect(forkAlerts.count == (vec.expected_delivered_count ?? 0))
             } else if vec.id == "manual_interrupt_suppresses_completion_and_error" {
-                var interrupts = SessionInterruptTracker()
+                var interrupts = SessionInterruptTracker(clock: FakeClockService())
                 interrupts.markInterrupted(deviceID: "dev_1", sessionID: "s1")
                 let suppressIdle = SessionNotificationPolicy.shouldSuppressManualInterrupt(
                     kind: .complete,
@@ -1076,7 +1076,10 @@ struct NotificationsAndLiveActivity1263Tests {
     @Test("ControlHTTPClient sends all #1263 wire keys and degrades cleanly on legacy 422/404 servers")
     func controlHTTPClient1263WireKeysAndLegacyFallback() async throws {
         defer { Notify1263StubURLProtocol.setHandler(nil) }
-        let client = try ControlHTTPClient(serverURLString: "https://v3.example.com/api/control", session: makeStubSession())
+        let client = try ControlHTTPClient(
+            serverURLString: "https://v3.example.com/api/control",
+            httpService: URLSessionHttpService(session: makeStubSession())
+        )
 
         // 1) PUT /push/live-activity retries stripping extended fields when old server returns 422
         let laAttemptBox = OSAllocatedUnfairLock(initialState: 0)

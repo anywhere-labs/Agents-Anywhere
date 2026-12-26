@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.agentsanywhere.v3.core.services.ClockService
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -56,8 +57,9 @@ class AppUpdateController(
     private val onOpenUpdateSheet: () -> Unit = {},
     private val onCloseUpdateSheet: () -> Unit = {},
     private val isUpdateSheetOpen: () -> Boolean = { false },
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val clock: ClockService,
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     var state: AppUpdateState = initialState
         private set
 

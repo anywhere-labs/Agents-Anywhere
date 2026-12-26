@@ -1,4 +1,4 @@
-// Typed `URLSession` HTTP client for `server-v3` REST endpoints (auth/OIDC/device flow/QR login,
+// Typed HTTP client for `server-v3` REST endpoints (auth/OIDC/device flow/QR login,
 // Drive quota, MCP grants, push & Live Activity tokens, device sharing) plus the authenticated
 // `aa.native/3` WebView relative-path proxy (`proxyRequest`).
 //
@@ -81,20 +81,12 @@ public struct ControlHTTPClient: Sendable {
         self.httpService = httpService
     }
 
-    public init(baseURL: URL, session: URLSession = .shared) throws {
-        try self.init(baseURL: baseURL, httpService: URLSessionHttpService(session: session))
-    }
-
     public init(serverURLString: String, httpService: any HttpService) throws {
         let trimmed = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed) else {
             throw ControlHTTPError.invalidServerURL(trimmed)
         }
         try self.init(baseURL: url, httpService: httpService)
-    }
-
-    public init(serverURLString: String, session: URLSession = .shared) throws {
-        try self.init(serverURLString: serverURLString, httpService: URLSessionHttpService(session: session))
     }
 
     public static func fromScope(_ scope: Scope, baseURL: URL) throws -> ControlHTTPClient {

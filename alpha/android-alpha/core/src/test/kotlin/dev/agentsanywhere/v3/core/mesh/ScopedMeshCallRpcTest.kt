@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.security.Base64Url
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.DeviceTrustRecord
@@ -422,6 +423,7 @@ class ScopedMeshCallRpcTest {
             issuer = issuer,
             trustStore = trustStore,
             identityStore = ClientIdentityStore(secure),
+            clock = FakeClockService(),
         )
 
         // Part A: Single-flight handshake isolation — cancelling Caller #1 via its Scope must NOT break Caller #2.

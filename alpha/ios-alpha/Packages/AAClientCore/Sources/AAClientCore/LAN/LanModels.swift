@@ -164,7 +164,7 @@ public struct LanDirectDeviceRecord: Codable, Sendable, Hashable, Identifiable {
         endpoints: [LanEndpointSpec],
         lastGoodEndpoint: String? = nil,
         pinnedEndpoint: String? = nil,
-        addedAt: String = ISO8601DateFormatter().string(from: Date()),
+        addedAt: String = "",
         lastConnectedAt: String? = nil
     ) {
         self.deviceID = deviceID

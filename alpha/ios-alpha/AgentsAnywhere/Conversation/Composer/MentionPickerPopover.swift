@@ -185,7 +185,8 @@ private final class MentionPickerSectionsCache {
             effectiveFileCwd: effectiveFileCwd,
             agentDisplayName: { id, fallback in
                 SessionAgentIcon.displayName(for: id, fallback: fallback)
-            }
+            },
+            now: Date()
         )
         let totalItemCount = sections.reduce(0) { $0 + $1.items.count }
 

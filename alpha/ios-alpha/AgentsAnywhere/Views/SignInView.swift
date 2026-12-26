@@ -535,10 +535,14 @@ struct ManualLoginView: View {
         probeTask = Task {
             defer { isProbing = false }
             do {
-                let (resolvedURL, cfg) = try await Self.resolveControlServer(rawServer: trimmed, tryApiControlFallback: !isCloud)
+                let (resolvedURL, cfg) = try await Self.resolveControlServer(
+                    rawServer: trimmed,
+                    tryApiControlFallback: !isCloud,
+                    httpService: model.httpService
+                )
                 guard !Task.isCancelled else { return }
                 if cfg.authMode == "oidc" {
-                    let client = try ControlHTTPClient(serverURLString: resolvedURL)
+                    let client = try ControlHTTPClient(serverURLString: resolvedURL, httpService: model.httpService)
                     let started = try await client.startDeviceFlow(
                         accessLevel: "full",
                         clientName: UIDevice.current.name,
@@ -567,12 +571,13 @@ struct ManualLoginView: View {
 
     static func resolveControlServer(
         rawServer: String,
-        tryApiControlFallback: Bool
+        tryApiControlFallback: Bool,
+        httpService: any HttpService
     ) async throws -> (String, AuthConfigResponse) {
         let candidate = (rawServer.hasPrefix("http://") || rawServer.hasPrefix("https://"))
             ? rawServer
             : "https://\(rawServer)"
-        let directClient = try ControlHTTPClient(serverURLString: candidate)
+        let directClient = try ControlHTTPClient(serverURLString: candidate, httpService: httpService)
         let pathOnly = directClient.baseURL.path
         let hasRootPathOnly = pathOnly.isEmpty || pathOnly == "/"
 
@@ -584,7 +589,7 @@ struct ManualLoginView: View {
                 throw error
             }
             let fallbackURL = directClient.baseURL.absoluteString + "/api/control"
-            let nestedClient = try ControlHTTPClient(serverURLString: fallbackURL)
+            let nestedClient = try ControlHTTPClient(serverURLString: fallbackURL, httpService: httpService)
             let cfg = try await nestedClient.authConfig()
             return (nestedClient.baseURL.absoluteString, cfg)
         }
@@ -785,7 +790,7 @@ private struct ManualCredentialsView: View {
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            let client = try ControlHTTPClient(serverURLString: serverURL)
+            let client = try ControlHTTPClient(serverURLString: serverURL, httpService: model.httpService)
             let redirectURI = AppChannelConfig.current.oidcRedirectURI
             let start = try await client.oauthStart(redirectURI: redirectURI)
             guard let authURL = URL(string: start.authorizeURL) else {
@@ -821,7 +826,7 @@ private struct ManualCredentialsView: View {
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            let client = try ControlHTTPClient(serverURLString: serverURL)
+            let client = try ControlHTTPClient(serverURLString: serverURL, httpService: model.httpService)
             let started = try await client.startDeviceFlow(
                 accessLevel: "full",
                 clientName: UIDevice.current.name,
@@ -918,7 +923,7 @@ private struct DeviceFlowBrowserStepView: View {
         pollTask?.cancel()
         pollTask = Task {
             var waitSeconds = max(1, started.interval)
-            guard let client = try? ControlHTTPClient(serverURLString: serverURL) else { return }
+            guard let client = try? ControlHTTPClient(serverURLString: serverURL, httpService: model.httpService) else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(waitSeconds))
                 guard !Task.isCancelled else { return }

@@ -49,7 +49,7 @@ public struct DeviceTrustRecord: Codable, Sendable, Hashable {
         devicePub: String,
         requireE2EE: Bool = true,
         trustTier: TrustTier = .verifiedApp,
-        pairedAt: String = ISO8601DateFormatter().string(from: Date()),
+        pairedAt: String = "",
         deviceNameHint: String? = nil
     ) {
         self.deviceID = deviceID

@@ -266,7 +266,11 @@ final class TerminalStreamBridge {
 
                 for try await frame in call {
                     if Task.isCancelled || termScope.isDisposed { break }
-                    if let translated = TerminalWireFrameMapper.inboundBridgeFrame(from: frame, terminalID: terminalID) {
+                    if let translated = TerminalWireFrameMapper.inboundBridgeFrame(
+                        from: frame,
+                        terminalID: terminalID,
+                        nowISO: ISO8601DateFormatter().string(from: Date())
+                    ) {
                         send(.termFrame(type: translated.type, payload: translated.payload))
                     }
                 }

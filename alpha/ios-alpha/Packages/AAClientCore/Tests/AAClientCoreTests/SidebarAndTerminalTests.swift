@@ -14,7 +14,7 @@ struct SidebarAndTerminalTests {
             "cols": .int(100),
             "rows": .int(30),
         ])
-        let mappedSnap = try #require(TerminalWireFrameMapper.inboundBridgeFrame(from: snap, terminalID: "term_1"))
+        let mappedSnap = try #require(TerminalWireFrameMapper.inboundBridgeFrame(from: snap, terminalID: "term_1", nowISO: "2026-12-19T12:00:00Z"))
         #expect(mappedSnap.type == "term.snapshot")
         #expect(mappedSnap.payload["terminal_id"]?.stringValue == "term_1")
         #expect(mappedSnap.payload["seq"]?.intValue == 7)
@@ -32,7 +32,7 @@ struct SidebarAndTerminalTests {
             "cols": .int(100),
             "rows": .int(30),
         ])
-        let mappedCtrl = try #require(TerminalWireFrameMapper.inboundBridgeFrame(from: control, terminalID: "term_1"))
+        let mappedCtrl = try #require(TerminalWireFrameMapper.inboundBridgeFrame(from: control, terminalID: "term_1", nowISO: "2026-12-19T12:00:00Z"))
         #expect(mappedCtrl.type == "term.control")
         #expect(mappedCtrl.payload["controller"]?["client_id"]?.stringValue == "principal:usr_1")
         #expect(mappedCtrl.payload["controller"]?["label"]?.stringValue == "iPhone")
@@ -43,7 +43,7 @@ struct SidebarAndTerminalTests {
             "exit_code": .int(0),
             "signal": .string("SIGTERM"),
         ])
-        let mappedExit = try #require(TerminalWireFrameMapper.inboundBridgeFrame(from: exitFrame, terminalID: "term_1"))
+        let mappedExit = try #require(TerminalWireFrameMapper.inboundBridgeFrame(from: exitFrame, terminalID: "term_1", nowISO: "2026-12-19T12:00:00Z"))
         #expect(mappedExit.type == "term.exit")
         #expect(mappedExit.payload["exit_signal"]?.stringValue == "SIGTERM")
     }

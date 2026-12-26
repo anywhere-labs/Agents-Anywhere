@@ -270,9 +270,11 @@ final class AppModel {
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
     private var lastNetworkSignature: String?
-    @ObservationIgnored var interruptTracker = SessionInterruptTracker()
+    @ObservationIgnored var interruptTracker: SessionInterruptTracker
     @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
     @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
+    @ObservationIgnored let httpService: any HttpService
+    @ObservationIgnored let clockService: any ClockService
     @ObservationIgnored var lastPublishedBadgeCount: Int?
     @ObservationIgnored var isHydratingPushPreferences = false
     @ObservationIgnored var hasRecordedPushTelemetryThisSession = false
@@ -418,7 +420,7 @@ final class AppModel {
             }
         }
     }
-    let subscriptionUsageStore = SubscriptionUsageStore()
+    let subscriptionUsageStore: SubscriptionUsageStore
     var showingSettings = false
     /// Optional target section when opening Settings via an `aa://settings/<section>` navigation link.
     var pendingSettingsSection: String? = nil
@@ -630,10 +632,12 @@ final class AppModel {
         self.secrets = secrets
         let appScope = Scope.root("app")
         let clock = SystemClockService()
+        let httpService = URLSessionHttpService()
+        let lanHttpService = URLSessionHttpService.directLan()
         let activeKvStorage = kvStorage ?? UserDefaultsKvStorage()
         _ = try? mountPeripheralServices(
             appScope,
-            http: URLSessionHttpService(),
+            http: httpService,
             secretStore: LegacySecretStoreAdapter(store: secrets),
             clock: clock,
             kvStorage: activeKvStorage
@@ -647,33 +651,35 @@ final class AppModel {
         let identity = ClientIdentityStore(store: secrets)
         let trust = TrustStore(store: secrets)
         let lanStore = LanDeviceStore(store: secrets)
-        let lanPairing = LanPairingCoordinator(identity: identity, trust: trust, lanStore: lanStore)
+        let lanPairing = LanPairingCoordinator(httpService: lanHttpService, clock: clock, identity: identity, trust: trust, lanStore: lanStore)
         let auth = (try? AuthSession.fromScope(appScope, identity: identity, fallbackStore: secrets))
-            ?? AuthSession(store: secrets, identity: identity)
+            ?? AuthSession(store: secrets, identity: identity, httpService: httpService, clock: clock, secretStoreService: LegacySecretStoreAdapter(store: secrets))
         let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
-        let control = ControlPlaneClient(auth: auth) { [accountSessionService] forceRefresh in
+        let control = ControlPlaneClient(auth: auth, clock: clock) { [accountSessionService] forceRefresh in
             try await accountSessionService.validAccessToken(forceRefresh: forceRefresh)
         }
-        let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity)
+        let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity, lanHttpService: lanHttpService, clock: clock)
         let deviceTopologyService = DeviceTopologyService(appScope: appScope, accountSession: accountSessionService) { tunnels.deviceRPC(for: $0) }
         let deviceTrustService = DeviceTrustService(trustStore: trust)
         let workspaceSyncService = WorkspaceSyncService(appScope: appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, clock: clock)
         let conversationSyncService = ConversationSyncService(appScope: appScope, accountSession: accountSessionService, clock: clock)
         _ = try? mountCoreDomainServices(appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, deviceTrust: deviceTrustService, workspaceSync: workspaceSyncService, conversationSync: conversationSyncService, localConfig: localConfigService)
-        let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
+        let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust, clock: clock)
         let push = PushCoordinator(
             registrar: AuthSessionPushRegistrar(auth: auth),
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let notificationDedup = SharedNotificationEventDedup()
+        let notificationDedup = SharedNotificationEventDedup(clock: clock)
         let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
-        let telemetry = Self.makeTelemetryReporter(auth: auth, config: localConfigService)
+        let telemetry = Self.makeTelemetryReporter(auth: auth, config: localConfigService, clock: clock)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfigService)
         let updateChecker = AppUpdateChecker(
             currentVersion: currentVersion,
             preferences: updatePrefs,
+            httpService: httpService,
+            clock: clock,
             alphaOnly: AppChannelConfig.current.isAlpha
         )
         let initialAllowPrerelease = AppChannelConfig.current.isAlpha
@@ -690,6 +696,10 @@ final class AppModel {
             errorMessage: nil
         )
 
+        self.httpService = httpService
+        self.clockService = clock
+        self.interruptTracker = SessionInterruptTracker(clock: clock)
+        self.subscriptionUsageStore = SubscriptionUsageStore(clock: clock)
         self.identity = identity
         self.trust = trust
         self.lanStore = lanStore
@@ -968,7 +978,7 @@ final class AppModel {
     // MARK: - Mobile QR Login Flow
 
     func requestMobileQRLogin(payload: MobileLoginPayload) async throws -> String {
-        let client = try ControlHTTPClient(serverURLString: payload.serverURL)
+        let client = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: httpService)
         let cid = try await auth.clientID()
         let resp = try await client.requestMobileLogin(
             userID: payload.userID,
@@ -984,7 +994,7 @@ final class AppModel {
         payload: MobileLoginPayload,
         requestSecret: String
     ) async throws -> MobileLoginStatusResponse {
-        let client = try ControlHTTPClient(serverURLString: payload.serverURL)
+        let client = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: httpService)
         return try await client.mobileLoginStatus(loginToken: payload.loginToken, requestSecret: requestSecret)
     }
 
@@ -993,7 +1003,7 @@ final class AppModel {
         requestSecret: String,
         activateImmediately: Bool = false
     ) async throws {
-        let client = try ControlHTTPClient(serverURLString: payload.serverURL)
+        let client = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: httpService)
         let tokens = try await client.exchangeMobileLogin(
             userID: payload.userID,
             loginToken: payload.loginToken,

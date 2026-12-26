@@ -149,17 +149,20 @@ private final class MockMeshCallRPC: MeshCallRPC, @unchecked Sendable {
 
 private func makeMockPool(recorder: ScriptedTunnelRecorder) -> DeviceTunnelPool {
     let secrets = MemorySecretStore()
+    let clock = FakeClockService(initialNowMs: 1_750_000_000_000)
     return DeviceTunnelPool(
         issuer: UnusedTunnelIssuer(),
         trust: TrustStore(store: secrets),
-        identity: ClientIdentityStore(store: secrets)
+        identity: ClientIdentityStore(store: secrets),
+        lanTransport: HttpServiceLanHTTPTransport(httpService: MockHttpService(), clock: clock),
+        clock: clock
     ) { deviceID in
         let tunID = recorder.nextTunnelID()
         let rpc = MockMeshCallRPC(tunnelID: tunID, recorder: recorder)
         return DeviceTunnelPool.PooledTunnel(
             rpc: rpc,
             info: DeviceTunnelInfo(deviceID: deviceID, encrypted: false, tunnelID: tunID),
-            expiresAt: Date().addingTimeInterval(3600)
+            expiresAt: clock.nowDate().addingTimeInterval(3600)
         )
     }
 }
