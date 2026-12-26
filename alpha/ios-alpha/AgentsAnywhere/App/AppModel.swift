@@ -225,35 +225,45 @@ enum DeviceConnectionKind: Sendable, Hashable {
 @MainActor
 @Observable
 final class AppModel {
-    let secrets: any SecretStore
-    let identity: ClientIdentityStore
-    let trust: TrustStore
-    let lanStore: LanDeviceStore
-    let lanPairing: LanPairingCoordinator
-    let auth: AuthSession
-    let control: ControlPlaneClient
-    let tunnels: DeviceTunnelPool
-    let pairing: SASPairingCoordinator
+    /// Authoritative Core runtime kernel owning `appScope`, 8 peripheral drivers, and 7 Core domains.
+    @ObservationIgnored let kernel: AppKernel
     let push: PushCoordinator
     let liveActivity: LiveActivityCoordinator
     let updateChecker: AppUpdateChecker
     let telemetry: TelemetryReporter
     @ObservationIgnored weak var observedConversation: ConversationModel?
 
+    // ── Thin delegations to `kernel` (single Core SSOT) ──
+    var secrets: any SecretStore { kernel.legacySecrets }
+    var identity: ClientIdentityStore { kernel.identity }
+    var trust: TrustStore { kernel.trustStore }
+    var lanStore: LanDeviceStore { kernel.lanStore }
+    var lanPairing: LanPairingCoordinator { kernel.lanPairing }
+    var auth: AuthSession { kernel.auth }
+    var control: ControlPlaneClient { kernel.control }
+    var tunnels: DeviceTunnelPool { kernel.tunnels }
+    var pairing: SASPairingCoordinator { kernel.sasPairing }
+    var appScope: Scope { kernel.appScope }
+    var localConfigService: any LocalConfigDomain { kernel.localConfig }
+    var draftStore: ComposerDraftStore { kernel.draftStore }
+    var accountSessionService: AccountSessionService { kernel.accountSession }
+    var deviceTopologyService: DeviceTopologyService { kernel.deviceTopology }
+    var deviceTrustService: any DeviceTrustDomain { kernel.deviceTrust }
+    var workspaceSyncService: any WorkspaceSyncDomain { kernel.workspaceSync }
+    var conversationSyncService: any ConversationSyncDomain { kernel.conversationSync }
+    var accountScope: Scope { kernel.accountScope }
+    var currentAccountConfig: any LocalConfigDomain { kernel.currentAccountConfig }
+    var appRuntime: any AppRuntimeService { kernel.peripherals.appRuntime }
+    var lanDiscovery: any LanDiscoveryService { kernel.peripherals.lanDiscovery }
+    var cacheStorage: any CacheStorageService { kernel.peripherals.cacheStorage }
+    var notificationService: any NotificationService { kernel.peripherals.notification }
+    var notificationDedup: SharedNotificationEventDedup { kernel.eventDedup }
+    var httpService: any HttpService { kernel.peripherals.http }
+    var clockService: any ClockService { kernel.peripherals.clock }
+
     var cache: LocalCache?
     var merger = SessionMerger()
     var projectsStore = DeviceProjectsStore()
-    @ObservationIgnored let appScope: Scope
-    @ObservationIgnored let localConfigService: any LocalConfigDomain
-    @ObservationIgnored let draftStore: ComposerDraftStore
-    @ObservationIgnored let accountSessionService: AccountSessionService
-    @ObservationIgnored let deviceTopologyService: DeviceTopologyService
-    @ObservationIgnored let deviceTrustService: any DeviceTrustDomain
-    @ObservationIgnored let workspaceSyncService: any WorkspaceSyncDomain
-    @ObservationIgnored let conversationSyncService: any ConversationSyncDomain
-    var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
-    /// Cordis lexical lookup resolving the immutable `accountConfig` on `accountScope` (falls back to root).
-    var currentAccountConfig: any LocalConfigDomain { accountScope.get(DomainKeys.localConfig) ?? localConfigService }
     @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
     @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
@@ -264,15 +274,8 @@ final class AppModel {
     var isAppInForeground = true
     var backgroundedAt: Date?
     private var lastSidebarProjectsRefreshAt: Date = .distantPast
-    @ObservationIgnored let appRuntime: any AppRuntimeService
-    @ObservationIgnored let lanDiscovery: any LanDiscoveryService
-    @ObservationIgnored let cacheStorage: any CacheStorageService
-    @ObservationIgnored let notificationService: any NotificationService
     @ObservationIgnored var interruptTracker: SessionInterruptTracker
     @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
-    @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
-    @ObservationIgnored let httpService: any HttpService
-    @ObservationIgnored let clockService: any ClockService
     @ObservationIgnored var lastPublishedBadgeCount: Int?
     @ObservationIgnored var isHydratingPushPreferences = false
     @ObservationIgnored var hasRecordedPushTelemetryThisSession = false
@@ -631,82 +634,65 @@ final class AppModel {
         cacheStorage: (any CacheStorageService)? = nil,
         notificationService: (any NotificationService)? = nil
     ) {
-        self.secrets = secrets
-        let appScope = Scope.root("app")
-        let clock = SystemClockService()
-        let httpService = URLSessionHttpService()
-        let lanHttpService = URLSessionHttpService.directLan()
-        let activeKvStorage = kvStorage ?? UserDefaultsKvStorage()
         let initialLifecycle: AppLifecycleState = switch UIApplication.shared.applicationState {
         case .active: .foreground
         case .background: .background
         default: .unknown
         }
-        let activeAppRuntime: any AppRuntimeService = appRuntime ?? {
-            let driver = IOSAppRuntimeService(initialLifecycle: initialLifecycle)
-            driver.attach(to: appScope)
-            return driver
-        }()
-        let activeLanDiscovery: any LanDiscoveryService = lanDiscovery ?? IOSLanDiscoveryService()
         let activeCacheStorage: any CacheStorageService = cacheStorage ?? FileCacheStorageService()
-        let secretStoreAdapter = LegacySecretStoreAdapter(store: secrets)
-        let notificationDedup = SharedNotificationEventDedup(clock: clock)
-        let identity = ClientIdentityStore(store: secrets)
-        let trust = TrustStore(store: secrets)
-        let lanStore = LanDeviceStore(store: secrets)
-        let lanPairing = LanPairingCoordinator(httpService: lanHttpService, clock: clock, identity: identity, trust: trust, lanStore: lanStore)
-        let auth = AuthSession(ownerScope: appScope, store: secrets, identity: identity, httpService: httpService, clock: clock, secretStoreService: secretStoreAdapter)
-        let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
-        let activeNotificationService: any NotificationService = notificationService ?? {
-            let driver = IOSNotificationService(
-                eventDedup: notificationDedup,
-                liveActivityCoordinator: liveActivity
-            )
-            _ = appScope.effect { driver.close() }
-            return driver
-        }()
-        _ = try? mountPeripheralServices(
-            appScope,
-            http: httpService,
-            secretStore: secretStoreAdapter,
-            clock: clock,
-            kvStorage: activeKvStorage,
-            appRuntime: activeAppRuntime,
-            lanDiscovery: activeLanDiscovery,
+        let drivers = AppKernelDrivers(
+            http: URLSessionHttpService(),
+            lanHttp: URLSessionHttpService.directLan(),
+            secretStore: LegacySecretStoreAdapter(store: secrets),
+            legacySecrets: secrets,
+            clock: SystemClockService(),
+            kvStorage: kvStorage ?? UserDefaultsKvStorage(),
+            appRuntime: appRuntime,
+            appRuntimeFactory: { rootScope in
+                let driver = IOSAppRuntimeService(initialLifecycle: initialLifecycle)
+                driver.attach(to: rootScope)
+                return driver
+            },
+            lanDiscovery: lanDiscovery ?? IOSLanDiscoveryService(),
             cacheStorage: activeCacheStorage,
-            notification: activeNotificationService
+            configMigrations: IOSConfigMigrations.all()
         )
-        let localConfigService = try! LocalConfigService(
-            storage: activeKvStorage,
-            appScope: appScope,
-            migrations: IOSConfigMigrations.all()
-        )
-        localConfigService.hydrateSync()
-        let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
-        let control = ControlPlaneClient(ownerScope: appScope, auth: auth, clock: clock) { [accountSessionService] forceRefresh in
-            try await accountSessionService.validAccessToken(forceRefresh: forceRefresh)
+        nonisolated(unsafe) var createdLiveActivity: LiveActivityCoordinator?
+        let kernel = try! AppKernel(drivers: drivers) { rootScope, authSession, dedup in
+            MainActor.assumeIsolated {
+                let coordinator = LiveActivityCoordinator(auth: authSession, appScope: rootScope, eventDedup: dedup)
+                createdLiveActivity = coordinator
+                if let injected = notificationService {
+                    return injected
+                }
+                let driver = IOSNotificationService(eventDedup: dedup, liveActivityCoordinator: coordinator)
+                _ = rootScope.effect { driver.close() }
+                return driver
+            }
         }
-        let tunnels = DeviceTunnelPool(ownerScope: appScope, issuer: control, trust: trust, identity: identity, lanHttpService: lanHttpService, clock: clock)
-        let deviceTopologyService = DeviceTopologyService(appScope: appScope, accountSession: accountSessionService) { tunnels.deviceRPC(for: $0) }
-        let deviceTrustService = DeviceTrustService(trustStore: trust)
-        let workspaceSyncService = WorkspaceSyncService(appScope: appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, clock: clock)
-        let conversationSyncService = ConversationSyncService(appScope: appScope, accountSession: accountSessionService, clock: clock)
-        _ = try? mountCoreDomainServices(appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, deviceTrust: deviceTrustService, workspaceSync: workspaceSyncService, conversationSync: conversationSyncService, localConfig: localConfigService)
-        let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust, clock: clock)
+        let liveActivity = createdLiveActivity!
+        let subscriptionUsageStore = kernel.makeSubscriptionUsageStore()
+        let localConfigService = kernel.localConfig
         let push = PushCoordinator(
-            registrar: AuthSessionPushRegistrar(auth: auth),
+            registrar: AuthSessionPushRegistrar(auth: kernel.auth),
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let telemetry = Self.makeTelemetryReporter(ownerScope: appScope, auth: auth, config: localConfigService, clock: clock)
+        let telemetry = Self.makeTelemetryReporter(
+            ownerScope: kernel.appScope,
+            auth: kernel.auth,
+            config: localConfigService,
+            clock: kernel.peripherals.clock
+        )
         let currentVersion = Self.currentAppVersion
         let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfigService)
         let updateChecker = AppUpdateChecker(
-            ownerScope: appScope,
+            ownerScope: kernel.appScope,
             currentVersion: currentVersion,
             preferences: updatePrefs,
-            httpService: httpService,
-            clock: clock, alphaOnly: AppChannelConfig.current.isAlpha
+            httpService: kernel.peripherals.http,
+            clock: kernel.peripherals.clock,
+            alphaOnly: AppChannelConfig.current.isAlpha
         )
         let initialAllowPrerelease = AppChannelConfig.current.isAlpha
             ? true
@@ -722,38 +708,16 @@ final class AppModel {
             errorMessage: nil
         )
 
-        self.httpService = httpService
-        self.clockService = clock
-        self.appRuntime = activeAppRuntime
-        self.lanDiscovery = activeLanDiscovery
-        self.cacheStorage = activeCacheStorage
-        self.notificationService = activeNotificationService
-        self.isAppInForeground = activeAppRuntime.snapshot.isForeground
-        self.interruptTracker = SessionInterruptTracker(clock: clock)
-        self.subscriptionUsageStore = SubscriptionUsageStore(ownerScope: appScope, clock: clock)
-        self.identity = identity
-        self.trust = trust
-        self.lanStore = lanStore
-        self.lanPairing = lanPairing
-        self.auth = auth
-        self.control = control
-        self.tunnels = tunnels
-        self.pairing = pairing
+        self.kernel = kernel
         self.push = push
-        self.notificationDedup = notificationDedup
         self.liveActivity = liveActivity
+        self.subscriptionUsageStore = subscriptionUsageStore
         self.updateChecker = updateChecker
         self.telemetry = telemetry
         self.updateState = initialUpdateState
-        self.appScope = appScope
-        self.localConfigService = localConfigService
-        self.draftStore = ComposerDraftStore(config: localConfigService)
-        self.accountSessionService = accountSessionService
-        self.accountLifecycle = accountSessionService.snapshot
-        self.deviceTopologyService = deviceTopologyService
-        self.deviceTrustService = deviceTrustService
-        self.workspaceSyncService = workspaceSyncService
-        self.conversationSyncService = conversationSyncService
+        self.isAppInForeground = kernel.peripherals.appRuntime.snapshot.isForeground
+        self.interruptTracker = SessionInterruptTracker(clock: kernel.peripherals.clock)
+        self.accountLifecycle = kernel.accountSession.snapshot
         self.telemetryEnabled = localConfigService.get(ClientConfigKeys.telemetryEnabled)
         self.serverURLText = localConfigService.get(ClientConfigKeys.connectionServerURL)
         self.serverWebOrigin = localConfigService.get(ClientConfigKeys.connectionWebOrigin)
@@ -779,15 +743,17 @@ final class AppModel {
         self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
         let weakBox = WeakAppModelBox(self)
+        let activeNotificationService = kernel.peripherals.notification
+        let rootScope = kernel.appScope
         if let liveActivityBinder = activeNotificationService as? any LiveActivitySyncBinding {
             liveActivityBinder.bindLiveActivitySyncHandler {
                 weakBox.value?.performLiveActivityCoordinatorSync(explicitInteractionAlerts: $0.explicitInteractionAlerts)
             }
         }
-        _ = activeNotificationService.watchPushToken(scope: appScope) { update in
-            _ = try? appScope.launchMainActor { await weakBox.value?.handlePushTokenUpdate(update) }
+        _ = activeNotificationService.watchPushToken(scope: rootScope) { update in
+            _ = try? rootScope.launchMainActor { await weakBox.value?.handlePushTokenUpdate(update) }
         }
-        localConfigService.watchGroup(IOSConfigKeys.chromePrefWatchKeys, scope: appScope) { _ in
+        localConfigService.watchGroup(IOSConfigKeys.chromePrefWatchKeys, scope: rootScope) { _ in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { weakBox.value?.broadcastChromePrefs() }
             } else {
@@ -799,6 +765,7 @@ final class AppModel {
                 weakBox.value?.recordTelemetryFeature(.liveActivity)
             }
         }
+        let tunnels = kernel.tunnels
         Task { [tunnels, telemetry] in
             await tunnels.setConnectionResultHandler { connection, outcome, latencyMs, errorCode in
                 Task {
@@ -836,7 +803,7 @@ final class AppModel {
     }
 
     deinit {
-        appScope.disposeAsync()
+        kernel.disposeAsync()
     }
 
     static var currentAppVersion: String {

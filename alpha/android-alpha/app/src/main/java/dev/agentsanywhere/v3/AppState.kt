@@ -91,32 +91,31 @@ import dev.agentsanywhere.v3.core.push.PushCoordinator
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.PushSyncState
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
+import dev.agentsanywhere.v3.core.kernel.AppKernel
+import dev.agentsanywhere.v3.core.kernel.AppKernelDrivers
+import dev.agentsanywhere.v3.core.kernel.AppKernelTunnelPoolRequest
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.AppRuntimeService
+import dev.agentsanywhere.v3.core.services.CacheStorageService
 import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
 import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
-import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.services.KvStorageService
+import dev.agentsanywhere.v3.core.services.LanDiscoveryService
 import dev.agentsanywhere.v3.core.services.LocalConfigDomain
+import dev.agentsanywhere.v3.core.services.MountedCoreDomains
+import dev.agentsanywhere.v3.core.services.MountedPeripheralServices
+import dev.agentsanywhere.v3.core.services.NotificationService
 import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
-import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
-import dev.agentsanywhere.v3.core.services.AppRuntimeService
-import dev.agentsanywhere.v3.core.services.CacheStorageKeyValidator
-import dev.agentsanywhere.v3.core.services.CacheStorageService
-import dev.agentsanywhere.v3.core.services.LanDiscoveryService
-import dev.agentsanywhere.v3.core.services.NotificationService
-import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
-import dev.agentsanywhere.v3.core.security.DeviceTrustService
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
-import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.core.sync.DeviceProjectMutationCoordinator
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
@@ -124,7 +123,6 @@ import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
 import dev.agentsanywhere.v3.core.sync.SessionMetaMutationCoordinator
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
-import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.data.AndroidFileCacheStorageService
@@ -195,55 +193,84 @@ class AppState(
     cacheStorage: CacheStorageService? = null,
     notificationService: NotificationService? = null,
 ) {
-    /** Root `cordis-lite` lifecycle tree: `appScope -> accountScope -> conversationScope`. */
-    val appScope: Scope = Scope.root(
-        name = "app",
-        dispatcher = mainDispatcher,
-        onError = { err, ctx -> Log.w(TAG, "Scope cleanup error ($ctx): ${err.message}", err) },
-    )
-    val scope: CoroutineScope
-        get() = appScope.coroutineScope
-    private val ioScopeContainer: Scope = appScope.fork("io", dispatcher = ioDispatcher)
-    internal val ioScope: CoroutineScope
-        get() = ioScopeContainer.coroutineScope
-
-    /** Active workspace/account lifecycle scope, owned by [accountSessionService]. */
-    val accountScope: Scope
-        get() = accountSessionService.currentAccountScope ?: appScope
-
-    /** Active conversation lifecycle scope (child of [accountScope]), owned by [conversationRuntime]. */
-    val conversationScope: Scope?
-        get() = conversationRuntime.conversationScope
-
-    internal var cacheHydrationJob: Job? = null
-
     val secureStore = KeystoreSecureStore(app)
     val liveUpdates = LiveUpdateManager(app)
-    val peripheralServices = mountPeripheralServices(
-        scope = appScope,
-        http = OkHttpService(ioDispatcher = ioDispatcher),
-        secretStore = SecureStoreAdapter(secureStore, ioDispatcher = ioDispatcher),
-        clock = SystemClockService(),
-        kvStorage = kvStorage ?: AndroidConfigMigrations.defaultKvStorage(app, ioDispatcher),
-        appRuntime = appRuntime ?: AndroidAppRuntimeService(app),
-        lanDiscovery = lanDiscovery ?: AndroidLanDiscoveryService(app),
-        cacheStorage = cacheStorage ?: AndroidFileCacheStorageService(app),
-        notification = notificationService ?: AndroidNotificationService(app, liveUpdates).also { driver ->
-            appScope.effect { driver.close() }
-        },
-    )
-    val notificationService: NotificationService
-        get() = peripheralServices.notification
-    val localConfigService: LocalConfigDomain = AndroidConfigMigrations
-        .createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
-        .also { AndroidConfigMigrations.migrateLegacyDraftsIfNeeded(app, it) }
-    val composerDraftStore = ComposerDraftStore(localConfigService)
-    val currentAccountConfig: LocalConfigDomain
-        get() = accountScope.get(DomainKeys.localConfig) ?: localConfigService
+    private val lanMeshHttpClient = OkHttpService.defaultDirectLanMeshOkHttpClient()
 
-    val identityStore = ClientIdentityStore(secureStore)
-    val auth = AuthSession.fromScope(appScope, fallbackSecureStore = secureStore)
-    val accountSessionService = AccountSessionService(appScope, auth, peripheralServices.clock)
+    /** Authoritative Core runtime kernel owning `appScope`, 8 peripheral drivers, and 7 Core domains. */
+    val kernel: AppKernel = AppKernel(
+        drivers = AppKernelDrivers(
+            http = OkHttpService(ioDispatcher = ioDispatcher),
+            lanHttp = OkHttpService.directLan(ioDispatcher = ioDispatcher),
+            secretStore = SecureStoreAdapter(secureStore, ioDispatcher = ioDispatcher),
+            secureStore = secureStore,
+            clock = SystemClockService(),
+            kvStorage = kvStorage ?: AndroidConfigMigrations.defaultKvStorage(app, ioDispatcher),
+            appRuntime = appRuntime ?: AndroidAppRuntimeService(app),
+            lanDiscovery = lanDiscovery ?: AndroidLanDiscoveryService(app),
+            cacheStorage = cacheStorage ?: AndroidFileCacheStorageService(app),
+            notification = notificationService,
+            notificationFactory = { rootScope, _, _ ->
+                AndroidNotificationService(app, liveUpdates).also { driver ->
+                    rootScope.effect { driver.close() }
+                }
+            },
+            eventDedup = PushRuntimeBridge.dedup,
+            configMigrations = AndroidConfigMigrations.all(),
+            mainDispatcher = mainDispatcher,
+            ioDispatcher = ioDispatcher,
+            onScopeError = { err, ctx -> Log.w(TAG, "Scope cleanup error ($ctx): ${err.message}", err) },
+            onConfigError = { err, ctx -> Log.w("AAv3Config", "LocalConfig error ($ctx): ${err.message}", err) },
+            tunnelPoolFactory = ::buildAndroidTunnelPool,
+            subscriptionUsageFetcher = { deviceId, agentId, refresh ->
+                val boundAccount = accountScope
+                val res = settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
+                if (!boundAccount.isDisposed) {
+                    runCatching {
+                        boundAccount.launch { settingsPreferences.recordAgentUsageSupport(deviceId, agentId, res.supported) }
+                    }
+                }
+                res
+            },
+        ),
+    ).also { AndroidConfigMigrations.migrateLegacyDraftsIfNeeded(app, it.localConfig) }
+
+    // ── Thin delegations to `kernel` (single Core SSOT) ──
+    val appScope: Scope get() = kernel.appScope
+    val scope: CoroutineScope get() = kernel.appScope.coroutineScope
+    internal val ioScope: CoroutineScope get() = kernel.ioScope.coroutineScope
+    val accountScope: Scope get() = kernel.accountScope
+    val conversationScope: Scope? get() = conversationRuntime.conversationScope
+    val peripheralServices: MountedPeripheralServices get() = kernel.peripherals
+    val notificationService: NotificationService get() = kernel.peripherals.notification
+    val localConfigService: LocalConfigDomain get() = kernel.localConfig
+    val composerDraftStore: ComposerDraftStore get() = kernel.draftStore
+    val currentAccountConfig: LocalConfigDomain get() = kernel.currentAccountConfig
+    val identityStore: ClientIdentityStore get() = kernel.identityStore
+    val auth: AuthSession get() = kernel.auth
+    val accountSessionService: AccountSessionService get() = kernel.accountSession
+    val control: ControlPlaneClient get() = kernel.control
+    val lanPeerStore: LanPeerStore get() = kernel.lanStore
+    val lanHttpClient: LanHttpClient get() = kernel.lanHttpClient
+    val lanProber: LanEndpointProber get() = kernel.lanProber
+    val lanPairingCoordinator: LanPairingCoordinator get() = kernel.lanPairing
+    var trustStore: TrustStore
+        get() = kernel.trustStore
+        internal set(value) { kernel.replaceTrustStore(value) }
+    val deviceTrustService: DeviceTrustDomain get() = kernel.deviceTrust
+    val sasCoordinator: SasPairingCoordinator get() = kernel.sasPairing
+    var tunnelPool: DeviceTunnelPool
+        get() = kernel.tunnels
+        internal set(value) { kernel.replaceTunnelPool(value) }
+    val deviceTopologyService: DeviceTopologyService get() = kernel.deviceTopology
+    val workspaceSyncService: WorkspaceSyncDomain get() = kernel.workspaceSync
+    val conversationSyncService: ConversationSyncDomain get() = kernel.conversationSync
+    val coreDomains: MountedCoreDomains get() = kernel.domains
+    var subscriptionUsageStore: SubscriptionUsageStore
+        get() = kernel.subscriptionUsageStore
+        internal set(value) { kernel.replaceSubscriptionUsageStore(value) }
+
+    internal var cacheHydrationJob: Job? = null
 
     val telemetry = AndroidTelemetryHost(
         app = app,
@@ -255,33 +282,12 @@ class AppState(
     )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
-    internal fun accountCacheStoreFor(scopeKey: String): CacheStore =
-        peripheralServices.cacheStorage
-            .forNamespace(CacheStorageKeyValidator.accountNamespace(scopeKey))
-            .asCacheStore()
-
-    internal var accountCacheStore: CacheStore = accountCacheStoreFor(auth.accountScopeKey())
-    var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
-        internal set
-    val deviceTrustService: DeviceTrustDomain = DeviceTrustService(trustStore)
+    internal var accountCacheStore: CacheStore = kernel.accountCacheStore(auth.accountScopeKey())
     @Volatile
     var cache: LocalCache = LocalCache(accountCacheStore)
         internal set
-    private val detachedUsageScopeContainer: Scope = appScope.fork("usage", dispatcher = ioDispatcher)
     private val settingsPreferences = SettingsPreferencesCoordinator(this, ioDispatcher)
-    var subscriptionUsageStore: SubscriptionUsageStore =
-        settingsPreferences.createSubscriptionUsageStore(detachedUsageScopeContainer, accountCacheStore)
-        internal set
-
-    val control = ControlPlaneClient(auth, peripheralServices.clock, appScope, ioDispatcher = ioDispatcher) { force ->
-        accountSessionService.validAccessToken(forceRefresh = force)
-    }
     private val accountLifecycleCoordinator = AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
-    val lanPeerStore = LanPeerStore(secureStore, peripheralServices.clock)
-    val lanHttpClient = LanHttpClient(OkHttpService.directLan(ioDispatcher = ioDispatcher), peripheralServices.clock)
-    val lanProber = LanEndpointProber(lanHttpClient)
-    private val lanMeshHttpClient = OkHttpService.defaultDirectLanMeshOkHttpClient()
-    val lanPairingCoordinator = LanPairingCoordinator(lanHttpClient, lanProber, identityStore, peripheralServices.clock)
 
     internal val lanTopology: LanTopologyController = LanTopologyController(AppStateLanTopologyHost(this))
     private val deviceTopology: DeviceTopologyCoordinator = DeviceTopologyCoordinator(this, ioDispatcher)
@@ -329,24 +335,18 @@ class AppState(
         onCopyToClipboard = ::copyToClipboard,
     )
 
-    private fun currentUserDisplayName(): String? =
-        auth.currentUser?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: auth.currentUser?.label
-
-    internal fun createDeviceTunnelPool(
-        targetTrustStore: TrustStore,
-        boundAccountScope: Scope,
-    ): DeviceTunnelPool = DeviceTunnelPool(
-        issuer = control,
-        trustStore = targetTrustStore,
-        identityStore = identityStore,
-        clock = peripheralServices.clock,
-        ownerScope = boundAccountScope,
-        ioDispatcher = ioDispatcher,
-        userDisplayNameProvider = ::currentUserDisplayName,
+    private fun buildAndroidTunnelPool(req: AppKernelTunnelPoolRequest): DeviceTunnelPool = DeviceTunnelPool(
+        issuer = req.issuer,
+        trustStore = req.trustStore,
+        identityStore = req.identityStore,
+        clock = req.clock,
+        ownerScope = req.ownerScope,
+        ioDispatcher = req.ioDispatcher,
+        userDisplayNameProvider = req.userDisplayNameProvider,
         lanRouteResolver = ScopedLanDeviceRouteResolver(
-            boundAccountScope = boundAccountScope,
-            resolveRoute = lanTopology::resolveRoute,
-            currentPeerScope = lanTopology::currentPeerScope,
+            boundAccountScope = req.ownerScope,
+            resolveRoute = { id -> lanTopology.resolveRoute(id) },
+            currentPeerScope = { id -> lanTopology.currentPeerScope(id) },
             onConnected = { peerId, endpoint, latencyMs, hello, opened, expectedScope ->
                 lanTopology.handleDirectLanConnected(
                     peerDeviceId = peerId,
@@ -366,8 +366,8 @@ class AppState(
                 )
             },
         ),
-        lanHttpClient = lanHttpClient,
-        lanProber = lanProber,
+        lanHttpClient = req.lanHttpClient,
+        lanProber = req.lanProber,
         lanMeshHttpClient = lanMeshHttpClient,
         onConnectionResult = { conn, outcome, latencyMs, err ->
             if (!debugDemoActive) {
@@ -376,19 +376,6 @@ class AppState(
         },
     )
 
-    @Volatile
-    var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore, accountScope)
-        internal set
-    val deviceTopologyService = DeviceTopologyService(appScope, accountSessionService) { tunnelPool.deviceRpc(it) }
-    val workspaceSyncService: WorkspaceSyncDomain =
-        WorkspaceSyncService(appScope, accountSessionService, deviceTopologyService, peripheralServices.clock)
-    val conversationSyncService: ConversationSyncDomain =
-        ConversationSyncService(appScope, accountSessionService, peripheralServices.clock)
-    val coreDomains = mountCoreDomainServices(
-        appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService, localConfigService,
-    )
-    var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore, peripheralServices.clock)
-        internal set
     var attachmentTransfer: AttachmentTransferService = AttachmentTransferService(
         auth = auth,
         tunnels = tunnelPool,
@@ -1500,9 +1487,6 @@ class AppState(
         refresh: Boolean = false,
     ): dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse =
         settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
-
-    internal fun createSubscriptionUsageStore(store: dev.agentsanywhere.v3.core.cache.CacheStore): SubscriptionUsageStore =
-        settingsPreferences.createSubscriptionUsageStore(detachedUsageScopeContainer, store)
 
     internal fun observeSubscriptionUsageStore() = settingsPreferences.observeSubscriptionUsageStore()
 

@@ -8,13 +8,10 @@ import dev.agentsanywhere.v3.core.auth.AccountLifecycleSnapshot
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
-import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.AttachmentTransferService
 import dev.agentsanywhere.v3.core.scope.Scope
-import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
-import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.PushRuntimeBridge
@@ -63,7 +60,7 @@ internal class AppStateAccountLifecycleHost(
         state.resetTransientControllersForScopeRotation()
 
     override fun onEnterSignedOutWorkspace(accountScope: Scope) {
-        state.localConfigService.unbindAccountScope()
+        state.kernel.unbindAccountConfig()
         state.probedWebOriginServerUrl = null
         state.serverWebOrigin = null
         state.keepAliveTimedOut = false
@@ -109,7 +106,7 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterCloudPendingWorkspace(accountScope: Scope) {
-        state.localConfigService.unbindAccountScope()
+        state.kernel.unbindAccountConfig()
         state.bridgeCoordinator.cancelAllActiveStreams()
         state.cloudDevices = emptyList()
         state.lanDirectPeers = emptyList()
@@ -123,26 +120,15 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterSignedInWorkspace(accountKey: String, accountScope: Scope) {
-        state.localConfigService.bindAccountScope(accountKey, accountScope)
         state.bridgeCoordinator.cancelAllActiveStreams()
-        state.accountCacheStore = state.accountCacheStoreFor(accountKey)
-        state.trustStore = TrustStore(state.secureStore, accountKey)
-        state.deviceTrustService.replaceTrustStore(state.trustStore)
-        state.cache = LocalCache(state.accountCacheStore)
-        val previousPool = state.tunnelPool
-        val newTunnelPool = state.createDeviceTunnelPool(state.trustStore, accountScope)
-        state.tunnelPool = newTunnelPool
-        if (previousPool !== newTunnelPool) {
-            state.ioScope.launch { previousPool.closeAll() }
-        }
-        accountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
-        state.wireTunnelPoolRevocation()
-        state.sasCoordinator = SasPairingCoordinator(
-            state.control,
-            state.identityStore,
-            state.trustStore,
-            state.peripheralServices.clock,
+        val resources = state.kernel.bindAccountResources(
+            accountId = accountKey,
+            accountScopeKey = accountKey,
+            accountScope = accountScope,
         )
+        state.accountCacheStore = resources.cacheStore
+        state.cache = resources.cache
+        state.wireTunnelPoolRevocation()
         state.attachmentTransfer = AttachmentTransferService(
             auth = state.auth,
             tunnels = state.tunnelPool,
@@ -151,7 +137,6 @@ internal class AppStateAccountLifecycleHost(
             ownerScope = accountScope,
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
-        state.subscriptionUsageStore = state.createSubscriptionUsageStore(state.accountCacheStore)
         state.observeSubscriptionUsageStore()
         state.deviceInfoById = emptyMap()
         state.deviceUsageSupportedAgents = emptyMap()
@@ -217,28 +202,17 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterLanWorkspace(accountScope: Scope) {
-        state.localConfigService.unbindAccountScope()
         state.projectsStore.switchAccount(AppState.LAN_ONLY_CACHE_SCOPE)
         state.projectsByDevice = state.projectsStore.snapshotMap()
         state.sessionMetaMutations.resetAll()
-        state.accountCacheStore = state.accountCacheStoreFor(AppState.LAN_ONLY_CACHE_SCOPE)
-        state.trustStore = TrustStore(state.secureStore, AppState.LAN_ONLY_CACHE_SCOPE)
-        state.deviceTrustService.replaceTrustStore(state.trustStore)
-        state.cache = LocalCache(state.accountCacheStore).also { it.purgeLegacySnapshots() }
-        val previousPool = state.tunnelPool
-        val newTunnelPool = state.createDeviceTunnelPool(state.trustStore, accountScope)
-        state.tunnelPool = newTunnelPool
-        if (previousPool !== newTunnelPool) {
-            state.ioScope.launch { previousPool.closeAll() }
-        }
-        accountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
-        state.wireTunnelPoolRevocation()
-        state.sasCoordinator = SasPairingCoordinator(
-            state.control,
-            state.identityStore,
-            state.trustStore,
-            state.peripheralServices.clock,
+        val resources = state.kernel.bindAccountResources(
+            accountId = null,
+            accountScopeKey = AppState.LAN_ONLY_CACHE_SCOPE,
+            accountScope = accountScope,
         )
+        state.accountCacheStore = resources.cacheStore
+        state.cache = resources.cache.also { it.purgeLegacySnapshots() }
+        state.wireTunnelPoolRevocation()
         state.attachmentTransfer = AttachmentTransferService(
             auth = state.auth,
             tunnels = state.tunnelPool,
@@ -247,7 +221,6 @@ internal class AppStateAccountLifecycleHost(
             ownerScope = accountScope,
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
-        state.subscriptionUsageStore = state.createSubscriptionUsageStore(state.accountCacheStore)
         state.observeSubscriptionUsageStore()
         state.wireMainBridge()
 
