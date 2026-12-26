@@ -13,14 +13,14 @@ import UIKit
 @MainActor
 final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
     private weak var presenter: UIViewController?
-    private let model: AppModel
+    private let tunnels: DeviceTunnelPool
     private var quickLookFileURL: URL?
     private var activeToastHost: UIHostingController<ToastCapsuleView>?
     private var activeToastDismissWorkItem: DispatchWorkItem?
 
-    init(presenter: UIViewController, model: AppModel) {
+    init(presenter: UIViewController, tunnels: DeviceTunnelPool) {
         self.presenter = presenter
-        self.model = model
+        self.tunnels = tunnels
         super.init()
     }
 
@@ -39,7 +39,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                let device = try await self.tunnels.deviceClient(for: deviceID)
                 var assembled = Data()
                 var offset = 0
                 for _ in 0..<128 {
@@ -145,7 +145,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
             }
 
             do {
-                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                let device = try await self.tunnels.deviceClient(for: deviceID)
                 let safeName = Self.sanitizeDownloadFilename(suggestedFilename, fallbackPath: normalizedPath)
                 var offset = 0
                 var totalWritten = 0
@@ -254,7 +254,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
             dataBase64: dataBase64,
             deviceID: deviceID,
             path: path,
-            tunnels: model.tunnels
+            tunnels: tunnels
         )
         presenter?.present(viewer, animated: true)
     }

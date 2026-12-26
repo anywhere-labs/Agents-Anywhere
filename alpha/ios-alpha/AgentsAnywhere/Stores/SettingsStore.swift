@@ -10,6 +10,13 @@ import Foundation
 import SwiftUI
 import UIKit
 
+typealias AppAppearance = AAClientCore.AppAppearance
+typealias ChatFontSize = AAClientCore.ChatFontSize
+typealias ChatStepDetail = AAClientCore.ChatStepDetail
+typealias SendWhileRunningMode = AAClientCore.SendWhileRunningMode
+typealias NewSessionComposerPlacement = AAClientCore.NewSessionComposerPlacement
+typealias SettingsStore = AAClientCore.SettingsStore
+
 extension AppAppearance {
     var colorScheme: ColorScheme? {
         switch self {

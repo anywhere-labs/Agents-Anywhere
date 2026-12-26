@@ -5,7 +5,7 @@
 // 1:1 mirror of Android `:core/services/DomainServices.kt`.
 //
 // ## Injection & Resolution Guide
-// - **App root composition (`AppModel` / `AppState`)**: constructs concrete Layer 4 services
+// - **App root composition (`AppKernel` / `AppShellAssembly`)**: constructs concrete Layer 4 services
 //   (`WorkspaceSyncService`, `ConversationSyncService`, `DeviceTrustService`,
 //   `BridgeTransportDispatcher`, `LocalConfigService`), mounts them once onto `appScope` (or
 //   `bridgeScope`) via `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`,

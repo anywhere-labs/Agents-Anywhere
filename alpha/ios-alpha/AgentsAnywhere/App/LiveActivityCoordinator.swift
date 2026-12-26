@@ -215,7 +215,7 @@ final class LiveActivityCoordinator {
     }
 
     /// Returns `true` when this coordinator JUST expanded the Dynamic Island for the same session
-    /// & notification kind (within 12s), allowing `AppModel` to suppress duplicate local banners
+    /// & notification kind (within 12s), allowing `NotificationPolicyEngine` to suppress duplicate local banners
     /// without dropping alerts for sessions not covered by an island expansion.
     func didAlertOnIslandRecently(
         deviceID: String,
@@ -429,7 +429,7 @@ final class LiveActivityCoordinator {
     }
 
     /// Synchronizes Live Activity state from the currently active `ConversationModel` (rich tool/todo/approval data)
-    /// together with background running/waiting sessions from `AppModel.mergedSessions`.
+    /// together with background running/waiting sessions from `WorkspaceStore.mergedSessions`.
     func sync(
         enabled: Bool,
         isSignedIn: Bool = true,

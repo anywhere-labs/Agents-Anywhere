@@ -6,6 +6,8 @@
 import AAClientCore
 import Foundation
 
+typealias ConversationStore = AAClientCore.ConversationStore
+
 @MainActor
 extension ConversationStore {
     var observedConversation: ConversationModel? {

@@ -279,7 +279,7 @@ struct UiStoresTests {
             weakSettings = h.settings
             weakConversation = h.conversation
 
-            // Wire cross-store callbacks using the exact weak-capture pattern used by AppModel.
+            // Wire cross-store callbacks using the exact weak-capture pattern used by AppShellAssembly.
             let nav = h.navigation
             let ws = h.workspace
             let st = h.settings

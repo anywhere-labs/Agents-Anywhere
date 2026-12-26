@@ -6,7 +6,8 @@ import SwiftUI
 import UIKit
 
 struct AddDeviceGuideSheet: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
@@ -14,7 +15,7 @@ struct AddDeviceGuideSheet: View {
     @State private var shareLinkError: String?
 
     private var unpairedEncryptedDevices: [ListDevicesResponseDeviceRecord] {
-        model.devices.filter { $0.modeHint == "encrypted" && !model.isDevicePaired($0.id) }
+        workspace.devices.filter { $0.modeHint == "encrypted" && !workspace.isDevicePaired($0.id) }
     }
 
     var body: some View {
@@ -37,7 +38,7 @@ struct AddDeviceGuideSheet: View {
                                 ) {
                                     dismiss()
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                        model.pairingDeviceTarget = device
+                                        navigation.pairingDeviceTarget = device
                                     }
                                 }
                             }
@@ -94,7 +95,7 @@ struct AddDeviceGuideSheet: View {
                                 shareLinkError = nil
                                 dismiss()
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                    model.pendingShareInvite = parsed
+                                    navigation.pendingShareInvite = parsed
                                 }
                             } else {
                                 shareLinkError = "无法识别邀请链接，请确认已复制完整的 /share/accept 链接。"
@@ -111,15 +112,15 @@ struct AddDeviceGuideSheet: View {
                         Text("在 macOS、Windows 或 Linux 上安装 Agents Anywhere Desktop，使用同一服务器地址登录当前账号，设备会自动出现在侧栏。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        if !model.serverURLText.isEmpty {
+                        if !workspace.serverURLText.isEmpty {
                             HStack(spacing: 8) {
-                                Text(model.serverURLText)
+                                Text(workspace.serverURLText)
                                     .font(.system(.footnote, design: .monospaced))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Spacer()
                                 Button("复制", appSymbol: "doc.on.doc") {
-                                    UIPasteboard.general.string = model.serverURLText
+                                    UIPasteboard.general.string = workspace.serverURLText
                                 }
                                 .font(.footnote.weight(.medium))
                             }
@@ -140,9 +141,9 @@ struct AddDeviceGuideSheet: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
-                        let cmd = model.serverURLText.isEmpty
+                        let cmd = workspace.serverURLText.isEmpty
                             ? "anywhere-cli login"
-                            : "anywhere-cli login --server \(model.serverURLText)"
+                            : "anywhere-cli login --server \(workspace.serverURLText)"
                         HStack(spacing: 10) {
                             Text(cmd)
                                 .font(.system(.footnote, design: .monospaced))
@@ -180,7 +181,8 @@ struct AddDeviceGuideSheet: View {
 /// Never trusts server-relayed approval status as proof of trust; pins `device_pub` only on human confirmation
 /// and verifies the real `Noise_IK` handshake before completing.
 struct SASPairingView: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     let device: ListDevicesResponseDeviceRecord
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -309,9 +311,9 @@ struct SASPairingView: View {
                         .foregroundStyle(.green)
                 }
                 AppGlassButton("进入设备", systemImage: "arrow.right", style: .prominent) {
-                    model.destination = .device(deviceID: device.id)
-                    model.syncDeviceSessionWatchers()
-                    model.refreshSessionLists()
+                    navigation.destination = .device(deviceID: device.id)
+                    workspace.syncDeviceSessionWatchers()
+                    workspace.refreshSessionLists()
                     dismiss()
                 }
             }
@@ -341,7 +343,7 @@ struct SASPairingView: View {
         phase = .waitingForAllow
         task = Task {
             do {
-                let challenge = try await model.pairing.requestChallenge(
+                let challenge = try await workspace.kernel.sasPairing.requestChallenge(
                     deviceID: device.id,
                     clientLabel: UIDevice.current.name
                 )
@@ -359,10 +361,10 @@ struct SASPairingView: View {
         phase = .verifyingHandshake(challenge)
         task = Task {
             do {
-                _ = try await model.pairing.confirmAndPin(challenge: challenge, deviceNameHint: device.name)
+                _ = try await workspace.kernel.sasPairing.confirmAndPin(challenge: challenge, deviceNameHint: device.name)
                 for _ in 0..<60 {
                     try Task.checkCancellation()
-                    let status = try await model.pairing.pollDeviceApprovalStatus(
+                    let status = try await workspace.kernel.sasPairing.pollDeviceApprovalStatus(
                         deviceID: device.id,
                         pairingID: challenge.pairingID
                     )
@@ -371,15 +373,15 @@ struct SASPairingView: View {
                     }
                     try await Task.sleep(for: .seconds(1))
                 }
-                _ = try await model.tunnels.verifyPairedConnection(deviceID: device.id)
-                model.notifyTrustStateChanged()
+                _ = try await workspace.kernel.tunnels.verifyPairedConnection(deviceID: device.id)
+                workspace.notifyTrustStateChanged()
                 if !device.isShared {
-                    Task { await model.refreshCloudRelayedPeers(hostDeviceID: device.id) }
+                    Task { await workspace.refreshCloudRelayedPeers(hostDeviceID: device.id) }
                 }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 phase = .paired
             } catch {
-                await model.removeDevicePairing(device.id)
+                await workspace.removeDevicePairing(device.id)
                 if !Task.isCancelled {
                     phase = .failed(error.localizedDescription)
                 }

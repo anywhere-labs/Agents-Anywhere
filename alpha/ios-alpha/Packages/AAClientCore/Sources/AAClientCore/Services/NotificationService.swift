@@ -178,7 +178,7 @@ public protocol PushTokenPublishing: Sendable {
 }
 
 /// Optional app-shell Live Activity binding capability conformed to by `NotificationService`
-/// drivers (`IOSNotificationService`, `FakeNotificationService`) so `AppModel` can bind its
+/// drivers (`IOSNotificationService`, `FakeNotificationService`) so `AppShellAssembly` can bind its
 /// Live Activity synchronization handler without downcasting to a concrete platform driver.
 public protocol LiveActivitySyncBinding: Sendable {
     func bindLiveActivitySyncHandler(

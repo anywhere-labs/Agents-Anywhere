@@ -99,7 +99,8 @@ private enum LanDeviceCopy {
 // MARK: - General Section for LAN Devices (`设备设置 › 通用`)
 
 struct LanDeviceGeneralView: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     let deviceID: String
     let onRemoved: () -> Void
     var onOpenHostLanSettings: ((String) -> Void)? = nil
@@ -110,15 +111,15 @@ struct LanDeviceGeneralView: View {
     @State private var confirmsRemove = false
 
     private var connectionKind: DeviceConnectionKind {
-        model.deviceConnectionKind(deviceID)
+        workspace.deviceConnectionKind(deviceID)
     }
 
     private var device: ListDevicesResponseDeviceRecord? {
-        model.devices.first(where: { $0.id == deviceID })
+        workspace.devices.first(where: { $0.id == deviceID })
     }
 
     private var deviceName: String {
-        model.resolveDeviceDisplayName(deviceID: deviceID)
+        workspace.resolveDeviceDisplayName(deviceID: deviceID)
     }
 
     private var activeSwatch: DevicePalette.Swatch {
@@ -287,7 +288,7 @@ struct LanDeviceGeneralView: View {
             Button(LanDeviceCopy.cancel, role: .cancel) {}
             Button(LanDeviceCopy.disconnect, role: .destructive) {
                 Task {
-                    await model.disconnectLanPrimaryHost()
+                    await workspace.disconnectLanPrimaryHost()
                     onRemoved()
                 }
             }
@@ -314,7 +315,7 @@ struct LanDeviceGeneralView: View {
                     Button {
                         guard canEdit else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        Task { try? await model.setDeviceColor(deviceID: deviceID, color: swatch.id) }
+                        Task { try? await workspace.setDeviceColor(deviceID: deviceID, color: swatch.id) }
                     } label: {
                         ZStack {
                             Circle()
@@ -340,7 +341,7 @@ struct LanDeviceGeneralView: View {
             if device?.color != nil && canEdit {
                 Button(LanDeviceCopy.resetDefaultColor) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { try? await model.setDeviceColor(deviceID: deviceID, color: nil) }
+                    Task { try? await workspace.setDeviceColor(deviceID: deviceID, color: nil) }
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -357,10 +358,10 @@ struct LanDeviceGeneralView: View {
         Task {
             defer { isSavingName = false }
             do {
-                try await model.renameDevice(deviceID: deviceID, name: trimmed)
-                model.showToast(LanDeviceCopy.nameUpdatedToast, tone: "success")
+                try await workspace.renameDevice(deviceID: deviceID, name: trimmed)
+                navigation.showToast(LanDeviceCopy.nameUpdatedToast, tone: "success")
             } catch {
-                model.showToast(error.localizedDescription, tone: "error")
+                navigation.showToast(error.localizedDescription, tone: "error")
             }
         }
     }
@@ -378,7 +379,7 @@ struct LanDeviceGeneralView: View {
 // MARK: - 1-Hop Relayed Device Chain View (`设备设置 › 中转链路`)
 
 struct LanRelayedConnectionSettingsView: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
     let deviceID: String
     let onOpenJumpHost: (String) -> Void
     var onOpenHostLanSettings: ((String) -> Void)? = nil
@@ -387,7 +388,7 @@ struct LanRelayedConnectionSettingsView: View {
     @State private var isRefreshing = false
 
     private var relayedState: (meta: LanRelayedDeviceMeta, isHostOnline: Bool)? {
-        if case .lanRelayed(let meta, let isHostOnline) = model.deviceConnectionKind(deviceID) {
+        if case .lanRelayed(let meta, let isHostOnline) = workspace.deviceConnectionKind(deviceID) {
             return (meta, isHostOnline)
         }
         return nil
@@ -573,9 +574,9 @@ struct LanRelayedConnectionSettingsView: View {
         Task {
             defer { isRefreshing = false }
             if meta.viaCloud {
-                await model.refreshCloudRelayedPeers(hostDeviceID: meta.relayHostDeviceID)
+                await workspace.refreshCloudRelayedPeers(hostDeviceID: meta.relayHostDeviceID)
             } else {
-                await model.refreshLanDirectDevice(deviceID: meta.relayHostDeviceID)
+                await workspace.refreshLanDirectDevice(deviceID: meta.relayHostDeviceID)
             }
         }
     }

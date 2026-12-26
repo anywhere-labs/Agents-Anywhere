@@ -12,7 +12,7 @@ struct ArchitectureRatchetTests {
     private static let newFileMaxLines = 1000
 
     private static let legacyCeilings: [String: Int] = [
-        "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2820,
+        "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2660,
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": 2300,
         "Packages/AAClientCore/Sources/AAClientCore/Push/LiveActivityModels.swift": 2280,
         "AgentsAnywhere/Web/WebViewPool.swift": 2250,
@@ -24,7 +24,7 @@ struct ArchitectureRatchetTests {
         "AgentsAnywhere/Views/DeviceSettingsSheet.swift": 1650,
         "AgentsAnywhere/Conversation/ConversationChrome.swift": 1620,
         "Packages/AAClientCore/Sources/AAClientCore/Mesh/DeviceTunnelPool.swift": 1410,
-        "AgentsAnywhere/Conversation/ConversationModel.swift": 1315,
+        "AgentsAnywhere/Conversation/ConversationModel.swift": 1230,
         "AgentsAnywhere/Conversation/Composer/ModelAndThinkingSheet.swift": 1270,
         "AgentsAnywhere/Views/LanConnectSheet.swift": 1250,
         "AgentsAnywhere/Views/SignInView.swift": 1050,
@@ -245,7 +245,7 @@ struct ArchitectureRatchetTests {
         #expect(violations.isEmpty, "iOS DomainServices contract guard violated:\n\(violations.joined(separator: "\n"))")
     }
 
-    @Test("LocalConfigService boundary holds: zero UserDefaults in AAClientCore and AppModel/views")
+    @Test("LocalConfigService boundary holds: zero UserDefaults in AAClientCore and AppShellAssembly/views")
     func localConfigMigrationBoundaryHolds() throws {
         let root = Self.iosProjectRoot()
         let fm = FileManager.default
@@ -649,9 +649,10 @@ struct ArchitectureRatchetTests {
         )
     }
 
-    /// Wave A Boundary Gate: `AgentsAnywhere/App/AppModel*.swift`, `AgentsAnywhere/Views/**`, and
-    /// all non-driver app files must NEVER import `Network` or touch `NWPathMonitor`, `NWBrowser`,
-    /// or `LanBonjourBrowser` directly — route through Layer 2 `AppRuntimeService` & `LanDiscoveryService`.
+    /// Wave A Boundary Gate: `AgentsAnywhere/App/AppShellAssembly.swift`, `AgentsAnywhere/Stores/**`,
+    /// `AgentsAnywhere/Views/**`, and all non-driver app files must NEVER import `Network` or touch
+    /// `NWPathMonitor`, `NWBrowser`, or `LanBonjourBrowser` directly — route through Layer 2
+    /// `AppRuntimeService` & `LanDiscoveryService`.
     @Test("Wave A: iOS AppRuntimeService & LanDiscoveryService boundary holds")
     func appRuntimeAndLanDiscoveryBoundaryHolds() throws {
         let root = Self.iosProjectRoot()
@@ -733,7 +734,7 @@ struct ArchitectureRatchetTests {
                     observedLifecycleReportingProtocol = true
                 }
             }
-            if (rel.hasPrefix("AgentsAnywhere/App/AppModel") || rel.hasPrefix("AgentsAnywhere/Stores/"))
+            if (rel == "AgentsAnywhere/App/AppShellAssembly.swift" || rel.hasPrefix("AgentsAnywhere/Stores/"))
                 && matches(forbiddenRuntimeDowncastRegex, in: stripped)
             {
                 violations.append(
@@ -797,9 +798,9 @@ struct ArchitectureRatchetTests {
         )
     }
 
-    /// Wave B-1 Boundary Gate: `AgentsAnywhere/App/AppModel*.swift` must never call legacy
-    /// `LocalCache.forAccount(...)` or `FileSubscriptionUsagePersistence(...)` bypassing Layer 2
-    /// `PeripheralKeys.cacheStorage` / `FileCacheStorageService`.
+    /// Wave B-1 Boundary Gate: `AgentsAnywhere/App/AppShellAssembly.swift` and `AgentsAnywhere/Stores/**`
+    /// must never call legacy `LocalCache.forAccount(...)` or `FileSubscriptionUsagePersistence(...)`
+    /// bypassing Layer 2 `PeripheralKeys.cacheStorage` / `FileCacheStorageService`.
     @Test("Wave B-1: iOS CacheStorageService app-shell boundary holds")
     func cacheStorageBoundaryHolds() throws {
         let root = Self.iosProjectRoot()
@@ -836,7 +837,7 @@ struct ArchitectureRatchetTests {
 
         var violations: [String] = []
         var observedFileCacheDriver = false
-        var observedAppModelMount = false
+        var observedAssemblyMount = false
         var observedShellAccountResourcesEvent = false
 
         for (rel, url) in appFiles {
@@ -846,11 +847,11 @@ struct ArchitectureRatchetTests {
             {
                 observedFileCacheDriver = true
             }
-            if rel == "AgentsAnywhere/App/AppModel.swift" &&
+            if rel == "AgentsAnywhere/App/AppShellAssembly.swift" &&
                 stripped.contains("FileCacheStorageService()") &&
                 stripped.contains("cacheStorage: activeCacheStorage")
             {
-                observedAppModelMount = true
+                observedAssemblyMount = true
             }
             let ns = stripped as NSString
             if forbiddenLegacyCacheRegex.firstMatch(in: stripped, range: NSRange(location: 0, length: ns.length)) != nil {
@@ -870,7 +871,7 @@ struct ArchitectureRatchetTests {
             && workspaceStoreCore.contains("resources.subscriptionUsagePersistence")
 
         #expect(observedFileCacheDriver, "Guard must observe AgentsAnywhere/Data/FileCacheStorageService.swift")
-        #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting FileCacheStorageService")
+        #expect(observedAssemblyMount, "Guard must observe AppShellAssembly.swift mounting FileCacheStorageService")
         #expect(observedCoreAccountResources, "Guard must observe Core AccountLifecycleEngine binding isolated account cache resources")
         #expect(observedShellAccountResourcesEvent, "Guard must observe WorkspaceStore receiving BoundAccountResources from Core")
         #expect(
@@ -879,9 +880,10 @@ struct ArchitectureRatchetTests {
         )
     }
 
-    /// Wave B-2 Boundary Gate: `AgentsAnywhere/App/AppModel*.swift` and notification settings views
-    /// must NEVER import `UserNotifications` or call `UNUserNotificationCenter` directly, nor downcast
-    /// to concrete `IOSNotificationService` — route through Layer 2 `PeripheralKeys.notification`.
+    /// Wave B-2 Boundary Gate: `AgentsAnywhere/App/AppShellAssembly.swift`, `AgentsAnywhere/Stores/**`,
+    /// and notification settings views must NEVER import `UserNotifications` or call
+    /// `UNUserNotificationCenter` directly, nor downcast to concrete `IOSNotificationService` — route
+    /// through Layer 2 `PeripheralKeys.notification`.
     @Test("Wave B-2: iOS NotificationService app-shell boundary holds")
     func notificationServiceBoundaryHolds() throws {
         let root = Self.iosProjectRoot()
@@ -930,8 +932,8 @@ struct ArchitectureRatchetTests {
 
         var violations: [String] = []
         var observedDriver = false
-        var observedAppModelMount = false
-        var observedAppModelFileCount = 0
+        var observedAssemblyMount = false
+        var observedAssemblyOrStoreFileCount = 0
         var observedAuditedViewCount = 0
 
         for (rel, url) in appFiles {
@@ -942,24 +944,24 @@ struct ArchitectureRatchetTests {
             {
                 observedDriver = true
             }
-            if rel == "AgentsAnywhere/App/AppModel.swift" &&
+            if rel == "AgentsAnywhere/App/AppShellAssembly.swift" &&
                 stripped.contains("IOSNotificationService(") &&
                 stripped.contains("AppKernel(drivers:") &&
                 stripped.contains("LiveActivitySyncBinding")
             {
-                observedAppModelMount = true
+                observedAssemblyMount = true
             }
-            let isAppModelOrStoreFile = rel.hasPrefix("AgentsAnywhere/App/AppModel") || rel.hasPrefix("AgentsAnywhere/Stores/")
+            let isAssemblyOrStoreFile = (rel == "AgentsAnywhere/App/AppShellAssembly.swift") || rel.hasPrefix("AgentsAnywhere/Stores/")
             let isAuditedView = auditedViews.contains(rel)
-            if isAppModelOrStoreFile {
-                observedAppModelFileCount += 1
+            if isAssemblyOrStoreFile {
+                observedAssemblyOrStoreFileCount += 1
                 if stripped.contains("Task {") {
                     violations.append("\(rel): forbidden unmanaged `Task {` — bind notification/lifecycle tasks to appScope.launch / launchMainActor")
                 }
             }
             if isAuditedView { observedAuditedViewCount += 1 }
 
-            if isAppModelOrStoreFile || isAuditedView {
+            if isAssemblyOrStoreFile || isAuditedView {
                 if matches(importUserNotificationsRegex, in: stripped) {
                     violations.append("\(rel): forbidden `import UserNotifications` — route via PeripheralKeys.notification")
                 }
@@ -984,9 +986,9 @@ struct ArchitectureRatchetTests {
             && accountEngineText.contains("notificationService.setBadgeCount(0)")
 
         #expect(observedDriver, "Guard must observe AgentsAnywhere/App/IOSNotificationService.swift")
-        #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting IOSNotificationService and LiveActivitySyncBinding")
+        #expect(observedAssemblyMount, "Guard must observe AppShellAssembly.swift mounting IOSNotificationService and LiveActivitySyncBinding")
         #expect(observedCoreNotificationUsage, "Guard must observe Core NotificationPolicyEngine & AccountLifecycleEngine routing via NotificationService")
-        #expect(observedAppModelFileCount >= 5, "Guard must observe AppModel.swift + 4 AgentsAnywhere/Stores/*.swift files (non-vacuous check)")
+        #expect(observedAssemblyOrStoreFileCount >= 5, "Guard must observe AppShellAssembly.swift + 4 AgentsAnywhere/Stores/*.swift files (non-vacuous check)")
         #expect(observedAuditedViewCount == auditedViews.count, "Guard must observe audited notification settings views")
         #expect(
             violations.isEmpty,
@@ -994,16 +996,18 @@ struct ArchitectureRatchetTests {
         )
     }
 
-    /// Gate 5 (AppKernel Assembly & Shell Line-Count Ratchet Gate):
+    /// Gate 5 (AppKernel Assembly & Permanent `AppModel` Retirement Gate — Wave C-4b-1):
     /// - `Packages/AAClientCore/Sources/AAClientCore/Kernel/AppKernel.swift` MUST exist in
     ///   `AAClientCore` and be the SOLE production owner calling `mountPeripheralServices(...)`
     ///   and `mountCoreDomainServices(...)`.
-    /// - `AgentsAnywhere/**` app shell files (including `AppModel*.swift`) MUST NEVER directly
-    ///   call `mountPeripheralServices(`, `mountCoreDomainServices(`, `AccountSessionService(`,
-    ///   `DeviceTopologyService(`, `WorkspaceSyncService(`, or `ConversationSyncService(`.
-    /// - `AppModel.swift` line count MUST stay at or below the monotonically ratcheted ceiling
-    ///   (1,780 in Wave C-1, strictly below pre-Wave-C baseline 1,803; target ≤ 400 by Wave C-4).
-    @Test("Gate 5: iOS AppKernel assembly boundary and shell line-count ratchet hold")
+    /// - `AgentsAnywhere/**` app shell files MUST NEVER directly instantiate Core services/engines.
+    /// - `AgentsAnywhere/App/AppModel.swift` and all 7 `AppModel+*.swift` extensions MUST NOT EXIST,
+    ///   and no production Swift file may declare or reference `AppModel`.
+    /// - `AgentsAnywhere/App/AppShellAssembly.swift` MUST exist, construct `AppKernel(drivers:)`,
+    ///   MUST NOT be `@Observable`, and MUST remain ≤ 240 lines.
+    /// - All 4 Core UI Store files (+ 2 extensions) remain ≤ 500 lines and all 4 Shell Store
+    ///   extensions remain ≤ 400 lines.
+    @Test("Gate 5: iOS AppKernel assembly boundary, permanent AppModel retirement, and thin store ratchets hold")
     func appKernelAssemblyBoundaryHolds() throws {
         let root = Self.iosProjectRoot()
         let fm = FileManager.default
@@ -1013,7 +1017,7 @@ struct ArchitectureRatchetTests {
         let workspaceEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Sync/WorkspaceSyncEngine.swift"
         let accountLifecycleEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Auth/AccountLifecycleEngine.swift"
         let notificationEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationPolicyEngine.swift"
-        let appModelRel = "AgentsAnywhere/App/AppModel.swift"
+        let assemblyRel = "AgentsAnywhere/App/AppShellAssembly.swift"
         let requiredCoreStores = [
             "Packages/AAClientCore/Sources/AAClientCore/Stores/NavigationStore.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Stores/WorkspaceStore.swift",
@@ -1030,7 +1034,8 @@ struct ArchitectureRatchetTests {
             "AgentsAnywhere/Stores/SettingsStore.swift",
             "AgentsAnywhere/Stores/ConversationStore.swift",
         ]
-        let retiredAppModelExtensions = [
+        let retiredAppModelFiles = [
+            "AgentsAnywhere/App/AppModel.swift",
             "AgentsAnywhere/App/AppModel+AccountLifecycle.swift",
             "AgentsAnywhere/App/AppModel+Notifications.swift",
             "AgentsAnywhere/App/AppModel+LAN.swift",
@@ -1045,26 +1050,39 @@ struct ArchitectureRatchetTests {
         let workspaceEngineURL = root.appendingPathComponent(workspaceEngineRel)
         let accountLifecycleEngineURL = root.appendingPathComponent(accountLifecycleEngineRel)
         let notificationEngineURL = root.appendingPathComponent(notificationEngineRel)
-        let appModelURL = root.appendingPathComponent(appModelRel)
+        let assemblyURL = root.appendingPathComponent(assemblyRel)
         #expect(fm.fileExists(atPath: kernelURL.path), "Gate 5 requires pure Core AppKernel at \(kernelRel)")
         #expect(fm.fileExists(atPath: snapshotHubURL.path), "Gate 5 (Wave C-3a) requires shared Layer 1 ScopedSnapshotHub at \(snapshotHubRel)")
         #expect(fm.fileExists(atPath: lanEngineURL.path), "Gate 5 (Wave C-2) requires pure Core LanTopologyEngine at \(lanEngineRel)")
         #expect(fm.fileExists(atPath: workspaceEngineURL.path), "Gate 5 (Wave C-3a) requires pure Core WorkspaceSyncEngine at \(workspaceEngineRel)")
         #expect(fm.fileExists(atPath: accountLifecycleEngineURL.path), "Gate 5 (Wave C-3b) requires pure Core AccountLifecycleEngine at \(accountLifecycleEngineRel)")
         #expect(fm.fileExists(atPath: notificationEngineURL.path), "Gate 5 (Wave C-3b) requires pure Core NotificationPolicyEngine at \(notificationEngineRel)")
-        #expect(fm.fileExists(atPath: appModelURL.path), "Expected AppModel.swift at \(appModelRel)")
-        for storeRel in requiredCoreStores + requiredCoreStoreExtensions + requiredShellStores {
+        #expect(fm.fileExists(atPath: assemblyURL.path), "Gate 5 (Wave C-4b-1) requires minimal composition root at \(assemblyRel)")
+        for storeRel in requiredCoreStores + requiredCoreStoreExtensions {
             let storeURL = root.appendingPathComponent(storeRel)
-            #expect(fm.fileExists(atPath: storeURL.path), "Gate 5 (Wave C-4a) requires thin UI Store at \(storeRel)")
+            #expect(fm.fileExists(atPath: storeURL.path), "Gate 5 (Wave C-4b-1) requires thin Core UI Store at \(storeRel)")
             let storeLines = try String(contentsOf: storeURL, encoding: .utf8)
                 .split(separator: "\n", omittingEmptySubsequences: false).count
             #expect(
                 storeLines <= 500,
-                "Gate 5 (Wave C-4a): \(storeRel) (\(storeLines) lines) exceeds thin UI Store ceiling of 500"
+                "Gate 5 (Wave C-4b-1): \(storeRel) (\(storeLines) lines) exceeds thin Core UI Store ceiling of 500"
             )
         }
-        for retiredRel in retiredAppModelExtensions {
-            #expect(!fm.fileExists(atPath: root.appendingPathComponent(retiredRel).path), "Gate 5 (Wave C-4a): retired AppModel extension must not reappear: \(retiredRel)")
+        for storeRel in requiredShellStores {
+            let storeURL = root.appendingPathComponent(storeRel)
+            #expect(fm.fileExists(atPath: storeURL.path), "Gate 5 (Wave C-4b-1) requires thin Shell Store extension at \(storeRel)")
+            let storeLines = try String(contentsOf: storeURL, encoding: .utf8)
+                .split(separator: "\n", omittingEmptySubsequences: false).count
+            #expect(
+                storeLines <= 400,
+                "Gate 5 (Wave C-4b-1): \(storeRel) (\(storeLines) lines) exceeds thin Shell Store extension ceiling of 400"
+            )
+        }
+        for retiredRel in retiredAppModelFiles {
+            #expect(
+                !fm.fileExists(atPath: root.appendingPathComponent(retiredRel).path),
+                "Gate 5 (Wave C-4b-1): permanently retired AppModel file must not reappear: \(retiredRel)"
+            )
         }
 
         let scanRoots = [
@@ -1120,6 +1138,15 @@ struct ArchitectureRatchetTests {
         let forbiddenMainThreadShortCircuitRegex = try NSRegularExpression(
             pattern: #"\bguard\s+Thread\.isMainThread\b"#
         )
+        let forbiddenAppModelDeclRegex = try NSRegularExpression(
+            pattern: #"\b(?:class|struct|actor|enum|typealias)\s+AppModel\b"#
+        )
+        let forbiddenAppModelIdentRegex = try NSRegularExpression(
+            pattern: #"\bAppModel\b"#
+        )
+        let forbiddenAssemblyObservableRegex = try NSRegularExpression(
+            pattern: #"@Observable\b"#
+        )
 
         func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
             let ns = text as NSString
@@ -1137,19 +1164,23 @@ struct ArchitectureRatchetTests {
         var observedWorkspaceUsesSnapshotHub = false
         var observedAccountLifecycleUsesSnapshotHub = false
         var observedNotificationUsesSnapshotHub = false
-        var observedAppModelKernelConstruction = false
+        var observedAssemblyKernelConstruction = false
         var observedLanTopologyWatch = false
         var observedWorkspaceSyncWatch = false
         var observedAccountLifecycleWatch = false
         var observedNotificationPolicyWatch = false
         var observedSettingsConfigWatchGroup = false
-        var totalAppModelLines = 0
 
         for (rel, url) in allProdFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
-            if rel.hasPrefix("AgentsAnywhere/App/AppModel") {
-                let rawContent = try String(contentsOf: url, encoding: .utf8)
-                totalAppModelLines += rawContent.split(separator: "\n", omittingEmptySubsequences: false).count
+            if matches(forbiddenAppModelDeclRegex, in: stripped) {
+                violations.append(
+                    "\(rel): forbidden AppModel type declaration — AppModel is permanently retired (use AppKernel + thin UI Stores)"
+                )
+            } else if matches(forbiddenAppModelIdentRegex, in: stripped) {
+                violations.append(
+                    "\(rel): forbidden AppModel reference in production code — inject AppKernel or thin UI Stores instead"
+                )
             }
             if rel == kernelRel {
                 if stripped.contains("mountPeripheralServices(") { observedKernelPeripheralsMount = true }
@@ -1172,7 +1203,14 @@ struct ArchitectureRatchetTests {
             if rel == workspaceEngineRel && stripped.contains("ScopedSnapshotHub<") { observedWorkspaceUsesSnapshotHub = true }
             if rel == accountLifecycleEngineRel && stripped.contains("ScopedSnapshotHub<") { observedAccountLifecycleUsesSnapshotHub = true }
             if rel == notificationEngineRel && stripped.contains("ScopedSnapshotHub<") { observedNotificationUsesSnapshotHub = true }
-            if rel == appModelRel && stripped.contains("AppKernel(drivers:") { observedAppModelKernelConstruction = true }
+            if rel == assemblyRel {
+                if stripped.contains("AppKernel(drivers:") { observedAssemblyKernelConstruction = true }
+                if matches(forbiddenAssemblyObservableRegex, in: stripped) {
+                    violations.append(
+                        "\(rel): forbidden `@Observable` on AppShellAssembly — assembly container must stay non-observable so views subscribe only to fine-grained Stores"
+                    )
+                }
+            }
             if rel == "Packages/AAClientCore/Sources/AAClientCore/Stores/WorkspaceStore.swift" {
                 if stripped.contains("kernel.workspaceSyncEngine.watch(") { observedWorkspaceSyncWatch = true }
                 if stripped.contains("kernel.lanTopology.watch(") { observedLanTopologyWatch = true }
@@ -1223,16 +1261,13 @@ struct ArchitectureRatchetTests {
         }
 
         #expect(
-            Self.legacyCeilings[appModelRel] == nil,
-            "Gate 5 (Wave C-4a): AppModel.swift has graduated below 1,000 lines and must not remain in legacyCeilings"
+            Self.legacyCeilings["AgentsAnywhere/App/AppModel.swift"] == nil,
+            "Gate 5 (Wave C-4b-1): permanently retired AppModel.swift must not appear in legacyCeilings"
         )
-        let appModelLines = try String(contentsOf: appModelURL, encoding: .utf8)
+        let assemblyLines = try String(contentsOf: assemblyURL, encoding: .utf8)
             .split(separator: "\n", omittingEmptySubsequences: false).count
-        if appModelLines > 650 {
-            violations.append("\(appModelRel): \(appModelLines) lines exceeds Wave C-4a Gate 5 ceiling of 650")
-        }
-        if totalAppModelLines > 900 {
-            violations.append("AgentsAnywhere/App/AppModel*.swift total: \(totalAppModelLines) lines exceeds Wave C-4a Gate 5 ceiling of 900")
+        if assemblyLines > 240 {
+            violations.append("\(assemblyRel): \(assemblyLines) lines exceeds Wave C-4b-1 Gate 5 ceiling of 240")
         }
 
         #expect(
@@ -1252,8 +1287,8 @@ struct ArchitectureRatchetTests {
             "Gate 5 (Wave C-3b) must observe all 4 Core engines using shared ScopedSnapshotHub<...> (non-vacuous check)"
         )
         #expect(
-            observedAppModelKernelConstruction,
-            "Gate 5 must observe AppModel.swift constructing AppKernel(drivers:) (non-vacuous check)"
+            observedAssemblyKernelConstruction,
+            "Gate 5 (Wave C-4b-1) must observe AppShellAssembly.swift constructing AppKernel(drivers:) (non-vacuous check)"
         )
         #expect(
             observedLanTopologyWatch
@@ -1261,11 +1296,11 @@ struct ArchitectureRatchetTests {
                 && observedAccountLifecycleWatch
                 && observedNotificationPolicyWatch
                 && observedSettingsConfigWatchGroup,
-            "Gate 5 (Wave C-4a) must observe WorkspaceStore & SettingsStore subscribing to all 4 Core engines + localConfig.watchGroup (non-vacuous check)"
+            "Gate 5 (Wave C-4b-1) must observe WorkspaceStore & SettingsStore subscribing to all 4 Core engines + localConfig.watchGroup (non-vacuous check)"
         )
         #expect(
             violations.isEmpty,
-            "iOS Gate 5 (AppKernel Assembly & Shell Ratchet Gate) violated:\n\(violations.joined(separator: "\n"))"
+            "iOS Gate 5 (AppKernel Assembly & Permanent AppModel Retirement Gate) violated:\n\(violations.joined(separator: "\n"))"
         )
     }
 }

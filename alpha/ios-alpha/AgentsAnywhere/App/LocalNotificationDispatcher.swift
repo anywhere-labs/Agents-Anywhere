@@ -98,19 +98,22 @@ enum LocalNotificationDispatcher {
 
     /// Sends a live test notification using the user's first online device (or default `Claude Code · emerald`)
     /// so users can verify system notification permission and the sidebar-matching Agent + device color icon.
-    static func postTestNotification(from model: AppModel) async throws {
+    static func postTestNotification(
+        workspace: WorkspaceStore,
+        settings: SettingsStore
+    ) async throws {
         let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        if settings.authorizationStatus == .notDetermined {
+        let notifSettings = await center.notificationSettings()
+        if notifSettings.authorizationStatus == .notDetermined {
             _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
         }
 
-        let targetDevice = model.devices.first(where: { $0.presence == "online" }) ?? model.devices.first
+        let targetDevice = workspace.devices.first(where: { $0.presence == "online" }) ?? workspace.devices.first
         let deviceID = targetDevice?.id ?? "dev_mac_studio"
         let deviceName = targetDevice?.name ?? "Mac Studio"
-        let encrypted = model.shouldRedactLocalNotification(for: deviceID)
+        let encrypted = settings.shouldRedactLocalNotification(for: deviceID)
         let resolvedColor = DevicePalette.resolve(deviceID: deviceID, customColorID: targetDevice?.color).id
-        let sampleSession = model.mergedSessions.first(where: { $0.deviceID == deviceID }) ?? model.mergedSessions.first
+        let sampleSession = workspace.mergedSessions.first(where: { $0.deviceID == deviceID }) ?? workspace.mergedSessions.first
         let agentID = encrypted ? nil : (sampleSession?.agent ?? "claude")
         let agentDisplay = SessionAgentIcon.displayName(for: agentID ?? "claude")
 
@@ -123,7 +126,7 @@ enum LocalNotificationDispatcher {
             encryptedDevice: encrypted,
             agentID: agentID,
             deviceColor: resolvedColor,
-            soundEnabled: model.notifySound,
+            soundEnabled: settings.notifySound,
             forceForegroundBanner: true
         )
     }

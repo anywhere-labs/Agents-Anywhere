@@ -2,14 +2,18 @@ import AAClientCore
 import UIKit
 import UserNotifications
 
-/// Bridges APNs / JPush remote notification callbacks into `AppModel`.
+/// Bridges APNs / JPush remote notification callbacks into `AppKernel` and the UI Stores.
 ///
 /// NOTE: `UNUserNotificationCenterDelegate` callbacks intentionally use the classic Objective-C
 /// completion-handler signatures (instead of `nonisolated ... async`) so UIKit's completion handlers
 /// are guaranteed to run on the main thread under Swift 6 (`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`),
 /// preventing `EXC_BREAKPOINT` main-thread assertions when opening notifications.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    weak var appModel: AppModel?
+    weak var kernel: AppKernel?
+    weak var navigation: NavigationStore?
+    weak var workspace: WorkspaceStore?
+    weak var settings: SettingsStore?
+    weak var liveActivity: LiveActivityCoordinator?
 
     private var pendingPushQueue = PendingPushDestinationQueue()
     private var isRequestingPushPermission = false
@@ -26,12 +30,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         JPushAdapter.shared.onRegistrationID = { [weak self] registrationID in
             Task { @MainActor in
-                if let publisher = self?.appModel?.notificationService as? any PushTokenPublishing {
+                if let publisher = self?.kernel?.peripherals.notification as? any PushTokenPublishing {
                     publisher.publishPushToken(
                         PushTokenUpdate(provider: .jpush, token: registrationID, environment: nil)
                     )
                 } else {
-                    await self?.appModel?.handleJPushRegistrationID(registrationID)
+                    await self?.settings?.handleJPushRegistrationID(registrationID)
                 }
             }
         }
@@ -39,22 +43,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    func attachAppModel(_ model: AppModel) {
-        self.appModel = model
-        model.onEnsurePushPermissionIfSupported = { [weak self] route in
+    func attach(assembly: AppShellAssembly) {
+        self.kernel = assembly.kernel
+        self.navigation = assembly.navigation
+        self.workspace = assembly.workspace
+        self.settings = assembly.settings
+        self.liveActivity = assembly.liveActivity
+        assembly.settings.onEnsurePushPermissionIfSupported = { [weak self] route in
             self?.ensurePushPermissionIfSupported(activeRoute: route)
         }
-        model.onEnsureLocalNotificationPermission = { [weak self] in
+        assembly.settings.onEnsureLocalNotificationPermission = { [weak self] in
             self?.ensureLocalNotificationPermissionIfNeeded()
         }
         consumePendingPushDestinationIfReady()
     }
 
     func consumePendingPushDestinationIfReady() {
-        guard let model = appModel else { return }
-        let ready = model.hasResolvedAuth && model.hasActiveWorkspace
+        guard let workspace, let navigation else { return }
+        let ready = workspace.hasResolvedAuth && workspace.hasActiveWorkspace
         if let dest = pendingPushQueue.consumeIfReady(isWorkspaceReady: ready) {
-            model.handlePushDestination(dest)
+            navigation.handlePushDestination(dest)
         }
     }
 
@@ -67,23 +75,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// - `.authorized` / `.provisional` / `.ephemeral`: silently ensures APNs registration without re-prompting;
     /// - `.denied` or server push disabled: no-op.
     func ensurePushPermissionIfSupported(activeRoute: IosPushRoute) {
-        guard let model = appModel else { return }
+        guard let workspace, let settings else { return }
         #if DEBUG
         if DebugLaunch.shouldSkipPushPrompt { return }
         #endif
 
-        let isSignedIn = model.isSignedIn
-        let pushEnabledByUser = model.pushEnabledByUser
-        let hasRegisteredToken = model.pushState.registeredToken != nil
+        let isSignedIn = workspace.isSignedIn
+        let pushEnabledByUser = settings.pushEnabledByUser
+        let hasRegisteredToken = settings.pushState.registeredToken != nil
         guard isSignedIn, pushEnabledByUser, activeRoute != .disabled else { return }
 
-        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            let mapped = Self.mapAuthorizationStatus(settings.authorizationStatus)
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] notifSettings in
+            let mapped = Self.mapAuthorizationStatus(notifSettings.authorizationStatus)
             DispatchQueue.main.async { [weak self] in
-                guard let self, let liveModel = self.appModel else { return }
+                guard let self, let liveWorkspace = self.workspace, let liveSettings = self.settings else { return }
                 let action = PushPermissionPolicy.action(
-                    isSignedIn: liveModel.isSignedIn,
-                    pushEnabledByUser: liveModel.pushEnabledByUser,
+                    isSignedIn: liveWorkspace.isSignedIn,
+                    pushEnabledByUser: liveSettings.pushEnabledByUser,
                     activeRoute: activeRoute,
                     authorizationStatus: mapped
                 )
@@ -108,19 +116,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// Requests local `UNUserNotificationCenter` permission cleanly in LAN-only / signed-out mode
     /// without calling `registerForRemoteNotifications()`.
     func ensureLocalNotificationPermissionIfNeeded() {
-        guard let model = appModel else { return }
+        guard let workspace, let settings else { return }
         #if DEBUG
         if DebugLaunch.shouldSkipPushPrompt { return }
         #endif
 
-        guard model.hasActiveWorkspace, model.pushEnabledByUser else { return }
-        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            let mapped = Self.mapAuthorizationStatus(settings.authorizationStatus)
+        guard workspace.hasActiveWorkspace, settings.pushEnabledByUser else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] notifSettings in
+            let mapped = Self.mapAuthorizationStatus(notifSettings.authorizationStatus)
             DispatchQueue.main.async { [weak self] in
-                guard let self, let liveModel = self.appModel else { return }
+                guard let self, let liveWorkspace = self.workspace, let liveSettings = self.settings else { return }
                 let action = PushPermissionPolicy.localAction(
-                    isWorkspaceActive: liveModel.hasActiveWorkspace,
-                    pushEnabledByUser: liveModel.pushEnabledByUser,
+                    isWorkspaceActive: liveWorkspace.hasActiveWorkspace,
+                    pushEnabledByUser: liveSettings.pushEnabledByUser,
                     authorizationStatus: mapped
                 )
                 if action == .requestLocalAuthorizationOnly, !self.isRequestingPushPermission {
@@ -141,7 +149,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func requestPushPermissionsAndRegister() {
         isRequestingPushPermission = true
-        let shouldRegisterRemote = (appModel?.isSignedIn == true)
+        let shouldRegisterRemote = (workspace?.isSignedIn == true)
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { [weak self] granted, _ in
             DispatchQueue.main.async { [weak self] in
                 self?.isRequestingPushPermission = false
@@ -155,14 +163,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         JPushAdapter.shared.registerAPNsDeviceToken(deviceToken)
         Task { @MainActor [weak self] in
-            guard let model = self?.appModel else { return }
-            if let publisher = model.notificationService as? any PushTokenPublishing {
+            guard let self, let settings = self.settings else { return }
+            if let publisher = self.kernel?.peripherals.notification as? any PushTokenPublishing {
                 let hex = PushCoordinator.hexToken(from: deviceToken)
                 publisher.publishPushToken(
-                    PushTokenUpdate(provider: .apns, token: hex, environment: model.apnsBuildEnvironment)
+                    PushTokenUpdate(provider: .apns, token: hex, environment: settings.apnsBuildEnvironment)
                 )
             } else {
-                await model.handleAPNsDeviceToken(deviceToken)
+                await settings.handleAPNsDeviceToken(deviceToken)
             }
         }
     }
@@ -192,21 +200,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 finish(silent ? [.banner, .list] : [.banner, .list, .sound])
                 return
             }
-            guard let model = self?.appModel else {
+            guard let self,
+                  let kernel = self.kernel,
+                  let workspace = self.workspace,
+                  let settings = self.settings
+            else {
                 let silent = parsedDest?.isSilent == true
                 finish(silent ? [.banner, .list, .badge] : [.banner, .list, .sound, .badge])
                 return
             }
-            guard model.pushEnabledByUser else {
+            guard settings.pushEnabledByUser else {
                 finish([])
                 return
             }
 
-            // Local notifications dispatched by `AppModel` have already passed dedup & channel policy;
+            // Local notifications dispatched by `NotificationPolicyEngine` have already passed dedup & channel policy;
             // still re-check viewing-target suppression in case the user navigated during the async hop.
             if isLocalDispatched {
                 if let dest = parsedDest,
-                   model.isViewingTarget(
+                   settings.isViewingTarget(
                        deviceID: dest.deviceID,
                        sessionID: dest.sessionID,
                        encrypted: dest.encryptedDevice
@@ -216,8 +228,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     return
                 }
                 let silent = parsedDest?.isSilent == true
-                    || !model.notifySound
-                    || (rawEvent == "question" && !model.notifyQuestionSound)
+                    || !settings.notifySound
+                    || (rawEvent == "question" && !settings.notifyQuestionSound)
                 finish(silent ? [.banner, .list, .badge] : [.banner, .list, .sound, .badge])
                 return
             }
@@ -231,10 +243,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
             let categoryEnabled: Bool = {
                 switch rawEvent {
-                case "approval": return model.notifyOnApproval
-                case "question": return model.notifyOnQuestion
-                case "activity": return model.notifyOnComplete
-                case "error": return model.notifyOnError
+                case "approval": return settings.notifyOnApproval
+                case "question": return settings.notifyOnQuestion
+                case "activity": return settings.notifyOnComplete
+                case "error": return settings.notifyOnError
                 default: return true
                 }
             }()
@@ -243,7 +255,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return
             }
 
-            if !model.notifySharedActivity, let dest = parsedDest {
+            if !settings.notifySharedActivity, let dest = parsedDest {
                 if !NotificationChannelPolicy.isCollaboratorEventAllowed(
                     actorRole: dest.actorRole,
                     notifySharedActivity: false
@@ -251,17 +263,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     finish([])
                     return
                 }
-                if model.isSharedDevice(dest.deviceID) {
+                if workspace.isSharedDevice(dest.deviceID) {
                     finish([])
                     return
                 }
                 if let sid = dest.sessionID,
-                   let matched = model.mergedSessions.first(where: { $0.deviceID == dest.deviceID && $0.sessionID == sid }),
+                   let matched = workspace.mergedSessions.first(where: { $0.deviceID == dest.deviceID && $0.sessionID == sid }),
                    SessionNotificationPolicy.isSharedActivitySession(
                        isSharedDevice: false,
                        lastActorRole: matched.lastActorRole,
                        lastActorUserID: matched.lastActorUserID,
-                       currentUserID: model.currentUser?.id
+                       currentUserID: workspace.currentUser?.id
                    )
                 {
                     finish([])
@@ -271,7 +283,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
             let viewingTarget: Bool = {
                 guard let dest = parsedDest else { return false }
-                return model.isViewingTarget(
+                return settings.isViewingTarget(
                     deviceID: dest.deviceID,
                     sessionID: dest.sessionID,
                     encrypted: dest.encryptedDevice
@@ -279,11 +291,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }()
 
             let islandCovering: Bool = {
-                guard model.liveActivitiesEnabled,
+                guard settings.liveActivitiesEnabled,
+                      let liveActivity = self.liveActivity,
                       let dest = parsedDest,
                       ["approval", "question", "activity", "error"].contains(rawEvent)
                 else { return false }
-                return model.liveActivity.isCoveringSessionOnIsland(
+                return liveActivity.isCoveringSessionOnIsland(
                     deviceID: dest.deviceID,
                     sessionID: dest.sessionID,
                     encrypted: dest.encryptedDevice
@@ -294,11 +307,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 eventType: rawEvent.isEmpty ? "activity" : rawEvent,
                 appInForeground: true,
                 viewingTargetSession: viewingTarget,
-                onlyWhenBackground: model.notifyOnlyWhenBackground,
-                notificationsEnabled: model.pushEnabledByUser,
+                onlyWhenBackground: settings.notifyOnlyWhenBackground,
+                notificationsEnabled: settings.pushEnabledByUser,
                 categoryEnabled: categoryEnabled,
-                soundEnabled: model.notifySound && (parsedDest?.isSilent != true),
-                questionSoundEnabled: model.notifyQuestionSound,
+                soundEnabled: settings.notifySound && (parsedDest?.isSilent != true),
+                questionSoundEnabled: settings.notifyQuestionSound,
                 hasActiveLiveActivity: islandCovering,
                 liveActivityExpandEnabled: islandCovering && categoryEnabled
             ))
@@ -319,12 +332,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     title: contentTitle,
                     body: contentBody
                 )
-                if !model.notificationDedup.claim(eventID: dest.eventID, legacyKey: legacyKey) {
+                if !kernel.eventDedup.claim(eventID: dest.eventID, legacyKey: legacyKey) {
                     finish([])
                     return
                 }
                 if (rawEvent == "activity" || rawEvent == "error"),
-                   !model.notificationDedup.claimTurnCompletionBridge(
+                   !kernel.eventDedup.claimTurnCompletionBridge(
                        deviceID: dest.deviceID,
                        sessionID: dest.sessionID,
                        eventType: rawEvent
@@ -350,9 +363,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         DispatchQueue.main.async { [weak self] in
             defer { finish() }
             guard let self, let dest else { return }
-            let isWorkspaceReady = (self.appModel?.hasResolvedAuth == true && self.appModel?.hasActiveWorkspace == true)
+            let isWorkspaceReady = (self.workspace?.hasResolvedAuth == true && self.workspace?.hasActiveWorkspace == true)
             if let immediate = self.pendingPushQueue.enqueue(dest, isWorkspaceReady: isWorkspaceReady) {
-                self.appModel?.handlePushDestination(immediate)
+                self.navigation?.handlePushDestination(immediate)
             }
         }
     }

@@ -351,7 +351,8 @@ private struct TelemetryCompactToggleRow: View {
 // MARK: - Entry Point 1: Device Settings Section (Owner Devices Only)
 
 struct DeviceTelemetrySettingsSection: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     let deviceID: String
 
     @State private var optimisticEnabled: Bool?
@@ -359,16 +360,16 @@ struct DeviceTelemetrySettingsSection: View {
     @State private var isRefreshingInfo = false
 
     private var device: ListDevicesResponseDeviceRecord? {
-        model.devices.first(where: { $0.id == deviceID })
+        workspace.devices.first(where: { $0.id == deviceID })
     }
 
     private var deviceInfo: DeviceWatchEventDeviceInfo? {
-        model.deviceInfos[deviceID]
+        workspace.deviceInfos[deviceID]
     }
 
     private var isAccessible: Bool {
         guard let device else { return false }
-        return device.presence == "online" && model.isDeviceAccessible(device)
+        return device.presence == "online" && workspace.isDeviceAccessible(device)
     }
 
     private var isEnvDisabled: Bool {
@@ -411,7 +412,7 @@ struct DeviceTelemetrySettingsSection: View {
             guard isAccessible else { return }
             isRefreshingInfo = true
             defer { isRefreshingInfo = false }
-            await model.refreshDeviceMetadata(deviceID: deviceID)
+            await workspace.refreshDeviceMetadata(deviceID: deviceID)
         }
     }
 
@@ -424,12 +425,12 @@ struct DeviceTelemetrySettingsSection: View {
         Task {
             defer { isSaving = false }
             do {
-                _ = try await model.setDeviceTelemetryEnabled(deviceID: deviceID, enabled: nextValue)
+                _ = try await workspace.setDeviceTelemetryEnabled(deviceID: deviceID, enabled: nextValue)
                 optimisticEnabled = nil
             } catch {
                 optimisticEnabled = (previous == remoteEnabled) ? nil : previous
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
-                model.showToast(TelemetryCopy.saveFailedToast, tone: "error")
+                navigation.showToast(TelemetryCopy.saveFailedToast, tone: "error")
             }
         }
     }
@@ -438,14 +439,15 @@ struct DeviceTelemetrySettingsSection: View {
 // MARK: - Entry Point 2: App Settings Inline Row & Deep-Link Page
 
 struct AppTelemetryInlineRow: View {
-    @Bindable var model: AppModel
+    @Environment(SettingsStore.self) private var settings
+    @Environment(\.aaTelemetry) private var telemetry
 
     private var isEnvDisabled: Bool {
         TelemetryReporter.isTelemetryDisabledByEnv(ProcessInfo.processInfo.environment)
     }
 
     private var effectiveEnabled: Bool {
-        isEnvDisabled ? false : model.telemetryEnabled
+        isEnvDisabled ? false : settings.telemetryEnabled
     }
 
     var body: some View {
@@ -458,18 +460,18 @@ struct AppTelemetryInlineRow: View {
         ) { nextValue in
             guard !isEnvDisabled else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            model.setAppTelemetryEnabled(nextValue)
+            if let telemetry {
+                settings.setAppTelemetryEnabled(nextValue, telemetry: telemetry)
+            }
         }
     }
 }
 
 struct AppTelemetrySettingsPage: View {
-    @Bindable var model: AppModel
-
     var body: some View {
         WebAlignedList {
             Section {
-                AppTelemetryInlineRow(model: model)
+                AppTelemetryInlineRow()
             }
         }
         .settingsPage(TelemetryCopy.title)
