@@ -204,9 +204,9 @@ class AppChannelConfigTest {
         server.start()
         try {
             val base = server.url("/").toString().trimEnd('/')
+            val updateHttp = OkHttpService(client = OkHttpService.defaultUpdateOkHttpClient())
             val alphaClient = AppUpdateClient(
-                httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-                clock = FakeClockService(),
+                httpService = updateHttp,
                 atomUrl = "$base/releases.atom",
                 downloadBaseUrl = "$base/download",
                 releasesWebUrl = "$base/releases",
@@ -238,8 +238,7 @@ class AppChannelConfigTest {
 
             // Stable/Beta client continues to match non-alpha APK naming and picks Stable 3.0.0.
             val releaseClient = AppUpdateClient(
-                httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-                clock = FakeClockService(),
+                httpService = updateHttp,
                 atomUrl = "$base/releases.atom",
                 downloadBaseUrl = "$base/download",
                 releasesWebUrl = "$base/releases",

@@ -201,10 +201,8 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     #expect(envelope.interactions?.first?.title == "允许运行 swift test？")
     #expect(envelope.load?.state == "ready")
 
-    // LocalCache round-trip
-    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("aa-cache-test-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: tmpDir) }
-    let cache = LocalCache(directory: tmpDir)
+    // LocalCache round-trip backed by pure in-memory CacheStorageService
+    let cache = LocalCache(storage: InMemoryCacheStorage(), namespace: "test-aap-snapshot")
     let cached = CachedAAPSnapshot(
         deviceID: "dev-1",
         sessionID: "claude:s1",

@@ -294,21 +294,13 @@ class ArchitectureRatchetTest {
             "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/ControlPlaneClient.kt",
             "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/DeviceTunnelPool.kt",
         )
-        // Wave B shrinking allowlist: streaming APK updater uses OkHttp streaming + java.io.File/NIO.
-        val waveBUpdateOkHttpAllowlist = setOf(
-            "core/src/main/kotlin/dev/agentsanywhere/v3/core/update/AppUpdateClient.kt",
-        )
-        val waveBFileIoAllowlist = setOf(
-            "core/src/main/kotlin/dev/agentsanywhere/v3/core/update/AppUpdateClient.kt",
-            "core/src/main/kotlin/dev/agentsanywhere/v3/core/update/AppUpdateController.kt",
-        )
         // Wave B shrinking allowlist: crypto primitives awaiting cross-platform CryptoService decision.
         val waveBCryptoAllowlist = setOf(
             "core/src/main/kotlin/dev/agentsanywhere/v3/core/lan/LanCrypto.kt",
             "core/src/main/kotlin/dev/agentsanywhere/v3/core/mesh/AttachmentTransfer.kt",
         )
 
-        val allowedOkHttpFiles = httpDriverAllowlist + wsTransportOkHttpAllowlist + waveBUpdateOkHttpAllowlist
+        val allowedOkHttpFiles = httpDriverAllowlist + wsTransportOkHttpAllowlist
         val androidPlatformRegex = Regex(
             """(?m)^\s*import\s+android(?:x)?\.|(?<![.\-/"'A-Za-z0-9_])android(?:x)?(?:\.[a-z][a-z0-9_]*)+(?:\.[A-Z])""",
         )
@@ -320,7 +312,6 @@ class ArchitectureRatchetTest {
 
         val violations = mutableListOf<String>()
         val matchedOkHttp = mutableSetOf<String>()
-        val matchedFileIo = mutableSetOf<String>()
         val matchedCrypto = mutableSetOf<String>()
         var observedHttpDriver = false
 
@@ -341,14 +332,11 @@ class ArchitectureRatchetTest {
             if (okHttpRegex.containsMatchIn(stripped)) {
                 matchedOkHttp += rel
                 if (rel !in allowedOkHttpFiles) {
-                    violations += "$rel: forbidden okhttp3/okio/OkHttpClient inside :core — inject HttpService"
+                    violations += "$rel: forbidden okhttp3/okio/OkHttpClient inside :core — inject HttpService or platform downloader"
                 }
             }
             if (fileIoRegex.containsMatchIn(stripped)) {
-                matchedFileIo += rel
-                if (rel !in waveBFileIoAllowlist) {
-                    violations += "$rel: forbidden java.io.File/java.nio.file inside :core — route via CacheStorageService/FileStorageService"
-                }
+                violations += "$rel: forbidden java.io.File/java.nio.file inside :core (0 exemptions allowed) — route via CacheStorageService or platform driver"
             }
             if (cryptoRegex.containsMatchIn(stripped)) {
                 matchedCrypto += rel
@@ -361,9 +349,6 @@ class ArchitectureRatchetTest {
         // Ratchet freshness: fail if an allowlisted file no longer matches so allowlists strictly shrink.
         for (stale in allowedOkHttpFiles - matchedOkHttp) {
             violations += "$stale: stale OkHttp allowlist entry (no longer uses okhttp3/OkHttpClient — remove from allowlist)"
-        }
-        for (stale in waveBFileIoAllowlist - matchedFileIo) {
-            violations += "$stale: stale File I/O allowlist entry (no longer uses java.io.File/NIO — remove from allowlist)"
         }
         for (stale in waveBCryptoAllowlist - matchedCrypto) {
             violations += "$stale: stale javax.crypto allowlist entry (no longer uses javax.crypto — remove from allowlist)"
@@ -632,6 +617,63 @@ class ArchitectureRatchetTest {
         assertTrue(
             violations.isEmpty(),
             "Android Wave A AppRuntime/LanDiscovery boundary violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    /**
+     * Wave B-1 Boundary Gate: Android app shell (`AppState`, `AppStateAccountLifecycleHost`, etc.)
+     * must route offline caches through Layer 2 `PeripheralKeys.cacheStorage` /
+     * `AndroidFileCacheStorageService` instead of instantiating legacy `FileCacheStore(...)` directly.
+     */
+    @Test
+    fun cacheStorageBoundaryHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val appMainDir = File(androidRoot, "app/src/main")
+        assertTrue(appMainDir.isDirectory)
+        val appFiles = appMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .sortedBy { it.invariantSeparatorsPath }
+            .toList()
+        assertTrue(appFiles.size > 30, "Expected > 30 Android :app Kotlin files, found ${appFiles.size}")
+
+        val directFileCacheStoreRegex = Regex("""\bFileCacheStore\s*\(""")
+        val allowedFileCacheStoreDecl = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/data/Stores.kt",
+        )
+
+        val violations = mutableListOf<String>()
+        var observedCacheDriverMount = false
+        var observedAccountCacheAdapter = false
+
+        for (file in appFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt") {
+                if (stripped.contains("AndroidFileCacheStorageService") && stripped.contains("peripheralServices.cacheStorage")) {
+                    observedCacheDriverMount = true
+                }
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/auth/AppStateAccountLifecycleHost.kt" &&
+                stripped.contains("accountCacheStoreFor(")
+            ) {
+                observedAccountCacheAdapter = true
+            }
+            if (directFileCacheStoreRegex.containsMatchIn(stripped) && rel !in allowedFileCacheStoreDecl) {
+                violations += "$rel: forbidden direct FileCacheStore(...) instantiation — route via peripheralServices.cacheStorage"
+            }
+        }
+
+        assertTrue(
+            observedCacheDriverMount,
+            "Guard must observe AppState.kt mounting AndroidFileCacheStorageService via peripheralServices.cacheStorage",
+        )
+        assertTrue(
+            observedAccountCacheAdapter,
+            "Guard must observe AppStateAccountLifecycleHost.kt routing account cache through accountCacheStoreFor(...)",
+        )
+        assertTrue(
+            violations.isEmpty(),
+            "Android Wave B-1 CacheStorageService boundary violated:\n${violations.joinToString("\n")}",
         )
     }
 

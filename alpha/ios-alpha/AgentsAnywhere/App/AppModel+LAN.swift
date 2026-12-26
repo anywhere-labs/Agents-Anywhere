@@ -156,12 +156,12 @@ extension AppModel {
         guard isLanOnlyMode, !activeAccount.isDisposed else { return }
         await hydratePersistedLanDevices()
         guard !activeAccount.isDisposed else { return }
-        let localCache = LocalCache.forAccount("lan-local")
+        let activeCacheStorage = (try? appScope.require(PeripheralKeys.cacheStorage)) ?? cacheStorage
+        let cacheNamespace = LocalCache.accountNamespace(for: "lan-local")
+        let localCache = LocalCache(storage: activeCacheStorage, namespace: cacheNamespace)
         self.cache = localCache
-        let cacheDirectory = await localCache.directory
-        guard !activeAccount.isDisposed else { return }
         self.subscriptionUsageStore.attachPersistence(
-            FileSubscriptionUsagePersistence(directory: cacheDirectory)
+            CacheStorageSubscriptionUsagePersistence(storage: activeCacheStorage, namespace: cacheNamespace)
         )
         let slices = await localCache.allSessionSlices(deviceIDs: devices.map(\.id))
         guard !activeAccount.isDisposed else { return }

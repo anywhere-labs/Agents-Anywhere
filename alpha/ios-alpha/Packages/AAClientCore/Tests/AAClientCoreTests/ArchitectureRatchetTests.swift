@@ -384,10 +384,8 @@ struct ArchitectureRatchetTests {
         let httpDriverAllowlist: Set<String> = [
             "Packages/AAClientCore/Sources/AAClientCore/Services/HttpService.swift",
         ]
-        // Wave B shrinking allowlist: file-based cache / extension temp storage (awaiting CacheStorageService).
+        // Wave B shrinking allowlist: NotificationServiceExtension temp icon cache (awaiting Wave B-2).
         let waveBFileManagerAllowlist: Set<String> = [
-            "Packages/AAClientCore/Sources/AAClientCore/Cache/LocalCache.swift",
-            "Packages/AAClientCore/Sources/AAClientCore/Cache/SubscriptionUsageStore.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
         ]
         // Wave B shrinking allowlist: shared with `NotificationServiceExtension` target (imports AAClientCore only).
@@ -522,8 +520,6 @@ struct ArchitectureRatchetTests {
             "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
         ]
         let waveBFileManagerDefaultFiles: Set<String> = [
-            "Packages/AAClientCore/Sources/AAClientCore/Cache/LocalCache.swift",
-            "Packages/AAClientCore/Sources/AAClientCore/Cache/SubscriptionUsageStore.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
         ]
 
@@ -821,6 +817,90 @@ struct ArchitectureRatchetTests {
         #expect(
             violations.isEmpty,
             "iOS Wave A AppRuntime/LanDiscovery boundary violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    /// Wave B-1 Boundary Gate: `AgentsAnywhere/App/AppModel*.swift` must never call legacy
+    /// `LocalCache.forAccount(...)` or `FileSubscriptionUsagePersistence(...)` bypassing Layer 2
+    /// `PeripheralKeys.cacheStorage` / `FileCacheStorageService`.
+    @Test("Wave B-1: iOS CacheStorageService app-shell boundary holds")
+    func cacheStorageBoundaryHolds() throws {
+        let root = Self.iosProjectRoot()
+        let fm = FileManager.default
+        let appDir = root.appendingPathComponent("AgentsAnywhere")
+        guard fm.fileExists(atPath: appDir.path),
+              let enumerator = fm.enumerator(
+                  at: appDir,
+                  includingPropertiesForKeys: [.isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            Issue.record("Missing AgentsAnywhere directory at \(appDir.path)")
+            return
+        }
+        let rootPrefix = root.standardizedFileURL.path.hasSuffix("/")
+            ? root.standardizedFileURL.path
+            : root.standardizedFileURL.path + "/"
+
+        var appFiles: [(rel: String, url: URL)] = []
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let fullPath = fileURL.standardizedFileURL.path
+            let rel = fullPath.hasPrefix(rootPrefix)
+                ? String(fullPath.dropFirst(rootPrefix.count))
+                : fileURL.lastPathComponent
+            appFiles.append((rel, fileURL))
+        }
+        appFiles.sort { $0.rel < $1.rel }
+        #expect(appFiles.count > 25, "Expected > 25 AgentsAnywhere Swift files, found \(appFiles.count)")
+
+        let forbiddenLegacyCacheRegex = try NSRegularExpression(
+            pattern: #"\b(?:LocalCache\.forAccount\s*\(|FileSubscriptionUsagePersistence\s*\()"#
+        )
+
+        var violations: [String] = []
+        var observedFileCacheDriver = false
+        var observedAppModelMount = false
+        var observedScopedSyncResolve = false
+        var observedLanResolve = false
+
+        for (rel, url) in appFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if rel == "AgentsAnywhere/Data/FileCacheStorageService.swift" &&
+                stripped.contains("final class FileCacheStorageService: CacheStorageService")
+            {
+                observedFileCacheDriver = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel.swift" &&
+                stripped.contains("FileCacheStorageService()") &&
+                stripped.contains("cacheStorage: activeCacheStorage")
+            {
+                observedAppModelMount = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel+ScopedSync.swift" &&
+                stripped.contains("PeripheralKeys.cacheStorage")
+            {
+                observedScopedSyncResolve = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel+LAN.swift" &&
+                stripped.contains("PeripheralKeys.cacheStorage")
+            {
+                observedLanResolve = true
+            }
+            let ns = stripped as NSString
+            if forbiddenLegacyCacheRegex.firstMatch(in: stripped, range: NSRange(location: 0, length: ns.length)) != nil {
+                violations.append(
+                    "\(rel): forbidden legacy LocalCache.forAccount/FileSubscriptionUsagePersistence — resolve PeripheralKeys.cacheStorage"
+                )
+            }
+        }
+
+        #expect(observedFileCacheDriver, "Guard must observe AgentsAnywhere/Data/FileCacheStorageService.swift")
+        #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting FileCacheStorageService")
+        #expect(observedScopedSyncResolve, "Guard must observe AppModel+ScopedSync.swift resolving PeripheralKeys.cacheStorage")
+        #expect(observedLanResolve, "Guard must observe AppModel+LAN.swift resolving PeripheralKeys.cacheStorage")
+        #expect(
+            violations.isEmpty,
+            "iOS Wave B-1 CacheStorageService boundary violated:\n\(violations.joined(separator: "\n"))"
         )
     }
 }

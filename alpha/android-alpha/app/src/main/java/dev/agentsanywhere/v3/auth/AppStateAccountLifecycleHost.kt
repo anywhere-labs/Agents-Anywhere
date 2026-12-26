@@ -16,7 +16,6 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
-import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.PushRuntimeBridge
 import kotlinx.coroutines.CoroutineDispatcher
@@ -126,7 +125,7 @@ internal class AppStateAccountLifecycleHost(
     override fun onEnterSignedInWorkspace(accountKey: String, accountScope: Scope) {
         state.localConfigService.bindAccountScope(accountKey, accountScope)
         state.bridgeCoordinator.cancelAllActiveStreams()
-        state.accountCacheStore = FileCacheStore(state.app, accountKey)
+        state.accountCacheStore = state.accountCacheStoreFor(accountKey)
         state.trustStore = TrustStore(state.secureStore, accountKey)
         state.deviceTrustService.replaceTrustStore(state.trustStore)
         state.cache = LocalCache(state.accountCacheStore)
@@ -222,7 +221,7 @@ internal class AppStateAccountLifecycleHost(
         state.projectsStore.switchAccount(AppState.LAN_ONLY_CACHE_SCOPE)
         state.projectsByDevice = state.projectsStore.snapshotMap()
         state.sessionMetaMutations.resetAll()
-        state.accountCacheStore = FileCacheStore(state.app, AppState.LAN_ONLY_CACHE_SCOPE)
+        state.accountCacheStore = state.accountCacheStoreFor(AppState.LAN_ONLY_CACHE_SCOPE)
         state.trustStore = TrustStore(state.secureStore, AppState.LAN_ONLY_CACHE_SCOPE)
         state.deviceTrustService.replaceTrustStore(state.trustStore)
         state.cache = LocalCache(state.accountCacheStore).also { it.purgeLegacySnapshots() }

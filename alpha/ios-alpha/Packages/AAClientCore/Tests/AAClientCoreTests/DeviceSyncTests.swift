@@ -189,11 +189,7 @@ struct DeviceSyncTests {
 
     @Test("LocalCache deletes plaintext slices on mode switch and prunes removed devices")
     func localCacheDeleteAndPrune() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aa-device-sync-test-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let cache = LocalCache(directory: dir)
+        let cache = LocalCache(storage: InMemoryCacheStorage(), namespace: "test-device-sync")
         let sliceA = DeviceSessionSlice(projects: ["/a"], sessions: [
             MergedSessionItem(id: "s1", title: "A", agent: "claude", deviceID: "dev-a", cwd: "/a", state: "idle", updatedAt: "2026-12-13T00:00:00Z")
         ])

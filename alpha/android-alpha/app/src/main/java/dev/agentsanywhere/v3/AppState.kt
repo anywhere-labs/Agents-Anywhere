@@ -48,6 +48,7 @@ import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
+import dev.agentsanywhere.v3.core.cache.CacheStore
 import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
@@ -103,6 +104,8 @@ import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.AppRuntimeService
+import dev.agentsanywhere.v3.core.services.CacheStorageKeyValidator
+import dev.agentsanywhere.v3.core.services.CacheStorageService
 import dev.agentsanywhere.v3.core.services.LanDiscoveryService
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
@@ -123,7 +126,7 @@ import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
-import dev.agentsanywhere.v3.data.FileCacheStore
+import dev.agentsanywhere.v3.data.AndroidFileCacheStorageService
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
 import dev.agentsanywhere.v3.debug.DebugDemoSeeder
 import dev.agentsanywhere.v3.platform.AndroidAppRuntimeService
@@ -187,6 +190,7 @@ class AppState(
     kvStorage: KvStorageService? = null,
     appRuntime: AppRuntimeService? = null,
     lanDiscovery: LanDiscoveryService? = null,
+    cacheStorage: CacheStorageService? = null,
 ) {
     /** Root `cordis-lite` lifecycle tree: `appScope -> accountScope -> conversationScope`. */
     val appScope: Scope = Scope.root(
@@ -219,6 +223,7 @@ class AppState(
         kvStorage = kvStorage ?: AndroidConfigMigrations.defaultKvStorage(app, ioDispatcher),
         appRuntime = appRuntime ?: AndroidAppRuntimeService(app),
         lanDiscovery = lanDiscovery ?: AndroidLanDiscoveryService(app),
+        cacheStorage = cacheStorage ?: AndroidFileCacheStorageService(app),
     )
     val localConfigService: LocalConfigDomain = AndroidConfigMigrations
         .createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
@@ -242,7 +247,12 @@ class AppState(
     )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
-    internal var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
+    internal fun accountCacheStoreFor(scopeKey: String): CacheStore =
+        peripheralServices.cacheStorage
+            .forNamespace(CacheStorageKeyValidator.sanitizeNamespace(scopeKey))
+            .asCacheStore()
+
+    internal var accountCacheStore: CacheStore = accountCacheStoreFor(auth.accountScopeKey())
     var trustStore: TrustStore = TrustStore(secureStore, auth.accountScopeKey())
         internal set
     val deviceTrustService: DeviceTrustDomain = DeviceTrustService(trustStore)

@@ -1,5 +1,5 @@
 // Offline cache for v3 devices, per-device session slices and raw AAP v0.1 conversation snapshots.
-// Stored under Application Support per account, atomic writes, iOS Data Protection, excluded from iCloud backups.
+// Backed purely by Layer 2 `CacheStorageService` (zero `FileManager` in `AAClientCore`).
 
 import Foundation
 import MeshCall
@@ -32,7 +32,12 @@ public struct CachedAAPSnapshot: Codable, Sendable, Hashable {
 }
 
 public actor LocalCache {
-    public let directory: URL
+    public static let devicesKey = "devices.json"
+    private static let sliceKeyPrefix = "slice_"
+    private static let snapshotKeyPrefix = "snapshot_"
+
+    private let storage: any CacheStorageService
+    public let namespace: String
     private let encoder: JSONEncoder = {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
@@ -44,82 +49,80 @@ public actor LocalCache {
         return dec
     }()
 
-    public init(directory: URL) {
-        self.directory = directory
+    public init(storage: any CacheStorageService, namespace: String) {
+        self.storage = storage
+        self.namespace = (try? CacheStorageKeyValidator.validateNamespace(namespace))
+            ?? CacheStorageKeyValidator.sanitizeNamespace(namespace)
     }
 
-    /// `Application Support/aa-v3/<account-id>/`.
-    public static func forAccount(_ accountID: String) -> LocalCache {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let safe = accountID.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
-        let folder = safe.isEmpty ? "default" : safe
-        return LocalCache(
-            directory: base
-                .appendingPathComponent("aa-v3", isDirectory: true)
-                .appendingPathComponent(folder, isDirectory: true)
-        )
-    }
-
-    private func fileURL(_ relativePath: String) -> URL {
-        directory.appendingPathComponent(relativePath)
+    /// Maps an account identifier to its canonical offline-cache namespace, preserving legacy
+    /// `Application Support/aa-v3/<safe-account>/` folder compatibility for existing installs.
+    public static func accountNamespace(for accountID: String) -> String {
+        let safe = accountID.filter { ch in
+            guard let ascii = ch.asciiValue else { return false }
+            return (ascii >= 0x41 && ascii <= 0x5A) // A-Z
+                || (ascii >= 0x61 && ascii <= 0x7A) // a-z
+                || (ascii >= 0x30 && ascii <= 0x39) // 0-9
+                || ascii == 0x5F // '_'
+                || ascii == 0x2D // '-'
+        }
+        return safe.isEmpty ? "default" : safe
     }
 
     private static func safeKey(_ id: String) -> String {
         Base64URL.encode(Data(id.utf8))
     }
 
-    private func write<T: Encodable>(_ value: T, to relativePath: String) {
+    private static func sliceKey(for deviceID: String) -> String {
+        "\(sliceKeyPrefix)\(safeKey(deviceID)).json"
+    }
+
+    private static func snapshotKey(deviceID: String, sessionID: String) -> String {
+        let composite = "\(deviceID)::\(sessionID)"
+        return "\(snapshotKeyPrefix)\(safeKey(composite)).json"
+    }
+
+    private func write<T: Encodable>(_ value: T, to key: String) {
         do {
-            let target = fileURL(relativePath)
-            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try encoder.encode(value)
-            #if os(iOS)
-            try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            #else
-            try data.write(to: target, options: .atomic)
-            #endif
-            var root = directory
-            var resourceValues = URLResourceValues()
-            resourceValues.isExcludedFromBackup = true
-            try? root.setResourceValues(resourceValues)
+            try storage.writeBytes(namespace: namespace, key: key, data: data)
         } catch {
             // Cache write failures never break live UI.
         }
     }
 
-    private func read<T: Decodable>(_ type: T.Type, from relativePath: String) -> T? {
-        guard let data = try? Data(contentsOf: fileURL(relativePath)) else { return nil }
+    private func read<T: Decodable>(_ type: T.Type, from key: String) -> T? {
+        guard let data = try? storage.readBytes(namespace: namespace, key: key) else { return nil }
         return try? decoder.decode(T.self, from: data)
     }
 
     public func saveDevices(_ devices: [ListDevicesResponseDeviceRecord]) {
-        write(devices, to: "devices.json")
+        write(devices, to: Self.devicesKey)
     }
 
     public func devices() -> [ListDevicesResponseDeviceRecord] {
-        read([ListDevicesResponseDeviceRecord].self, from: "devices.json") ?? []
+        read([ListDevicesResponseDeviceRecord].self, from: Self.devicesKey) ?? []
     }
 
     public func saveSessionSlice(_ slice: DeviceSessionSlice, deviceID: String) {
-        write(slice, to: "slices/\(Self.safeKey(deviceID)).json")
+        write(slice, to: Self.sliceKey(for: deviceID))
     }
 
     public func sessionSlice(deviceID: String) -> DeviceSessionSlice? {
-        read(DeviceSessionSlice.self, from: "slices/\(Self.safeKey(deviceID)).json")
+        read(DeviceSessionSlice.self, from: Self.sliceKey(for: deviceID))
     }
 
     public func deleteSessionSlice(deviceID: String) {
-        try? FileManager.default.removeItem(at: fileURL("slices/\(Self.safeKey(deviceID)).json"))
+        try? storage.remove(namespace: namespace, key: Self.sliceKey(for: deviceID))
     }
 
     public func pruneSessionSlices(keeping validDeviceIDs: Set<String>) {
-        let slicesDir = fileURL("slices")
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: slicesDir, includingPropertiesForKeys: nil) else {
-            return
-        }
-        let validFilenames = Set(validDeviceIDs.map { "\(Self.safeKey($0)).json" })
-        for url in entries where !validFilenames.contains(url.lastPathComponent) {
-            try? FileManager.default.removeItem(at: url)
+        guard let keys = try? storage.listKeys(namespace: namespace) else { return }
+        let validKeys = Set(validDeviceIDs.map { Self.sliceKey(for: $0) })
+        for key in keys
+            where key.hasPrefix(Self.sliceKeyPrefix) && key.hasSuffix(".json") && !validKeys.contains(key)
+        {
+            try? storage.remove(namespace: namespace, key: key)
         }
     }
 
@@ -134,20 +137,21 @@ public actor LocalCache {
     }
 
     public func saveConversationSnapshot(_ cached: CachedAAPSnapshot) {
-        let composite = "\(cached.deviceID)::\(cached.sessionID)"
-        write(cached, to: "snapshots/\(Self.safeKey(composite)).json")
+        write(cached, to: Self.snapshotKey(deviceID: cached.deviceID, sessionID: cached.sessionID))
     }
 
     public func conversationSnapshot(deviceID: String, sessionID: String) -> CachedAAPSnapshot? {
-        let composite = "\(deviceID)::\(sessionID)"
-        return read(CachedAAPSnapshot.self, from: "snapshots/\(Self.safeKey(composite)).json")
+        read(CachedAAPSnapshot.self, from: Self.snapshotKey(deviceID: deviceID, sessionID: sessionID))
     }
 
     public func clearConversationSnapshots() {
-        try? FileManager.default.removeItem(at: fileURL("snapshots"))
+        guard let keys = try? storage.listKeys(namespace: namespace) else { return }
+        for key in keys where key.hasPrefix(Self.snapshotKeyPrefix) {
+            try? storage.remove(namespace: namespace, key: key)
+        }
     }
 
     public func clear() {
-        try? FileManager.default.removeItem(at: directory)
+        try? storage.clear(namespace: namespace)
     }
 }
