@@ -4,11 +4,29 @@
 // conversations (the Connector has no pin RPC yet, so pins live in this browser and are merged with
 // `SessionSummary.pinned`), the last new-conversation choice (device → agent → directory), which devices are expanded
 // in the sidebar, and whether the conversation's side panel is open.
+//
+// Shared preference defaults, enum normalization, and versioned migration (`__schemaVersion`) align 1:1 with
+// `alpha/contracts/aa-v3/client-config.json` via `@/lib/config/client-config-contract`.
 
 import { useCallback, useSyncExternalStore } from "react"
 
 import type { SelectionValue } from "@/lib/aap/web-client"
+import {
+  CLIENT_CONFIG_DEFAULTS,
+  CLIENT_CONFIG_SCHEMA_VERSION,
+  DEFAULT_CHAT_DETAIL,
+  DEFAULT_CHAT_SEND_WHILE_RUNNING,
+  DEFAULT_SUBAGENT_DETAIL,
+  normalizeChatDetail,
+  normalizeSendWhileRunning,
+  normalizeSubagentDetail,
+  type ChatDetail,
+  type SendWhileRunningMode,
+  type SubagentDetail,
+} from "@/lib/config/client-config-contract"
 import { DEFAULT_PANEL_TABS, normalizePanelTabs, type PanelTabSpec } from "./panel-tabs"
+
+export { DEFAULT_CHAT_DETAIL, DEFAULT_SUBAGENT_DETAIL }
 
 export interface LastStart {
   deviceId: string
@@ -21,20 +39,17 @@ export interface LastStart {
   configByDeviceAgent?: Record<string, Record<string, SelectionValue>>
 }
 
-export const DEFAULT_CHAT_DETAIL = "normal" as const
-export const DEFAULT_SUBAGENT_DETAIL = "verbose" as const
-
 export interface WorkbenchLocalPrefs {
   pins: string[]
   lastStart: LastStart | null
   /** The conversation side panel: whether it is open, which tabs it holds, and the active tab's id. */
   panel: { open: boolean; tabs: PanelTabSpec[]; active: string | null }
   /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded (defaults to `"normal"`). */
-  detail?: "minimal" | "compact" | "normal" | "verbose"
+  detail?: ChatDetail
   /** Side panel subagent 展开程度: how much of a subagent's steps starts unfolded in the right panel (defaults to `"verbose"`). */
-  subagentDetail?: "minimal" | "compact" | "normal" | "verbose"
+  subagentDetail?: SubagentDetail
   /** Default Enter behavior while a turn is running: queue after current turn (default) or steer immediately. */
-  sendWhileRunning?: "queue" | "steer"
+  sendWhileRunning?: SendWhileRunningMode
   /** Progressive frosted blur behind top overlay headers (defaults to true; false renders opacity gradient only). */
   headerBlur?: boolean
   /** In manual sort mode, move a conversation to the first slot of its project when sending a message (defaults to true). */
@@ -87,10 +102,69 @@ export interface WorkbenchLocalPrefs {
   startedConversationsCount?: number
 }
 
+const SCHEMA_VERSION_KEY = "__schemaVersion"
+
+const DEPRECATED_V0_KEYS: ReadonlySet<string> = new Set([
+  "configByAgent",
+  "pinMobileAddressBar",
+])
+
+const KNOWN_WORKBENCH_PREFS_KEYS: ReadonlySet<string> = new Set<keyof WorkbenchLocalPrefs>([
+  "pins",
+  "lastStart",
+  "panel",
+  "detail",
+  "subagentDetail",
+  "sendWhileRunning",
+  "headerBlur",
+  "autoReorderSessionOnSend",
+  "autoReorderProjectOnSend",
+  "notificationsEnabled",
+  "notifyOnApproval",
+  "notifyOnQuestion",
+  "notifyQuestionSound",
+  "notifyOnComplete",
+  "notifyOnError",
+  "notifySharedActivity",
+  "notifySound",
+  "notifyOnlyWhenBackground",
+  "webPushEnabled",
+  "expandedDevices",
+  "collapsedProjects",
+  "devicesSectionOpen",
+  "pinnedSectionOpen",
+  "projectsSectionOpen",
+  "recentSectionOpen",
+  "unassignedSectionOpen",
+  "expandedProjects",
+  "projectOrder",
+  "pinnedProjectOrder",
+  "showHints",
+  "dismissedHints",
+  "lastHintShownId",
+  "hintDismissPrompted",
+  "lastHintDismissedAt",
+  "startedConversationsCount",
+])
+
 const DEFAULTS: WorkbenchLocalPrefs = {
   pins: [],
   lastStart: null,
   panel: { open: false, tabs: [...DEFAULT_PANEL_TABS], active: DEFAULT_PANEL_TABS[0]!.id },
+  detail: DEFAULT_CHAT_DETAIL,
+  subagentDetail: DEFAULT_SUBAGENT_DETAIL,
+  sendWhileRunning: DEFAULT_CHAT_SEND_WHILE_RUNNING,
+  autoReorderSessionOnSend: CLIENT_CONFIG_DEFAULTS["chat.auto_reorder_session_on_send"],
+  autoReorderProjectOnSend: CLIENT_CONFIG_DEFAULTS["chat.auto_reorder_project_on_send"],
+  notificationsEnabled: CLIENT_CONFIG_DEFAULTS["notifications.push_enabled"],
+  notifyOnApproval: CLIENT_CONFIG_DEFAULTS["notifications.on_approval"],
+  notifyOnQuestion: CLIENT_CONFIG_DEFAULTS["notifications.on_question"],
+  notifyQuestionSound: CLIENT_CONFIG_DEFAULTS["notifications.question_sound"],
+  notifyOnComplete: CLIENT_CONFIG_DEFAULTS["notifications.on_complete"],
+  notifyOnError: CLIENT_CONFIG_DEFAULTS["notifications.on_error"],
+  notifySharedActivity: CLIENT_CONFIG_DEFAULTS["notifications.shared_activity"],
+  notifySound: CLIENT_CONFIG_DEFAULTS["notifications.sound"],
+  notifyOnlyWhenBackground: CLIENT_CONFIG_DEFAULTS["notifications.only_when_background"],
   expandedDevices: [],
   collapsedProjects: [],
   devicesSectionOpen: true,
@@ -103,49 +177,226 @@ const DEFAULTS: WorkbenchLocalPrefs = {
   pinnedProjectOrder: [],
 }
 
+interface CachedAccountPrefs {
+  readonly prefs: WorkbenchLocalPrefs
+  readonly schemaVersion: number
+  /** Unknown top-level fields captured from future schemas (`__schemaVersion > 1`) so writes never drop them. */
+  readonly preservedUnknown: Readonly<Record<string, unknown>>
+}
+
 const listeners = new Set<() => void>()
-const cache = new Map<string, WorkbenchLocalPrefs>()
+const cache = new Map<string, CachedAccountPrefs>()
+let lastStorageRef: Storage | null | undefined
 
 const storageKey = (accountId: string) => `aa-v3.workbench.${accountId}`
 
-function read(accountId: string): WorkbenchLocalPrefs {
+function getStorage(): Storage | null {
+  if (typeof window === "undefined") return null
+  try {
+    return window.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+function syncStorageRef(storage: Storage | null): void {
+  if (storage !== lastStorageRef) {
+    cache.clear()
+    lastStorageRef = storage
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function parseSchemaVersion(raw: Record<string, unknown>): number {
+  const value = raw[SCHEMA_VERSION_KEY]
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0
+}
+
+function normalizeKnownPrefs(raw: Record<string, unknown>): WorkbenchLocalPrefs {
+  const known: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (KNOWN_WORKBENCH_PREFS_KEYS.has(k) && v !== undefined) {
+      known[k] = v
+    }
+  }
+  const merged = { ...DEFAULTS, ...(known as Partial<WorkbenchLocalPrefs>) }
+
+  // Normalize shared contract enum fields so invalid/legacy values safely fall back to SSOT defaults.
+  merged.detail = normalizeChatDetail(known.detail)
+  merged.subagentDetail = normalizeSubagentDetail(known.subagentDetail)
+  merged.sendWhileRunning = normalizeSendWhileRunning(known.sendWhileRunning)
+
+  // Normalize shared contract boolean fields when present with non-boolean garbage.
+  if (known.autoReorderSessionOnSend !== undefined && typeof known.autoReorderSessionOnSend !== "boolean") {
+    merged.autoReorderSessionOnSend = CLIENT_CONFIG_DEFAULTS["chat.auto_reorder_session_on_send"]
+  }
+  if (known.autoReorderProjectOnSend !== undefined && typeof known.autoReorderProjectOnSend !== "boolean") {
+    merged.autoReorderProjectOnSend = CLIENT_CONFIG_DEFAULTS["chat.auto_reorder_project_on_send"]
+  }
+  if (known.notificationsEnabled !== undefined && typeof known.notificationsEnabled !== "boolean") {
+    merged.notificationsEnabled = CLIENT_CONFIG_DEFAULTS["notifications.push_enabled"]
+  }
+  if (known.notifyOnApproval !== undefined && typeof known.notifyOnApproval !== "boolean") {
+    merged.notifyOnApproval = CLIENT_CONFIG_DEFAULTS["notifications.on_approval"]
+  }
+  if (known.notifyOnQuestion !== undefined && typeof known.notifyOnQuestion !== "boolean") {
+    merged.notifyOnQuestion = CLIENT_CONFIG_DEFAULTS["notifications.on_question"]
+  }
+  if (known.notifyQuestionSound !== undefined && typeof known.notifyQuestionSound !== "boolean") {
+    merged.notifyQuestionSound = CLIENT_CONFIG_DEFAULTS["notifications.question_sound"]
+  }
+  if (known.notifyOnComplete !== undefined && typeof known.notifyOnComplete !== "boolean") {
+    merged.notifyOnComplete = CLIENT_CONFIG_DEFAULTS["notifications.on_complete"]
+  }
+  if (known.notifyOnError !== undefined && typeof known.notifyOnError !== "boolean") {
+    merged.notifyOnError = CLIENT_CONFIG_DEFAULTS["notifications.on_error"]
+  }
+  if (known.notifySharedActivity !== undefined && typeof known.notifySharedActivity !== "boolean") {
+    merged.notifySharedActivity = CLIENT_CONFIG_DEFAULTS["notifications.shared_activity"]
+  }
+  if (known.notifySound !== undefined && typeof known.notifySound !== "boolean") {
+    merged.notifySound = CLIENT_CONFIG_DEFAULTS["notifications.sound"]
+  }
+  if (known.notifyOnlyWhenBackground !== undefined && typeof known.notifyOnlyWhenBackground !== "boolean") {
+    merged.notifyOnlyWhenBackground = CLIENT_CONFIG_DEFAULTS["notifications.only_when_background"]
+  }
+
+  if (isPlainRecord(raw.panel)) {
+    const panel = normalizePanelTabs(raw.panel.tabs, raw.panel.tab, raw.panel.active)
+    merged.panel = { open: Boolean(raw.panel.open), ...panel }
+  } else {
+    merged.panel = { open: false, tabs: [...DEFAULT_PANEL_TABS], active: DEFAULT_PANEL_TABS[0]!.id }
+  }
+
+  return merged
+}
+
+function serializeEntry(entry: CachedAccountPrefs): string {
+  const payload: Record<string, unknown> = {
+    ...(entry.schemaVersion > CLIENT_CONFIG_SCHEMA_VERSION ? entry.preservedUnknown : {}),
+    ...entry.prefs,
+    [SCHEMA_VERSION_KEY]: entry.schemaVersion,
+  }
+  return JSON.stringify(payload)
+}
+
+function readEntry(accountId: string): CachedAccountPrefs {
+  const storage = getStorage()
+  syncStorageRef(storage)
+
   const hit = cache.get(accountId)
   if (hit) return hit
-  let value = DEFAULTS
+
+  let entry: CachedAccountPrefs = {
+    prefs: DEFAULTS,
+    schemaVersion: CLIENT_CONFIG_SCHEMA_VERSION,
+    preservedUnknown: {},
+  }
+
   try {
-    const raw = window.localStorage.getItem(storageKey(accountId))
+    const raw = storage?.getItem(storageKey(accountId))
     if (raw) {
-      // Legacy keys (`configByAgent`, `pinMobileAddressBar`) are dropped on read and not written back.
-      const saved = JSON.parse(raw) as Partial<WorkbenchLocalPrefs> & {
-        configByAgent?: unknown
-        pinMobileAddressBar?: unknown
-        // Before tabs, the panel stored one `tab` id ("files", "plan", …).
-        panel?: { open?: unknown; tabs?: unknown; active?: unknown; tab?: unknown }
-      }
-      delete saved.configByAgent
-      delete saved.pinMobileAddressBar
-      value = { ...DEFAULTS, ...saved }
-      if (saved.panel) {
-        const panel = normalizePanelTabs(saved.panel.tabs, saved.panel.tab, saved.panel.active)
-        value = { ...value, panel: { open: Boolean(saved.panel.open), ...panel } }
+      const parsed: unknown = JSON.parse(raw)
+      if (isPlainRecord(parsed)) {
+        const storedVersion = parseSchemaVersion(parsed)
+        if (storedVersion > CLIENT_CONFIG_SCHEMA_VERSION) {
+          // Forward-compatibility / downgrade protection: skip all migrations, retain the higher
+          // schema version, and preserve unknown future top-level fields intact on subsequent writes.
+          const preservedUnknown: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k !== SCHEMA_VERSION_KEY && !KNOWN_WORKBENCH_PREFS_KEYS.has(k)) {
+              preservedUnknown[k] = v
+            }
+          }
+          entry = {
+            prefs: normalizeKnownPrefs(parsed),
+            schemaVersion: storedVersion,
+            preservedUnknown,
+          }
+        } else if (storedVersion < CLIENT_CONFIG_SCHEMA_VERSION) {
+          // v0 -> v1 migration: drop deprecated v0 keys (`configByAgent`, `pinMobileAddressBar`),
+          // migrate legacy single `panel.tab` into `panel.tabs`/`panel.active`, and normalize enums.
+          const cleaned: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k !== SCHEMA_VERSION_KEY && !DEPRECATED_V0_KEYS.has(k)) {
+              cleaned[k] = v
+            }
+          }
+          entry = {
+            prefs: normalizeKnownPrefs(cleaned),
+            schemaVersion: CLIENT_CONFIG_SCHEMA_VERSION,
+            preservedUnknown: {},
+          }
+          try {
+            storage?.setItem(storageKey(accountId), serializeEntry(entry))
+          } catch {
+            // Private mode or read-only storage: keep migrated entry in memory.
+          }
+        } else {
+          // Current schema (v1): skip one-time v0->v1 migration and keep reads side-effect-free.
+          entry = {
+            prefs: normalizeKnownPrefs(parsed),
+            schemaVersion: CLIENT_CONFIG_SCHEMA_VERSION,
+            preservedUnknown: {},
+          }
+        }
       }
     }
   } catch {
-    value = DEFAULTS
+    entry = {
+      prefs: DEFAULTS,
+      schemaVersion: CLIENT_CONFIG_SCHEMA_VERSION,
+      preservedUnknown: {},
+    }
   }
-  cache.set(accountId, value)
-  return value
+
+  cache.set(accountId, entry)
+  return entry
+}
+
+function read(accountId: string): WorkbenchLocalPrefs {
+  return readEntry(accountId).prefs
+}
+
+/** Read the current local workbench preferences for an account (migrating v0 -> v1 on first read). */
+export function readLocalPrefs(accountId: string): WorkbenchLocalPrefs {
+  return read(accountId)
+}
+
+/** Read the active schema version of an account's stored workbench preferences. */
+export function getLocalPrefsSchemaVersion(accountId: string): number {
+  return readEntry(accountId).schemaVersion
+}
+
+/** Clear the in-memory cache (primarily for isolated unit tests). */
+export function clearLocalPrefsCache(): void {
+  cache.clear()
 }
 
 export function updateLocalPrefs(
   accountId: string,
   patch: Partial<WorkbenchLocalPrefs> | ((prev: WorkbenchLocalPrefs) => Partial<WorkbenchLocalPrefs>)
 ) {
-  const prev = read(accountId)
-  const next = { ...prev, ...(typeof patch === "function" ? patch(prev) : patch) }
-  cache.set(accountId, next)
+  const prevEntry = readEntry(accountId)
+  const rawPatch = typeof patch === "function" ? patch(prevEntry.prefs) : patch
+  const merged: WorkbenchLocalPrefs = { ...prevEntry.prefs, ...rawPatch }
+  const next: WorkbenchLocalPrefs = {
+    ...merged,
+    detail: normalizeChatDetail(merged.detail),
+    subagentDetail: normalizeSubagentDetail(merged.subagentDetail),
+    sendWhileRunning: normalizeSendWhileRunning(merged.sendWhileRunning),
+  }
+  const nextEntry: CachedAccountPrefs = {
+    prefs: next,
+    schemaVersion: prevEntry.schemaVersion,
+    preservedUnknown: prevEntry.preservedUnknown,
+  }
+  cache.set(accountId, nextEntry)
   try {
-    window.localStorage.setItem(storageKey(accountId), JSON.stringify(next))
+    getStorage()?.setItem(storageKey(accountId), serializeEntry(nextEntry))
   } catch {
     // Private mode or quota: the in-memory copy still serves this tab.
   }
@@ -155,7 +406,7 @@ export function updateLocalPrefs(
 function subscribe(listener: () => void) {
   listeners.add(listener)
   const onStorage = (e: StorageEvent) => {
-    if (e.key?.startsWith("aa-v3.workbench.")) {
+    if (e.key === null || e.key.startsWith("aa-v3.workbench.")) {
       cache.clear()
       listener()
     }
