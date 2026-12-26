@@ -179,7 +179,10 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
       case "skill": {
         const sub = rest[0] ?? "status";
         if (sub === "status") {
-          const statuses = getOrchesSkillStatus({ ...(rawIo.homeDir ? { homeDir: rawIo.homeDir } : {}) });
+          const statuses = getOrchesSkillStatus({
+            ...(rawIo.homeDir ? { homeDir: rawIo.homeDir } : {}),
+            dataDir,
+          });
           if (isJson) emitJson({ data: { targets: statuses } });
           else stdout.write(formatSkillStatus(statuses, style));
           return EXIT_OK;
@@ -193,6 +196,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
         if (sub === "install") {
           const result = installOrchesSkill({
             ...(rawIo.homeDir ? { homeDir: rawIo.homeDir } : {}),
+            dataDir,
             targets: allVals(parsed, "target"),
             customDirs: allVals(parsed, "dir"),
             dryRun: parsed.booleans.has("dry-run"),

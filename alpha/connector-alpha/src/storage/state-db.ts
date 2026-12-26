@@ -581,21 +581,22 @@ export class StateDb {
       });
     }
     // Idempotently migrate legacy pre-plugin Codex Desktop Bridge config backup into builtin-codex scoped KV
-    // so upgrading users never lose their original `~/.codex/config.toml` backup.
+    // and delete the legacy key so later uninstall/recovery cannot resurrect a stale backup and overwrite
+    // `~/.codex/config.toml` on restart.
     const legacyCodexBackup = this.getKv<unknown>("codex_desktop_bridge_backup");
-    if (
-      legacyCodexBackup !== null &&
-      this.getKv<string>("plugin_kv:builtin-codex:codex_desktop_bridge_backup") === null
-    ) {
-      const serialized =
-        typeof legacyCodexBackup === "string"
-          ? legacyCodexBackup
-          : typeof legacyCodexBackup === "object"
-            ? JSON.stringify(legacyCodexBackup)
-            : null;
-      if (serialized && serialized.length > 0) {
-        this.setKv("plugin_kv:builtin-codex:codex_desktop_bridge_backup", serialized);
+    if (legacyCodexBackup !== null) {
+      if (this.getKv<string>("plugin_kv:builtin-codex:codex_desktop_bridge_backup") === null) {
+        const serialized =
+          typeof legacyCodexBackup === "string"
+            ? legacyCodexBackup
+            : typeof legacyCodexBackup === "object"
+              ? JSON.stringify(legacyCodexBackup)
+              : null;
+        if (serialized && serialized.length > 0) {
+          this.setKv("plugin_kv:builtin-codex:codex_desktop_bridge_backup", serialized);
+        }
       }
+      this.deleteKv("codex_desktop_bridge_backup");
     }
   }
 

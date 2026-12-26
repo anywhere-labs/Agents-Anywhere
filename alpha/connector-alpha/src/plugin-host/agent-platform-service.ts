@@ -648,7 +648,7 @@ export class AgentPlatformService extends Service {
         const schema = entry.normalizedManifest.settingsSchema ?? [];
         restartRequired = schema.some(
           (field) =>
-            field.restartRequired === true &&
+            field.restartRequired !== false &&
             Object.prototype.hasOwnProperty.call(update.settings!, field.key),
         );
       }
@@ -656,8 +656,43 @@ export class AgentPlatformService extends Service {
     return { restartRequired };
   }
 
-  async stopAgent(rawId: string): Promise<void> {
+  async stopAgent(rawId: string, options?: { expectedEpoch?: number }): Promise<void> {
     const id = this.resolveAgentId(rawId);
+    const expectedEpoch = options?.expectedEpoch;
+
+    if (expectedEpoch !== undefined) {
+      // CAS path: never mark `_stopping` (which would cancel a newer in-flight start) until we have
+      // verified that the live runtime actually matches `expectedEpoch`.
+      const existingStop = this._stopping.get(id);
+      if (existingStop) {
+        await existingStop;
+      }
+      const inflightStart = this._starting.get(id);
+      if (inflightStart) {
+        await inflightStart.catch(() => undefined);
+      }
+      const live = this._live.get(id);
+      if (!live || live.runtimeEpoch !== expectedEpoch) {
+        return;
+      }
+      const casStop = (async () => {
+        const current = this._live.get(id);
+        if (!current || current.runtimeEpoch !== expectedEpoch) return;
+        this._live.delete(id);
+        current.unsubExit();
+        await current.handle.close().catch(() => undefined);
+      })();
+      this._stopping.set(id, casStop);
+      try {
+        await casStop;
+      } finally {
+        if (this._stopping.get(id) === casStop) {
+          this._stopping.delete(id);
+        }
+      }
+      return;
+    }
+
     const existingStop = this._stopping.get(id);
     if (existingStop) {
       return existingStop;

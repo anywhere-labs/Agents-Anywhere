@@ -370,10 +370,19 @@ export class PluginRuntimeClient {
     );
   }
 
-  async stopAgent(agentId: string, timeoutMs = 15_000): Promise<void> {
-    await this._call<{ agent_id: string }, { ok: boolean }>(
+  async stopAgent(
+    agentId: string,
+    optsOrTimeout?: number | { expectedEpoch?: number; timeoutMs?: number },
+  ): Promise<void> {
+    const expectedEpoch = typeof optsOrTimeout === "object" ? optsOrTimeout?.expectedEpoch : undefined;
+    const timeoutMs =
+      typeof optsOrTimeout === "number" ? optsOrTimeout : (optsOrTimeout?.timeoutMs ?? 15_000);
+    await this._call<{ agent_id: string; expected_epoch?: number }, { ok: boolean }>(
       "stop_agent",
-      { agent_id: agentId },
+      {
+        agent_id: agentId,
+        ...(expectedEpoch !== undefined ? { expected_epoch: expectedEpoch } : {}),
+      },
       timeoutMs,
     );
   }

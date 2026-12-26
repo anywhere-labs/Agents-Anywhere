@@ -142,7 +142,7 @@ export interface PluginRuntimeBridge {
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
   }): Promise<{ restartRequired: boolean }>;
-  stopAgent(agentId: string): Promise<void>;
+  stopAgent(agentId: string, opts?: { expectedEpoch?: number }): Promise<void>;
   createRemoteAapHandler(agentId: string, options?: RemoteAapHandlerOptions): AapHandler;
   getAddonStatus(
     agentId: string,
@@ -226,7 +226,7 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
       const res = await client().updateAgentRuntime(params);
       return { restartRequired: res.restart_required };
     },
-    stopAgent: (agentId) => client().stopAgent(agentId),
+    stopAgent: (agentId, opts) => client().stopAgent(agentId, opts),
     createRemoteAapHandler: (agentId, opts) => client().createRemoteAapHandler(agentId, opts),
     getAddonStatus: (agentId, opts) => client().getAddonStatus(agentId, opts),
     invokeAction: (agentId, actionId, opts) => client().invokeAction(agentId, actionId, opts),
@@ -290,6 +290,13 @@ export function createInProcessPluginBridge(
   });
 
   const mergeEnv = (overlay?: NodeJS.ProcessEnv | Record<string, string>): Record<string, string> => {
+    if (
+      overlay &&
+      ("PATH" in overlay || "Path" in overlay || "HOME" in overlay || "USERPROFILE" in overlay)
+    ) {
+      // Caller already computed a full resolved launch/runtime env (including proxy stripping for `direct` mode).
+      return inheritedEnv(overlay);
+    }
     const combined: NodeJS.ProcessEnv = { ...baseEnv };
     if (overlay) {
       for (const [k, v] of Object.entries(overlay)) {
@@ -418,10 +425,10 @@ export function createInProcessPluginBridge(
         ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
       });
     },
-    async stopAgent(agentId) {
+    async stopAgent(agentId, opts) {
       if (disposed) return;
       const { ap } = await ensureReady();
-      await ap.stopAgent(agentId);
+      await ap.stopAgent(agentId, opts);
     },
     createRemoteAapHandler(agentId, handlerOptions = {}) {
       return createRemoteAapHandler(

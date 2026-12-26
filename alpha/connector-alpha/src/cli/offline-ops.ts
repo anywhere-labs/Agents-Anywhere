@@ -32,7 +32,7 @@ import {
   type PersistedPendingLogin,
 } from "../host/connector-host.js";
 import type { AgentPluginManifest } from "../plugin-sdk/index.js";
-import { getStaticBuiltinManifests } from "../plugins/builtin/index.js";
+import { getStaticBuiltinManifests } from "../plugins/builtin/static-manifests.js";
 import {
   scanAgents,
   type CatalogAgent,

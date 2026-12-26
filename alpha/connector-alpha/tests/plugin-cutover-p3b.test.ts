@@ -14,15 +14,17 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { Context } from "cordis";
 import { AapError, type AapHandler } from "@anywhere-labs/aap";
 import { Mesh, MeshCallError, Router } from "meshcall";
 
 import {
+  AgentPlatformService,
   CacheDb,
   ConnectorHost,
   MultiAgentAapHub,
@@ -32,6 +34,7 @@ import {
   type PluginHostSnapshot,
   type PluginRuntimeBridge,
 } from "../src/index.js";
+import { getOrchesSkillStatus, installOrchesSkill } from "../src/cli/orches-skill.js";
 import { makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 function installEchoWorkerPlugin(dataDir: string): void {
@@ -55,6 +58,8 @@ function installEchoWorkerPlugin(dataDir: string): void {
     import { AapError } from "@anywhere-labs/aap";
 
     let liveSettingsHistory = [];
+    let lastLaunchEnv = null;
+    let lastAuthEnv = null;
 
     export default defineAgentPlugin("p3b-echo-plugin", () => ({
       manifest: {
@@ -91,7 +96,13 @@ function installEchoWorkerPlugin(dataDir: string): void {
       async probe() {
         return { installed: true, program: "/virtual/p3b-echo", version: "1.0.0" };
       },
-      async createRuntime() {
+      async createRuntime(launchCtx) {
+        lastLaunchEnv = {
+          HTTP_PROXY: launchCtx.env?.HTTP_PROXY ?? null,
+          HTTPS_PROXY: launchCtx.env?.HTTPS_PROXY ?? null,
+          ALL_PROXY: launchCtx.env?.ALL_PROXY ?? null,
+          SSH_AUTH_SOCK: launchCtx.env?.SSH_AUTH_SOCK ?? null,
+        };
         const pid = process.pid;
         const sessionObj = {
           id: "echo-session-1",
@@ -199,6 +210,22 @@ function installEchoWorkerPlugin(dataDir: string): void {
         },
       },
       auth: {
+        async checkStatus(authCtx) {
+          lastAuthEnv = {
+            HTTP_PROXY: authCtx.env?.HTTP_PROXY ?? null,
+            HTTPS_PROXY: authCtx.env?.HTTPS_PROXY ?? null,
+            SSH_AUTH_SOCK: authCtx.env?.SSH_AUTH_SOCK ?? null,
+          };
+          return {
+            authenticated: true,
+            status: "authenticated",
+            account: "echo-user",
+            authMethod: "token",
+            canSignIn: false,
+            canSignOut: true,
+            detail: null,
+          };
+        },
         async signOut() {
           throw new AapError("not_found", "echo binary missing", {
             retryable: false,
@@ -210,6 +237,9 @@ function installEchoWorkerPlugin(dataDir: string): void {
         async invoke(actionId) {
           if (actionId === "get_live_history") {
             return { ok: true, data: { count: liveSettingsHistory.length, history: liveSettingsHistory } };
+          }
+          if (actionId === "get_env_snapshot") {
+            return { ok: true, data: { launch: lastLaunchEnv, auth: lastAuthEnv } };
           }
           return { ok: true };
         },
@@ -618,10 +648,16 @@ test("Wave P3-B (Scenario 3b): StateDb idempotently migrates legacy codex_deskto
   }
 
   // 2. Reopen: migration copies legacy backup into plugin_kv:builtin-codex:codex_desktop_bridge_backup
+  //    AND deletes the legacy key so later uninstall/recovery cannot resurrect it!
   const migratedKey = "plugin_kv:builtin-codex:codex_desktop_bridge_backup";
   {
     const db2 = new StateDb(dir);
     assert.equal(db2.getKv(migratedKey), legacyPayload);
+    assert.equal(
+      db2.getKv("codex_desktop_bridge_backup"),
+      null,
+      "legacy codex_desktop_bridge_backup key must be deleted immediately after migration",
+    );
     const cfg = db2.getAgentConfig("antigravity");
     assert.deepEqual(cfg?.settings, { agy_app_data_dir: "antigravity", custom_toggle: true });
 
@@ -638,6 +674,240 @@ test("Wave P3-B (Scenario 3b): StateDb idempotently migrates legacy codex_deskto
       db3.getKv(migratedKey),
       JSON.stringify({ version: 2, originalToml: "model = 'gpt-5.4'\n" }),
     );
+    // Simulate bridge uninstall / stale recovery consuming the new plugin KV key
+    db3.deleteKv(migratedKey);
     db3.close();
   }
+
+  // 4. Reopen after consuming plugin KV key: deleted legacy key must NEVER resurrect!
+  {
+    const db4 = new StateDb(dir);
+    assert.equal(
+      db4.getKv(migratedKey),
+      null,
+      "consuming plugin KV backup must not resurrect deleted legacy codex_desktop_bridge_backup",
+    );
+    db4.close();
+  }
+});
+
+test(
+  "Wave P3-B E2E (P0-1): custom proxy and user shell env (SSH_AUTH_SOCK) reach isolated Worker on launch and auth_status, while direct mode strips host proxy",
+  { timeout: 60_000 },
+  async (t) => {
+    const dir = makeTempDir(t, "aa-p3b-proxy-env-");
+    installEchoWorkerPlugin(dir);
+
+    const prevSshSock = process.env.SSH_AUTH_SOCK;
+    const prevHttpProxy = process.env.HTTP_PROXY;
+    const prevHttpsProxy = process.env.HTTPS_PROXY;
+    process.env.SSH_AUTH_SOCK = "/tmp/p3b-test-ssh.sock";
+    process.env.HTTP_PROXY = "http://127.0.0.1:9999";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:9999";
+    t.after(() => {
+      if (prevSshSock === undefined) delete process.env.SSH_AUTH_SOCK;
+      else process.env.SSH_AUTH_SOCK = prevSshSock;
+      if (prevHttpProxy === undefined) delete process.env.HTTP_PROXY;
+      else process.env.HTTP_PROXY = prevHttpProxy;
+      if (prevHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = prevHttpsProxy;
+    });
+
+    const host = new ConnectorHost({
+      dataDir: dir,
+      skipLock: true,
+      port: 0,
+      mcpPort: 0,
+      enablePresence: false,
+      lanOptions: { disableMdns: true, allowPortFallback: true },
+      hubOptions: { tickIntervalMs: 0 },
+      pluginHostOptions: {
+        userPluginDirs: [path.join(dir, "plugins")],
+        backoffScheduleMs: [50, 100, 200],
+      },
+    });
+    t.after(async () => {
+      await host.stop();
+    });
+    await host.start();
+
+    const pluginHost = host.cordis.get("pluginHost");
+    assert.ok(pluginHost);
+    const { mesh, instance } = await connectLocalBusinessClient(t, host);
+
+    // 1. Configure custom proxy and start p3b-echo inside the isolated Worker
+    await mesh.unary(
+      "aa.v3.Agents",
+      "update_settings",
+      {
+        agent_id: "p3b-echo",
+        proxy: { mode: "custom", url: "http://127.0.0.1:7890" },
+      },
+      { instance },
+    );
+    await host.hub.enableAgent("p3b-echo");
+    await waitFor(() => host.hub.runtimeInfo("p3b-echo").status === "running", 10_000);
+
+    // Trigger auth_status as well to verify proxy + user shell env propagation
+    const authRes = await mesh.unary<{ agent_id: string }, { status: string }>(
+      "aa.v3.Agents",
+      "auth_status",
+      { agent_id: "p3b-echo" },
+      { instance },
+    );
+    assert.equal(authRes.status, "authenticated");
+
+    const customSnap = (
+      await pluginHost.bridge.invokeAction("p3b-echo", "get_env_snapshot")
+    ).data as {
+      launch: { HTTP_PROXY: string | null; HTTPS_PROXY: string | null; SSH_AUTH_SOCK: string | null };
+      auth: { HTTP_PROXY: string | null; HTTPS_PROXY: string | null; SSH_AUTH_SOCK: string | null };
+    };
+    assert.equal(customSnap.launch.HTTP_PROXY, "http://127.0.0.1:7890");
+    assert.equal(customSnap.launch.HTTPS_PROXY, "http://127.0.0.1:7890");
+    assert.equal(customSnap.launch.SSH_AUTH_SOCK, "/tmp/p3b-test-ssh.sock");
+    assert.equal(customSnap.auth.HTTP_PROXY, "http://127.0.0.1:7890");
+    assert.equal(customSnap.auth.HTTPS_PROXY, "http://127.0.0.1:7890");
+    assert.equal(customSnap.auth.SSH_AUTH_SOCK, "/tmp/p3b-test-ssh.sock");
+
+    // 2. Switch to `mode: "direct"` and restart: host proxy env must be cleanly stripped while SSH_AUTH_SOCK stays
+    await mesh.unary(
+      "aa.v3.Agents",
+      "update_settings",
+      {
+        agent_id: "p3b-echo",
+        proxy: { mode: "direct" },
+        restart_if_running: true,
+      },
+      { instance },
+    );
+    await waitFor(() => host.hub.runtimeInfo("p3b-echo").status === "running", 10_000);
+    await mesh.unary("aa.v3.Agents", "auth_status", { agent_id: "p3b-echo" }, { instance });
+
+    const directSnap = (
+      await pluginHost.bridge.invokeAction("p3b-echo", "get_env_snapshot")
+    ).data as {
+      launch: { HTTP_PROXY: string | null; HTTPS_PROXY: string | null; ALL_PROXY: string | null; SSH_AUTH_SOCK: string | null };
+      auth: { HTTP_PROXY: string | null; HTTPS_PROXY: string | null; SSH_AUTH_SOCK: string | null };
+    };
+    assert.equal(directSnap.launch.HTTP_PROXY, null, "direct mode must strip HTTP_PROXY");
+    assert.equal(directSnap.launch.HTTPS_PROXY, null, "direct mode must strip HTTPS_PROXY");
+    assert.equal(directSnap.launch.ALL_PROXY, null, "direct mode must strip ALL_PROXY");
+    assert.equal(directSnap.launch.SSH_AUTH_SOCK, "/tmp/p3b-test-ssh.sock");
+    assert.equal(directSnap.auth.HTTP_PROXY, null, "direct mode auth_status must strip HTTP_PROXY");
+    assert.equal(directSnap.auth.HTTPS_PROXY, null, "direct mode auth_status must strip HTTPS_PROXY");
+    assert.equal(directSnap.auth.SSH_AUTH_SOCK, "/tmp/p3b-test-ssh.sock");
+  },
+);
+
+test("Wave P3-B (P1-3): AgentPlatformService.stopAgent enforces expectedEpoch CAS against stale late closes", async (t) => {
+  const ctx = new Context();
+  const platform = await ctx.use(AgentPlatformService);
+  t.after(() => ctx.fiber.dispose());
+
+  let closeCalls = 0;
+  let createCalls = 0;
+  let holdSecondStart: (() => void) | null = null;
+
+  platform.registerAgent({
+    manifest: {
+      id: "cas-agent",
+      name: "CAS Agent",
+      protocol: "aap",
+      platforms: ["macos", "linux", "windows"],
+    },
+    async probe() {
+      return { installed: true };
+    },
+    async createRuntime() {
+      createCalls += 1;
+      if (createCalls === 2) {
+        await new Promise<void>((resolve) => {
+          holdSecondStart = resolve;
+        });
+      }
+      return {
+        handler: {} as never,
+        protocolVersion: null,
+        async close() {
+          closeCalls += 1;
+        },
+        onExit: () => () => undefined,
+      };
+    },
+  });
+
+  // 1. Start epoch 1 and stop it with matching expectedEpoch=1
+  const s1 = await platform.startAgent("cas-agent", {
+    title: "CAS",
+    defaultCwd: os.tmpdir(),
+    args: [],
+    env: {},
+    settings: {},
+  });
+  assert.equal(s1.runtimeEpoch, 1);
+  await platform.stopAgent("cas-agent", { expectedEpoch: 1 });
+  assert.equal(closeCalls, 1);
+  assert.equal(platform.isAgentRunning("cas-agent"), false);
+
+  // 2. While epoch 2 is starting in-flight, a stale stopAgent(expectedEpoch=1) arrives:
+  //    it MUST NOT cancel epoch 2's start or kill epoch 2 once it finishes!
+  const s2Promise = platform.startAgent("cas-agent", {
+    title: "CAS",
+    defaultCwd: os.tmpdir(),
+    args: [],
+    env: {},
+    settings: {},
+  });
+  await waitFor(() => holdSecondStart !== null, 2_000);
+  const staleStopPromise = platform.stopAgent("cas-agent", { expectedEpoch: 1 });
+  holdSecondStart!();
+  const s2 = await s2Promise;
+  await staleStopPromise;
+  assert.equal(s2.runtimeEpoch, 2);
+  assert.equal(platform.isAgentRunning("cas-agent"), true);
+  assert.equal(closeCalls, 1, "stale expectedEpoch=1 must never close live epoch=2");
+
+  // 3. Another stale stopAgent(expectedEpoch=1) while epoch 2 is live is a no-op
+  await platform.stopAgent("cas-agent", { expectedEpoch: 1 });
+  assert.equal(platform.isAgentRunning("cas-agent"), true);
+  assert.equal(closeCalls, 1);
+
+  // 4. Matching expectedEpoch=2 stops epoch 2 cleanly
+  await platform.stopAgent("cas-agent", { expectedEpoch: 2 });
+  assert.equal(platform.isAgentRunning("cas-agent"), false);
+  assert.equal(closeCalls, 2);
+});
+
+test("Wave P3-B (P2-1): orches-skill merges CacheDb plugin manifests and synthesizes targets from third-party skillDirs", (t) => {
+  const dataDir = makeTempDir(t, "aa-p3b-skill-data-");
+  const homeDir = makeTempDir(t, "aa-p3b-skill-home-");
+  mkdirSync(path.join(homeDir, ".third-party-agent"), { recursive: true });
+
+  const cacheDb = new CacheDb(dataDir);
+  cacheDb.setPluginManifests([
+    {
+      id: "third-party-agent",
+      name: "Third Party Agent",
+      protocol: "aap",
+      platforms: ["macos", "linux", "windows"],
+      skillDirs: ["~/.third-party-agent/skills"],
+    },
+  ]);
+  cacheDb.close();
+
+  const statuses = getOrchesSkillStatus({ homeDir, dataDir });
+  const thirdParty = statuses.find((s) => s.id === "third-party-agent");
+  assert.ok(thirdParty, "third-party plugin skillDirs should be synthesized from CacheDb manifest snapshot");
+  assert.equal(thirdParty.detected, true);
+  assert.equal(thirdParty.installed, false);
+
+  const installed = installOrchesSkill({ homeDir, dataDir, targets: ["third-party-agent"] });
+  assert.equal(installed.entries.length, 1);
+  assert.equal(installed.entries[0]?.id, "third-party-agent");
+  assert.equal(installed.entries[0]?.status, "installed");
+  assert.equal(
+    existsSync(path.join(homeDir, ".third-party-agent", "skills", "agents-anywhere", "SKILL.md")),
+    true,
+  );
 });

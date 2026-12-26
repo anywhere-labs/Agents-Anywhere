@@ -134,6 +134,7 @@ export class AgentsService {
       stateDb: this.stateDb,
       ...(options.pluginBridge ? { externalBridge: options.pluginBridge } : {}),
       ...(this.explicitCatalog ? { explicitCatalog: this.explicitCatalog } : {}),
+      ...(options.detectSystemProxy ? { detectSystemProxy: options.detectSystemProxy } : {}),
       platform: this.platform,
       ...(options.env ? { env: options.env } : {}),
     });

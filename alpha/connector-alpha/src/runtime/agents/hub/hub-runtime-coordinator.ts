@@ -69,6 +69,7 @@ export interface HubRuntimeCoordinatorOptions {
   readonly interactionWatcher: SessionInteractionWatcher;
   readonly getBridge: () => PluginRuntimeBridge;
   readonly hasLiveBridge: boolean;
+  readonly env?: NodeJS.ProcessEnv;
   readonly injectedHandlerFactory?: AgentHandlerFactory;
   readonly resolveCaller: () => CallerIdentity | undefined;
   readonly defaultCwd: () => string;
@@ -169,6 +170,7 @@ export class HubRuntimeCoordinator {
       pendingPlanByAgent: this.pendingPlanByAgent,
       getBridge: options.getBridge,
       hasLiveBridge: options.hasLiveBridge,
+      ...(options.env ? { env: options.env } : {}),
       ...(options.injectedHandlerFactory
         ? { injectedHandlerFactory: options.injectedHandlerFactory }
         : {}),

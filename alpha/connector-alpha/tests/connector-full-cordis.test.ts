@@ -410,6 +410,7 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
   ]);
   const coreFiles = [
     ...walk(path.join(connectorRoot, "src", "host")),
+    ...walk(path.join(connectorRoot, "src", "plugin-host")),
     ...walk(path.join(connectorRoot, "src", "services")),
     path.join(connectorRoot, "src", "runtime", "agents", "multi-agent-aap-hub.ts"),
     path.join(connectorRoot, "src", "runtime", "agents", "hub-cordis.ts"),

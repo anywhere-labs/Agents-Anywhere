@@ -258,7 +258,7 @@ export interface PluginRuntimeHandlers {
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
   }) => Promise<{ restartRequired: boolean }>;
-  readonly stopAgent: (agentId: string) => Promise<void>;
+  readonly stopAgent: (agentId: string, expectedEpoch?: number) => Promise<void>;
   readonly getAddonStatus: (
     agentId: string,
     env: Record<string, string>,
@@ -733,11 +733,18 @@ export class PluginRuntimeService {
   @mutates({
     description: "Stop a running plugin agent runtime and release its handle.",
     idempotent: true,
-    input: { agent_id: z.string().min(1) },
+    input: {
+      agent_id: z.string().min(1),
+      expected_epoch: z.number().int().positive().optional(),
+    },
     output: PluginHostOkOutputSchema,
   })
-  async stop_agent(agent_id: string, _ctx: RpcContext): Promise<{ ok: boolean }> {
-    await this._handlers.stopAgent(agent_id);
+  async stop_agent(
+    agent_id: string,
+    expected_epoch: number | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ ok: boolean }> {
+    await this._handlers.stopAgent(agent_id, expected_epoch);
     return { ok: true };
   }
 

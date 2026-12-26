@@ -17,7 +17,10 @@ import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../../common/network-
 import { resolveScratchDir } from "../../../common/paths.js";
 import type { PluginRuntimeBridge } from "../../../plugin-host/bridge.js";
 import type { AgentPluginManifest } from "../../../plugin-sdk/index.js";
-import { getStaticBuiltinManifests, manifestFromCatalogAgent } from "../../../plugins/builtin/index.js";
+import {
+  getStaticBuiltinManifests,
+  manifestFromCatalogAgent,
+} from "../../../plugins/builtin/static-manifests.js";
 import {
   buildEffectivePluginSettings,
   projectLegacyLaunchSpecFields,
@@ -732,11 +735,12 @@ export class HubCatalogRegistry {
     const settings = this.effectivePluginSettings(agentId);
     const proxy = this.effectiveProxy(agentId);
 
-    // Settings keys with `restartRequired === false` (e.g. hot-updated storage dir) must not
-    // alter the launch fingerprint so in-place hot updates never force a restart.
+    // Settings keys with `restartRequired === false` (e.g. hot-updated storage dir) and `auto_title`
+    // (synced live via `RuntimeSessionHints`) must not alter the launch fingerprint.
     const restartSettings: Record<string, unknown> = {};
     const schemaByKey = new Map((manifest.settingsSchema ?? []).map((f) => [f.key, f]));
     for (const [k, v] of Object.entries(settings)) {
+      if (k === "auto_title") continue;
       const field = schemaByKey.get(k);
       if (field?.restartRequired === false) continue;
       restartSettings[k] = v;

@@ -6,9 +6,7 @@
 
 import { MeshCallError } from "meshcall";
 
-import { inheritedEnv } from "../../common/child-env.js";
 import { resolveSpawnCommand } from "../../common/executable.js";
-import { applyAgentProxyEnv, detectSystemProxy } from "../../common/network-proxy.js";
 import type { PluginRuntimeBridge } from "../../plugin-host/bridge.js";
 import type { AgentUsageSnapshot } from "../../plugin-sdk/index.js";
 import type { AgentConfigEngine } from "../../runtime/agent-config/index.js";
@@ -32,14 +30,6 @@ import {
   invalid,
   toMeshError,
 } from "./schemas.js";
-
-function envToRecord(env: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (v !== undefined) out[k] = v;
-  }
-  return out;
-}
 
 export interface AgentsAuthUsageControllerOptions {
   readonly hub: MultiAgentAapHub;
@@ -276,10 +266,11 @@ export class AgentsAuthUsageController {
       const bridge = this.getBridge();
       await bridge.ready;
       const runtimeDesc = this.hub.lastDescriptor(agentId);
+      const runtimeEnv = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
       const res = await bridge.checkAuthStatus(agentId, {
         installed,
         program,
-        env: envToRecord(this.hubAccess.effectiveAgentEnv(agentId)),
+        env: runtimeEnv,
         settings: this.hubAccess.effectivePluginSettings(agentId),
         activeProvider,
         ...(runtimeDesc ? { runtimeDescriptor: runtimeDesc as unknown as Record<string, unknown> } : {}),
@@ -339,9 +330,10 @@ export class AgentsAuthUsageController {
       } else {
         const bridge = this.getBridge();
         await bridge.ready;
+        const runtimeEnv = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
         const res = await bridge.signOutAgent(agentId, {
           program,
-          env: envToRecord(this.hubAccess.effectiveAgentEnv(agentId)),
+          env: runtimeEnv,
           settings: this.hubAccess.effectivePluginSettings(agentId),
           signal,
         });
@@ -379,19 +371,8 @@ export class AgentsAuthUsageController {
     if (this.customUsageReader) {
       return this.customUsageReader(agentId as UsageAgent);
     }
-    const agentProxy = this.hubAccess.effectiveProxy(agentId);
-    const systemProxy =
-      agentProxy.mode === "system"
-        ? await detectSystemProxy({ forceRefresh: true }).catch(() => ({
-            httpUrl: null,
-            httpsUrl: null,
-            socksUrl: null,
-            noProxy: null,
-            source: "none" as const,
-          }))
-        : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" as const };
     const cfg = this.stateDb.getAgentConfig(agentId);
-    const env = applyAgentProxyEnv(inheritedEnv(), agentProxy, systemProxy, cfg?.env ?? undefined);
+    const env = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
     const program =
       cfg?.command ??
       this.hub.lastScanEntries().find((entry) => entry.agent_id === agentId)?.program ??
@@ -399,7 +380,7 @@ export class AgentsAuthUsageController {
     const bridge = this.getBridge();
     await bridge.ready;
     const snap: AgentUsageSnapshot = await bridge.readUsage(agentId, {
-      env: envToRecord(env),
+      env,
       program,
     });
     if (snap.raw && typeof snap.raw.status === "string" && Array.isArray(snap.raw.windows)) {

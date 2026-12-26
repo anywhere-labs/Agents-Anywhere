@@ -13,6 +13,13 @@
 import type { Context } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 
+import { inheritedEnv } from "../../../common/child-env.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  applyAgentProxyEnv,
+  detectSystemProxy,
+  type DetectedSystemProxy,
+} from "../../../common/network-proxy.js";
 import type { PluginRuntimeBridge } from "../../../plugin-host/bridge.js";
 import type { PluginAgentExitedEvent } from "../../../plugin-host/schemas.js";
 import type { PluginHostSnapshot } from "../../../plugin-host/supervisor.js";
@@ -28,6 +35,22 @@ import type { HubCatalogRegistry, ResolvedHubLaunchPlan } from "./hub-catalog-re
 import type { HubSessionOverlay } from "./hub-session-overlay.js";
 import { errMessage, noop, type AgentRuntime } from "./hub-types.js";
 
+const NO_SYSTEM_PROXY: DetectedSystemProxy = {
+  httpUrl: null,
+  httpsUrl: null,
+  socksUrl: null,
+  noProxy: null,
+  source: "none",
+};
+
+function envToStringRecord(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 export interface HubPluginBridgeOptions {
   readonly stateDb: StateDb;
   readonly hostCordis?: Context;
@@ -37,6 +60,8 @@ export interface HubPluginBridgeOptions {
   readonly pendingPlanByAgent: Map<string, ResolvedHubLaunchPlan>;
   readonly getBridge: () => PluginRuntimeBridge;
   readonly hasLiveBridge: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly detectSystemProxy?: () => Promise<DetectedSystemProxy>;
   readonly injectedHandlerFactory?: AgentHandlerFactory;
   readonly isDisposed: () => boolean;
   readonly isSleeping: () => boolean;
@@ -59,6 +84,8 @@ export class HubPluginBridge {
   private readonly runtimes: Map<string, AgentRuntime>;
   private readonly pendingPlanByAgent: Map<string, ResolvedHubLaunchPlan>;
   private readonly getBridge: () => PluginRuntimeBridge;
+  private readonly env: NodeJS.ProcessEnv | undefined;
+  private readonly detectSystemProxyFn: (() => Promise<DetectedSystemProxy>) | undefined;
   private readonly injectedHandlerFactory: AgentHandlerFactory | undefined;
   private readonly isDisposed: () => boolean;
   private readonly isSleeping: () => boolean;
@@ -91,6 +118,8 @@ export class HubPluginBridge {
     this.runtimes = options.runtimes;
     this.pendingPlanByAgent = options.pendingPlanByAgent;
     this.getBridge = options.getBridge;
+    this.env = options.env;
+    this.detectSystemProxyFn = options.detectSystemProxy;
     this.injectedHandlerFactory = options.injectedHandlerFactory;
     this.isDisposed = options.isDisposed;
     this.isSleeping = options.isSleeping;
@@ -202,7 +231,6 @@ export class HubPluginBridge {
       }
       if (pidChanged || this.agentsPendingWorkerRecovery.size > 0) {
         const toRecover = [...this.agentsPendingWorkerRecovery];
-        this.agentsPendingWorkerRecovery.clear();
         this.log("info", "Plugin Host ready after restart; recovering active agents", {
           pid: snapshot.pid,
           agents: toRecover,
@@ -217,15 +245,22 @@ export class HubPluginBridge {
     await this.catalogRegistry.refreshCatalog().catch(noop);
     if (this.isDisposed() || this.isSleeping()) return;
     for (const id of agentIds) {
-      if (!this.catalogRegistry.isEnabled(id)) continue;
+      if (!this.catalogRegistry.isEnabled(id)) {
+        this.agentsPendingWorkerRecovery.delete(id);
+        continue;
+      }
       const rt = this.runtimeFor(id);
       this.broadcastAgent(rt);
-      void this.startAgent(rt).catch((err) => {
-        this.log("warn", "agent recovery after Plugin Host restart failed", {
-          agent_id: id,
-          error: errMessage(err),
+      void this.startAgent(rt)
+        .then(() => {
+          this.agentsPendingWorkerRecovery.delete(id);
+        })
+        .catch((err) => {
+          this.log("warn", "agent recovery after Plugin Host restart failed", {
+            agent_id: id,
+            error: errMessage(err),
+          });
         });
-      });
     }
   }
 
@@ -285,7 +320,7 @@ export class HubPluginBridge {
     const schema = this.catalogRegistry.manifestOf(agentId)?.settingsSchema ?? [];
     const restartRequired = schema.some(
       (field) =>
-        field.restartRequired === true &&
+        field.restartRequired !== false &&
         Object.prototype.hasOwnProperty.call(settingsDelta, field.key),
     );
     return { restartRequired };
@@ -307,11 +342,34 @@ export class HubPluginBridge {
       }
 
       // 2. Unified production execution path: isolated Plugin Host via `PluginRuntimeBridge`.
+      if (signal?.aborted) {
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
       this.ensureBridgeSubscriptions();
       const bridge = this.getBridge();
       await bridge.ready;
 
       const plan = this.pendingPlanByAgent.get(spec.agentId);
+      const effectiveProxy = spec.proxy ?? DEFAULT_PROXY_CONFIG;
+      const resolveSystemProxy =
+        this.driverRegistry?.detectSystemProxy ??
+        this.detectSystemProxyFn ??
+        (() => detectSystemProxy({ forceRefresh: true }));
+      const systemProxy =
+        effectiveProxy.mode === "system"
+          ? await resolveSystemProxy().catch(() => NO_SYSTEM_PROXY)
+          : NO_SYSTEM_PROXY;
+      if (signal?.aborted) {
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
+      const launchEnv = envToStringRecord(
+        applyAgentProxyEnv(
+          inheritedEnv(this.env ?? process.env),
+          effectiveProxy,
+          systemProxy,
+          plan ? plan.env : spec.env,
+        ),
+      );
       const launchMode = dshAutoStart === false ? "background_reconnect" : "interactive";
       const sessionHints = this.buildInitialSessionHints(spec.agentId);
 
@@ -321,7 +379,7 @@ export class HubPluginBridge {
         defaultCwd,
         command: plan ? plan.command : spec.command,
         args: plan ? plan.args : spec.args,
-        env: plan ? plan.env : spec.env,
+        env: launchEnv,
         settings: plan ? plan.settings : this.catalogRegistry.effectivePluginSettings(spec.agentId),
         launchMode,
         ...(initialCatalog ? { initialCatalog } : {}),
@@ -359,7 +417,9 @@ export class HubPluginBridge {
           rt.activeRuntimeEpoch = null;
           rt.forcePluginExit = null;
         }
-        await bridge.stopAgent(spec.agentId).catch(() => undefined);
+        await bridge
+          .stopAgent(spec.agentId, { expectedEpoch: started.runtimeEpoch })
+          .catch(() => undefined);
         throw new AapError("internal", tombstone.reason, {
           retryable: true,
           details: { reason: "agent_early_exit", runtime_epoch: started.runtimeEpoch },
@@ -377,12 +437,23 @@ export class HubPluginBridge {
         handler,
         protocolVersion: started.protocolVersion,
         close: async () => {
+          exitCallbacks.clear();
+          // Guard against stale late closes killing a newer runtime epoch on the Worker.
+          if (exitedReason !== null) return;
+          if (
+            rt &&
+            rt.activeRuntimeEpoch !== null &&
+            rt.activeRuntimeEpoch !== started.runtimeEpoch
+          ) {
+            return;
+          }
           if (rt && rt.activeRuntimeEpoch === started.runtimeEpoch) {
             rt.activeRuntimeEpoch = null;
             rt.forcePluginExit = null;
           }
-          exitCallbacks.clear();
-          await bridge.stopAgent(spec.agentId).catch(() => undefined);
+          await bridge
+            .stopAgent(spec.agentId, { expectedEpoch: started.runtimeEpoch })
+            .catch(() => undefined);
         },
         onExit: (cb) => {
           if (exitedReason !== null) {
@@ -410,10 +481,18 @@ export class HubPluginBridge {
       const bridge = this.getBridge();
       await bridge.ready;
       const plan = this.pendingPlanByAgent.get(spec.agentId);
+      const timeoutEnv = envToStringRecord(
+        applyAgentProxyEnv(
+          inheritedEnv(this.env ?? process.env),
+          spec.proxy ?? DEFAULT_PROXY_CONFIG,
+          NO_SYSTEM_PROXY,
+          plan ? plan.env : spec.env,
+        ),
+      );
       return bridge
         .resolveStartupTimeout(spec.agentId, defaultMs, {
           args: plan ? plan.args : spec.args,
-          env: plan ? plan.env : spec.env,
+          env: timeoutEnv,
         })
         .catch(() => defaultMs);
     };

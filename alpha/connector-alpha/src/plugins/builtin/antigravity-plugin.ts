@@ -21,7 +21,6 @@ import {
   type PluginActionDescriptor,
   type PluginAddonStatus,
   type PluginPackageManifest,
-  type PluginSettingField,
   type PluginStatusRow,
 } from "../../plugin-sdk/index.js";
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
@@ -47,57 +46,9 @@ import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js
 import type { HostRuntimePluginService } from "../support/host-runtime-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
+import { AGY_SETTINGS_SCHEMA } from "./static-skill-targets.js";
 
-export const AGY_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
-  {
-    key: "agy_transport",
-    type: "select",
-    defaultValue: "auto",
-    restartRequired: true,
-    label: {
-      default: "Transport Mode",
-      i18n: { "zh-CN": "传输模式" },
-    },
-    description: {
-      default:
-        "Choose between stable ACP mode, experimental Native Connect RPC (Desktop Sidecar), or Automatic (follow AA_AGY_TRANSPORT).",
-      i18n: {
-        "zh-CN": "选择稳定的 ACP 模式、实验性的原生 Connect RPC（桌面端侧车插件）或自动跟随环境变量。",
-      },
-    },
-    options: [
-      {
-        value: "auto",
-        label: { default: "Automatic", i18n: { "zh-CN": "自动" } },
-      },
-      {
-        value: "acp",
-        label: { default: "ACP (Stable)", i18n: { "zh-CN": "ACP（稳定）" } },
-      },
-      {
-        value: "native",
-        label: { default: "Native Connect RPC", i18n: { "zh-CN": "原生 Connect RPC" } },
-      },
-    ],
-  },
-  {
-    key: "agy_app_data_dir",
-    type: "text",
-    defaultValue: "antigravity-cli",
-    restartRequired: false,
-    label: {
-      default: "New Conversation Storage",
-      i18n: { "zh-CN": "新对话存储目录" },
-    },
-    description: {
-      default:
-        "Storage directory for newly created Antigravity conversations (e.g. antigravity-cli or antigravity). Takes effect immediately.",
-      i18n: {
-        "zh-CN": "新建 Antigravity 对话的保存目录（如 antigravity-cli 或 antigravity），修改后立即生效无需重启。",
-      },
-    },
-  },
-];
+export { AGY_SETTINGS_SCHEMA };
 
 const AGY_ACTIONS: readonly PluginActionDescriptor[] = [
   {

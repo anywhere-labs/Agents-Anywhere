@@ -24,7 +24,8 @@ import os from "node:os";
 import path from "node:path";
 
 import type { AgentPluginManifest } from "../plugin-sdk/index.js";
-import { getStaticBuiltinManifests } from "../plugins/builtin/index.js";
+import { STATIC_BUILTIN_SKILL_MANIFESTS } from "../plugins/builtin/static-skill-targets.js";
+import { CacheDb } from "../storage/cache-db.js";
 import {
   ORCHES_SKILL_MD,
   ORCHES_SKILL_NAME,
@@ -59,7 +60,7 @@ function resolveHomeTemplate(homeDir: string, template: string): string {
  * plus every `skillTargets` / `skillDirs` declaration across installed Agent plugin manifests.
  */
 export function buildOrchesSkillTargets(
-  manifests: readonly AgentPluginManifest[] = getStaticBuiltinManifests(),
+  manifests: readonly AgentPluginManifest[] = STATIC_BUILTIN_SKILL_MANIFESTS,
 ): readonly OrchesSkillTargetDef[] {
   const targets: OrchesSkillTargetDef[] = [
     {
@@ -88,23 +89,62 @@ export function buildOrchesSkillTargets(
       }
       continue;
     }
-    if (manifest.skillDirs && manifest.skillDirs.length > 0 && !seenIds.has(manifest.id)) {
-      const dirTemplate = manifest.skillDirs[0]!;
-      const detectTemplate = path.posix.dirname(dirTemplate.replace(/\\/gu, "/"));
-      seenIds.add(manifest.id);
-      targets.push({
-        id: manifest.id,
-        label: `${manifest.name} (${dirTemplate})`,
-        detectDir: (home) => resolveHomeTemplate(home, detectTemplate),
-        skillDir: (home) => path.join(resolveHomeTemplate(home, dirTemplate), ORCHES_SKILL_NAME),
-        alwaysInstall: false,
-      });
+    if (manifest.skillDirs && manifest.skillDirs.length > 0) {
+      for (let i = 0; i < manifest.skillDirs.length; i += 1) {
+        const dirTemplate = manifest.skillDirs[i]!;
+        const synthId = i === 0 ? manifest.id : `${manifest.id}-${i + 1}`;
+        if (seenIds.has(synthId)) continue;
+        seenIds.add(synthId);
+        const detectTemplate = path.posix.dirname(dirTemplate.replace(/\\/gu, "/"));
+        targets.push({
+          id: synthId,
+          label: `${manifest.name} (${dirTemplate})`,
+          detectDir: (home) => resolveHomeTemplate(home, detectTemplate),
+          skillDir: (home) => path.join(resolveHomeTemplate(home, dirTemplate), ORCHES_SKILL_NAME),
+          alwaysInstall: false,
+        });
+      }
     }
   }
   return targets;
 }
 
 export const ORCHES_SKILL_TARGETS: readonly OrchesSkillTargetDef[] = buildOrchesSkillTargets();
+
+function readCachedPluginManifests(dataDir?: string): readonly AgentPluginManifest[] {
+  if (!dataDir) return [];
+  const cacheFile = path.join(dataDir, "cache", "cache.db");
+  if (!existsSync(cacheFile)) return [];
+  let cacheDb: CacheDb | null = null;
+  try {
+    cacheDb = new CacheDb(dataDir);
+    return cacheDb.getPluginManifests();
+  } catch {
+    return [];
+  } finally {
+    try {
+      cacheDb?.close();
+    } catch {
+      // ignore close errors on read-only snapshot lookup
+    }
+  }
+}
+
+function resolveSkillTargetsForOptions(options: {
+  dataDir?: string;
+  manifests?: readonly AgentPluginManifest[];
+}): readonly OrchesSkillTargetDef[] {
+  const cached = options.manifests ? [] : readCachedPluginManifests(options.dataDir);
+  const extra = options.manifests ?? cached;
+  if (extra.length === 0) return ORCHES_SKILL_TARGETS;
+  // Merge live/cached plugin manifests (including 3rd-party plugins) ahead of static built-ins.
+  const merged: AgentPluginManifest[] = [...extra];
+  const seenAgentIds = new Set(extra.map((m) => m.id));
+  for (const fallback of STATIC_BUILTIN_SKILL_MANIFESTS) {
+    if (!seenAgentIds.has(fallback.id)) merged.push(fallback);
+  }
+  return buildOrchesSkillTargets(merged);
+}
 
 export interface OrchesSkillTargetStatus {
   id: string;
@@ -202,9 +242,16 @@ function inspectSafeSkillFile(
   }
 }
 
-export function getOrchesSkillStatus(options: { homeDir?: string } = {}): OrchesSkillTargetStatus[] {
+export function getOrchesSkillStatus(
+  options: {
+    homeDir?: string;
+    dataDir?: string;
+    manifests?: readonly AgentPluginManifest[];
+  } = {},
+): OrchesSkillTargetStatus[] {
   const home = options.homeDir ?? os.homedir();
-  return ORCHES_SKILL_TARGETS.map((target) => {
+  const targets = resolveSkillTargetsForOptions(options);
+  return targets.map((target) => {
     const dir = target.skillDir(home);
     const detected = target.alwaysInstall || existsSync(target.detectDir(home));
     const skillCheck = inspectSafeSkillFile(home, path.join(dir, "SKILL.md"), ORCHES_SKILL_MD, ORCHES_SKILL_MD_BYTES);
@@ -321,12 +368,15 @@ function writeSkillToDir(
 
 export function installOrchesSkill(options: {
   homeDir?: string;
+  dataDir?: string;
+  manifests?: readonly AgentPluginManifest[];
   targets?: readonly string[];
   customDirs?: readonly string[];
   dryRun?: boolean;
 } = {}): OrchesSkillInstallResult {
   const home = options.homeDir ?? os.homedir();
   const dryRun = Boolean(options.dryRun);
+  const allTargets = resolveSkillTargetsForOptions(options);
   const entries: OrchesSkillInstallEntry[] = [];
   const seenDirs = new Set<string>();
 
@@ -354,14 +404,14 @@ export function installOrchesSkill(options: {
 
   if (rawTargets.length > 0) {
     if (rawTargets.includes("all")) {
-      for (const target of ORCHES_SKILL_TARGETS) {
+      for (const target of allTargets) {
         pushUnique(target.id, target.label, target.skillDir(home), home);
       }
     } else {
       for (const token of rawTargets) {
-        const match = ORCHES_SKILL_TARGETS.find((t) => t.id === token);
+        const match = allTargets.find((t) => t.id === token);
         if (!match) {
-          const valid = ["all", ...ORCHES_SKILL_TARGETS.map((t) => t.id)].join("|");
+          const valid = ["all", ...allTargets.map((t) => t.id)].join("|");
           throw new Error(`Unknown skill target "${token}" (expected ${valid})`);
         }
         pushUnique(match.id, match.label, match.skillDir(home), home);
@@ -369,7 +419,7 @@ export function installOrchesSkill(options: {
     }
   } else if (customDirs.length === 0) {
     // Auto mode: always install into universal ~/.agents/skills + any detected agent home.
-    for (const target of ORCHES_SKILL_TARGETS) {
+    for (const target of allTargets) {
       if (target.alwaysInstall || existsSync(target.detectDir(home))) {
         pushUnique(target.id, target.label, target.skillDir(home), home);
       }

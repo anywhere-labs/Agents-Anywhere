@@ -237,6 +237,11 @@ export class AgentDriverRegistryService extends Service {
     return undefined;
   }
 
+  /** System proxy detector used for agent launches in `mode: "system"`. */
+  get detectSystemProxy(): () => Promise<DetectedSystemProxy> {
+    return this.detectSystemProxyFn;
+  }
+
   /** Build a standard `AgentHandlerFactory` delegating live launches to this registry. */
   createHandlerFactory(options?: {
     detectSystemProxy?: () => Promise<DetectedSystemProxy>;

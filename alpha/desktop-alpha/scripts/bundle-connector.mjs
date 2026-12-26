@@ -178,10 +178,11 @@ if (!existsSync(orchesEntrySrc)) {
   console.error(`orches CLI entry not found at ${orchesEntrySrc}`);
   process.exit(1);
 }
-await esbuild({
+const orchesBuildResult = await esbuild({
   entryPoints: [orchesEntrySrc],
   outfile: orchesBundlePath,
   bundle: true,
+  metafile: true,
   platform: "node",
   format: "esm",
   target: "node22",
@@ -211,6 +212,17 @@ await esbuild({
     "meshcall-router-*",
   ],
 });
+const forbiddenOrchesInputs = Object.keys(orchesBuildResult.metafile?.inputs ?? {}).filter((inputPath) =>
+  /(?:^|\/)(?:node_modules\/(?:cordis|@anywhere-labs\/aap-adapter-[^/]+)|plugins\/builtin\/[^/]+-plugin\.js$)/.test(
+    inputPath.replace(/\\/g, "/"),
+  ),
+);
+if (forbiddenOrchesInputs.length > 0) {
+  console.error(
+    `orches-bundle.mjs unexpectedly pulled in heavy Connector/Plugin runtime modules:\n  - ${forbiddenOrchesInputs.join("\n  - ")}`,
+  );
+  process.exit(1);
+}
 
 // Bundle the isolated Agent Plugin Host worker right next to `cli-bundle.mjs` so
 // `PluginHostSupervisor` resolves `./plugin-host-worker.mjs` inside packaged Desktop builds.

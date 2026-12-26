@@ -305,6 +305,7 @@ export class MultiAgentAapHub implements AapHandler {
       interactionWatcher: this.interactionWatcher,
       getBridge,
       hasLiveBridge: Boolean(this.externalBridge),
+      ...(options.env ? { env: options.env } : {}),
       ...(options.handlerFactory ? { injectedHandlerFactory: options.handlerFactory } : {}),
       resolveCaller: this.resolveCaller,
       defaultCwd: () => this.sessionIndex.defaultCwd(),
