@@ -87,7 +87,7 @@ import {
 
 export { isCompatibleConnectorVersion, resolveEffectiveStatusDeviceName };
 
-export const EXPECTED_CONNECTOR_VERSION = "3.0.1";
+export const EXPECTED_CONNECTOR_VERSION = "3.0.2";
 
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -105,7 +105,7 @@ export interface ConnectorSupervisorOptions {
   env: () => NodeJS.ProcessEnv;
   /** Optional parent Cordis Context (creates a standalone root Context when omitted). */
   cordisContext?: Context;
-  /** Expected Connector version for attach compatibility (default `3.0.1`). */
+  /** Expected Connector version for attach compatibility (default `3.0.2`). */
   expectedVersion?: string;
   /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
   extraServeArgs?: string[];

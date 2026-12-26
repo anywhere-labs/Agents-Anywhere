@@ -10,7 +10,7 @@ export interface CompiledChangelogEntry {
   readonly localizedTitles?: Readonly<Record<string, string>>
 }
 
-export const COMPILED_APP_VERSION = "3.0.1" as const
+export const COMPILED_APP_VERSION = "3.0.2" as const
 
 export const COMPILED_CHANGELOG: readonly CompiledChangelogEntry[] = [
   {
