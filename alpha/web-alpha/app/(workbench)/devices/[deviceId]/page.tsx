@@ -5,7 +5,7 @@
 // - Paired/normal/local device: header (click to rename, semantic device color dot when online / amber when degraded /
 //   grey when offline, E2EE lock badge), tabs: Overview (Desktop host banner on local, Agents, persistent Projects with
 //   folder picker + pin/rename/archive/reorder, Recent), Conversations (grouped by Project → Session with AgentIcon,
-//   Recent/Manual sort toggle + drag/menu reorder), Terminals, Files, Previews, Logs.
+//   Recent/Manual sort toggle + drag/menu reorder), Terminals, Files, Previews, Logs, Status (live host load).
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -58,6 +58,7 @@ import { useSidebar } from "@/components/ui/sidebar"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceAgents } from "@/components/workbench/device-agents"
+import { DeviceLoadPanel } from "@/components/workbench/device-load-panel"
 import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
@@ -120,7 +121,7 @@ import {
 } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
-const TABS = ["overview", "conversations", "terminals", "files", "previews", "logs"] as const
+const TABS = ["overview", "conversations", "terminals", "files", "previews", "logs", "status"] as const
 type Tab = (typeof TABS)[number]
 const EMPTY_PROJECT_RECORDS: ProjectRecordView[] = []
 
@@ -394,7 +395,7 @@ function DeviceWorkbenchPageInner() {
         : "overview"
   )
   const activeTab: Tab =
-    (isShared && tab === "logs") || (isLan && tab === "previews") ? "overview" : tab
+    (isShared && (tab === "logs" || tab === "status")) || (isLan && tab === "previews") ? "overview" : tab
   const [fullscreenTab, setFullscreenTab] = useState<"terminals" | "files" | null>(null)
   const workspaceFullscreen =
     !unpaired && (activeTab === "terminals" || activeTab === "files") && fullscreenTab === activeTab
@@ -1231,6 +1232,7 @@ function DeviceWorkbenchPageInner() {
                 <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
                 {!isLan && <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>}
                 {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
+                {!isShared && <TabsTrigger value="status">{t("device.tabStatus")}</TabsTrigger>}
               </TabsList>
 
               {/* Overview */}
@@ -2150,6 +2152,19 @@ function DeviceWorkbenchPageInner() {
               {!isShared && (
                 <TabsContent value="logs" className="mt-6">
                   <DeviceLogsPanel tunnelManager={tunnelManager} device={tunnelDevice} online={online} />
+                </TabsContent>
+              )}
+
+              {/* Status: live host load */}
+              {!isShared && (
+                <TabsContent value="status" className="mt-6">
+                  <DeviceLoadPanel
+                    key={device.id}
+                    tunnelManager={tunnelManager}
+                    device={tunnelDevice}
+                    online={online && !activeTunnelError}
+                    active={activeTab === "status"}
+                  />
                 </TabsContent>
               )}
             </Tabs>

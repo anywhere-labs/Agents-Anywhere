@@ -24561,6 +24561,246 @@
           },
           "deprecated": null,
           "duplex_reason": null
+        },
+        {
+          "name": "watch_load",
+          "stream": "server_stream",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceWatchLoadRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": null,
+          "input_item": null,
+          "output_item": {
+            "module": "typescript",
+            "qualname": "DeviceLoadSample",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "sampled_at": {
+                  "type": "string"
+                },
+                "interval_ms": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                "cpu_percent": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "cpu_cores": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  }
+                },
+                "load_avg": {
+                  "anyOf": [
+                    {
+                      "maxItems": 3,
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "memory_total_bytes": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "memory_used_bytes": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "memory_breakdown": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DeviceLoadMemoryPart"
+                  }
+                },
+                "swap_used_bytes": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "swap_total_bytes": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "disks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DeviceLoadVolume"
+                  }
+                },
+                "disk_read_bytes_per_sec": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "disk_write_bytes_per_sec": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "network": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DeviceLoadNetInterface"
+                  }
+                },
+                "gpus": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DeviceLoadGpu"
+                  }
+                }
+              },
+              "required": [
+                "sampled_at",
+                "interval_ms",
+                "cpu_percent",
+                "cpu_cores",
+                "load_avg",
+                "memory_total_bytes",
+                "memory_used_bytes"
+              ],
+              "$defs": {
+                "DeviceLoadMemoryPart": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "bytes": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "bytes"
+                  ]
+                },
+                "DeviceLoadVolume": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "mount": {
+                      "type": "string"
+                    },
+                    "used_bytes": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "total_bytes": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "mount",
+                    "used_bytes",
+                    "total_bytes"
+                  ]
+                },
+                "DeviceLoadNetInterface": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "rx_bytes_per_sec": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "tx_bytes_per_sec": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "is_default": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "rx_bytes_per_sec",
+                    "tx_bytes_per_sec",
+                    "is_default"
+                  ]
+                },
+                "DeviceLoadGpu": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "utilization_percent": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "memory_used_bytes": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "memory_total_bytes": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "temperature_c": {
+                      "type": "number"
+                    },
+                    "power_watts": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "core_count": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "utilization_percent"
+                  ]
+                }
+              }
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Stream live host load about every two seconds while subscribed: CPU overall and per core, load average, memory breakdown and swap, volumes, disk and per-interface network rates, and GPUs where the platform can read them. Nothing is sampled while no one watches.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
         }
       ]
     },

@@ -12,6 +12,7 @@ import type {
 } from "@/lib/generated/agents"
 import type {
   DeviceInfo,
+  DeviceLoadSample,
   DeviceWatchEvent,
   FsListResponse,
   FsReadResponse,
@@ -43,6 +44,7 @@ import type { PanelTabSpec } from "@/lib/workbench/panel-tabs"
 export type {
   AgentDescriptor,
   DeviceInfo,
+  DeviceLoadSample,
   DeviceWatchEvent,
   FsListResponse,
   FsReadResponse,

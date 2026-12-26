@@ -99,6 +99,7 @@ export type {
   AgentDescriptor,
   BridgeTunnelTransport,
   DeviceInfo,
+  DeviceLoadSample,
   DeviceWatchEvent,
   FsListResponse,
   FsReadResponse,
@@ -964,6 +965,10 @@ export class DeviceTunnelManager {
 
   setDeviceLanPeerRelay(hostDevice: TunnelDeviceTarget, peerDeviceId: string, allowRelay: boolean) {
     return deviceApi.setDeviceLanPeerRelay(this.rpcHost, hostDevice, peerDeviceId, allowRelay)
+  }
+
+  watchDeviceLoad(device: TunnelDeviceRef, signal?: AbortSignal) {
+    return deviceApi.watchDeviceLoad(this.rpcHost, device, signal)
   }
 
   watchDevice(device: TunnelDeviceRef, signal?: AbortSignal) {

@@ -7,6 +7,7 @@ import { AgentsClient } from "@/lib/generated/agents"
 import {
   DeviceClient,
   type DeviceInfo,
+  type DeviceLoadSample,
   type DeviceWatchEvent,
   type ExportSessionContextResponse,
   type ExportToolCategories,
@@ -126,6 +127,26 @@ export async function setDeviceLanPeerRelay(
     new DeviceClient(mesh, hostDevice.id).lan_set_peer_relay(peerDeviceId, allowRelay)
   )
   return res.peer
+}
+
+/**
+ * Live host load (`aa.v3.Device/watch_load`, about every two seconds). Connectors older than this method
+ * answer `method_not_found`; callers hide the load card then.
+ */
+export async function* watchDeviceLoad(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  signal?: AbortSignal
+): AsyncGenerator<DeviceLoadSample, void, void> {
+  const stream = host.streamWithRefresh(
+    device,
+    (mesh) => new DeviceClient(mesh, device.id).watch_load(signal ? { signal } : undefined),
+    signal
+  )
+  for await (const sample of stream) {
+    if (signal?.aborted) break
+    yield sample
+  }
 }
 
 export async function* watchDevice(

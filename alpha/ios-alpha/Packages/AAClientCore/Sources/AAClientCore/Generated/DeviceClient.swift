@@ -2260,6 +2260,171 @@ public struct DeviceWatchEvent: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceWatchLoadRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceLoadMemoryPart: Codable, Sendable, Hashable {
+    public var key: String
+    public var bytes: Double
+
+    public init(key: String, bytes: Double) {
+        self.key = key
+        self.bytes = bytes
+    }
+}
+
+public struct DeviceLoadVolume: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var mount: String
+    public var usedBytes: Double
+    public var totalBytes: Double
+
+    public init(id: String, name: String, mount: String, usedBytes: Double, totalBytes: Double) {
+        self.id = id
+        self.name = name
+        self.mount = mount
+        self.usedBytes = usedBytes
+        self.totalBytes = totalBytes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case mount
+        case usedBytes = "used_bytes"
+        case totalBytes = "total_bytes"
+    }
+}
+
+public struct DeviceLoadNetInterface: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var rxBytesPerSec: Double
+    public var txBytesPerSec: Double
+    public var isDefault: Bool
+
+    public init(id: String, name: String, rxBytesPerSec: Double, txBytesPerSec: Double, isDefault: Bool) {
+        self.id = id
+        self.name = name
+        self.rxBytesPerSec = rxBytesPerSec
+        self.txBytesPerSec = txBytesPerSec
+        self.isDefault = isDefault
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case rxBytesPerSec = "rx_bytes_per_sec"
+        case txBytesPerSec = "tx_bytes_per_sec"
+        case isDefault = "is_default"
+    }
+}
+
+public struct DeviceLoadGpu: Codable, Sendable, Hashable {
+    public var name: String
+    public var utilizationPercent: Double
+    public var memoryUsedBytes: Double?
+    public var memoryTotalBytes: Double?
+    public var temperatureC: Double?
+    public var powerWatts: Double?
+    public var coreCount: Int?
+
+    public init(name: String, utilizationPercent: Double, memoryUsedBytes: Double? = nil, memoryTotalBytes: Double? = nil, temperatureC: Double? = nil, powerWatts: Double? = nil, coreCount: Int? = nil) {
+        self.name = name
+        self.utilizationPercent = utilizationPercent
+        self.memoryUsedBytes = memoryUsedBytes
+        self.memoryTotalBytes = memoryTotalBytes
+        self.temperatureC = temperatureC
+        self.powerWatts = powerWatts
+        self.coreCount = coreCount
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case utilizationPercent = "utilization_percent"
+        case memoryUsedBytes = "memory_used_bytes"
+        case memoryTotalBytes = "memory_total_bytes"
+        case temperatureC = "temperature_c"
+        case powerWatts = "power_watts"
+        case coreCount = "core_count"
+    }
+}
+
+public struct DeviceLoadSample: Codable, Sendable, Hashable {
+    public var sampledAt: String
+    public var intervalMs: Int
+    public var cpuPercent: Double
+    public var cpuCores: [Double]
+    public var loadAvg: [Double]?
+    public var memoryTotalBytes: Double
+    public var memoryUsedBytes: Double
+    public var memoryBreakdown: [DeviceLoadMemoryPart]?
+    public var swapUsedBytes: Double?
+    public var swapTotalBytes: Double?
+    public var disks: [DeviceLoadVolume]?
+    public var diskReadBytesPerSec: Double?
+    public var diskWriteBytesPerSec: Double?
+    public var network: [DeviceLoadNetInterface]?
+    public var gpus: [DeviceLoadGpu]?
+
+    public init(sampledAt: String, intervalMs: Int, cpuPercent: Double, cpuCores: [Double], loadAvg: [Double]? = nil, memoryTotalBytes: Double, memoryUsedBytes: Double, memoryBreakdown: [DeviceLoadMemoryPart]? = nil, swapUsedBytes: Double? = nil, swapTotalBytes: Double? = nil, disks: [DeviceLoadVolume]? = nil, diskReadBytesPerSec: Double? = nil, diskWriteBytesPerSec: Double? = nil, network: [DeviceLoadNetInterface]? = nil, gpus: [DeviceLoadGpu]? = nil) {
+        self.sampledAt = sampledAt
+        self.intervalMs = intervalMs
+        self.cpuPercent = cpuPercent
+        self.cpuCores = cpuCores
+        self.loadAvg = loadAvg
+        self.memoryTotalBytes = memoryTotalBytes
+        self.memoryUsedBytes = memoryUsedBytes
+        self.memoryBreakdown = memoryBreakdown
+        self.swapUsedBytes = swapUsedBytes
+        self.swapTotalBytes = swapTotalBytes
+        self.disks = disks
+        self.diskReadBytesPerSec = diskReadBytesPerSec
+        self.diskWriteBytesPerSec = diskWriteBytesPerSec
+        self.network = network
+        self.gpus = gpus
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sampledAt = "sampled_at"
+        case intervalMs = "interval_ms"
+        case cpuPercent = "cpu_percent"
+        case cpuCores = "cpu_cores"
+        case loadAvg = "load_avg"
+        case memoryTotalBytes = "memory_total_bytes"
+        case memoryUsedBytes = "memory_used_bytes"
+        case memoryBreakdown = "memory_breakdown"
+        case swapUsedBytes = "swap_used_bytes"
+        case swapTotalBytes = "swap_total_bytes"
+        case disks
+        case diskReadBytesPerSec = "disk_read_bytes_per_sec"
+        case diskWriteBytesPerSec = "disk_write_bytes_per_sec"
+        case network
+        case gpus
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sampledAt, forKey: .sampledAt)
+        try container.encode(intervalMs, forKey: .intervalMs)
+        try container.encode(cpuPercent, forKey: .cpuPercent)
+        try container.encode(cpuCores, forKey: .cpuCores)
+        try container.encode(loadAvg, forKey: .loadAvg)
+        try container.encode(memoryTotalBytes, forKey: .memoryTotalBytes)
+        try container.encode(memoryUsedBytes, forKey: .memoryUsedBytes)
+        try container.encodeIfPresent(memoryBreakdown, forKey: .memoryBreakdown)
+        try container.encodeIfPresent(swapUsedBytes, forKey: .swapUsedBytes)
+        try container.encodeIfPresent(swapTotalBytes, forKey: .swapTotalBytes)
+        try container.encodeIfPresent(disks, forKey: .disks)
+        try container.encodeIfPresent(diskReadBytesPerSec, forKey: .diskReadBytesPerSec)
+        try container.encodeIfPresent(diskWriteBytesPerSec, forKey: .diskWriteBytesPerSec)
+        try container.encodeIfPresent(network, forKey: .network)
+        try container.encodeIfPresent(gpus, forKey: .gpus)
+    }
+}
+
 /// Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.
 public struct DeviceClient: Sendable {
     /// The service these calls address.
@@ -2599,5 +2764,12 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.serverStream(Self.serviceName, "watch", DeviceServiceWatchRequest(), of: DeviceWatchEvent.self, options: options)
+    }
+
+    /// Stream live host load about every two seconds while subscribed: CPU overall and per core, load average, memory breakdown and swap, volumes, disk and per-interface network rates, and GPUs where the platform can read them. Nothing is sampled while no one watches.
+    public func watchLoad(options: CallOptions = CallOptions()) async throws -> ServerStream<DeviceLoadSample> {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.serverStream(Self.serviceName, "watch_load", DeviceServiceWatchLoadRequest(), of: DeviceLoadSample.self, options: options)
     }
 }
