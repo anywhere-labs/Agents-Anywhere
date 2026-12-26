@@ -1020,6 +1020,10 @@ struct ArchitectureRatchetTests {
             "Packages/AAClientCore/Sources/AAClientCore/Stores/SettingsStore.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Stores/ConversationStore.swift",
         ]
+        let requiredCoreStoreExtensions = [
+            "Packages/AAClientCore/Sources/AAClientCore/Stores/WorkspaceStore+LanActions.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Stores/WorkspaceStore+DeviceTrust.swift",
+        ]
         let requiredShellStores = [
             "AgentsAnywhere/Stores/NavigationStore.swift",
             "AgentsAnywhere/Stores/WorkspaceStore.swift",
@@ -1049,8 +1053,15 @@ struct ArchitectureRatchetTests {
         #expect(fm.fileExists(atPath: accountLifecycleEngineURL.path), "Gate 5 (Wave C-3b) requires pure Core AccountLifecycleEngine at \(accountLifecycleEngineRel)")
         #expect(fm.fileExists(atPath: notificationEngineURL.path), "Gate 5 (Wave C-3b) requires pure Core NotificationPolicyEngine at \(notificationEngineRel)")
         #expect(fm.fileExists(atPath: appModelURL.path), "Expected AppModel.swift at \(appModelRel)")
-        for storeRel in requiredCoreStores + requiredShellStores {
-            #expect(fm.fileExists(atPath: root.appendingPathComponent(storeRel).path), "Gate 5 (Wave C-4a) requires thin UI Store at \(storeRel)")
+        for storeRel in requiredCoreStores + requiredCoreStoreExtensions + requiredShellStores {
+            let storeURL = root.appendingPathComponent(storeRel)
+            #expect(fm.fileExists(atPath: storeURL.path), "Gate 5 (Wave C-4a) requires thin UI Store at \(storeRel)")
+            let storeLines = try String(contentsOf: storeURL, encoding: .utf8)
+                .split(separator: "\n", omittingEmptySubsequences: false).count
+            #expect(
+                storeLines <= 500,
+                "Gate 5 (Wave C-4a): \(storeRel) (\(storeLines) lines) exceeds thin UI Store ceiling of 500"
+            )
         }
         for retiredRel in retiredAppModelExtensions {
             #expect(!fm.fileExists(atPath: root.appendingPathComponent(retiredRel).path), "Gate 5 (Wave C-4a): retired AppModel extension must not reappear: \(retiredRel)")

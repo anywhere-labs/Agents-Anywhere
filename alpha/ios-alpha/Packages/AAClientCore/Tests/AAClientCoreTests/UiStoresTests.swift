@@ -11,6 +11,8 @@ private final class UiStoresTestCounter: @unchecked Sendable {
     var value: Int { lock.withLock { _value } }
 }
 
+private final class DummyObserverOwner: Sendable {}
+
 /// 100% headless Swift Testing unit tests for iOS's 4 zero-business-logic `@Observable` UI Stores
 /// (`NavigationStore`, `WorkspaceStore`, `SettingsStore`, `ConversationStore`) mounted on a pure
 /// Fake-backed `AppKernel` (0 UIKit, 0 SwiftUI, 0 network, 0 wall-clock sleep).
@@ -21,6 +23,7 @@ struct UiStoresTests {
 
     @MainActor
     private struct StoreHarness {
+        let kvStorage: InMemoryKvStorage
         let kernel: AppKernel
         let navigation: NavigationStore
         let workspace: WorkspaceStore
@@ -34,13 +37,14 @@ struct UiStoresTests {
     @MainActor
     private func makeHarness() throws -> StoreHarness {
         let clock = FakeClockService(initialNowMs: 1_700_000_000_000)
+        let kvStorage = InMemoryKvStorage()
         let notification = FakeNotificationService(clock: clock)
         let drivers = AppKernelDrivers(
             http: MockHttpService(),
             secretStore: InMemorySecretStoreService(),
             legacySecrets: MemorySecretStore(),
             clock: clock,
-            kvStorage: InMemoryKvStorage(),
+            kvStorage: kvStorage,
             appRuntime: FakeAppRuntimeService(initialLifecycle: .foreground, initialNetwork: .wifi),
             lanDiscovery: FakeLanDiscoveryService(),
             cacheStorage: InMemoryCacheStorage()
@@ -62,6 +66,7 @@ struct UiStoresTests {
         settings.attach()
 
         return StoreHarness(
+            kvStorage: kvStorage,
             kernel: kernel,
             navigation: navigation,
             workspace: workspace,
@@ -254,5 +259,104 @@ struct UiStoresTests {
         #expect(h.notificationEventsCount.value == notifAfterDispose, "No late notification events after dispose")
         #expect(h.settings.appearance == appearanceBefore, "Disposed SettingsStore must not mutate on late config writes")
         #expect(!h.workspace.devices.contains(where: { $0.id == "dev-late" }), "Disposed WorkspaceStore must not receive late device snapshots")
+    }
+
+    @Test("4. Disposing AppKernel and releasing strong references deallocates kernel and all 4 UI Stores with zero retain cycles")
+    @MainActor
+    func disposeDeallocatesKernelAndAllFourStoresWithoutRetainCycles() async throws {
+        weak var weakKernel: AppKernel?
+        weak var weakNav: NavigationStore?
+        weak var weakWorkspace: WorkspaceStore?
+        weak var weakSettings: SettingsStore?
+        weak var weakConversation: ConversationStore?
+        let observerOwner = DummyObserverOwner()
+
+        do {
+            let h = try makeHarness()
+            weakKernel = h.kernel
+            weakNav = h.navigation
+            weakWorkspace = h.workspace
+            weakSettings = h.settings
+            weakConversation = h.conversation
+
+            // Wire cross-store callbacks using the exact weak-capture pattern used by AppModel.
+            let nav = h.navigation
+            let ws = h.workspace
+            let st = h.settings
+            let conv = h.conversation
+            nav.onDestinationChanged = { [weak conv] _, next in
+                if case .conversation(let devID, let sessID) = next {
+                    conv?.syncViewingConversation(deviceID: devID, sessionID: sessID)
+                } else {
+                    conv?.syncViewingConversation(deviceID: nil, sessionID: nil)
+                }
+                conv?.syncLiveActivity()
+            }
+            ws.onRequestLiveActivitySync = { [weak conv] in conv?.syncLiveActivity() }
+            ws.onShowToast = { [weak nav] in nav?.showToast($0, tone: $1) }
+            ws.onResetNavigationForSignOut = { [weak nav] in nav?.resetForSignOut() }
+            st.onShowToast = { [weak nav] in nav?.showToast($0, tone: $1) }
+            ws.observeAccountScopeChanges(owner: observerOwner) { _ in }
+
+            // Exercise the displayNameResolver and destination callbacks before teardown.
+            nav.destination = .conversation(deviceID: "dev-1", sessionID: "claude:s1")
+            _ = h.kernel.lanTopology.applyPreviewSnapshot(
+                modeOverride: .signedIn,
+                cloudDevices: [sampleDevice(id: "dev-1", name: "Mac Studio")],
+                lanDirectDevices: [],
+                lanDirectPresence: [:],
+                lanDirectStatus: [:],
+                lanRelayedPeersByHost: [:],
+                cloudRelayedPeersByHost: [:],
+                lanRelayedPeers: [:]
+            )
+
+            await h.kernel.dispose()
+        }
+
+        // Allow any main-actor cleanup hops to drain before asserting full ARC release.
+        await Task.yield()
+
+        #expect(weakNav == nil, "NavigationStore must deallocate with zero retain cycles")
+        #expect(weakWorkspace == nil, "WorkspaceStore must deallocate with zero retain cycles")
+        #expect(weakSettings == nil, "SettingsStore must deallocate with zero retain cycles")
+        #expect(weakConversation == nil, "ConversationStore must deallocate with zero retain cycles")
+        #expect(weakKernel == nil, "AppKernel must deallocate with zero retain cycles (including displayNameResolver)")
+        _ = observerOwner
+    }
+
+    @Test("5. External localConfig.set updates SettingsStore without triggering re-entrant didSet KvStorage writeback")
+    @MainActor
+    func externalLocalConfigUpdateDoesNotReenterDidSetWriteback() async throws {
+        let h = try makeHarness()
+        defer { h.kernel.disposeAsync() }
+
+        // Flush any initial schema migration writes so writeCount baseline is deterministic.
+        try await h.kernel.localConfig.flush()
+        let writesBeforeExternalSet = h.kvStorage.writeCount
+
+        // External write to localConfig should trigger exactly 1 KvStorage write (from localConfig.set)
+        // and update SettingsStore.appearance WITHOUT re-entering SettingsStore.appearance.didSet.
+        h.kernel.localConfig.set(ClientConfigKeys.uiAppearance, "dark")
+        try await h.kernel.localConfig.flush()
+
+        #expect(h.settings.appearance == .dark)
+        #expect(
+            h.kvStorage.writeCount == writesBeforeExternalSet + 1,
+            "External localConfig.set must trigger exactly 1 KvStorage write (0 re-entrant SettingsStore didSet writebacks), got \(h.kvStorage.writeCount - writesBeforeExternalSet)"
+        )
+
+        // Contrast with an intentional UI mutation on SettingsStore, which SHOULD write once.
+        let writesBeforeUiMutation = h.kvStorage.writeCount
+        h.settings.appearance = .light
+        try await h.kernel.localConfig.flush()
+
+        #expect(h.kernel.localConfig.get(ClientConfigKeys.uiAppearance) == "light")
+        #expect(
+            h.kvStorage.writeCount == writesBeforeUiMutation + 1,
+            "Direct SettingsStore mutation must persist exactly once"
+        )
+
+        await h.kernel.dispose()
     }
 }

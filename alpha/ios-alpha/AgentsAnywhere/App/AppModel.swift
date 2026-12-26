@@ -273,68 +273,90 @@ final class AppModel {
         let tel = telemetry
         let updater = updateChecker
 
-        nav.onDestinationChanged = { prev, next in
-            if case .conversation(let devID, let sessID) = next { conv.syncViewingConversation(deviceID: devID, sessionID: sessID) }
-            else { conv.syncViewingConversation(deviceID: nil, sessionID: nil) }
-            la.handleEnteredDestination(next)
-            conv.syncLiveActivity()
-            if next != prev { st.recordTelemetryDestination(next, telemetry: tel) }
+        nav.onDestinationChanged = { [weak conv, weak la, weak st, weak tel] prev, next in
+            if case .conversation(let devID, let sessID) = next { conv?.syncViewingConversation(deviceID: devID, sessionID: sessID) }
+            else { conv?.syncViewingConversation(deviceID: nil, sessionID: nil) }
+            la?.handleEnteredDestination(next)
+            conv?.syncLiveActivity()
+            if next != prev, let tel { st?.recordTelemetryDestination(next, telemetry: tel) }
         }
-        ws.onRequestLiveActivitySync = { conv.syncLiveActivity() }
-        ws.onShowToast = { nav.showToast($0, tone: $1) }
-        ws.onRevokedRepairPrompt = { nav.revokedRepairPrompt = $0 }
-        ws.onClearNormalFallback = { nav.clearNormalFallback(for: $0) }
-        ws.onResetNavigationForSignOut = { nav.resetForSignOut() }
-        ws.onResetDestinationToNewSession = { nav.destination = .newSession() }
-        ws.onClearDeviceDestination = { nav.clearDeviceDestinationIfMatching($0, includeNewSession: $1) }
-        ws.onClearConversationDestination = { nav.clearConversationDestinationIfMatching(deviceID: $0, sessionID: $1) }
-        ws.onBeforeSignOut = { await la.handleSignOut() }
-        ws.onUnauthorizedSignOut = { _ = try? rootScope.launchMainActor { await la.handleSignOut() } }
-        st.onShowToast = { nav.showToast($0, tone: $1) }
+        ws.onRequestLiveActivitySync = { [weak conv] in conv?.syncLiveActivity() }
+        ws.onShowToast = { [weak nav] in nav?.showToast($0, tone: $1) }
+        ws.onRevokedRepairPrompt = { [weak nav] in nav?.revokedRepairPrompt = $0 }
+        ws.onClearNormalFallback = { [weak nav] in nav?.clearNormalFallback(for: $0) }
+        ws.onResetNavigationForSignOut = { [weak nav] in nav?.resetForSignOut() }
+        ws.onResetDestinationToNewSession = { [weak nav] in nav?.destination = .newSession() }
+        ws.onClearDeviceDestination = { [weak nav] in nav?.clearDeviceDestinationIfMatching($0, includeNewSession: $1) }
+        ws.onClearConversationDestination = { [weak nav] in nav?.clearConversationDestinationIfMatching(deviceID: $0, sessionID: $1) }
+        ws.onBeforeSignOut = { [weak la] in await la?.handleSignOut() }
+        ws.onUnauthorizedSignOut = { [weak rootScope, weak la] in
+            _ = try? rootScope?.launchMainActor { [weak la] in await la?.handleSignOut() }
+        }
+        st.onShowToast = { [weak nav] in nav?.showToast($0, tone: $1) }
 
         st.bindLiveActivityNotificationHooks(liveActivity: la, telemetry: tel)
         ws.attach()
         st.attach(chromePrefKeys: IOSConfigKeys.chromePrefWatchKeys)
 
         if let binder = kernel.peripherals.notification as? any LiveActivitySyncBinding {
-            binder.bindLiveActivitySyncHandler { [weak conv, weak ws, weak nav, weak st] req in
-                guard let conv, let ws, let nav, let st else { return }
+            binder.bindLiveActivitySyncHandler { [weak conv, weak ws, weak nav, weak st, weak la] req in
+                guard let conv, let ws, let nav, let st, let la else { return }
                 conv.performLiveActivityCoordinatorSync(
                     liveActivity: la, workspace: ws, navigation: nav, settings: st,
                     explicitInteractionAlerts: req.explicitInteractionAlerts
                 )
             }
         }
-        la.onActivityStarted = { _ = try? rootScope.launchMainActor { st.recordTelemetryFeature(.liveActivity, telemetry: tel) } }
-
-        let tunnels = kernel.tunnels
-        _ = try? rootScope.launch { [tunnels, tel, weak ws] in
-            await tunnels.setConnectionResultHandler { connection, outcome, latencyMs, errorCode in
-                _ = try? rootScope.launch { await tel.recordConnectionResult(connection: connection, outcome: outcome, latencyMs: latencyMs, errorCode: errorCode) }
-            }
-            await tunnels.setClientRevokedHandler { deviceID in
-                _ = try? rootScope.launchMainActor { await ws?.handleRemoteClientRevoked(deviceID: deviceID) }
-            }
-            await tunnels.setLanEndpointConnectedHandler { deviceID, winning, endpoints, hello, latencyMs in
-                _ = try? rootScope.launchMainActor { ws?.handleLanEndpointConnected(deviceID: deviceID, winningEndpoint: winning, discoveredEndpoints: endpoints, hello: hello, latencyMs: latencyMs) }
-            }
-            await tunnels.setLanConnectionFailedHandler { deviceID, message in
-                _ = try? rootScope.launchMainActor { ws?.handleLanConnectionFailed(deviceID: deviceID, message: message) }
+        la.onActivityStarted = { [weak rootScope, weak st, weak tel] in
+            _ = try? rootScope?.launchMainActor { [weak st, weak tel] in
+                guard let tel else { return }
+                st?.recordTelemetryFeature(.liveActivity, telemetry: tel)
             }
         }
 
+        let tunnels = kernel.tunnels
+        _ = try? rootScope.launch { [weak tunnels, weak rootScope, weak tel, weak ws] in
+            guard let tunnels else { return }
+            await tunnels.setConnectionResultHandler { [weak rootScope, weak tel] connection, outcome, latencyMs, errorCode in
+                _ = try? rootScope?.launch { [weak tel] in
+                    await tel?.recordConnectionResult(connection: connection, outcome: outcome, latencyMs: latencyMs, errorCode: errorCode)
+                }
+            }
+            await tunnels.setClientRevokedHandler { [weak rootScope, weak ws] deviceID in
+                _ = try? rootScope?.launchMainActor { [weak ws] in await ws?.handleRemoteClientRevoked(deviceID: deviceID) }
+            }
+            await tunnels.setLanEndpointConnectedHandler { [weak rootScope, weak ws] deviceID, winning, endpoints, hello, latencyMs in
+                _ = try? rootScope?.launchMainActor { [weak ws] in
+                    ws?.handleLanEndpointConnected(deviceID: deviceID, winningEndpoint: winning, discoveredEndpoints: endpoints, hello: hello, latencyMs: latencyMs)
+                }
+            }
+            await tunnels.setLanConnectionFailedHandler { [weak rootScope, weak ws] deviceID, message in
+                _ = try? rootScope?.launchMainActor { [weak ws] in ws?.handleLanConnectionFailed(deviceID: deviceID, message: message) }
+            }
+        }
+        _ = rootScope.effect { [weak la] in
+            await MainActor.run { la?.onActivityStarted = nil }
+        }
+
         ws.attachAppRuntimeObservers(
-            onForeground: {
-                la.setAppForeground(true, destination: nav.destination)
-                await ws.handleForegroundWake(conversation: conv, settings: st, updateChecker: updater) {
-                    st.handleTelemetryForegroundWake(telemetry: tel)
+            onForeground: { [weak la, weak nav, weak ws, weak conv, weak st, weak updater, weak tel] in
+                guard let ws, let conv, let st, let updater else { return }
+                if let nav { la?.setAppForeground(true, destination: nav.destination) }
+                await ws.handleForegroundWake(conversation: conv, settings: st, updateChecker: updater) { [weak st, weak tel] in
+                    if let tel { st?.handleTelemetryForegroundWake(telemetry: tel) }
                 }
             },
-            onBackground: {
-                la.setAppForeground(false, destination: nav.destination)
-                ws.handleDidEnterBackground(conversation: conv) { st.handleTelemetryDidEnterBackground(telemetry: tel) }
+            onBackground: { [weak la, weak nav, weak ws, weak conv, weak st, weak tel] in
+                guard let ws, let conv else { return }
+                if let nav { la?.setAppForeground(false, destination: nav.destination) }
+                ws.handleDidEnterBackground(conversation: conv) { [weak st, weak tel] in
+                    if let tel { st?.handleTelemetryDidEnterBackground(telemetry: tel) }
+                }
             },
-            onNetworkRecovered: { await ws.handleConnectivityRestored(conversation: conv) }
+            onNetworkRecovered: { [weak ws, weak conv] in
+                guard let ws, let conv else { return }
+                await ws.handleConnectivityRestored(conversation: conv)
+            }
         )
     }
 

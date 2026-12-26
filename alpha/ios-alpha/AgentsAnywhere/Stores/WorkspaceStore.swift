@@ -44,11 +44,11 @@ extension WorkspaceStore {
             clock: kernel.peripherals.clock,
             recoveryPolicy: .onOnlineTransition,
             networkDebounceMs: 350,
-            onForeground: { _ in
-                _ = try? rootScope.launchMainActor { await onForeground() }
+            onForeground: { [weak rootScope] _ in
+                _ = try? rootScope?.launchMainActor { await onForeground() }
             },
-            onBackground: {
-                _ = try? rootScope.launchMainActor { onBackground() }
+            onBackground: { [weak rootScope] in
+                _ = try? rootScope?.launchMainActor { onBackground() }
             },
             onNetworkRecovered: {
                 await onNetworkRecovered()

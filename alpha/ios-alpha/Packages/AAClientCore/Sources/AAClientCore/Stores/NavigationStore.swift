@@ -99,6 +99,17 @@ public final class NavigationStore {
 
     public init(kernel: AppKernel) {
         self.kernel = kernel
+        let weakBox = WeakMainActorBox(self)
+        _ = kernel.appScope.effect {
+            await MainActor.run {
+                weakBox.value?.clearCallbacksOnDispose()
+            }
+        }
+    }
+
+    private func clearCallbacksOnDispose() {
+        onDestinationChanged = nil
+        onPresentToast = nil
     }
 
     public static func validatedDeviceTab(_ raw: String?) -> String? {

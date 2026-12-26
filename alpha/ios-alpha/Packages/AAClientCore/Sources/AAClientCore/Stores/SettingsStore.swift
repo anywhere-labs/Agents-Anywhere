@@ -153,6 +153,7 @@ public enum NewSessionComposerPlacement: String, CaseIterable, Identifiable, Sen
 public final class SettingsStore {
     @ObservationIgnored public let kernel: AppKernel
     @ObservationIgnored private var attached = false
+    @ObservationIgnored private var isSyncingFromConfig = false
     @ObservationIgnored public let updateScheduleSlot = ScopedTaskSlot()
     @ObservationIgnored public var hasStartedUpdateChecks = false
     #if DEBUG
@@ -171,28 +172,52 @@ public final class SettingsStore {
     public var telemetryEnabled: Bool
 
     public var appearance: AppAppearance {
-        didSet { kernel.localConfig.set(ClientConfigKeys.uiAppearance, appearance.rawValue) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.uiAppearance, appearance.rawValue)
+        }
     }
     public var chatFontSize: ChatFontSize {
-        didSet { kernel.localConfig.set(ClientConfigKeys.uiChatFontSize, chatFontSize.rawValue) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.uiChatFontSize, chatFontSize.rawValue)
+        }
     }
     public var chatDetail: ChatStepDetail {
-        didSet { kernel.localConfig.set(ClientConfigKeys.chatDetail, chatDetail.rawValue) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.chatDetail, chatDetail.rawValue)
+        }
     }
     public var subagentDetail: ChatStepDetail {
-        didSet { kernel.localConfig.set(ClientConfigKeys.chatSubagentDetail, subagentDetail.rawValue) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.chatSubagentDetail, subagentDetail.rawValue)
+        }
     }
     public var sendWhileRunning: SendWhileRunningMode {
-        didSet { kernel.localConfig.set(ClientConfigKeys.chatSendWhileRunning, sendWhileRunning.rawValue) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.chatSendWhileRunning, sendWhileRunning.rawValue)
+        }
     }
     public var newSessionComposerPlacement: NewSessionComposerPlacement {
-        didSet { kernel.localConfig.set(ClientConfigKeys.composerPlacement, newSessionComposerPlacement.canonicalValue) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.composerPlacement, newSessionComposerPlacement.canonicalValue)
+        }
     }
     public var autoReorderSessionOnSend: Bool {
-        didSet { kernel.localConfig.set(ClientConfigKeys.chatAutoReorderSessionOnSend, autoReorderSessionOnSend) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.chatAutoReorderSessionOnSend, autoReorderSessionOnSend)
+        }
     }
     public var autoReorderProjectOnSend: Bool {
-        didSet { kernel.localConfig.set(ClientConfigKeys.chatAutoReorderProjectOnSend, autoReorderProjectOnSend) }
+        didSet {
+            guard !isSyncingFromConfig else { return }
+            kernel.localConfig.set(ClientConfigKeys.chatAutoReorderProjectOnSend, autoReorderProjectOnSend)
+        }
     }
 
     public init(kernel: AppKernel, initialUpdateState: AppUpdateState? = nil) {
@@ -246,6 +271,19 @@ public final class SettingsStore {
                 $0.broadcastChromePrefs()
             }
         }
+        _ = rootScope.effect {
+            await MainActor.run {
+                weakBox.value?.clearCallbacksOnDispose()
+            }
+        }
+    }
+
+    private func clearCallbacksOnDispose() {
+        onChromePrefsChanged = nil
+        onNotificationPolicyEvent = nil
+        onEnsurePushPermissionIfSupported = nil
+        onEnsureLocalNotificationPermission = nil
+        onShowToast = nil
     }
 
     public func applyNotificationPolicySnapshot(_ snap: NotificationPolicySnapshot) {
@@ -268,6 +306,8 @@ public final class SettingsStore {
     }
 
     private func syncLocalConfigSnapshot() {
+        isSyncingFromConfig = true
+        defer { isSyncingFromConfig = false }
         let cfg = kernel.localConfig
         let nextAppearance = AppAppearance(rawValue: cfg.get(ClientConfigKeys.uiAppearance)) ?? .system
         if appearance != nextAppearance { appearance = nextAppearance }

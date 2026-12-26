@@ -844,7 +844,13 @@ class ArchitectureRatchetTest {
         assertTrue(notificationEngineFile.isFile, "Gate 5 (Wave C-3b) requires pure Core NotificationPolicyEngine at $notificationEngineRel")
         assertTrue(appStateFile.isFile, "Expected AppState.kt at $appStateRel")
         for (storeRel in requiredUiStores) {
-            assertTrue(File(androidRoot, storeRel).isFile, "Gate 5 (Wave C-4a) requires thin UI Store at $storeRel")
+            val storeFile = File(androidRoot, storeRel)
+            assertTrue(storeFile.isFile, "Gate 5 (Wave C-4a) requires thin UI Store at $storeRel")
+            val storeLines = storeFile.useLines { it.count() }
+            assertTrue(
+                storeLines <= 500,
+                "Gate 5 (Wave C-4a): $storeRel ($storeLines lines) exceeds thin UI Store ceiling of 500",
+            )
         }
 
         val retiredLegacyShellFiles = listOf(

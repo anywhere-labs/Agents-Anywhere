@@ -207,8 +207,10 @@ extension SettingsStore {
         liveActivity: LiveActivityCoordinator,
         telemetry: TelemetryReporter
     ) {
-        kernel.notificationEngine.setIslandAlertCheck { deviceID, sessionID, encrypted, kind in
-            await MainActor.run {
+        let notifEngine = kernel.notificationEngine
+        notifEngine.setIslandAlertCheck { [weak liveActivity] deviceID, sessionID, encrypted, kind in
+            guard let liveActivity else { return false }
+            return await MainActor.run {
                 liveActivity.didAlertOnIslandRecently(
                     deviceID: deviceID,
                     sessionID: sessionID,
@@ -217,12 +219,15 @@ extension SettingsStore {
                 )
             }
         }
-        onNotificationPolicyEvent = { [weak self] event in
+        _ = kernel.appScope.effect { [weak notifEngine] in
+            notifEngine?.setIslandAlertCheck(nil)
+        }
+        onNotificationPolicyEvent = { [weak self, weak liveActivity, weak telemetry] event in
             guard let self else { return }
             switch event {
             case .syncPushToStart(let force, let signedIn, let liveEnabled, let ptsEnabled, let serverSupportsPTS, let prefs, let accountID):
-                _ = try? self.kernel.appScope.launchMainActor {
-                    await liveActivity.syncPushToStartRegistration(
+                _ = try? self.kernel.appScope.launchMainActor { [weak liveActivity] in
+                    await liveActivity?.syncPushToStartRegistration(
                         isSignedIn: signedIn,
                         liveActivitiesEnabled: liveEnabled,
                         pushToStartEnabled: ptsEnabled,
@@ -233,9 +238,13 @@ extension SettingsStore {
                     )
                 }
             case .featureUsed(let feature):
-                if feature == "push_notifications" { self.recordTelemetryFeature(.pushNotifications, telemetry: telemetry) }
+                if feature == "push_notifications", let telemetry {
+                    self.recordTelemetryFeature(.pushNotifications, telemetry: telemetry)
+                }
             case .clientError(let module, let errorCode):
-                if module == "push" { self.recordTelemetryClientError(module: .push, errorCode: errorCode, telemetry: telemetry) }
+                if module == "push", let telemetry {
+                    self.recordTelemetryClientError(module: .push, errorCode: errorCode, telemetry: telemetry)
+                }
             case .toastMessage, .ensurePushPermission, .ensureLocalPermission:
                 break
             }
