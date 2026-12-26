@@ -2591,3 +2591,34 @@ test("createSessionWithDedup reuses already-created session when initial_send fa
   assert.equal(createdAfterFail.deduplicated, false);
   assert.equal(h.stores.claude!.sessions.size, initialCount + 2);
 });
+
+test("deleting an auto-discovered project stays deleted across session persistence and explicit re-add restores it", async (t) => {
+  const h = makeHarness(t);
+  await h.hub.enableAgent("codex");
+  const cwd = path.join(os.homedir(), "code", "removed-project");
+
+  const first = await h.hub.createSession({ agent: "codex", cwd, title: "First" }, {});
+  const autoProject = h.stateDb.getProjectByCwd(cwd);
+  assert.ok(autoProject);
+  assert.equal(autoProject.manual, false);
+
+  // The user removes the project while the session history stays on disk.
+  assert.equal(h.stateDb.deleteProject(autoProject.id), true);
+  assert.equal(h.stateDb.isProjectCwdDismissed(cwd), true);
+
+  // Session persistence (persistChildSession / createSession) must not resurrect the removed project.
+  const second = await h.hub.createSession({ agent: "codex", cwd, title: "Second" }, {});
+  assert.notEqual(second.session.id, first.session.id);
+  assert.equal(h.stateDb.getProjectByCwd(cwd), null);
+  assert.equal(h.stateDb.listProjects().some((p) => p.cwd === cwd), false);
+
+  // Explicit re-add clears the dismissal and registers the project again.
+  const restored = h.stateDb.ensureProjectForCwd(cwd, "Restored", {
+    manual: true,
+    insertAt: "start",
+    restoreDismissed: true,
+  });
+  assert.equal(restored.manual, true);
+  assert.equal(h.stateDb.isProjectCwdDismissed(cwd), false);
+  assert.equal(h.stateDb.getProjectByCwd(cwd)?.id, restored.id);
+});

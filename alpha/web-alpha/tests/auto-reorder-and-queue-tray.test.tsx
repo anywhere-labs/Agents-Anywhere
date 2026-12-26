@@ -173,7 +173,8 @@ describe("auto-reorder conversation & project on send", () => {
     expect(plan.sessionNextId).toBe("s_2")
   })
 
-  it("plans project bump for newly created project not yet in deviceProjects", () => {
+  it("does not materialize a brand-new project that is not registered yet", () => {
+    // Connector owns auto-discovery and places new projects itself; auto-reorder must not call ensure_project.
     const plan = planAutoReorderOnSend({
       deviceId: "dev_1",
       sessionId: "s_new",
@@ -185,16 +186,44 @@ describe("auto-reorder conversation & project on send", () => {
       autoReorderSession: false,
       autoReorderProject: true,
     })
-    expect(plan.projectMove).toEqual({
-      target: { cwd: "/repo/brand-new", name: "brand-new" },
-      next: { id: "p_a", cwd: "/repo/a", name: "a" },
-    })
+    expect(plan.projectMove).toBeNull()
   })
 
-  it("executes reorder calls via applyAutoReorderOnSend and ensures missing project ids", async () => {
-    const ensureDeviceProject = vi.fn(async (_d: string, cwd: string, name?: string) =>
-      makeProject(`ensured_${name ?? cwd}`, cwd)
-    )
+  it("skips a removed project instead of reviving it from session-derived groups", () => {
+    // delete_project removes the project row but keeps sessions, so the deleted cwd still forms a
+    // session-derived group without a project id. Sending must not reorder or re-register it.
+    const projectsAfterRemoval = projects.filter((p) => p.id !== "p_b")
+    const plan = planAutoReorderOnSend({
+      deviceId: "dev_1",
+      sessionId: "s_3",
+      sortMode: "manual",
+      sessions,
+      deviceProjects: projectsAfterRemoval,
+      autoReorderSession: true,
+      autoReorderProject: true,
+    })
+    expect(plan.projectMove).toBeNull()
+  })
+
+  it("skips an archived project instead of unarchiving it through ensure_project", () => {
+    const archivedProjects = [
+      ...projects,
+      makeProject("p_hidden", "/repo/hidden", { archived: true, sort_key: "b9" }),
+    ]
+    const hiddenSessions = [...sessions, makeSession("s_hidden", "/repo/hidden", { sort_key: "b0" })]
+    const plan = planAutoReorderOnSend({
+      deviceId: "dev_1",
+      sessionId: "s_hidden",
+      sortMode: "manual",
+      sessions: hiddenSessions,
+      deviceProjects: archivedProjects,
+      autoReorderSession: false,
+      autoReorderProject: true,
+    })
+    expect(plan.projectMove).toBeNull()
+  })
+
+  it("executes only persisted reorders via applyAutoReorderOnSend and never creates projects", async () => {
     const reorderDeviceProject = vi.fn(async (_d: string, id: string) => makeProject(id, "/repo/brand-new"))
     const reorderDeviceSession = vi.fn(async () => undefined)
 
@@ -206,14 +235,12 @@ describe("auto-reorder conversation & project on send", () => {
       deviceProjects: projects,
       autoReorderSession: true,
       autoReorderProject: true,
-      ensureDeviceProject,
       reorderDeviceProject,
       reorderDeviceSession,
     })
 
     expect(reorderDeviceSession).toHaveBeenCalledWith("dev_1", "s_3", null, "s_1")
     expect(reorderDeviceProject).toHaveBeenCalledWith("dev_1", "p_b", null, "p_a")
-    expect(ensureDeviceProject).not.toHaveBeenCalled()
 
     reorderDeviceProject.mockClear()
     await applyAutoReorderOnSend({
@@ -226,13 +253,11 @@ describe("auto-reorder conversation & project on send", () => {
       deviceProjects: projects,
       autoReorderSession: false,
       autoReorderProject: true,
-      ensureDeviceProject,
       reorderDeviceProject,
       reorderDeviceSession,
     })
 
-    expect(ensureDeviceProject).toHaveBeenCalledWith("dev_1", "/repo/brand-new", "brand-new")
-    expect(reorderDeviceProject).toHaveBeenCalledWith("dev_1", "ensured_brand-new", null, "p_a")
+    expect(reorderDeviceProject).not.toHaveBeenCalled()
   })
 })
 

@@ -6,16 +6,19 @@
  * - Strict no-op unless `sortMode === "manual"` (never silently flips a `"recent"` device).
  * - Preserves both Connector `pinned` and browser `localPins` partitions without crossing
  *   pinned/unpinned boundaries; execution failures are logged and swallowed so sending never fails.
+ * - Only reorders projects that already have a persisted Connector project id. It never calls
+ *   `ensure_project`: that RPC registers a `manual` project and would resurrect a project the user
+ *   removed or hid. The Connector itself places newly discovered projects and owns removal state.
  *
  * Gotchas:
- * - Unregistered projects must be materialized via `ensureDeviceProject` before calling
- *   `reorderDeviceProject`, guarding against `targetId === nextId`.
+ * - Session-derived groups without a project id (for example after `delete_project`, or before the
+ *   Connector has registered a brand-new project) are left alone; the caller still guards against
+ *   `targetId === nextId`.
  */
 import type { ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import {
   buildProjectGroups,
   explicitProjectCwdSet,
-  projectName,
   resolveProjectCwd,
   sessionKey,
   sortDeviceSessions,
@@ -24,7 +27,7 @@ import {
 } from "@/lib/workbench/tree"
 
 export interface AutoReorderProjectRef {
-  id?: string
+  id: string
   cwd: string
   name: string
 }
@@ -139,24 +142,17 @@ export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderP
   let projectMove: AutoReorderPlan["projectMove"] = null
   if (autoReorderProject && projectCwd !== null) {
     const targetGroup = groups.find((g) => g.cwd === projectCwd)
-    if (targetGroup) {
+    if (targetGroup?.id) {
       const partition = groups.filter((g) => Boolean(g.pinned) === Boolean(targetGroup.pinned))
       const idx = partition.findIndex((g) => g.cwd === targetGroup.cwd)
       if (idx > 0) {
         const first = partition[0]!
-        projectMove = {
-          target: { id: targetGroup.id, cwd: targetGroup.cwd, name: targetGroup.name },
-          next: { id: first.id, cwd: first.cwd, name: first.name },
-        }
-      }
-    } else {
-      // Newly touched project not yet reflected in `groups`: place it before the first unpinned project.
-      const unpinned = groups.filter((g) => !g.pinned)
-      if (unpinned.length > 0) {
-        const first = unpinned[0]!
-        projectMove = {
-          target: { cwd: projectCwd, name: projectName(projectCwd) },
-          next: { id: first.id, cwd: first.cwd, name: first.name },
+        // Never materialize a missing project id as the next anchor; skip the bump instead.
+        if (first.id) {
+          projectMove = {
+            target: { id: targetGroup.id, cwd: targetGroup.cwd, name: targetGroup.name },
+            next: { id: first.id, cwd: first.cwd, name: first.name },
+          }
         }
       }
     }
@@ -166,7 +162,6 @@ export function planAutoReorderOnSend(input: PlanAutoReorderInput): AutoReorderP
 }
 
 export interface ApplyAutoReorderInput extends PlanAutoReorderInput {
-  ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
   reorderDeviceProject: (
     deviceId: string,
     projectId: string,
@@ -199,15 +194,7 @@ export async function applyAutoReorderOnSend(input: ApplyAutoReorderInput): Prom
   if (plan.projectMove) {
     const { target, next } = plan.projectMove
     tasks.push(
-      (async () => {
-        const targetId =
-          target.id ?? (await input.ensureDeviceProject(input.deviceId, target.cwd, target.name)).id
-        const nextId =
-          next.id ?? (await input.ensureDeviceProject(input.deviceId, next.cwd, next.name)).id
-        if (targetId !== nextId) {
-          await input.reorderDeviceProject(input.deviceId, targetId, null, nextId)
-        }
-      })().catch((err) => {
+      input.reorderDeviceProject(input.deviceId, target.id, null, next.id).catch((err) => {
         console.warn("[auto-reorder] failed to move project to top:", err)
       })
     )

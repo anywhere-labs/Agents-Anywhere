@@ -1679,13 +1679,13 @@ export class MultiAgentAapHub implements AapHandler {
       if (projectCwd) {
         const prevProject = this.stateDb.getProjectByCwd(projectCwd);
         const shouldInsertTop = opts?.insertAt === "start" || this.pendingNewProjectCwds.has(projectCwd);
-        const ensured = this.stateDb.ensureProjectForCwd(projectCwd, undefined, {
+        const ensured = this.stateDb.ensureAutoProjectForCwd(projectCwd, {
           updatedAt: s.updated_at,
           insertAt: shouldInsertTop ? "start" : "chronological",
           bumpUpdatedAt: true,
           ...(opts?.promoteAutoProject ? { promoteAutoProject: true } : {}),
         });
-        if (!prevProject || prevProject.sort_key !== ensured.sort_key) {
+        if (ensured && (!prevProject || prevProject.sort_key !== ensured.sort_key)) {
           this.onProjectsChanged?.();
         }
       }
@@ -2142,8 +2142,8 @@ export class MultiAgentAapHub implements AapHandler {
     const projectCwd = this.resolveProjectCwd(row.agentId, row.cwd);
     if (projectCwd) {
       const existed = this.stateDb.getProjectByCwd(projectCwd) !== null;
-      this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: row.updatedAt });
-      if (!existed) this.onProjectsChanged?.();
+      const ensured = this.stateDb.ensureAutoProjectForCwd(projectCwd, { updatedAt: row.updatedAt });
+      if (!existed && ensured) this.onProjectsChanged?.();
     }
   }
 
