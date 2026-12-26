@@ -14,6 +14,7 @@ import { LocalRouter, Mesh, MeshCallError, contractWarnings, renderContract } fr
 import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
 import { connectMeshCall, createAapMeshServices } from "../src/contracts/timeline-types.js";
 import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
+import { managedToolsCatalogFolders } from "../src/runtime/agents/managed-npm.js";
 import {
   createDefaultAgentHandlerFactory,
   resolveClaudeExecutableForSpec,
@@ -2435,7 +2436,7 @@ test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI an
       {
         findExecutable: (names, opts) => {
           lookups.push([...names]);
-          assert.deepEqual(opts?.folders, ["~/.local/bin"]);
+          assert.deepEqual(opts?.folders, ["~/.local/bin", ...managedToolsCatalogFolders({ PATH: "/usr/bin" })]);
           return "/Users/alice/.local/bin/claude";
         },
       },

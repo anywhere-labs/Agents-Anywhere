@@ -19,6 +19,7 @@ import {
 } from "../../../common/network-proxy.js";
 import type { AgentLaunchSpec } from "../agent-catalog.js";
 import { isUnknownAapMethodError, waitForAbort } from "../dsh-bridge.js";
+import { managedToolsCatalogFolders } from "../managed-npm.js";
 import type { AgentDriver, AgentHandlerFactory } from "./types.js";
 
 const NO_SYSTEM_PROXY: DetectedSystemProxy = {
@@ -42,7 +43,7 @@ function looksLikeExplicitExecutablePath(candidate: string): boolean {
  * `PATH` / `~/.local/bin` rather than falling back to a bundled SDK binary.
  */
 export function resolveClaudeExecutableForSpec(
-  spec: Pick<AgentLaunchSpec, "command" | "env">,
+  spec: { readonly command?: string | null; readonly env: NodeJS.ProcessEnv },
   env: NodeJS.ProcessEnv,
   options: {
     findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
@@ -51,7 +52,7 @@ export function resolveClaudeExecutableForSpec(
 ): string | undefined {
   const lookup = options.findExecutable ?? findExecutable;
   const lookupOpts: FindExecutableOptions = {
-    folders: CLAUDE_INSTALL_FOLDERS,
+    folders: [...CLAUDE_INSTALL_FOLDERS, ...managedToolsCatalogFolders(env)],
     env,
     ...(options.platform ? { platform: options.platform } : {}),
   };

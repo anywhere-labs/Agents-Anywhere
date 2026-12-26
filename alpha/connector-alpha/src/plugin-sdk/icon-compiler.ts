@@ -124,16 +124,64 @@ function pointsToPath(pointsRaw: string, close: boolean): string {
   return cmds.join("");
 }
 
-function buildShape(d: string, attrs: Record<string, string>, rootFillNone: boolean): AgentMarkShape {
+const INHERITABLE_GROUP_ATTRS = [
+  "fill",
+  "stroke",
+  "stroke-width",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "fill-rule",
+  "opacity",
+  "fill-opacity",
+  "stroke-opacity",
+] as const;
+
+const NON_RENDERED_SVG_BLOCK_RES: readonly RegExp[] = [
+  /<(defs|clipPath|mask|title|desc|metadata)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+  /<(defs|clipPath|mask|title|desc|metadata)\b[^>]*\/>/gi,
+];
+
+function stripNonRenderedSvgBlocks(svg: string): string {
+  let out = svg;
+  for (let pass = 0; pass < 8; pass += 1) {
+    let next = out;
+    for (const re of NON_RENDERED_SVG_BLOCK_RES) {
+      next = next.replace(re, "");
+    }
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function mergeInheritedAttributes(
+  parent: Readonly<Record<string, string>>,
+  own: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...parent };
+  for (const key of INHERITABLE_GROUP_ATTRS) {
+    const val = own[key];
+    if (val === undefined || val === "") continue;
+    if (key === "opacity" && parent.opacity !== undefined) {
+      const pNum = Number(parent.opacity);
+      const oNum = Number(val);
+      if (Number.isFinite(pNum) && Number.isFinite(oNum)) {
+        merged.opacity = String(Number((pNum * oNum).toFixed(4)));
+        continue;
+      }
+    }
+    merged[key] = val;
+  }
+  return merged;
+}
+
+function buildShape(d: string, attrs: Record<string, string>): AgentMarkShape {
   const cleanedD = d.trim();
   if (!cleanedD || !PATH_DATA_RE.test(cleanedD)) {
     throw new IconValidationError("SVG path data contains invalid or disallowed characters");
   }
   const fillAttr = attrs.fill?.toLowerCase();
-  const isStrokeOnly =
-    fillAttr === "none" ||
-    (fillAttr === undefined && rootFillNone) ||
-    (attrs.stroke !== undefined && attrs.stroke.toLowerCase() !== "none" && fillAttr === "none");
+  const isStrokeOnly = fillAttr === "none";
   const evenOdd = attrs["fill-rule"]?.toLowerCase() === "evenodd";
   const strokeWidthRaw = attrs["stroke-width"];
   const stroke = isStrokeOnly
@@ -261,56 +309,81 @@ export function compileSvgToAgentMark(svgSource: string): CompiledAgentMark {
     throw new IconValidationError("SVG root must declare a viewBox (or numeric width & height)");
   }
   const viewBox = parseViewBox(rawViewBox);
-  const rootFillNone = rootAttrs.fill?.toLowerCase() === "none";
 
+  // Strip non-rendered definition/clip/mask/metadata subtrees AFTER security validation so
+  // Figma `<clipPath><rect .../></clipPath>` never compiles into a solid full-canvas shape.
+  const renderableSvg = stripNonRenderedSvgBlocks(withoutComments);
+
+  const inheritedStack: Record<string, string>[] = [mergeInheritedAttributes({}, rootAttrs)];
   const shapes: AgentMarkShape[] = [];
-  const elemRe = /<(path|circle|ellipse|rect|line|polygon|polyline)\b([^>]*)\/?>/gi;
+  const tokenRe = /<(\/?)(g|path|circle|ellipse|rect|line|polygon|polyline)\b([^>]*?)(\/?)>/gi;
   let match: RegExpExecArray | null;
-  while ((match = elemRe.exec(withoutComments)) !== null) {
-    const tag = match[1]!.toLowerCase();
-    const attrs = parseAttributes(match[2] ?? "");
+  while ((match = tokenRe.exec(renderableSvg)) !== null) {
+    const isClosing = match[1] === "/";
+    const tag = match[2]!.toLowerCase();
+    const attrText = match[3] ?? "";
+    const isSelfClosing = match[4] === "/";
+
+    if (tag === "g") {
+      if (isClosing) {
+        if (inheritedStack.length > 1) inheritedStack.pop();
+      } else if (!isSelfClosing) {
+        const groupAttrs = parseAttributes(attrText);
+        inheritedStack.push(
+          mergeInheritedAttributes(inheritedStack[inheritedStack.length - 1]!, groupAttrs),
+        );
+      }
+      continue;
+    }
+    if (isClosing) continue;
+
+    const ownAttrs = parseAttributes(attrText);
+    const effectiveAttrs = {
+      ...ownAttrs,
+      ...mergeInheritedAttributes(inheritedStack[inheritedStack.length - 1]!, ownAttrs),
+    };
     let d: string;
     switch (tag) {
       case "path":
-        if (!attrs.d) continue;
-        d = attrs.d;
+        if (!ownAttrs.d) continue;
+        d = ownAttrs.d;
         break;
       case "circle":
-        d = circleToPath(numAttr(attrs, "cx"), numAttr(attrs, "cy"), numAttr(attrs, "r"));
+        d = circleToPath(numAttr(ownAttrs, "cx"), numAttr(ownAttrs, "cy"), numAttr(ownAttrs, "r"));
         break;
       case "ellipse":
         d = ellipseToPath(
-          numAttr(attrs, "cx"),
-          numAttr(attrs, "cy"),
-          numAttr(attrs, "rx"),
-          numAttr(attrs, "ry"),
+          numAttr(ownAttrs, "cx"),
+          numAttr(ownAttrs, "cy"),
+          numAttr(ownAttrs, "rx"),
+          numAttr(ownAttrs, "ry"),
         );
         break;
       case "rect":
         d = rectToPath(
-          numAttr(attrs, "x"),
-          numAttr(attrs, "y"),
-          numAttr(attrs, "width"),
-          numAttr(attrs, "height"),
-          numAttr(attrs, "rx"),
-          numAttr(attrs, "ry"),
+          numAttr(ownAttrs, "x"),
+          numAttr(ownAttrs, "y"),
+          numAttr(ownAttrs, "width"),
+          numAttr(ownAttrs, "height"),
+          numAttr(ownAttrs, "rx"),
+          numAttr(ownAttrs, "ry"),
         );
         break;
       case "line":
-        d = `M${numAttr(attrs, "x1")} ${numAttr(attrs, "y1")}L${numAttr(attrs, "x2")} ${numAttr(attrs, "y2")}`;
+        d = `M${numAttr(ownAttrs, "x1")} ${numAttr(ownAttrs, "y1")}L${numAttr(ownAttrs, "x2")} ${numAttr(ownAttrs, "y2")}`;
         break;
       case "polygon":
-        if (!attrs.points) continue;
-        d = pointsToPath(attrs.points, true);
+        if (!ownAttrs.points) continue;
+        d = pointsToPath(ownAttrs.points, true);
         break;
       case "polyline":
-        if (!attrs.points) continue;
-        d = pointsToPath(attrs.points, false);
+        if (!ownAttrs.points) continue;
+        d = pointsToPath(ownAttrs.points, false);
         break;
       default:
         continue;
     }
-    shapes.push(buildShape(d, attrs, rootFillNone));
+    shapes.push(buildShape(d, effectiveAttrs));
   }
 
   return validateAgentMark({ viewBox, shapes });

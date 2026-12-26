@@ -1117,7 +1117,9 @@ test("probeDshBridgeInstallation validates proof files, rejects stale launchers,
   const endpointsDir = path.join(home, "endpoints");
   await mkdir(binDir, { recursive: true });
   await mkdir(endpointsDir, { recursive: true });
+  let cacheDb: CacheDb | undefined;
   t.after(async () => {
+    cacheDb?.close();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -1178,8 +1180,7 @@ test("probeDshBridgeInstallation validates proof files, rejects stale launchers,
   // 7. Integration with scanAgents(catalog: [dsh]) via DSH_AGENT_BRIDGE_HOME
   const cacheDir = path.join(root, "cache");
   await mkdir(cacheDir, { recursive: true });
-  const cacheDb = new CacheDb(cacheDir);
-  t.after(() => cacheDb.close());
+  cacheDb = new CacheDb(cacheDir);
   const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
 
   const scannedValid = await scanAgents({
@@ -1429,7 +1430,9 @@ test("DSH scan parity with custom --home / DSH_AGENT_BRIDGE_HOME, live-running p
   const stateDb = new StateDb(stateDir);
   const cacheDb = new CacheDb(stateDir);
   let activeRouter: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
+  let hub: MultiAgentAapHub | undefined;
   t.after(async () => {
+    await hub?.dispose().catch(() => undefined);
     await activeRouter?.stop().catch(() => undefined);
     cacheDb.close();
     stateDb.close();
@@ -1465,16 +1468,13 @@ test("DSH scan parity with custom --home / DSH_AGENT_BRIDGE_HOME, live-running p
   );
 
   const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
-  const hub = new MultiAgentAapHub({
+  hub = new MultiAgentAapHub({
     stateDb,
     cacheDb,
     dataDir: stateDir,
     catalog: dshCatalog,
     tickIntervalMs: 0,
     env: { ...process.env, HOME: defaultEmptyHome, DSH_AGENT_BRIDGE_HOME: defaultEmptyHome },
-  });
-  t.after(async () => {
-    await hub.dispose();
   });
 
   // Configure `--home <customArgHome>` in agent_configs -> hub.scan discovers it even though default home is empty!
@@ -1551,7 +1551,9 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
   let router1: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
   let decoyRouter: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
   let router2: Awaited<ReturnType<typeof startTestDshRouter>> | undefined;
+  let hub: MultiAgentAapHub | undefined;
   t.after(async () => {
+    await hub?.dispose().catch(() => undefined);
     await router1?.stop().catch(() => undefined);
     await decoyRouter?.stop().catch(() => undefined);
     await router2?.stop().catch(() => undefined);
@@ -1585,7 +1587,7 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
   await writeEndpoint("inst-alpha-1", router1.routerUrl, router1.token);
 
   const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
-  const hub = new MultiAgentAapHub({
+  hub = new MultiAgentAapHub({
     stateDb,
     cacheDb,
     dataDir: stateDir,
@@ -1593,9 +1595,6 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
     tickIntervalMs: 0,
     env: { ...process.env, DSH_AGENT_BRIDGE_HOME: bridgeHome },
     dshReconnectBackoffMs: [40, 80, 150, 300, 500],
-  });
-  t.after(async () => {
-    await hub.dispose();
   });
 
   stateDb.upsertAgentConfig("dsh", {
@@ -1645,7 +1644,19 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
   await mkdir(stateDir, { recursive: true });
   const stateDb = new StateDb(stateDir);
   const cacheDb = new CacheDb(stateDir);
+  let sdb1: StateDb | undefined;
+  let cdb1: CacheDb | undefined;
+  let hub1: MultiAgentAapHub | undefined;
+  let sdb2: StateDb | undefined;
+  let cdb2: CacheDb | undefined;
+  let hub2: MultiAgentAapHub | undefined;
   t.after(async () => {
+    await hub2?.dispose().catch(() => undefined);
+    await hub1?.dispose().catch(() => undefined);
+    cdb2?.close();
+    sdb2?.close();
+    cdb1?.close();
+    sdb1?.close();
     cacheDb.close();
     stateDb.close();
     await rm(root, { recursive: true, force: true });
@@ -1657,12 +1668,8 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
   {
     const dir1 = path.join(root, "race1");
     await mkdir(dir1, { recursive: true });
-    const sdb1 = new StateDb(dir1);
-    const cdb1 = new CacheDb(dir1);
-    t.after(() => {
-      cdb1.close();
-      sdb1.close();
-    });
+    sdb1 = new StateDb(dir1);
+    cdb1 = new CacheDb(dir1);
 
     interface SpawnRecord {
       dshAutoStart: boolean | undefined;
@@ -1736,9 +1743,7 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
         return { path: "/mock/dsh-agent-bridge", version: "1.2.5" };
       },
     });
-    t.after(async () => {
-      await hub.dispose();
-    });
+    hub1 = hub;
 
     sdb1.upsertAgentConfig("dsh", { enabled: true, args: [], env: {} });
     await hub.ensureStarted("dsh");
@@ -1785,12 +1790,8 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
   {
     const dir2 = path.join(root, "race2");
     await mkdir(dir2, { recursive: true });
-    const sdb2 = new StateDb(dir2);
-    const cdb2 = new CacheDb(dir2);
-    t.after(() => {
-      cdb2.close();
-      sdb2.close();
-    });
+    sdb2 = new StateDb(dir2);
+    cdb2 = new CacheDb(dir2);
 
     const spawns: Array<{ dshAutoStart: boolean | undefined; fireExit: (reason: string) => void }> = [];
     let holdNextProbe = false;
@@ -1835,9 +1836,7 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
         return { path: "/mock/dsh-agent-bridge", version: "1.2.5" };
       },
     });
-    t.after(async () => {
-      await hub.dispose();
-    });
+    hub2 = hub;
 
     sdb2.upsertAgentConfig("dsh", { enabled: true, args: [], env: {} });
     await hub.ensureStarted("dsh");

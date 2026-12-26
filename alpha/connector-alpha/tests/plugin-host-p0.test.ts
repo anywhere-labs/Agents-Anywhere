@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -284,7 +284,9 @@ test(
     assert.equal(initialHealth.ok, true);
     assert.notEqual(initialHealth.pid, process.pid);
     assert.equal(initialHealth.safe_mode, false);
-    assert.deepEqual(await host.pluginHost!.listPlugins(), []);
+    const loadedBuiltins = await host.pluginHost!.listPlugins();
+    assert.ok(loadedBuiltins.length >= 15, "ConnectorHost must pre-load built-in plugins in Plugin Host");
+    assert.ok(loadedBuiltins.every((p) => p.source === "builtin" && p.status === "loaded"));
 
     // Crash #1: SIGKILL worker -> Supervisor restarts into a new PID while LocalAdmin stays reachable
     const pid1 = initialHealth.pid;
@@ -438,8 +440,9 @@ test(
       child.once("exit", (code) => reject(new Error(`worker exited early: ${code}`)));
     });
 
+    // Leading empty lines before bootstrap JSON must be skipped cleanly without stalling
     child.stdin.write(
-      `${JSON.stringify({
+      `\n   \n${JSON.stringify({
         v: 1,
         router_url: routerHost.url,
         username: auth.username,
@@ -458,5 +461,163 @@ test(
     child.stdin.end();
     const exitCode = await exited;
     assert.equal(exitCode, 0, "worker must self-exit cleanly with code 0 on stdin EOF");
+  },
+);
+
+function isPidRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+test(
+  "Wave P2 Hardening: Worker cwd isolation (dataDir/plugins), runtime env passthrough without secret leak, and zero orphan child/grandchild on supervisor.stop()",
+  { timeout: 35_000 },
+  async (t) => {
+    const dataDir = makeTempDir(t, "aa-p2-orphan-");
+    const userPluginsDir = path.join(dataDir, "user-plugins");
+    const pluginDir = path.join(userPluginsDir, "stdio-tree-plugin");
+    mkdirSync(pluginDir, { recursive: true });
+
+    const pidsFile = path.join(dataDir, "tree-pids.json");
+    const childScript = path.join(dataDir, "stdio-parent-with-grandchild.mjs");
+    writeFileSync(
+      childScript,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+        `writeFileSync(${JSON.stringify(pidsFile)}, JSON.stringify({ childPid: process.pid, grandchildPid: grandchild.pid }), 'utf8');`,
+        "const cleanup = () => { try { grandchild.kill('SIGKILL'); } catch {} process.exit(0); };",
+        "process.on('SIGTERM', cleanup);",
+        "process.on('SIGINT', cleanup);",
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+      "utf8",
+    );
+
+    writeFileSync(
+      path.join(pluginDir, "aa-plugin.json"),
+      JSON.stringify({
+        id: "stdio-tree-plugin",
+        name: "Stdio Tree Plugin",
+        version: "1.0.0",
+        apiVersion: 1,
+        entry: "./index.mjs",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(pluginDir, "index.mjs"),
+      `export default {
+        name: "stdio-tree-plugin",
+        inject: ["agentPlatform", "aapStdioRuntime"],
+        apply(ctx) {
+          return ctx.agentPlatform.registerAgent({
+            manifest: {
+              id: "stdio-tree",
+              name: "Stdio Tree",
+              protocol: "aap",
+              platforms: ["macos", "linux", "windows"],
+            },
+            async probe() {
+              return { installed: true, program: process.execPath, version: "1.0.0" };
+            },
+            async createRuntime(launchCtx) {
+              return ctx.aapStdioRuntime.launch(launchCtx, {
+                command: process.execPath,
+                defaultArgs: [${JSON.stringify(childScript)}],
+              });
+            },
+            actions: {
+              async invoke(_actionId, _input, actionCtx) {
+                return {
+                  ok: true,
+                  data: {
+                    cwd: process.cwd(),
+                    codexBridge: actionCtx.env.AA_CODEX_BRIDGE_BIN ?? null,
+                    bundledNode: actionCtx.env.AA_BUNDLED_NODE_BIN ?? null,
+                    nodeBin: actionCtx.env.AA_NODE_BIN ?? null,
+                    electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null,
+                    leakedSecret: actionCtx.env.AA_TEST_SUPER_SECRET_TOKEN ?? null,
+                  },
+                };
+              },
+            },
+          });
+        },
+      };`,
+      "utf8",
+    );
+
+    const prevEnv = {
+      AA_CODEX_BRIDGE_BIN: process.env.AA_CODEX_BRIDGE_BIN,
+      AA_BUNDLED_NODE_BIN: process.env.AA_BUNDLED_NODE_BIN,
+      AA_NODE_BIN: process.env.AA_NODE_BIN,
+      AA_TEST_SUPER_SECRET_TOKEN: process.env.AA_TEST_SUPER_SECRET_TOKEN,
+    };
+    process.env.AA_CODEX_BRIDGE_BIN = "/opt/aa/codex-bridge";
+    process.env.AA_BUNDLED_NODE_BIN = "/opt/aa/node-bundled";
+    process.env.AA_NODE_BIN = "/opt/aa/node-explicit";
+    process.env.AA_TEST_SUPER_SECRET_TOKEN = "secret-must-not-leak";
+
+    const routerHost = new LocalRouterHost({ dataDir });
+    await routerHost.start();
+    const supervisor = new PluginHostSupervisor({
+      router: routerHost,
+      dataDir,
+      instanceId: "plugin-host-orphan-test",
+      userPluginDirs: [userPluginsDir],
+    });
+
+    t.after(async () => {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      await supervisor.stop().catch(() => undefined);
+      await routerHost.stop().catch(() => undefined);
+    });
+
+    await supervisor.start();
+    const workerPid = supervisor.pid!;
+
+    // Verify isolated cwd = dataDir/plugins + allowed path env passthrough + zero secret leak
+    const inspectRes = await supervisor.client.invokeAction("stdio-tree", "inspect", { env: {} });
+    assert.equal(inspectRes.ok, true);
+    assert.equal(
+      realpathSync(String(inspectRes.data?.cwd)),
+      realpathSync(path.join(dataDir, "plugins")),
+      "worker cwd must be isolated to dataDir/plugins",
+    );
+    assert.equal(inspectRes.data?.codexBridge, "/opt/aa/codex-bridge");
+    assert.equal(inspectRes.data?.bundledNode, "/opt/aa/node-bundled");
+    assert.equal(inspectRes.data?.nodeBin, "/opt/aa/node-explicit");
+    assert.equal(inspectRes.data?.electronRunAsNode, null);
+    assert.equal(inspectRes.data?.leakedSecret, null);
+
+    // Launch real aapStdioRuntime child + grandchild inside Worker
+    await supervisor.client.startAgent({
+      agentId: "stdio-tree",
+      title: "Stdio Tree",
+      defaultCwd: dataDir,
+    });
+    await waitFor(() => existsSync(pidsFile), 10_000);
+    const { childPid, grandchildPid } = JSON.parse(readFileSync(pidsFile, "utf8")) as {
+      childPid: number;
+      grandchildPid: number;
+    };
+    assert.equal(isPidRunning(childPid), true, "stdio child must be alive before stop");
+    assert.equal(isPidRunning(grandchildPid), true, "stdio grandchild must be alive before stop");
+
+    // Stopping supervisor must tear down worker + child + grandchild with zero orphans
+    await supervisor.stop();
+    await waitFor(() => !isPidRunning(workerPid) && !isPidRunning(childPid) && !isPidRunning(grandchildPid), 8_000);
+    assert.equal(isPidRunning(workerPid), false, "worker must exit");
+    assert.equal(isPidRunning(childPid), false, "stdio child must exit (zero orphans)");
+    assert.equal(isPidRunning(grandchildPid), false, "stdio grandchild must exit (zero orphans)");
   },
 );

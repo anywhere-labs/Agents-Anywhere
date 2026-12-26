@@ -26,6 +26,9 @@ import {
   type McpServerConfigEntry,
   type PluginActionResult,
   type PluginAddonStatus,
+  type RuntimeSessionHintsPatch,
+  type RuntimeSessionHintsSnapshot,
+  type RuntimeSessionHintsView,
 } from "../plugin-sdk/index.js";
 import type {
   AgentConfigApplyInput,
@@ -34,6 +37,74 @@ import type {
   AgentConfigInspection,
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
+import type { PluginAgentExitedEvent } from "./protocol.js";
+
+/** Synchronous in-memory mirror of per-agent session hints pushed from Connector Core. */
+export class SessionHintsMirror implements RuntimeSessionHintsView {
+  private _autoTitleEnabled: boolean;
+  private readonly _autoTitleDisabled: Set<string>;
+  private readonly _forkParents: Map<string, string>;
+  private readonly _resolvedInteractions: Map<string, Set<string>>;
+
+  constructor(snapshot?: RuntimeSessionHintsSnapshot) {
+    this._autoTitleEnabled = snapshot?.autoTitleEnabled === true;
+    this._autoTitleDisabled = new Set(snapshot?.autoTitleDisabledSessions ?? []);
+    this._forkParents = new Map(Object.entries(snapshot?.forkParents ?? {}));
+    this._resolvedInteractions = new Map();
+    for (const [sessionId, ids] of Object.entries(snapshot?.resolvedInteractions ?? {})) {
+      this._resolvedInteractions.set(sessionId, new Set(ids));
+    }
+  }
+
+  applyPatch(patch: RuntimeSessionHintsPatch): void {
+    if (patch.autoTitleEnabled !== undefined) {
+      this._autoTitleEnabled = patch.autoTitleEnabled;
+    }
+    if (patch.autoTitleDisabledSessions !== undefined) {
+      this._autoTitleDisabled.clear();
+      for (const sid of patch.autoTitleDisabledSessions) {
+        this._autoTitleDisabled.add(sid);
+      }
+    }
+    for (const sid of patch.autoTitleDisabledAdd ?? []) {
+      this._autoTitleDisabled.add(sid);
+    }
+    for (const sid of patch.autoTitleDisabledRemove ?? []) {
+      this._autoTitleDisabled.delete(sid);
+    }
+    if (patch.forkParentsSet) {
+      for (const [childId, parentId] of Object.entries(patch.forkParentsSet)) {
+        if (parentId === null) this._forkParents.delete(childId);
+        else this._forkParents.set(childId, parentId);
+      }
+    }
+    if (patch.resolvedInteractionsAdd) {
+      for (const [sessionId, ids] of Object.entries(patch.resolvedInteractionsAdd)) {
+        let set = this._resolvedInteractions.get(sessionId);
+        if (!set) {
+          set = new Set();
+          this._resolvedInteractions.set(sessionId, set);
+        }
+        for (const iid of ids) set.add(iid);
+      }
+    }
+    for (const sessionId of patch.resolvedInteractionsClear ?? []) {
+      this._resolvedInteractions.delete(sessionId);
+    }
+  }
+
+  shouldAutoTitle(sessionId: string): boolean {
+    return this._autoTitleEnabled && !this._autoTitleDisabled.has(sessionId);
+  }
+
+  getForkParent(sessionId: string): string | undefined {
+    return this._forkParents.get(sessionId);
+  }
+
+  hasInteractionReceipt(sessionId: string, interactionId: string): boolean {
+    return this._resolvedInteractions.get(sessionId)?.has(interactionId) ?? false;
+  }
+}
 
 interface RegisteredAgentEntry {
   readonly pluginId: string;
@@ -43,8 +114,16 @@ interface RegisteredAgentEntry {
 
 interface LiveRuntimeEntry {
   readonly agentId: string;
+  readonly runtimeEpoch: number;
   readonly handle: AgentHandle;
+  readonly hintsMirror: SessionHintsMirror;
   readonly unsubExit: () => void;
+}
+
+export interface AgentStartResult {
+  readonly agentId: string;
+  readonly protocolVersion: 1 | 2 | null;
+  readonly runtimeEpoch: number;
 }
 
 export class AgentPlatformService extends Service {
@@ -54,11 +133,15 @@ export class AgentPlatformService extends Service {
   private readonly _agents = new Map<string, RegisteredAgentEntry>();
   private readonly _aliases = new Map<string, string>();
   private readonly _live = new Map<string, LiveRuntimeEntry>();
+  private readonly _starting = new Map<string, Promise<AgentStartResult>>();
+  private readonly _stopping = new Map<string, Promise<void>>();
+  private _nextRuntimeEpoch = 0;
   private readonly _loadingContext = new AsyncLocalStorage<{
     readonly pluginId: string;
     readonly defaultIcon: CompiledAgentMark | null;
   }>();
   private readonly _onStderrListeners = new Set<(agentId: string, line: string) => void>();
+  private readonly _onAgentExitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
 
   constructor(ctx: Context) {
     super(ctx, "agentPlatform");
@@ -88,7 +171,14 @@ export class AgentPlatformService extends Service {
     };
   }
 
-  registerAgent(definition: AgentPluginDefinition): () => void {
+  onAgentExit(listener: (event: PluginAgentExitedEvent) => void): () => void {
+    this._onAgentExitListeners.add(listener);
+    return () => {
+      this._onAgentExitListeners.delete(listener);
+    };
+  }
+
+  registerAgent(definition: AgentPluginDefinition): () => Promise<void> {
     const rawManifest = definition.manifest;
     const id = rawManifest.id.trim().toLowerCase();
     if (!id) {
@@ -158,7 +248,7 @@ export class AgentPlatformService extends Service {
           this._aliases.delete(alias);
         }
       }
-      void this.stopAgent(id).catch(() => undefined);
+      return this.stopAgent(id).catch(() => undefined);
     };
   }
 
@@ -196,50 +286,178 @@ export class AgentPlatformService extends Service {
 
   async startAgent(
     rawId: string,
-    launchCtx: Omit<AgentRuntimeLaunchContext, "agentId" | "onStderr">,
-  ): Promise<{ agentId: string; protocolVersion: 1 | 2 | null }> {
+    launchCtx: Omit<AgentRuntimeLaunchContext, "agentId" | "onStderr" | "sessionHints"> & {
+      readonly sessionHints?: RuntimeSessionHintsSnapshot;
+    },
+  ): Promise<AgentStartResult> {
     const entry = this._requireEntry(rawId);
     const id = entry.normalizedManifest.id;
-    const existing = this._live.get(id);
-    if (existing) {
-      return { agentId: id, protocolVersion: existing.handle.protocolVersion ?? null };
+
+    const inflightStart = this._starting.get(id);
+    if (inflightStart) {
+      return inflightStart;
     }
-    const handle = await entry.definition.createRuntime({
-      ...launchCtx,
-      agentId: id,
-      onStderr: (line) => {
-        for (const cb of this._onStderrListeners) {
-          try {
-            cb(id, line);
-          } catch {
-            // isolate
+
+    const startPromise = (async (): Promise<AgentStartResult> => {
+      // Wait for any in-flight stop for the same agentId to finish cleanly before starting anew.
+      while (this._stopping.has(id)) {
+        await this._stopping.get(id)?.catch(() => undefined);
+      }
+
+      const existing = this._live.get(id);
+      if (existing) {
+        return {
+          agentId: id,
+          protocolVersion: existing.handle.protocolVersion ?? null,
+          runtimeEpoch: existing.runtimeEpoch,
+        };
+      }
+
+      if (this._agents.get(id) !== entry) {
+        throw new AapError("cancelled", `Plugin agent "${id}" was unloaded before start completed`);
+      }
+
+      const hintsMirror = new SessionHintsMirror(launchCtx.sessionHints);
+      const runtimeEpoch = ++this._nextRuntimeEpoch;
+      const { sessionHints: _snap, ...restLaunch } = launchCtx;
+      const handle = await entry.definition.createRuntime({
+        ...restLaunch,
+        agentId: id,
+        sessionHints: hintsMirror,
+        onStderr: (line) => {
+          for (const cb of this._onStderrListeners) {
+            try {
+              cb(id, line);
+            } catch {
+              // isolate
+            }
+          }
+        },
+      });
+
+      // If the plugin was unregistered or a stop arrived while createRuntime() was awaiting, tear down immediately.
+      if (this._agents.get(id) !== entry || this._stopping.has(id)) {
+        await handle.close().catch(() => undefined);
+        throw new AapError("cancelled", `Plugin agent "${id}" was stopped during startup`);
+      }
+
+      const unsubExit = handle.onExit((reason) => {
+        const current = this._live.get(id);
+        if (current?.handle === handle) {
+          this._live.delete(id);
+          current.unsubExit();
+          const ev: PluginAgentExitedEvent = {
+            agentId: id,
+            runtimeEpoch,
+            reason: reason || "agent runtime exited",
+          };
+          for (const cb of this._onAgentExitListeners) {
+            try {
+              cb(ev);
+            } catch {
+              // isolate listener errors
+            }
           }
         }
-      },
-    });
-    const unsubExit = handle.onExit(() => {
-      const current = this._live.get(id);
-      if (current?.handle === handle) {
-        this._live.delete(id);
-        current.unsubExit();
+      });
+      this._live.set(id, { agentId: id, runtimeEpoch, handle, hintsMirror, unsubExit });
+      return {
+        agentId: id,
+        protocolVersion: handle.protocolVersion ?? null,
+        runtimeEpoch,
+      };
+    })();
+
+    this._starting.set(id, startPromise);
+    try {
+      return await startPromise;
+    } finally {
+      if (this._starting.get(id) === startPromise) {
+        this._starting.delete(id);
       }
-    });
-    this._live.set(id, { agentId: id, handle, unsubExit });
-    return { agentId: id, protocolVersion: handle.protocolVersion ?? null };
+    }
+  }
+
+  async updateAgentRuntime(
+    rawId: string,
+    update: {
+      readonly settings?: Readonly<Record<string, unknown>>;
+      readonly hintsPatch?: RuntimeSessionHintsPatch;
+    },
+  ): Promise<{ restartRequired: boolean }> {
+    const entry = this._requireEntry(rawId);
+    const id = entry.normalizedManifest.id;
+    const live = this._live.get(id);
+    if (!live) {
+      throw new AapError("not_found", `Plugin agent "${id}" is not running`, { retryable: true });
+    }
+    if (update.hintsPatch) {
+      live.hintsMirror.applyPatch(update.hintsPatch);
+    }
+    let restartRequired = false;
+    if (update.settings !== undefined) {
+      if (entry.definition.lifecycle?.onSettingsChanged) {
+        const res = await entry.definition.lifecycle.onSettingsChanged(live.handle, update.settings);
+        restartRequired = Boolean(res?.restartRequired);
+      } else {
+        const schema = entry.normalizedManifest.settingsSchema ?? [];
+        restartRequired = schema.some(
+          (field) =>
+            field.restartRequired === true &&
+            Object.prototype.hasOwnProperty.call(update.settings!, field.key),
+        );
+      }
+    }
+    return { restartRequired };
   }
 
   async stopAgent(rawId: string): Promise<void> {
     const id = this.resolveAgentId(rawId);
-    const live = this._live.get(id);
-    if (!live) return;
-    this._live.delete(id);
-    live.unsubExit();
-    await live.handle.close().catch(() => undefined);
+    const existingStop = this._stopping.get(id);
+    if (existingStop) {
+      return existingStop;
+    }
+
+    const inflightStart = this._starting.get(id);
+    const stopPromise = (async () => {
+      if (inflightStart) {
+        await inflightStart.catch(() => undefined);
+      }
+      const live = this._live.get(id);
+      if (!live) return;
+      this._live.delete(id);
+      live.unsubExit();
+      await live.handle.close().catch(() => undefined);
+    })();
+
+    this._stopping.set(id, stopPromise);
+    try {
+      await stopPromise;
+    } finally {
+      if (this._stopping.get(id) === stopPromise) {
+        this._stopping.delete(id);
+      }
+    }
+  }
+
+  async waitForPendingStops(): Promise<void> {
+    if (this._stopping.size === 0) return;
+    await Promise.all([...this._stopping.values()].map((p) => p.catch(() => undefined)));
+  }
+
+  async stopAgentsForPlugin(pluginId: string): Promise<void> {
+    const ids: string[] = [];
+    for (const [id, entry] of this._agents.entries()) {
+      if (entry.pluginId === pluginId) ids.push(id);
+    }
+    await Promise.all(ids.map((id) => this.stopAgent(id)));
+    await this.waitForPendingStops();
   }
 
   async stopAllAgents(): Promise<void> {
-    const ids = [...this._live.keys()];
-    await Promise.all(ids.map((id) => this.stopAgent(id)));
+    const ids = new Set<string>([...this._live.keys(), ...this._starting.keys()]);
+    await Promise.all([...ids].map((id) => this.stopAgent(id)));
+    await this.waitForPendingStops();
   }
 
   getLiveHandler(rawId: string): AapHandler {

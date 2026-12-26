@@ -674,6 +674,21 @@ export class StateDb {
       .run(key, JSON.stringify(value), nowIso());
   }
 
+  deleteKv(key: string): void {
+    this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+  }
+
+  listKvByPrefix(prefix: string): Array<{ key: string; valueJson: string }> {
+    const escaped = prefix.replace(/[\\%_]/g, "\\$&");
+    const rows = this.db
+      .prepare("SELECT key, value_json FROM kv WHERE key LIKE ? ESCAPE '\\'")
+      .all(`${escaped}%`) as SqlRow[];
+    return rows.map((row) => ({
+      key: String(row.key),
+      valueJson: String(row.value_json),
+    }));
+  }
+
   getMachineId(): string {
     const id = this.getKv<string>("machine_id");
     if (!id) {

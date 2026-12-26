@@ -7,7 +7,7 @@
  * and Cordis child Fiber lifecycle (`enable` / `disable` / `reload`).
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -17,13 +17,24 @@ import { MeshCallError } from "meshcall";
 import {
   compileSvgToAgentMark,
   PLUGIN_SDK_API_VERSION,
+  validateAgentMark,
+  type AgentMark,
   type CompiledAgentMark,
   type PluginPackageManifest,
 } from "../plugin-sdk/index.js";
 import "./agent-platform-service.js";
 import type { PluginSummary } from "./protocol.js";
 
+/** Pre-packaged Cordis plugin module loaded through the exact same lifecycle as on-disk plugins. */
+export interface BuiltinPluginPackage {
+  readonly manifest: PluginPackageManifest;
+  readonly icon?: AgentMark;
+  readonly iconSvg?: string;
+  readonly plugin: unknown;
+}
+
 export interface PluginLoaderConfig {
+  readonly builtinModules?: readonly BuiltinPluginPackage[];
   readonly builtinDirs?: readonly string[];
   readonly userDirs?: readonly string[];
   readonly safeMode?: boolean;
@@ -36,6 +47,9 @@ interface DiscoveredPlugin {
   readonly dir: string;
   readonly entryPath: string;
   readonly iconPath: string | null;
+  readonly inlinePlugin?: unknown;
+  readonly inlineIcon?: AgentMark;
+  readonly inlineIconSvg?: string;
   readonly source: "builtin" | "user";
 }
 
@@ -57,7 +71,12 @@ function resolveContainedFile(pluginDir: string, relativeFile: string, label: st
   if (!existsSync(resolved) || !statSync(resolved).isFile()) {
     throw new Error(`Plugin ${label} file not found: "${relativeFile}"`);
   }
-  return resolved;
+  const realRoot = realpathSync(root);
+  const realTarget = realpathSync(resolved);
+  if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${path.sep}`)) {
+    throw new Error(`Plugin ${label} symlink escapes package root: "${relativeFile}"`);
+  }
+  return realTarget;
 }
 
 function parsePluginManifest(pluginDir: string): PluginPackageManifest | null {
@@ -229,6 +248,20 @@ export class PluginLoaderService extends Service {
       }
     };
 
+    for (const mod of this._config.builtinModules ?? []) {
+      const id = mod.manifest.id.trim().toLowerCase();
+      if (!id) continue;
+      discovered.set(id, {
+        manifest: { ...mod.manifest, id },
+        dir: "",
+        entryPath: "",
+        iconPath: null,
+        inlinePlugin: mod.plugin,
+        ...(mod.icon ? { inlineIcon: mod.icon } : {}),
+        ...(mod.iconSvg ? { inlineIconSvg: mod.iconSvg } : {}),
+        source: "builtin",
+      });
+    }
     for (const dir of this._config.builtinDirs ?? []) {
       scanRoot(dir, "builtin");
     }
@@ -292,7 +325,9 @@ export class PluginLoaderService extends Service {
     }
     this._disabledSet.add(id);
     rec.enabled = false;
+    await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
     await rec.fiber?.dispose().catch(() => undefined);
+    await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
     rec.fiber = null;
     rec.status = "disabled";
     rec.error = null;
@@ -312,7 +347,9 @@ export class PluginLoaderService extends Service {
         { retryable: false, details: { reason: "safe_mode_active", plugin_id: id } },
       );
     }
+    await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
     await rec.fiber?.dispose().catch(() => undefined);
+    await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
     rec.fiber = null;
     rec.reloadCounter += 1;
     rec.enabled = true;
@@ -321,18 +358,28 @@ export class PluginLoaderService extends Service {
   }
 
   private async _mountRecord(rec: LoadedPluginRecord): Promise<void> {
-    const { manifest, entryPath, iconPath } = rec.discovered;
+    const { manifest, entryPath, iconPath, inlinePlugin, inlineIcon, inlineIconSvg } = rec.discovered;
     try {
       let compiledIcon: CompiledAgentMark | null = null;
       if (iconPath) {
         compiledIcon = compileSvgToAgentMark(readFileSync(iconPath, "utf8"));
+      } else if (inlineIconSvg) {
+        compiledIcon = compileSvgToAgentMark(inlineIconSvg);
+      } else if (inlineIcon) {
+        compiledIcon = validateAgentMark(inlineIcon);
       }
-      const modUrl =
-        rec.reloadCounter > 0
-          ? `${pathToFileURL(entryPath).href}?reload=${rec.reloadCounter}-${Date.now()}`
-          : pathToFileURL(entryPath).href;
-      const imported = (await import(modUrl)) as Record<string, unknown>;
-      const pluginExport = (imported.default ?? imported.plugin ?? imported) as Record<string, unknown>;
+
+      let pluginExport: Record<string, unknown>;
+      if (inlinePlugin !== undefined) {
+        pluginExport = inlinePlugin as Record<string, unknown>;
+      } else {
+        const modUrl =
+          rec.reloadCounter > 0
+            ? `${pathToFileURL(entryPath).href}?reload=${rec.reloadCounter}-${Date.now()}`
+            : pathToFileURL(entryPath).href;
+        const imported = (await import(modUrl)) as Record<string, unknown>;
+        pluginExport = (imported.default ?? imported.plugin ?? imported) as Record<string, unknown>;
+      }
       if (!pluginExport || (typeof pluginExport !== "function" && typeof pluginExport.apply !== "function")) {
         throw new Error(`Plugin "${manifest.id}" entry must export a Cordis plugin (apply function or default function)`);
       }

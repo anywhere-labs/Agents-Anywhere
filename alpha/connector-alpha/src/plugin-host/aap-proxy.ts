@@ -104,8 +104,54 @@ export function deserializeAapError(err: unknown): never {
       const code = err.code.slice(AAP_ERROR_NAMESPACE.length) as RpcErrorCode;
       throw new AapError(code, err.message, { retryable: err.retryable });
     }
+    // Map transport-level MeshCall errors (e.g. Worker restart / router drop / cancel / timeout)
+    // into `AapError` so `MultiAgentAapHub`'s `instanceof AapError` recovery paths always engage.
+    const transportCode = err.code.toLowerCase();
+    const mapped = mapTransportMeshCallCode(transportCode, err.retryable);
+    throw new AapError(mapped.code, err.message, {
+      retryable: mapped.retryable,
+      details: {
+        meshcall_code: err.code,
+        ...(err.details && typeof err.details === "object"
+          ? { meshcall_details: err.details as Record<string, unknown> }
+          : {}),
+      },
+      cause: err,
+    });
   }
   throw err;
+}
+
+function mapTransportMeshCallCode(
+  code: string,
+  defaultRetryable: boolean,
+): { code: RpcErrorCode; retryable: boolean } {
+  switch (code) {
+    case "cancelled":
+    case "canceled":
+      return { code: "cancelled", retryable: false };
+    case "invalid_argument":
+      return { code: "invalid_argument", retryable: false };
+    case "not_found":
+    case "unimplemented":
+      return { code: "not_found", retryable: defaultRetryable };
+    case "unauthenticated":
+    case "permission_denied":
+      return { code: "unauthenticated", retryable: false };
+    case "resource_exhausted":
+    case "busy":
+      return { code: "busy", retryable: true };
+    case "unavailable":
+    case "deadline_exceeded":
+    case "timeout":
+    case "connection_closed":
+    case "disconnected":
+    case "no_route":
+    case "instance_not_found":
+      return { code: "internal", retryable: true };
+    default:
+      return { code: "internal", retryable: defaultRetryable };
+  }
 }
 
 /** Dispatch a unary AAP call onto a live `AapHandler` inside Plugin Host. */
@@ -153,6 +199,7 @@ export interface RemoteAapTransport {
     method: AapUnaryMethod,
     params: Record<string, unknown>,
     signal?: AbortSignal,
+    timeoutMs?: number | null,
   ): Promise<unknown>;
   callStream(
     agentId: string,
@@ -162,8 +209,35 @@ export interface RemoteAapTransport {
   ): AsyncIterable<unknown>;
 }
 
+export interface RemoteAapHandlerOptions {
+  /** Default unary RPC timeout in ms (`null` or `0` disables client-side cutoff). */
+  readonly defaultTimeoutMs?: number | null;
+  /** Per-method timeout overrides (`null` or `0` disables client-side cutoff). */
+  readonly methodTimeoutsMs?: Readonly<Partial<Record<AapUnaryMethod, number | null>>>;
+}
+
+const LONG_RUNNING_AAP_UNARY_METHODS = new Set<AapUnaryMethod>([
+  "authenticate",
+  "runCommand",
+  "send",
+]);
+
 /** Create a Connector-Core-side `AapHandler` proxying transparently to Plugin Host over LocalRouterHost. */
-export function createRemoteAapHandler(transport: RemoteAapTransport, agentId: string): AapHandler {
+export function createRemoteAapHandler(
+  transport: RemoteAapTransport,
+  agentId: string,
+  options: RemoteAapHandlerOptions = {},
+): AapHandler {
+  const resolveTimeout = (method: AapUnaryMethod): number | null | undefined => {
+    if (options.methodTimeoutsMs && Object.prototype.hasOwnProperty.call(options.methodTimeoutsMs, method)) {
+      return options.methodTimeoutsMs[method];
+    }
+    if (LONG_RUNNING_AAP_UNARY_METHODS.has(method)) {
+      return null;
+    }
+    return options.defaultTimeoutMs;
+  };
+
   const unary = <T>(method: AapUnaryMethod) => {
     return async (params: unknown, ctx: CallOptions): Promise<T> => {
       try {
@@ -172,6 +246,7 @@ export function createRemoteAapHandler(transport: RemoteAapTransport, agentId: s
           method,
           (params ?? {}) as Record<string, unknown>,
           ctx?.signal,
+          resolveTimeout(method),
         )) as T;
       } catch (err) {
         deserializeAapError(err);

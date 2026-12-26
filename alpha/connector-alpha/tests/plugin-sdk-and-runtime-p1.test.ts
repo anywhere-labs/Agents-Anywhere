@@ -66,6 +66,50 @@ test("Wave P1 icon-compiler: compiles monochrome SVG primitives and rejects mali
     () => validateAgentMark({ viewBox: "0 0 24 24", shapes: [hugePath] }),
     IconValidationError,
   );
+
+  // Figma-style <defs>/<clipPath>/<mask>/<title>/<desc> must be stripped before compiling shapes
+  // so <clipPath><rect width="24" height="24"/></clipPath> never turns into a solid full-canvas block.
+  const figmaSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <title>Brand Mark</title>
+    <desc>Exported from Figma</desc>
+    <defs>
+      <clipPath id="clip0"><rect width="24" height="24" fill="white"/></clipPath>
+      <mask id="m0"><circle cx="12" cy="12" r="12"/></mask>
+    </defs>
+    <g clip-path="url(#clip0)">
+      <path d="M5 5H19V19H5Z" fill="#000"/>
+    </g>
+  </svg>`;
+  const compiledFigma = compileSvgToAgentMark(figmaSvg);
+  assert.deepEqual(compiledFigma.mark.shapes, ["M5 5H19V19H5Z"]);
+
+  // Hidden <script> inside <defs> must STILL be rejected by security checks before stripping.
+  assert.throws(
+    () =>
+      compileSvgToAgentMark(
+        '<svg viewBox="0 0 24 24"><defs><script>alert(1)</script></defs><path d="M1 1L2 2"/></svg>',
+      ),
+    IconValidationError,
+  );
+
+  // Lucide / Tabler stroke icons inherit <g fill="none" stroke="..." stroke-width="..." stroke-linecap="..." stroke-linejoin="...">
+  const lucideSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 12H20"/>
+      <g stroke-width="1.5" opacity="0.8">
+        <circle cx="12" cy="12" r="4"/>
+      </g>
+      <path d="M2 2H6V6H2Z" fill="#111"/>
+    </g>
+    <path d="M1 1H3V3H1Z"/>
+  </svg>`;
+  const compiledLucide = compileSvgToAgentMark(lucideSvg);
+  assert.deepEqual(compiledLucide.mark.shapes, [
+    { d: "M4 12H20", stroke: 2 },
+    { d: "M8 12A4 4 0 1 0 16 12A4 4 0 1 0 8 12Z", stroke: 1.5, opacity: 0.8 },
+    "M2 2H6V6H2Z",
+    "M1 1H3V3H1Z",
+  ]);
 });
 
 function writeSamplePlugin(

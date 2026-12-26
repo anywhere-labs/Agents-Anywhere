@@ -11,6 +11,7 @@
 
 import { Context, EventEmitter, Service } from "cordis";
 
+import type { PluginAgentExitedEvent } from "../../plugin-host/protocol.js";
 import type { PluginHostSnapshot } from "../../plugin-host/supervisor.js";
 import type { SessionNotificationEvent } from "../../runtime/agents/multi-agent-aap-hub.js";
 import type { RouterTokenEntry } from "../cloud-client.js";
@@ -41,6 +42,7 @@ export interface ConnectorHostBusEvents {
   "remote:link_lost"(): void;
   "remote:link_restored"(): void;
   "pluginHost:state_changed"(snapshot: PluginHostSnapshot): void;
+  "pluginHost:agent_exited"(event: PluginAgentExitedEvent): void;
 }
 
 export interface ConnectorHostBusService
