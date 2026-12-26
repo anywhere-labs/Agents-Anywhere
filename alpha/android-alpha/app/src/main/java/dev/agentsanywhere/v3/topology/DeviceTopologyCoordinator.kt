@@ -19,6 +19,7 @@ import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.DeviceUpsertTransition
+import dev.agentsanywhere.v3.core.sync.refreshAllDeviceProjects
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -102,8 +103,8 @@ internal class DeviceTopologyCoordinator(
         }
         state.sharedDeviceColors = next
         state.currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, next)
-        state.pushDevicesToActiveWebViews()
-        state.refreshLiveUpdatesForDeviceChange()
+        state.bridgeCoordinator.pushDevicesToActiveWebViews()
+        state.settings.refreshLiveUpdatesForDeviceChange()
     }
 
     fun loadSharedDeviceColors(): Map<String, String> =
@@ -187,7 +188,7 @@ internal class DeviceTopologyCoordinator(
         for (pid in mutation.removedDeviceIds) {
             cleanupRemovedDevice(pid)
         }
-        state.scheduleDevicesPersist(nextList)
+        state.kernel.workspaceSyncEngine.scheduleDevicesPersist(nextList)
         syncTrustHintsAndAppearance(nextList)
 
         if (prevById.isNotEmpty()) {
@@ -206,27 +207,27 @@ internal class DeviceTopologyCoordinator(
         }
         state.kernel.workspaceSyncEngine.retainDevices(retainedIds, downgradedErrors)
 
-        state.syncDeviceWatchers(forceRebuild = false)
-        state.refreshAllDeviceProjects()
+        state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
+        state.kernel.workspaceSyncEngine.refreshAllDeviceProjects()
         launchOn(state.accountScope) { state.refreshCloudRelayedPeers() }
-        state.pushDevicesToActiveWebViews()
-        state.refreshLiveUpdatesForDeviceChange()
+        state.bridgeCoordinator.pushDevicesToActiveWebViews()
+        state.settings.refreshLiveUpdatesForDeviceChange()
     }
 
     fun applyDeviceUpsert(nextDev: ListDevicesResponseDeviceRecord) {
         val prevDev = state.cloudDevices.firstOrNull { it.id == nextDev.id }
         val snap = state.kernel.lanTopology.upsertCloudDevice(nextDev)
-        state.scheduleDevicesPersist(snap.cloudDevices)
+        state.kernel.workspaceSyncEngine.scheduleDevicesPersist(snap.cloudDevices)
         syncTrustHintsAndAppearance(listOf(nextDev))
 
         val transition = applyDeviceTransition(prevDev, nextDev, skipNormalRefresh = false)
         if (!DeviceSync.isSharedDevice(nextDev) && nextDev.presence == "online" && isDeviceAccessible(nextDev)) {
             if (prevDev == null || prevDev.presence != "online" || transition.shouldAutoReconnectEncrypted || transition.shouldRefreshNormalOnline) {
-                state.clearCloudLanListUnsupported(nextDev.id)
+                state.kernel.lanTopology.clearCloudLanListUnsupported(nextDev.id)
                 launchOn(state.accountScope) { state.refreshCloudRelayedPeers(nextDev.id) }
             }
         }
-        state.syncDeviceWatchers(forceRebuild = false)
+        state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
         if (transition.appearanceChanged ||
             prevDev == null ||
             prevDev.presence != nextDev.presence ||
@@ -234,24 +235,24 @@ internal class DeviceTopologyCoordinator(
             prevDev.ownership != nextDev.ownership ||
             prevDev.ownerDisplayName != nextDev.ownerDisplayName
         ) {
-            state.pushDevicesToActiveWebViews()
-            state.refreshLiveUpdatesForDeviceChange()
+            state.bridgeCoordinator.pushDevicesToActiveWebViews()
+            state.settings.refreshLiveUpdatesForDeviceChange()
         }
     }
 
     fun applyDeviceRemoved(deviceId: String) {
         cleanupRemovedDevice(deviceId)
         val mutation = state.kernel.lanTopology.removeCloudDevice(deviceId)
-        state.scheduleDevicesPersist(mutation.snapshot.cloudDevices)
+        state.kernel.workspaceSyncEngine.scheduleDevicesPersist(mutation.snapshot.cloudDevices)
         for (pid in mutation.removedDeviceIds) {
             cleanupRemovedDevice(pid)
         }
-        state.pushDevicesToActiveWebViews()
-        state.refreshLiveUpdatesForDeviceChange()
+        state.bridgeCoordinator.pushDevicesToActiveWebViews()
+        state.settings.refreshLiveUpdatesForDeviceChange()
     }
 
     fun cleanupRemovedDevice(deviceId: String) {
-        state.disposeDeviceScope(deviceId, clearUnsupported = true)
+        state.kernel.workspaceSyncEngine.disposeDeviceScope(deviceId, clearUnsupported = true)
         val targetPool = state.tunnelPool
         targetPool.removeDeviceHints(deviceId)
         invalidateTunnelOnIo(targetPool, deviceId)
@@ -279,7 +280,7 @@ internal class DeviceTopologyCoordinator(
         }
         val conv = state.destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
-            state.stopConversationWatch(clearState = true)
+            state.conversationRuntime.stopWatch(clearState = true)
             state.destination = PrimaryDestination.NewSession()
         } else if ((state.destination as? PrimaryDestination.Device)?.deviceId == deviceId ||
             (state.destination as? PrimaryDestination.NewSession)?.deviceId == deviceId
@@ -288,9 +289,20 @@ internal class DeviceTopologyCoordinator(
         }
     }
 
+    fun updateTrustNameHintAsync(deviceId: String, name: String?) {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val targetTrust = state.trustStore
+        val existing = targetTrust.record(deviceId) ?: return
+        if (existing.deviceNameHint == trimmed) return
+        launchOn(state.appScope) {
+            val updated = withContext(ioDispatcher) { targetTrust.updateNameHint(deviceId, trimmed) }
+            if (updated && state.trustStore === targetTrust) state.workspace.trustStoreRevision += 1
+        }
+    }
+
     private fun syncTrustHintsAndAppearance(list: List<ListDevicesResponseDeviceRecord>) {
         for (dev in list) {
-            state.updateTrustNameHintAsync(dev.id, dev.name)
+            updateTrustNameHintAsync(dev.id, dev.name)
         }
         state.kernel.workspaceSyncEngine.syncDeviceInfoAppearance(list)
     }
@@ -311,31 +323,31 @@ internal class DeviceTopologyCoordinator(
         )
 
         if (transition.wentOffline) {
-            state.disposeDeviceScope(id)
+            state.kernel.workspaceSyncEngine.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
             // Preserve cached sessions read-only while marking slice offline & stale.
             state.kernel.workspaceSyncEngine.markDeviceOffline(id)
-            state.notifyConversationDeviceWentOffline(id)
+            state.conversationRuntime.onDeviceWentOffline(id)
         }
 
         if (transition.switchedToEncryptedUnpaired) {
             // E2EE zero-plaintext-residue redline: close tunnel and purge all cached plaintext data.
-            state.disposeDeviceScope(id)
+            state.kernel.workspaceSyncEngine.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
             state.kernel.workspaceSyncEngine.clearDeviceState(id)
             val conv = state.destination as? PrimaryDestination.Conversation
             if (conv?.deviceId == id) {
-                state.stopConversationWatch(clearState = true)
+                state.conversationRuntime.stopWatch(clearState = true)
                 state.sasPairingSheet = SasPairingUiState.Ready(id, resolveDeviceName(id))
             }
             val openDev = state.destination as? PrimaryDestination.Device
             if (openDev?.deviceId == id) {
-                state.replayCurrentRouteToMain()
+                state.bridgeCoordinator.replayCurrentRouteToMain()
             }
         }
 
         if (transition.switchedToNormal) {
-            state.disposeDeviceScope(id)
+            state.kernel.workspaceSyncEngine.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
             state.kernel.workspaceSyncEngine.onDeviceDisconnected(id)
             if (hasTrust) {
@@ -350,12 +362,12 @@ internal class DeviceTopologyCoordinator(
                 }
                 val conv = state.destination as? PrimaryDestination.Conversation
                 if (conv?.deviceId == id) {
-                    state.stopConversationWatch(clearState = false)
+                    state.conversationRuntime.stopWatch(clearState = false)
                     state.activeConversationErrorBanner = AppState.NORMAL_DOWNGRADE_BLOCKED_MSG
                 }
                 val openDev = state.destination as? PrimaryDestination.Device
                 if (openDev?.deviceId == id) {
-                    state.replayCurrentRouteToMain()
+                    state.bridgeCoordinator.replayCurrentRouteToMain()
                 }
             } else {
                 state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, null)
@@ -364,7 +376,7 @@ internal class DeviceTopologyCoordinator(
         }
 
         if (transition.shouldAutoReconnectEncrypted) {
-            state.clearDeviceWatchUnsupported(id)
+            state.kernel.workspaceSyncEngine.clearDeviceWatchUnsupported(id)
             state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, null)
             state.kernel.workspaceSyncEngine.patchDeviceInfo(id) { existing -> existing?.clearError() }
             val accountScope = state.accountScope
@@ -387,7 +399,7 @@ internal class DeviceTopologyCoordinator(
                 }
                 if (ok && !accountScope.isDisposed) {
                     state.refreshDeviceProjects(id)
-                    state.restartWatchersForDevice(id)
+                    state.kernel.workspaceSyncEngine.restartWatchersForDevice(id)
                     val conv = state.destination as? PrimaryDestination.Conversation
                     if (conv?.deviceId == id) {
                         state.reconnectActiveConversation(force = false)
@@ -397,14 +409,14 @@ internal class DeviceTopologyCoordinator(
         }
 
         if (transition.shouldRefreshNormalOnline && !skipNormalRefresh) {
-            state.clearDeviceWatchUnsupported(id)
+            state.kernel.workspaceSyncEngine.clearDeviceWatchUnsupported(id)
             state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, null)
             state.kernel.workspaceSyncEngine.patchDeviceInfo(id) { existing -> existing?.clearError() }
             val accountScope = state.accountScope
             launchOn(accountScope) {
                 state.refreshDeviceProjects(id)
                 if (accountScope.isDisposed) return@launchOn
-                state.restartWatchersForDevice(id)
+                state.kernel.workspaceSyncEngine.restartWatchersForDevice(id)
                 val conv = state.destination as? PrimaryDestination.Conversation
                 if (conv?.deviceId == id) {
                     state.reconnectActiveConversation(force = false)

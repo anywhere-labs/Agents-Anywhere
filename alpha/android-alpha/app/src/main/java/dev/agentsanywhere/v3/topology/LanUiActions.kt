@@ -1,6 +1,5 @@
 package dev.agentsanywhere.v3.topology
 
-import android.os.Looper
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
@@ -21,27 +20,13 @@ internal class LanUiActions(
     fun attach(appScope: Scope) {
         state.kernel.lanTopology.setDisplayNameResolver { id -> state.resolveDeviceName(id) }
         state.kernel.lanTopology.setSuspendedProvider { state.debugDemoActive }
-        state.kernel.lanTopology.watch(appScope, emitCurrent = true) { next ->
-            applySnapshot(next)
-        }
         state.kernel.lanTopology.watchDirectEvents(appScope) { event ->
             handleDirectLanEvent(event)
         }
     }
 
     fun applySnapshot(next: LanTopologySnapshot) {
-        val apply = {
-            if (state.lanTopologySnapshot.revision <= next.revision) {
-                val prevDevices = state.lanTopologySnapshot.unifiedDevices
-                state.lanTopologySnapshot = next
-                if (state.lanOnlyMode && !state.isSignedInCloud) state.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
-                if (next.unifiedDevices != prevDevices) {
-                    state.publishPushRuntimeSnapshot()
-                }
-            }
-        }
-        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
-        if (mainLooper == null || Looper.myLooper() == mainLooper) apply() else state.appScope.launch { apply() }
+        state.workspace.applyLanSnapshot(next)
     }
 
     fun recomputeUnifiedDevices(notifyWebViews: Boolean) {
@@ -51,22 +36,22 @@ internal class LanUiActions(
         if (state.lanOnlyMode && !state.isSignedInCloud) state.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
         val changed = next.unifiedDevices != prev
         if (notifyWebViews && changed) {
-            state.pushDevicesToActiveWebViews()
-            state.publishPushRuntimeSnapshot()
-            state.refreshLiveUpdatesForDeviceChange()
+            state.bridgeCoordinator.pushDevicesToActiveWebViews()
+            state.settings.publishPushRuntimeSnapshot()
+            state.settings.refreshLiveUpdatesForDeviceChange()
         } else if (changed) {
-            state.publishPushRuntimeSnapshot()
+            state.settings.publishPushRuntimeSnapshot()
         }
     }
 
     suspend fun refreshLanJumpPeers(hostDeviceId: String) {
         val result = state.kernel.lanTopology.refreshLanJumpPeers(hostDeviceId)
-        for (removedId in result.removedDeviceIds) state.cleanupRemovedDevice(removedId)
+        for (removedId in result.removedDeviceIds) state.deviceTopology.cleanupRemovedDevice(removedId)
         if (result.devicesChanged) {
-            state.pushDevicesToActiveWebViews()
-            state.refreshLiveUpdatesForDeviceChange()
+            state.bridgeCoordinator.pushDevicesToActiveWebViews()
+            state.settings.refreshLiveUpdatesForDeviceChange()
         }
-        state.syncDeviceWatchers(forceRebuild = false)
+        state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
         val bound = state.accountScope
         for (peerId in result.newlyOnlineRelayedIds) {
             state.launchInAccountScope(bound) { state.refreshDeviceProjects(peerId) }
@@ -75,13 +60,13 @@ internal class LanUiActions(
 
     suspend fun refreshCloudRelayedPeers(hostDeviceId: String? = null) {
         val result = state.kernel.lanTopology.refreshCloudRelayedPeers(hostDeviceId)
-        for (removedId in result.removedDeviceIds) state.cleanupRemovedDevice(removedId)
+        for (removedId in result.removedDeviceIds) state.deviceTopology.cleanupRemovedDevice(removedId)
         if (result.devicesChanged) {
-            state.pushDevicesToActiveWebViews()
-            state.refreshLiveUpdatesForDeviceChange()
+            state.bridgeCoordinator.pushDevicesToActiveWebViews()
+            state.settings.refreshLiveUpdatesForDeviceChange()
         }
         if (result.devicesChanged || result.newlyOnlineRelayedIds.isNotEmpty()) {
-            state.syncDeviceWatchers(forceRebuild = false)
+            state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
         }
         val bound = state.accountScope
         for (peerId in result.newlyOnlineRelayedIds) {
@@ -109,7 +94,7 @@ internal class LanUiActions(
         if (state.isSignedInCloud) return
         val alreadyEmpty = state.lanPeerStore.all().isEmpty()
         if (!state.lanOnlyMode) {
-            state.enterLanLifecycleMode()
+            state.kernel.accountLifecycle.enterLanMode()
         }
         if (openAddIfEmpty && alreadyEmpty) {
             openAddLanDeviceSheet(fromSignIn = true)
@@ -126,9 +111,9 @@ internal class LanUiActions(
         state.drawerOpen = false
         closeAddLanDeviceSheet()
         val cleared = state.kernel.lanTopology.clearAllDirectPeers()
-        state.exitLanLifecycleMode()
+        state.kernel.accountLifecycle.exitLanMode()
         for (id in cleared.removedDeviceIds) {
-            state.cleanupRemovedDevice(id)
+            state.deviceTopology.cleanupRemovedDevice(id)
         }
         state.kernel.workspaceSyncEngine.clearMergeState()
         state.destination = PrimaryDestination.NewSession()
@@ -143,8 +128,8 @@ internal class LanUiActions(
         if (state.isSignedInCloud) return "当前已登录云端账号"
         val existingOtherHosts = state.lanPeerStore.all().any { it.peerDeviceId != record.peerDeviceId }
         if (existingOtherHosts) {
-            state.cancelAllDeviceWatchers()
-            state.stopConversationWatch(clearState = true)
+            state.kernel.workspaceSyncEngine.cancelAllDeviceWatchers()
+            state.conversationRuntime.stopWatch(clearState = true)
         }
         val result = state.kernel.lanTopology.upsertPairedPeer(
             record = record,
@@ -153,11 +138,11 @@ internal class LanUiActions(
             verifyTunnel = !activateImmediately,
         )
         for (removedId in result.removedDeviceIds) {
-            state.cleanupRemovedDevice(removedId)
+            state.deviceTopology.cleanupRemovedDevice(removedId)
         }
         if (activateImmediately) {
             if (!state.lanOnlyMode) {
-                state.enterLanLifecycleMode()
+                state.kernel.accountLifecycle.enterLanMode()
             }
             closeAddLanDeviceSheet()
             state.showToast("已连接「${record.name}」", "success")
@@ -174,9 +159,9 @@ internal class LanUiActions(
         val alreadyLanOnly = state.lanOnlyMode
         closeAddLanDeviceSheet()
         if (!alreadyLanOnly) {
-            state.enterLanLifecycleMode()
+            state.kernel.accountLifecycle.enterLanMode()
         } else {
-            state.recomputeUnifiedDevices(notifyWebViews = true)
+            recomputeUnifiedDevices(notifyWebViews = true)
             if (targetId != null) {
                 state.kernel.lanTopology.connectDirectPeer(targetId, forceRefresh = false)
             }
@@ -193,9 +178,9 @@ internal class LanUiActions(
         }
         val res = state.kernel.lanTopology.removeDirectPeer(deviceId)
         for (id in res.removedDeviceIds) {
-            state.cleanupRemovedDevice(id)
+            state.deviceTopology.cleanupRemovedDevice(id)
         }
-        state.pushDevicesToActiveWebViews()
+        state.bridgeCoordinator.pushDevicesToActiveWebViews()
         state.showToast("已移除内网设备「${removed.name}」")
     }
 
@@ -204,7 +189,7 @@ internal class LanUiActions(
             is LanDirectConnectEvent.Connected -> {
                 val peerId = event.peerDeviceId
                 state.kernel.workspaceSyncEngine.setEncryptedConnectionError(peerId, null)
-                state.syncDeviceWatchers(forceRebuild = false)
+                state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
                 val targetScope = state.accountScope
                 state.launchInAccountScope(targetScope) { state.refreshDeviceProjects(peerId) }
                 state.launchInAccountScope(targetScope) { state.refreshLanJumpPeers(peerId) }
@@ -214,7 +199,7 @@ internal class LanUiActions(
                 }
             }
             is LanDirectConnectEvent.Failed -> {
-                state.syncDeviceWatchers(forceRebuild = false)
+                state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
                 if (event.revoked) {
                     val name = state.resolveDeviceName(event.peerDeviceId)
                     state.showToast("「$name」已移除本机内网配对权限，请重新配对。", "warning")

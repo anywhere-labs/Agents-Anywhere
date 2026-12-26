@@ -35,7 +35,7 @@ internal class AppStateDeviceTrustHost(
         set(value) {
             state.trustStoreRevision = value
             if (state.devices.isNotEmpty()) {
-                state.reconcileDeviceTopologyDomain()
+                state.kernel.lanTopology.recomputeUnifiedDevices()
             }
         }
     override var encryptedConnectionErrorByDevice: Map<String, String>
@@ -88,11 +88,11 @@ internal class AppStateDeviceTrustHost(
         state.tunnelPool.addClientRevokedListener(listener)
 
     override fun handleDirectLanFailed(peerDeviceId: String, err: Throwable, revoked: Boolean, expectedScope: Scope?) {
-        state.handleDirectLanFailedFromTrust(peerDeviceId, err, revoked, expectedScope)
+        state.kernel.lanTopology.handleDirectLanFailed(peerDeviceId, err, revoked, expectedScope)
     }
 
     override fun cancelWatchersAndSlicePersistForDevice(deviceId: String) {
-        state.disposeDeviceScope(deviceId, clearUnsupported = true)
+        state.kernel.workspaceSyncEngine.disposeDeviceScope(deviceId, clearUnsupported = true)
     }
 
     override fun purgeDeviceLocalStateAfterTrustRemoval(deviceId: String) {
@@ -101,16 +101,16 @@ internal class AppStateDeviceTrustHost(
         state.kernel.workspaceSyncEngine.clearDeviceState(deviceId)
     }
 
-    override fun stopConversationWatch(clearState: Boolean) = state.stopConversationWatch(clearState)
-    override fun syncDeviceWatchers(forceRebuild: Boolean) = state.syncDeviceWatchers(forceRebuild)
-    override fun restartWatchersForDevice(deviceId: String) = state.restartWatchersForDevice(deviceId)
-    override fun pushDevicesToActiveWebViews() = state.pushDevicesToActiveWebViews()
-    override fun refreshLiveUpdatesForDeviceChange() = state.refreshLiveUpdatesForDeviceChange()
-    override fun replayCurrentRouteToMain() = state.replayCurrentRouteToMain()
+    override fun stopConversationWatch(clearState: Boolean) = state.conversationRuntime.stopWatch(clearState)
+    override fun syncDeviceWatchers(forceRebuild: Boolean) = state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild)
+    override fun restartWatchersForDevice(deviceId: String) = state.kernel.workspaceSyncEngine.restartWatchersForDevice(deviceId)
+    override fun pushDevicesToActiveWebViews() = state.bridgeCoordinator.pushDevicesToActiveWebViews()
+    override fun refreshLiveUpdatesForDeviceChange() = state.settings.refreshLiveUpdatesForDeviceChange()
+    override fun replayCurrentRouteToMain() = state.bridgeCoordinator.replayCurrentRouteToMain()
     override fun reconnectActiveConversation(force: Boolean) = state.reconnectActiveConversation(force)
     override fun removeLanPeer(deviceId: String) = state.removeLanPeer(deviceId)
-    override fun applyDeviceUpsert(device: ListDevicesResponseDeviceRecord) = state.applyDeviceUpsert(device)
-    override fun applyDeviceRemoved(deviceId: String) = state.applyDeviceRemoved(deviceId)
+    override fun applyDeviceUpsert(device: ListDevicesResponseDeviceRecord) = state.deviceTopology.applyDeviceUpsert(device)
+    override fun applyDeviceRemoved(deviceId: String) = state.deviceTopology.applyDeviceRemoved(deviceId)
     override fun closeDeviceSettingsSheet() = state.closeDeviceSettingsSheet()
 
     override suspend fun startSasSession(deviceId: String, clientLabel: String): SasPairingSession =

@@ -1,93 +1,44 @@
-// Thin UI shell adapter for No-Login LAN / VPN Workbench & 1-Hop Jump Peer actions.
-//
-// All LAN topology state, per-peer child `Scope`s, direct probing, anti-detour deduplication,
-// 1-hop relay reconciliation, and unified device projection live in pure Core
-// `AppKernel.lanTopology` (`LanTopologyEngine`).
-
-import AAClientCore
 import Foundation
 import MeshCall
 
+/// LAN direct-peer, 1-hop jump-peer, and cloud-relayed-peer actions extracted from
+/// `WorkspaceStore` to keep each pure Core Store file concise and single-purpose.
 @MainActor
-extension AppModel {
-    // MARK: - Snapshot Projection & Thin Read Queries
-
-    func installLanTopologyObserver() {
-        let weakBox = WeakAppModelBox(self)
-        let rootScope = appScope
-        let kernelRef = kernel
-        kernel.lanTopology.setSuspended(isDebugLifecyclePreview)
-        kernel.lanTopology.setDisplayNameResolver { deviceID in
-            let dev = kernelRef.lanTopology.snapshot.unifiedDevices.first(where: { $0.id == deviceID })
-            let info = kernelRef.workspaceSyncEngine.snapshot.deviceInfoByID[deviceID]
-            return DeviceSync.resolveDeviceDisplayName(
-                settingsName: info?.settings.deviceName,
-                deviceName: dev?.name,
-                statusName: info?.deviceName,
-                hostname: info?.hostname,
-                deviceID: deviceID
-            )
-        }
-        _ = kernel.lanTopology.watch(scope: rootScope, emitCurrent: true) { snap in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
-                    model.applyLanTopologySnapshot(snap)
-                }
-            } else {
-                _ = try? rootScope.launchMainActor {
-                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
-                    model.applyLanTopologySnapshot(snap)
-                }
-            }
-        }
+extension WorkspaceStore {
+    public var primaryLanHost: LanDirectDeviceRecord? {
+        _ = lanRevision
+        return lanDirectDevices.first
     }
 
-    func applyLanTopologySnapshot(_ snap: LanTopologySnapshot) {
-        guard snap.revision >= lanRevision else { return }
-        if cloudDevices != snap.cloudDevices { cloudDevices = snap.cloudDevices }
-        if lanDirectDevices != snap.lanDirectDevices { lanDirectDevices = snap.lanDirectDevices }
-        if lanDirectStatus != snap.lanDirectStatus { lanDirectStatus = snap.lanDirectStatus }
-        if lanDirectPresence != snap.lanDirectPresence { lanDirectPresence = snap.lanDirectPresence }
-        if lanRelayedPeersByHost != snap.lanRelayedPeersByHost { lanRelayedPeersByHost = snap.lanRelayedPeersByHost }
-        if cloudRelayedPeersByHost != snap.cloudRelayedPeersByHost { cloudRelayedPeersByHost = snap.cloudRelayedPeersByHost }
-        if lanRelayedPeers != snap.lanRelayedPeers { lanRelayedPeers = snap.lanRelayedPeers }
-        if devices != snap.unifiedDevices { devices = snap.unifiedDevices }
-        lanRevision = snap.revision
-    }
-
-    func cleanupRemovedLanDevices(_ removedIDs: Set<String>) {
-        for removedID in removedIDs {
-            stopDeviceSessionWatcher(deviceID: removedID)
-            clearCachedDeviceState(deviceID: removedID)
-        }
-    }
-
-    func deviceConnectionKind(_ deviceID: String) -> DeviceConnectionKind {
+    public func deviceConnectionKind(_ deviceID: String) -> LanDeviceConnectionKind {
         _ = lanRevision
         return kernel.lanTopology.snapshot.deviceConnectionKind(deviceID) { [weak self] host in
             self?.isDeviceAccessible(host) ?? (host.presence == "online")
         }
     }
 
-    func isLanDirectDevice(_ deviceID: String) -> Bool {
+    public func isLanDirectDevice(_ deviceID: String) -> Bool {
         lanDirectDevices.contains(where: { $0.deviceID == deviceID })
     }
 
-    func isLanRelayedDevice(_ deviceID: String) -> Bool {
+    public func isLanRelayedDevice(_ deviceID: String) -> Bool {
         lanRelayedPeers[deviceID] != nil
     }
 
-    func isCloudRelayedLanDevice(_ deviceID: String) -> Bool {
+    public func isCloudRelayedLanDevice(_ deviceID: String) -> Bool {
         _ = lanRevision
         return lanRelayedPeers[deviceID]?.viaCloud == true
     }
 
-    func isLanDevice(_ deviceID: String) -> Bool {
+    public func isLanDevice(_ deviceID: String) -> Bool {
         isLanDirectDevice(deviceID) || isLanRelayedDevice(deviceID)
     }
 
-    func isRelayHostAccessible(meta: LanRelayedDeviceMeta) -> Bool {
+    public func firstLevelKnownDeviceIDs() -> Set<String> {
+        kernel.lanTopology.snapshot.firstLevelKnownDeviceIDs()
+    }
+
+    public func isRelayHostAccessible(meta: LanRelayedDeviceMeta) -> Bool {
         if meta.viaCloud {
             guard let host = cloudDevices.first(where: { $0.id == meta.relayHostDeviceID }), !host.isShared else {
                 return false
@@ -97,9 +48,7 @@ extension AppModel {
         return lanDirectPresence[meta.relayHostDeviceID] == "online"
     }
 
-    /// Serializes `devices` for the `aa.native/3` WebView bridge, enriching LAN direct and 1-hop
-    /// relayed devices with `is_lan`, `lan_via_cloud`, `lan_relay_host_id`, and `lan_relay_host_name`.
-    func devicesJsonForBridge() -> JSONValue? {
+    public func devicesJsonForBridge() -> JSONValue? {
         _ = lanRevision
         return BridgeDeviceListSerializer.encode(
             devices: devices,
@@ -109,53 +58,47 @@ extension AppModel {
         )
     }
 
-    func firstLevelKnownDeviceIDs() -> Set<String> {
-        kernel.lanTopology.snapshot.firstLevelKnownDeviceIDs()
+    public func cleanupRemovedLanDevices(_ removedIDs: Set<String>) {
+        for removedID in removedIDs {
+            kernel.workspaceSyncEngine.stopDeviceWatchers(for: removedID)
+            clearCachedDeviceState(deviceID: removedID)
+        }
     }
 
-    var primaryLanHost: LanDirectDeviceRecord? {
-        _ = lanRevision
-        return lanDirectDevices.first
-    }
-
-    // MARK: - Thin Core Delegation & UI Workspace Lifecycle
-
-    func hydratePersistedLanDevices() async {
+    public func hydratePersistedLanDevices() async {
         _ = await kernel.lanTopology.hydratePersistedPeers()
     }
 
-    func enterLanWorkbench() async {
+    public func enterLanWorkbench() async {
         isDebugLifecyclePreview = false
         _ = await kernel.accountLifecycle.enterLanMode(autoStartSession: true)
     }
 
-    func disconnectLanPrimaryHost() async {
+    public func disconnectLanPrimaryHost() async {
         isDebugLifecyclePreview = false
-        for dev in devices {
-            subscriptionUsageStore.invalidateDevice(dev.id)
-        }
+        for dev in devices { subscriptionUsageStore.invalidateDevice(dev.id) }
         await kernel.accountLifecycle.exitLanMode(clearTrust: true)
         notifyTrustStateChanged()
     }
 
-    func startLanOnlySession(boundAccount: Scope? = nil) async {
+    public func startLanOnlySession(boundAccount: Scope? = nil) async {
         await kernel.accountLifecycle.startLanOnlySession(boundAccount: boundAccount)
     }
 
-    func replaceLanDirectRecordInMemory(_ record: LanDirectDeviceRecord) {
+    public func replaceLanDirectRecordInMemory(_ record: LanDirectDeviceRecord) {
         _ = kernel.lanTopology.replaceDirectRecordInMemory(record)
     }
 
-    func reconcileRelayedPeersAndSyncTunnels() async {
+    public func syncDeviceTopologyDomain() {
+        _ = kernel.lanTopology.recomputeUnifiedDevices()
+    }
+
+    public func reconcileRelayedPeersAndSyncTunnels() async {
         let res = await kernel.lanTopology.reconcileRelayedPeersAndSyncTunnels()
         cleanupRemovedLanDevices(res.removedDeviceIDs)
     }
 
-    func syncDeviceTopologyDomain() {
-        _ = kernel.lanTopology.recomputeUnifiedDevices()
-    }
-
-    func addOrUpdatePairedLanDevice(
+    public func addOrUpdatePairedLanDevice(
         _ record: LanDirectDeviceRecord,
         winningEndpoint: LanEndpointSpec?,
         activateImmediately: Bool = false
@@ -166,23 +109,18 @@ extension AppModel {
             winningEndpoint: winningEndpoint,
             verifyTunnel: !activateImmediately
         )
-        for oldID in res.removedDeviceIDs {
-            try? trust.remove(deviceID: oldID)
-        }
+        for oldID in res.removedDeviceIDs { try? kernel.trustStore.remove(deviceID: oldID) }
         cleanupRemovedLanDevices(res.removedDeviceIDs)
         notifyTrustStateChanged()
-
         if activateImmediately {
             isDebugLifecyclePreview = false
             let wasCached = (cache != nil)
             _ = await kernel.accountLifecycle.enterLanMode(autoStartSession: !wasCached)
-            if wasCached {
-                await refreshLanDirectDevice(deviceID: record.deviceID)
-            }
+            if wasCached { await refreshLanDirectDevice(deviceID: record.deviceID) }
         }
     }
 
-    func probeAndRefreshAllLanDirectDevices() async {
+    public func probeAndRefreshAllLanDirectDevices() async {
         await kernel.lanTopology.connectAllDirectPeers(forceRefresh: false)
         for host in lanDirectDevices where lanDirectPresence[host.deviceID] == "online" {
             await hydrateOnlineDirectHost(host.deviceID)
@@ -190,8 +128,8 @@ extension AppModel {
         syncDeviceSessionWatchers()
     }
 
-    func refreshLanDirectDevice(deviceID: String, boundScope: Scope? = nil) async {
-        let activeScope = boundScope ?? accountScope
+    public func refreshLanDirectDevice(deviceID: String, boundScope: Scope? = nil) async {
+        let activeScope = boundScope ?? kernel.accountScope
         guard !activeScope.isDisposed else { return }
         let online = await kernel.lanTopology.connectDirectPeer(
             deviceID: deviceID,
@@ -203,14 +141,14 @@ extension AppModel {
             await hydrateOnlineDirectHost(deviceID)
         } else {
             for peer in lanRelayedPeersByHost[deviceID] ?? [] {
-                stopDeviceSessionWatcher(deviceID: peer.peerDeviceID)
+                kernel.workspaceSyncEngine.stopDeviceWatchers(for: peer.peerDeviceID)
             }
         }
         syncDeviceSessionWatchers()
     }
 
     private func hydrateOnlineDirectHost(_ deviceID: String) async {
-        let boundAccount = accountScope
+        let boundAccount = kernel.accountScope
         guard !boundAccount.isDisposed else { return }
         await refreshDeviceMetadata(deviceID: deviceID)
         guard !boundAccount.isDisposed else { return }
@@ -218,7 +156,7 @@ extension AppModel {
         guard !boundAccount.isDisposed else { return }
         for peer in lanRelayedPeers.values where peer.relayHostDeviceID == deviceID && !peer.viaCloud && peer.status == "online" {
             let peerID = peer.peerDeviceID
-            _ = try? boundAccount.launch { @MainActor [weak self] in
+            _ = try? boundAccount.launchMainActor { [weak self] in
                 guard let self, !boundAccount.isDisposed else { return }
                 await self.refreshDeviceMetadata(deviceID: peerID)
                 guard !boundAccount.isDisposed else { return }
@@ -227,14 +165,14 @@ extension AppModel {
         }
     }
 
-    func refreshLanJumpPeers(hostDeviceID: String) async {
-        let boundAccount = accountScope
+    public func refreshLanJumpPeers(hostDeviceID: String) async {
+        let boundAccount = kernel.accountScope
         let res = await kernel.lanTopology.refreshLanJumpPeers(hostDeviceID: hostDeviceID)
         guard !boundAccount.isDisposed else { return }
         cleanupRemovedLanDevices(res.removedDeviceIDs)
         syncDeviceSessionWatchers()
         for peerID in res.newlyOnlineRelayedIDs {
-            _ = try? boundAccount.launch { @MainActor [weak self] in
+            _ = try? boundAccount.launchMainActor { [weak self] in
                 guard let self, !boundAccount.isDisposed else { return }
                 await self.refreshDeviceMetadata(deviceID: peerID)
                 guard !boundAccount.isDisposed else { return }
@@ -243,16 +181,14 @@ extension AppModel {
         }
     }
 
-    func refreshCloudRelayedPeers(hostDeviceID: String? = nil) async {
-        let boundAccount = accountScope
+    public func refreshCloudRelayedPeers(hostDeviceID: String? = nil) async {
+        let boundAccount = kernel.accountScope
         let res = await kernel.lanTopology.refreshCloudRelayedPeers(hostDeviceID: hostDeviceID)
         guard !boundAccount.isDisposed else { return }
         cleanupRemovedLanDevices(res.removedDeviceIDs)
-        if res.devicesChanged || !res.newlyOnlineRelayedIDs.isEmpty {
-            syncDeviceSessionWatchers()
-        }
+        if res.devicesChanged || !res.newlyOnlineRelayedIDs.isEmpty { syncDeviceSessionWatchers() }
         for peerID in res.newlyOnlineRelayedIDs where deviceProjects[peerID] == nil || res.devicesChanged {
-            _ = try? boundAccount.launch { @MainActor [weak self] in
+            _ = try? boundAccount.launchMainActor { [weak self] in
                 guard let self, !boundAccount.isDisposed else { return }
                 await self.refreshDeviceMetadata(deviceID: peerID)
                 guard !boundAccount.isDisposed else { return }
@@ -261,7 +197,7 @@ extension AppModel {
         }
     }
 
-    func handleLanEndpointConnected(
+    public func handleLanEndpointConnected(
         deviceID: String,
         winningEndpoint: LanEndpointSpec,
         discoveredEndpoints: [LanEndpointSpec],
@@ -277,24 +213,24 @@ extension AppModel {
         )
     }
 
-    func handleLanConnectionFailed(deviceID: String, message: String) {
+    public func handleLanConnectionFailed(deviceID: String, message: String) {
         kernel.lanTopology.handleDirectLanFailed(deviceID: deviceID, message: message)
     }
 
-    func setLanPinnedEndpoint(deviceID: String, endpointKey: String?) async {
+    public func setLanPinnedEndpoint(deviceID: String, endpointKey: String?) async {
         guard await kernel.lanTopology.setPinnedEndpoint(deviceID: deviceID, endpointKey: endpointKey) != nil else { return }
         await refreshLanDirectDevice(deviceID: deviceID)
     }
 
-    func addLanCustomEndpoint(deviceID: String, rawAddress: String) async throws {
+    public func addLanCustomEndpoint(deviceID: String, rawAddress: String) async throws {
         _ = try await kernel.lanTopology.addCustomEndpoint(deviceID: deviceID, rawAddress: rawAddress)
     }
 
-    func removeLanCustomEndpoint(deviceID: String, endpointKey: String) async {
+    public func removeLanCustomEndpoint(deviceID: String, endpointKey: String) async {
         _ = await kernel.lanTopology.removeCustomEndpoint(deviceID: deviceID, endpointKey: endpointKey)
     }
 
-    func removeLanDirectDevice(deviceID: String) async {
+    public func removeLanDirectDevice(deviceID: String) async {
         guard isLanDirectDevice(deviceID) else { return }
         await disconnectLanPrimaryHost()
     }
