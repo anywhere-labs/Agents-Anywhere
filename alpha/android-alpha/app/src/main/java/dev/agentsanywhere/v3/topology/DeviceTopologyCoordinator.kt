@@ -20,9 +20,6 @@ import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.DeviceUpsertTransition
-import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
-import dev.agentsanywhere.v3.core.topology.DirectLanDeviceInput
-import dev.agentsanywhere.v3.core.topology.RelayedLanPeerInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -155,48 +152,6 @@ internal class DeviceTopologyCoordinator(
     }
 
     /**
-     * Reconciles Layer 4 [AppState.deviceTopologyService] atomically with the current cloud,
-     * direct LAN, 1-hop relayed LAN, and E2EE downgrade state so active devices own mounted
-     * `CordisRpcPlugins` (`RpcKeys.device`, `RpcKeys.agents`, etc.).
-     */
-    fun reconcileDeviceTopologyDomain() {
-        val cloudInputs = state.cloudDevices.map { dev ->
-            CloudDeviceInput(
-                deviceId = dev.id,
-                online = dev.presence == "online" && isDeviceAccessible(dev),
-            )
-        }
-        val directLanInputs = if (state.isSignedInCloud) {
-            emptyList()
-        } else {
-            state.lanDirectPeers.take(1)
-                .filterNot { state.isShadowedByCloudDevice(it) }
-                .map { peer ->
-                    DirectLanDeviceInput(
-                        deviceId = peer.peerDeviceId,
-                        reachable = state.lanRuntimeById[peer.peerDeviceId]?.status == LanPeerConnectionStatus.ONLINE,
-                    )
-                }
-        }
-        val relayedLanInputs = state.lanRelayedPeers.map { entry ->
-            RelayedLanPeerInput(
-                deviceId = entry.peerDeviceId,
-                relayHostId = entry.relayHostDeviceId,
-                reachable = entry.effectiveOnline,
-            )
-        }
-        val antiDetourBlocked = state.cloudDevices
-            .filter { isDeviceDowngraded(it) }
-            .mapTo(LinkedHashSet()) { it.id }
-        state.deviceTopologyService.reconcileTopology(
-            cloud = cloudInputs,
-            directLan = directLanInputs,
-            relayedLan = relayedLanInputs,
-            antiDetourBlocked = antiDetourBlocked,
-        )
-    }
-
-    /**
      * Resolves the mounted Cordis-Lite [DeviceClient] from [AppState.deviceTopologyService],
      * falling back to a [ScopedMeshCallRpc]-wrapped `TunnelDeviceRpc` bound to [AppState.accountScope].
      */
@@ -229,20 +184,10 @@ internal class DeviceTopologyCoordinator(
                 cleanupRemovedDevice(oldId)
             }
         }
-        val staleRelayedHosts = state.cloudRelayedByHost.keys.filter { it !in nextCloudIds }
-        if (staleRelayedHosts.isNotEmpty()) {
-            val stalePeerIds = staleRelayedHosts.flatMap { state.cloudRelayedByHost[it].orEmpty().map { p -> p.peerDeviceId } }
-            state.cloudRelayedByHost = state.cloudRelayedByHost.filterKeys { it in nextCloudIds }
-            staleRelayedHosts.forEach { state.clearCloudLanListUnsupported(it) }
-            stalePeerIds.forEach { pid ->
-                if (pid !in nextCloudIds && !state.isLanDirectDevice(pid)) {
-                    cleanupRemovedDevice(pid)
-                }
-            }
+        val mutation = state.kernel.lanTopology.setCloudDevices(nextList)
+        for (pid in mutation.removedDeviceIds) {
+            cleanupRemovedDevice(pid)
         }
-
-        state.cloudDevices = nextList
-        state.recomputeUnifiedDevices(notifyWebViews = false)
         state.scheduleDevicesPersist(nextList)
         syncTrustHintsAndAppearance(nextList)
 
@@ -277,14 +222,8 @@ internal class DeviceTopologyCoordinator(
 
     fun applyDeviceUpsert(nextDev: ListDevicesResponseDeviceRecord) {
         val prevDev = state.cloudDevices.firstOrNull { it.id == nextDev.id }
-        val nextList = if (prevDev != null) {
-            state.cloudDevices.map { if (it.id == nextDev.id) nextDev else it }
-        } else {
-            state.cloudDevices + nextDev
-        }
-        state.cloudDevices = nextList
-        state.recomputeUnifiedDevices(notifyWebViews = false)
-        state.scheduleDevicesPersist(nextList)
+        val snap = state.kernel.lanTopology.upsertCloudDevice(nextDev)
+        state.scheduleDevicesPersist(snap.cloudDevices)
         syncTrustHintsAndAppearance(listOf(nextDev))
 
         val transition = applyDeviceTransition(prevDev, nextDev, skipNormalRefresh = false)
@@ -308,18 +247,11 @@ internal class DeviceTopologyCoordinator(
     }
 
     fun applyDeviceRemoved(deviceId: String) {
-        val orphanedRelayedIds = state.cloudRelayedByHost[deviceId].orEmpty().map { it.peerDeviceId }
-        state.cloudRelayedByHost = state.cloudRelayedByHost - deviceId
-        state.clearCloudLanListUnsupported(deviceId)
         cleanupRemovedDevice(deviceId)
-        state.cloudDevices = state.cloudDevices.filterNot { it.id == deviceId }
-        state.recomputeUnifiedDevices(notifyWebViews = false)
-        state.scheduleDevicesPersist(state.cloudDevices)
-        val remainingIds = state.devices.map { it.id }.toSet()
-        for (pid in orphanedRelayedIds) {
-            if (pid !in remainingIds) {
-                cleanupRemovedDevice(pid)
-            }
+        val mutation = state.kernel.lanTopology.removeCloudDevice(deviceId)
+        state.scheduleDevicesPersist(mutation.snapshot.cloudDevices)
+        for (pid in mutation.removedDeviceIds) {
+            cleanupRemovedDevice(pid)
         }
         state.pushDevicesToActiveWebViews()
         state.refreshLiveUpdatesForDeviceChange()

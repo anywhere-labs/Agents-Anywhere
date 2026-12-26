@@ -168,4 +168,134 @@ enum DebugLaunch {
         }
     }
 }
+
+@MainActor
+extension AppModel {
+    /// Seeds in-memory-only (never written to Keychain/disk) sample LAN or cloud-account 1-hop relay
+    /// devices for visual Simulator QA (`AA_DEBUG_LAN_PREVIEW=...`).
+    func seedDebugLanPreviewData(mode: String) {
+        if mode == "cloud_relay_sidebar"
+            || mode == "cloud_relay_device"
+            || mode == "cloud_relay_settings"
+            || mode == "cloud_relay_host_lan_settings" {
+            applyDebugLifecyclePreview(scopeLabel: "cloud:debug-preview")
+            devicesLoaded = true
+            devicesError = nil
+            let nowISO = clockService.nowISO8601()
+            let cloudHost = ListDevicesResponseDeviceRecord(
+                id: "cloud-debug-mac-studio",
+                name: "Mac Studio（办公室）",
+                color: "emerald",
+                platform: "macos",
+                connectorVersion: "3.0.0-beta.8",
+                modeHint: "normal",
+                presence: "online",
+                createdAt: nowISO,
+                lastSeenAt: nowISO,
+                ownership: "owned"
+            )
+            let cloudRelayedPeer = LanRelayedDeviceMeta(
+                peerDeviceID: "cloud-relay-gpu-4090",
+                name: "GPU Server 4090",
+                color: "violet",
+                platform: "linux",
+                status: "online",
+                relayHostDeviceID: cloudHost.id,
+                relayHostName: cloudHost.name,
+                activeEndpoint: "10.0.4.18:17420",
+                activeEndpointKind: "lan",
+                viaCloud: true,
+                allowRelay: true
+            )
+            let offlineRelayedPeer = LanRelayedDeviceMeta(
+                peerDeviceID: "cloud-relay-nas-box",
+                name: "机房 NAS 节点",
+                color: "blue",
+                platform: "linux",
+                status: "offline",
+                relayHostDeviceID: cloudHost.id,
+                relayHostName: cloudHost.name,
+                activeEndpoint: "10.0.4.22:17420",
+                activeEndpointKind: "lan",
+                viaCloud: true,
+                allowRelay: true
+            )
+            _ = kernel.lanTopology.applyPreviewSnapshot(
+                modeOverride: .signedIn,
+                cloudDevices: [cloudHost],
+                lanDirectDevices: [],
+                lanDirectPresence: [:],
+                lanDirectStatus: [:],
+                lanRelayedPeersByHost: [:],
+                cloudRelayedPeersByHost: [cloudHost.id: [cloudRelayedPeer, offlineRelayedPeer]],
+                lanRelayedPeers: [
+                    cloudRelayedPeer.peerDeviceID: cloudRelayedPeer,
+                    offlineRelayedPeer.peerDeviceID: offlineRelayedPeer,
+                ]
+            )
+            if mode == "cloud_relay_device" {
+                destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
+            } else if mode == "cloud_relay_settings" {
+                destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
+                deviceSettingsTarget = DeviceSettingsRequest(
+                    deviceID: cloudRelayedPeer.peerDeviceID,
+                    initialSection: .general
+                )
+            }
+            return
+        }
+
+        applyDebugLifecyclePreview(scopeLabel: "lan")
+        devicesLoaded = true
+        let directHost = LanDirectDeviceRecord(
+            deviceID: "lan-debug-mac-studio",
+            name: "Mac Studio（机房）",
+            color: "emerald",
+            platform: "darwin",
+            e2ePublicKey: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+            endpoints: [
+                LanEndpointSpec(host: "192.168.10.42", port: 17420, kind: "lan"),
+                LanEndpointSpec(host: "100.88.1.9", port: 17420, kind: "vpn"),
+                LanEndpointSpec(host: "mac-studio.local", port: 17420, kind: "mdns"),
+            ],
+            lastGoodEndpoint: "192.168.10.42:17420",
+            pinnedEndpoint: nil
+        )
+        let relayedPeer = LanRelayedDeviceMeta(
+            peerDeviceID: "lan-debug-gpu-box",
+            name: "GPU Server 4090",
+            color: "violet",
+            platform: "linux",
+            status: "online",
+            relayHostDeviceID: directHost.deviceID,
+            relayHostName: directHost.name,
+            activeEndpoint: "10.0.4.18:17420",
+            activeEndpointKind: "lan"
+        )
+        let byHost: [String: [LanRelayedDeviceMeta]] = mode == "single_host_only" ? [:] : [directHost.deviceID: [relayedPeer]]
+        let relayedMap: [String: LanRelayedDeviceMeta] = mode == "single_host_only" ? [:] : [relayedPeer.peerDeviceID: relayedPeer]
+        _ = kernel.lanTopology.applyPreviewSnapshot(
+            modeOverride: .lan,
+            cloudDevices: [],
+            lanDirectDevices: [directHost],
+            lanDirectPresence: [directHost.deviceID: "online"],
+            lanDirectStatus: [
+                directHost.deviceID: LanDirectConnectionStatus(
+                    activeEndpoint: "192.168.10.42:17420",
+                    activeEndpointKind: "lan",
+                    latencyMs: 3,
+                    lastError: nil
+                )
+            ],
+            lanRelayedPeersByHost: byHost,
+            cloudRelayedPeersByHost: [:],
+            lanRelayedPeers: relayedMap
+        )
+        if mode == "device_direct" {
+            destination = .device(deviceID: directHost.deviceID)
+        } else if mode == "device_relay" {
+            destination = .device(deviceID: relayedPeer.peerDeviceID)
+        }
+    }
+}
 #endif

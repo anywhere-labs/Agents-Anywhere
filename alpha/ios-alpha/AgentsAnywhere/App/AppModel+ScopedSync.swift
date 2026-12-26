@@ -151,8 +151,7 @@ extension AppModel {
             let cachedDevices = await localCache.devices().map { applyingLocalSharedColor($0) }
             guard !activeAccount.isDisposed else { return }
             if !cachedDevices.isEmpty {
-                self.cloudDevices = cachedDevices.filter { !isLanDevice($0.id) }
-                self.rebuildUnifiedDevicesList()
+                _ = kernel.lanTopology.setCloudDevicesSync(cachedDevices.filter { !isLanDevice($0.id) })
                 let slices = await localCache.allSessionSlices(deviceIDs: self.devices.map(\.id))
                 guard !activeAccount.isDisposed else { return }
                 self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
@@ -213,7 +212,6 @@ extension AppModel {
                 for (oldID, oldDev) in prevMap where !validCloudIDs.contains(oldID) {
                     stopDeviceSessionWatcher(deviceID: oldID)
                     clearCachedDeviceState(deviceID: oldID)
-                    cloudRelayedPeersByHost.removeValue(forKey: oldID)
                     await tunnels.invalidate(deviceID: oldID)
                     await cache?.deleteSessionSlice(deviceID: oldID)
                     guard !boundScope.isDisposed else { return }
@@ -232,10 +230,9 @@ extension AppModel {
                     }
                 }
 
-                if cloudDevices != list { cloudDevices = list }
-                await reconcileRelayedPeersAndSyncTunnels()
+                let snapshotRes = await kernel.lanTopology.setCloudDevices(list)
                 guard !boundScope.isDisposed else { return }
-                rebuildUnifiedDevicesList()
+                cleanupRemovedLanDevices(snapshotRes.removedDeviceIDs)
                 let allValidIDs = Set(devices.map(\.id))
                 if !devicesLoaded { devicesLoaded = true }
                 merger.retainDevices(allValidIDs)
@@ -275,17 +272,10 @@ extension AppModel {
             if let rawUpdated = event.device {
                 let updated = applyingLocalSharedColor(rawUpdated)
                 let previous = cloudDevices.first(where: { $0.id == updated.id })
-                let deviceRecordChanged: Bool
-                if let idx = cloudDevices.firstIndex(where: { $0.id == updated.id }) {
-                    deviceRecordChanged = (cloudDevices[idx] != updated)
-                    if deviceRecordChanged { cloudDevices[idx] = updated }
-                } else {
-                    deviceRecordChanged = true
-                    cloudDevices.append(updated)
-                }
-                await reconcileRelayedPeersAndSyncTunnels()
+                let deviceRecordChanged = (previous != updated)
+                let upsertRes = await kernel.lanTopology.upsertCloudDevice(updated)
                 guard !boundScope.isDisposed else { return }
-                rebuildUnifiedDevicesList()
+                cleanupRemovedLanDevices(upsertRes.removedDeviceIDs)
                 trust.updateDeviceNameHint(deviceID: updated.id, name: updated.name)
                 let modeChanged = previous?.modeHint != updated.modeHint
                 let pubHintChanged = previous?.e2ePublicKeyHint != updated.e2ePublicKeyHint
@@ -338,11 +328,9 @@ extension AppModel {
             if let removedID = event.deviceID {
                 let removedWasShared = cloudDevices.first(where: { $0.id == removedID })?.isShared == true
                 stopDeviceSessionWatcher(deviceID: removedID)
-                cloudDevices.removeAll { $0.id == removedID }
-                cloudRelayedPeersByHost.removeValue(forKey: removedID)
-                await reconcileRelayedPeersAndSyncTunnels()
+                let removeRes = await kernel.lanTopology.removeCloudDevice(removedID)
                 guard !boundScope.isDisposed else { return }
-                rebuildUnifiedDevicesList()
+                cleanupRemovedLanDevices(removeRes.removedDeviceIDs)
                 clearCachedDeviceState(deviceID: removedID)
                 await tunnels.invalidate(deviceID: removedID)
                 await cache?.deleteSessionSlice(deviceID: removedID)
@@ -410,11 +398,9 @@ extension AppModel {
             clearCachedDeviceState(deviceID: next.id)
             await cache?.deleteSessionSlice(deviceID: next.id)
             guard !boundAccount.isDisposed else { return }
-            if cloudRelayedPeersByHost.removeValue(forKey: next.id) != nil {
-                await reconcileRelayedPeersAndSyncTunnels()
-                guard !boundAccount.isDisposed else { return }
-                rebuildUnifiedDevicesList()
-            }
+            let unpairRes = await kernel.lanTopology.removeCloudRelayedPeers(forHost: next.id)
+            guard !boundAccount.isDisposed else { return }
+            cleanupRemovedLanDevices(unpairRes.removedDeviceIDs)
             syncLiveActivity()
         }
 
@@ -428,11 +414,9 @@ extension AppModel {
                 clearCachedDeviceState(deviceID: next.id)
                 await cache?.deleteSessionSlice(deviceID: next.id)
                 guard !boundAccount.isDisposed else { return }
-                if cloudRelayedPeersByHost.removeValue(forKey: next.id) != nil {
-                    await reconcileRelayedPeersAndSyncTunnels()
-                    guard !boundAccount.isDisposed else { return }
-                    rebuildUnifiedDevicesList()
-                }
+                let fallbackRes = await kernel.lanTopology.removeCloudRelayedPeers(forHost: next.id)
+                guard !boundAccount.isDisposed else { return }
+                cleanupRemovedLanDevices(fallbackRes.removedDeviceIDs)
                 syncLiveActivity()
             }
         }
@@ -641,12 +625,11 @@ extension AppModel {
                 )
                 if let reportedMode = info.mode,
                    (reportedMode == "normal" || reportedMode == "encrypted"),
-                   let idx = devices.firstIndex(where: { $0.id == deviceID }),
+                   let previous = devices.first(where: { $0.id == deviceID }),
                    prevMode != reportedMode {
-                    let previous = devices[idx]
                     var updated = previous
                     updated.modeHint = reportedMode
-                    devices[idx] = updated
+                    _ = kernel.lanTopology.patchCloudDeviceModeHint(deviceID: deviceID, modeHint: reportedMode)
                     _ = try? boundAccount.launch { @MainActor [weak self] in
                         guard let self, !boundAccount.isDisposed else { return }
                         await self.tunnels.updateModeHint(

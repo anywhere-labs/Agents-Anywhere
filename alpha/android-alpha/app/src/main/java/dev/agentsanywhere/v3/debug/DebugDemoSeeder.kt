@@ -10,6 +10,7 @@ import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.buildDebugDemoExtraPatch
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.aap.AapContentPart
+import dev.agentsanywhere.v3.core.auth.AccountLifecycleStatus
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.UserView
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
@@ -58,11 +59,14 @@ internal class DebugDemoSeeder(
         )
         state.devicesLoaded = true
         val baseDemoDevices = DebugDemoFixtures.baseDevices()
-        state.cloudDevices = baseDemoDevices
-        state.lanRelayedByHost = emptyMap()
-        state.cloudRelayedByHost = emptyMap()
-        state.lanRelayedPeers = emptyList()
-        state.devices = baseDemoDevices
+        state.kernel.lanTopology.applyPreviewSnapshot(
+            modeOverride = AccountLifecycleStatus.SignedIn,
+            cloudDevices = baseDemoDevices,
+            lanDirectPeers = emptyList(),
+            lanRuntimeById = emptyMap(),
+            lanRelayedByHost = emptyMap(),
+            cloudRelayedByHost = emptyMap(),
+        )
         state.projectsStore.replaceAllForDebugDemo(DebugDemoFixtures.baseProjectsByDevice())
         state.projectsByDevice = state.projectsStore.snapshotMap()
         state.sessionMetaMutations.resetAll()
@@ -164,7 +168,10 @@ internal class DebugDemoSeeder(
             in LAN_ONLY_SCREENS -> applyLanOnlyScreen(screen)
             "e2ee_downgrade" -> {
                 state.trustStore = DebugDemoFixtures.pairedStudioTrustStore()
-                state.devices = state.devices.map { if (it.id == "dev-studio") it.copy(modeHint = "normal") else it }
+                state.kernel.lanTopology.applyPreviewSnapshot(
+                    modeOverride = AccountLifecycleStatus.SignedIn,
+                    cloudDevices = state.cloudDevices.map { if (it.id == "dev-studio") it.copy(modeHint = "normal") else it },
+                )
                 state.dismissedNormalFallbackIds = emptySet()
                 state.manualNormalFallbackDeviceId = null
                 state.destination = PrimaryDestination.Conversation("dev-studio", "claude:s1")
@@ -231,8 +238,10 @@ internal class DebugDemoSeeder(
     }
 
     private fun applyCloudRelayedScreen(screen: String) {
-        state.cloudRelayedByHost = mapOf("dev-mac" to listOf(DebugDemoFixtures.cloudRelayedPeer()))
-        state.recomputeUnifiedDevices(notifyWebViews = false)
+        state.kernel.lanTopology.applyPreviewSnapshot(
+            modeOverride = AccountLifecycleStatus.SignedIn,
+            cloudRelayedByHost = mapOf("dev-mac" to listOf(DebugDemoFixtures.cloudRelayedPeer())),
+        )
         when (screen) {
             "cloud_relayed_sidebar" -> {
                 state.destination = PrimaryDestination.NewSession("lan-gpu-cloud")
@@ -255,28 +264,35 @@ internal class DebugDemoSeeder(
     private fun applyLanOnlyScreen(screen: String) {
         val lanFixtures = DebugDemoFixtures.lanOnlyFixtureSet()
         state.applyDebugDemoAccountState(scopeLabel = "lan")
-        state.cloudDevices = emptyList()
-        state.lanDirectPeers = listOf(lanFixtures.directPeer)
-        state.lanRuntimeById = lanFixtures.runtimeById
-        state.lanRelayedByHost = mapOf("lan-mac-studio" to listOf(lanFixtures.relayedPeer))
-        state.recomputeUnifiedDevices(notifyWebViews = false)
+        state.kernel.lanTopology.applyPreviewSnapshot(
+            modeOverride = AccountLifecycleStatus.Lan,
+            cloudDevices = emptyList(),
+            lanDirectPeers = listOf(lanFixtures.directPeer),
+            lanRuntimeById = lanFixtures.runtimeById,
+            lanRelayedByHost = mapOf("lan-mac-studio" to listOf(lanFixtures.relayedPeer)),
+            cloudRelayedByHost = emptyMap(),
+        )
         when (screen) {
             "lan_only" -> {
                 state.destination = PrimaryDestination.NewSession("lan-mac-studio")
                 state.drawerOpen = true
             }
             "lan_add" -> {
-                state.lanDirectPeers = emptyList()
-                state.lanRelayedByHost = emptyMap()
-                state.recomputeUnifiedDevices(notifyWebViews = false)
+                state.kernel.lanTopology.applyPreviewSnapshot(
+                    modeOverride = AccountLifecycleStatus.Lan,
+                    lanDirectPeers = emptyList(),
+                    lanRelayedByHost = emptyMap(),
+                )
                 state.destination = PrimaryDestination.NewSession()
                 state.addLanFromSignIn = true
                 state.addLanDeviceSheetOpen = true
             }
             "lan_empty" -> {
-                state.lanDirectPeers = emptyList()
-                state.lanRelayedByHost = emptyMap()
-                state.recomputeUnifiedDevices(notifyWebViews = false)
+                state.kernel.lanTopology.applyPreviewSnapshot(
+                    modeOverride = AccountLifecycleStatus.Lan,
+                    lanDirectPeers = emptyList(),
+                    lanRelayedByHost = emptyMap(),
+                )
                 state.destination = PrimaryDestination.NewSession()
             }
             "lan_new_session" -> {
@@ -289,14 +305,16 @@ internal class DebugDemoSeeder(
             }
             "lan_device_direct" -> state.destination = PrimaryDestination.Device("lan-mac-studio")
             "lan_device_offline" -> {
-                state.lanRuntimeById = mapOf(
-                    "lan-mac-studio" to LanPeerRuntimeState(
-                        status = LanPeerConnectionStatus.OFFLINE,
-                        activeEndpoint = null,
-                        lastError = "无法连接到 192.168.1.42:17420",
+                state.kernel.lanTopology.applyPreviewSnapshot(
+                    modeOverride = AccountLifecycleStatus.Lan,
+                    lanRuntimeById = mapOf(
+                        "lan-mac-studio" to LanPeerRuntimeState(
+                            status = LanPeerConnectionStatus.OFFLINE,
+                            activeEndpoint = null,
+                            lastError = "无法连接到 192.168.1.42:17420",
+                        ),
                     ),
                 )
-                state.recomputeUnifiedDevices(notifyWebViews = false)
                 state.destination = PrimaryDestination.Device("lan-mac-studio")
             }
             "lan_device_relayed" -> state.destination = PrimaryDestination.Device("lan-gpu-server")

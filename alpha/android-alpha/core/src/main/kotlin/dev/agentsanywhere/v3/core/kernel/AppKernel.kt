@@ -19,6 +19,7 @@ import dev.agentsanywhere.v3.core.composer.ComposerDraftStore
 import dev.agentsanywhere.v3.core.config.ClientConfigMigrations
 import dev.agentsanywhere.v3.core.config.ConfigMigration
 import dev.agentsanywhere.v3.core.config.LocalConfigService
+import dev.agentsanywhere.v3.core.generated.LanListPeersResponse
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
 import dev.agentsanywhere.v3.core.lan.LanEndpointProber
 import dev.agentsanywhere.v3.core.lan.LanHttpClient
@@ -26,6 +27,7 @@ import dev.agentsanywhere.v3.core.lan.LanPairingCoordinator
 import dev.agentsanywhere.v3.core.lan.LanPeerStore
 import dev.agentsanywhere.v3.core.mesh.ControlPlaneClient
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
+import dev.agentsanywhere.v3.core.mesh.LanDeviceRouteResolver
 import dev.agentsanywhere.v3.core.push.NotificationEventDedup
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -57,6 +59,7 @@ import dev.agentsanywhere.v3.core.sync.ConversationSyncService
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
+import dev.agentsanywhere.v3.core.topology.LanTopologyEngine
 import io.github.t4wefan.meshcall.CallOptions
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +79,7 @@ public data class AppKernelTunnelPoolRequest(
     public val ioDispatcher: CoroutineDispatcher,
     public val lanHttpClient: LanHttpClient,
     public val lanProber: LanEndpointProber,
+    public val lanRouteResolver: LanDeviceRouteResolver,
     public val userDisplayNameProvider: () -> String?,
 )
 
@@ -121,6 +125,11 @@ public class AppKernelDrivers(
     public val onConfigError: ((Throwable, String) -> Unit)? = null,
     public val tunnelPoolFactory: ((AppKernelTunnelPoolRequest) -> DeviceTunnelPool)? = null,
     public val subscriptionUsageFetcher: (suspend (deviceId: String, agentId: String, refresh: Boolean) -> SubscriptionUsageResponse)? = null,
+    public val lanOpenPeerTunnel: (suspend (peerDeviceId: String, forceRefresh: Boolean) -> Unit)? = null,
+    public val lanFetchJumpPeers: (suspend (hostDeviceId: String) -> LanListPeersResponse)? = null,
+    public val lanDisplayNameResolver: ((String) -> String?)? = null,
+    public val lanIsSuspendedProvider: (() -> Boolean)? = null,
+    public val onLanDebugLog: ((String) -> Unit)? = null,
 )
 
 /**
@@ -202,6 +211,9 @@ public class AppKernel(
     public var sasPairing: SasPairingCoordinator
         internal set
 
+    @Volatile
+    private var tunnelsReady: Boolean = false
+
     /** Active device tunnel pool (rotatable on account switch). */
     @Volatile
     public var tunnels: DeviceTunnelPool
@@ -209,6 +221,9 @@ public class AppKernel(
 
     /** Layer 4 authoritative device topology & per-device scope owner. */
     public val deviceTopology: DeviceTopologyService
+
+    /** Layer 4 pure Core LAN direct & 1-hop relay topology engine. */
+    public val lanTopology: LanTopologyEngine
 
     /** Layer 4 workspace watch & backoff coordinator. */
     public val workspaceSync: WorkspaceSyncDomain
@@ -272,9 +287,28 @@ public class AppKernel(
         trustStore = accountTrustStore(initialAccountKey)
         deviceTrust = DeviceTrustService(trustStore)
         sasPairing = createSasPairingCoordinator(trustStore)
-        tunnels = createTunnelPool(trustStore, accountSession.currentAccountScope ?: appScope)
 
-        deviceTopology = DeviceTopologyService(appScope, accountSession) { tunnels.deviceRpc(it) }
+        deviceTopology = DeviceTopologyService(appScope, accountSession) { id ->
+            tunnels.deviceRpc(id)
+        }
+        lanTopology = LanTopologyEngine(
+            appScope = appScope,
+            accountSession = accountSession,
+            lanStore = lanStore,
+            deviceTrust = deviceTrust,
+            deviceTopology = deviceTopology,
+            clock = peripherals.clock,
+            tunnelsProvider = { if (tunnelsReady) tunnels else null },
+            openPeerTunnel = drivers.lanOpenPeerTunnel,
+            fetchLanJumpPeers = drivers.lanFetchJumpPeers,
+            displayNameResolver = drivers.lanDisplayNameResolver,
+            isSuspendedProvider = drivers.lanIsSuspendedProvider,
+            onError = drivers.onScopeError,
+            onDebugLog = drivers.onLanDebugLog,
+        )
+        tunnels = createTunnelPool(trustStore, accountSession.currentAccountScope ?: appScope)
+        tunnelsReady = true
+
         workspaceSync = WorkspaceSyncService(appScope, accountSession, deviceTopology, peripherals.clock)
         conversationSync = ConversationSyncService(appScope, accountSession, peripherals.clock)
         domains = mountCoreDomainServices(
@@ -350,6 +384,7 @@ public class AppKernel(
             ioDispatcher = drivers.ioDispatcher,
             lanHttpClient = lanHttpClient,
             lanProber = lanProber,
+            lanRouteResolver = lanTopology.createRouteResolver(boundAccountScope),
             userDisplayNameProvider = ::currentUserDisplayName,
         )
         return drivers.tunnelPoolFactory?.invoke(req) ?: DeviceTunnelPool(
@@ -360,6 +395,7 @@ public class AppKernel(
             ownerScope = req.ownerScope,
             ioDispatcher = req.ioDispatcher,
             userDisplayNameProvider = req.userDisplayNameProvider,
+            lanRouteResolver = req.lanRouteResolver,
             lanHttpClient = req.lanHttpClient,
             lanProber = req.lanProber,
         )

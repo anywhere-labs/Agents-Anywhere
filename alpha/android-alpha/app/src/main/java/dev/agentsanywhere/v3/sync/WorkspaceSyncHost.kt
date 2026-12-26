@@ -47,12 +47,12 @@ internal interface WorkspaceSyncHost {
     var lastError: String?
     var devicesError: String?
     var devicesLoaded: Boolean
-    var cloudDevices: List<ListDevicesResponseDeviceRecord>
+    val cloudDevices: List<ListDevicesResponseDeviceRecord>
     val devices: List<ListDevicesResponseDeviceRecord>
-    var lanDirectPeers: List<LanPeerRecord>
-    var lanRuntimeById: Map<String, LanPeerRuntimeState>
-    var lanRelayedByHost: Map<String, List<LanRelayedPeerEntry>>
-    var cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>>
+    val lanDirectPeers: List<LanPeerRecord>
+    val lanRuntimeById: Map<String, LanPeerRuntimeState>
+    val lanRelayedByHost: Map<String, List<LanRelayedPeerEntry>>
+    val cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>>
     var deviceInfoById: Map<String, CachedDeviceInfoState>
     var sortModeByDevice: Map<String, SessionSortMode>
     var encryptedConnectionErrorByDevice: Map<String, String>
@@ -82,7 +82,22 @@ internal interface WorkspaceSyncHost {
         hasColorPatch: Boolean,
         color: String?,
         endpoints: List<LanEndpoint>? = null,
+        relayEnabled: Boolean? = null,
     ): Boolean
+
+    fun patchRelayedPeerAppearance(
+        peerDeviceId: String,
+        name: String?,
+        hasColorPatch: Boolean,
+        color: String?,
+    ): Boolean = false
+
+    fun patchCloudDeviceAppearance(
+        deviceId: String,
+        name: String?,
+        hasColorPatch: Boolean,
+        color: String?,
+    ): Boolean = false
 
     fun updateTrustNameHintAsync(deviceId: String, name: String?)
     fun pushDevicesToActiveWebViews()

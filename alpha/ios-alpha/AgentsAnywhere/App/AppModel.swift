@@ -199,28 +199,7 @@ struct RevokedRepairPrompt: Identifiable, Hashable {
     let deviceName: String
 }
 
-enum DeviceConnectionKind: Sendable, Hashable {
-    case cloud
-    case lanDirect(record: LanDirectDeviceRecord, status: LanDirectConnectionStatus, isOnline: Bool)
-    case lanRelayed(meta: LanRelayedDeviceMeta, isHostOnline: Bool)
-
-    var isLan: Bool {
-        switch self {
-        case .cloud: return false
-        case .lanDirect, .lanRelayed: return true
-        }
-    }
-
-    var isRelayed: Bool {
-        if case .lanRelayed = self { return true }
-        return false
-    }
-
-    var isCloudRelayed: Bool {
-        if case .lanRelayed(let meta, _) = self { return meta.viaCloud }
-        return false
-    }
-}
+typealias DeviceConnectionKind = LanDeviceConnectionKind
 
 @MainActor
 @Observable
@@ -248,6 +227,7 @@ final class AppModel {
     var draftStore: ComposerDraftStore { kernel.draftStore }
     var accountSessionService: AccountSessionService { kernel.accountSession }
     var deviceTopologyService: DeviceTopologyService { kernel.deviceTopology }
+    var lanTopologyEngine: LanTopologyEngine { kernel.lanTopology }
     var deviceTrustService: any DeviceTrustDomain { kernel.deviceTrust }
     var workspaceSyncService: any WorkspaceSyncDomain { kernel.workspaceSync }
     var conversationSyncService: any ConversationSyncDomain { kernel.conversationSync }
@@ -268,7 +248,6 @@ final class AppModel {
     @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
     @ObservationIgnored var isDebugLifecyclePreview = false
-    @ObservationIgnored let lanPeerScopes = ScopedKeyedRegistry<String>()
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
     private var hasStartedUpdateChecks = false
     var isAppInForeground = true
@@ -742,6 +721,7 @@ final class AppModel {
         self.liveActivityPushToStartEnabled = localConfigService.get(IOSConfigKeys.liveActivityPushToStartEnabled)
         self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
+        installLanTopologyObserver()
         let weakBox = WeakAppModelBox(self)
         let activeNotificationService = kernel.peripherals.notification
         let rootScope = kernel.appScope
@@ -1136,13 +1116,15 @@ final class AppModel {
             localSharedDeviceColors.removeValue(forKey: deviceID)
         }
         currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
-        if let idx = devices.firstIndex(where: { $0.id == deviceID && $0.isShared }) {
-            var updated = devices[idx]
-            updated.color = localSharedDeviceColors[deviceID] ?? (remoteSharedDeviceColors[deviceID] ?? nil)
-            if devices[idx] != updated {
-                devices[idx] = updated
-                let snapshot = devices
-                Task { await self.cache?.saveDevices(snapshot) }
+        if let dev = devices.first(where: { $0.id == deviceID && $0.isShared }) {
+            let nextColor = localSharedDeviceColors[deviceID] ?? (remoteSharedDeviceColors[deviceID] ?? nil)
+            if dev.color != nextColor {
+                let snap = kernel.lanTopology.patchCloudDeviceAppearance(
+                    deviceID: deviceID,
+                    updateColor: true,
+                    color: nextColor
+                )
+                Task { await self.cache?.saveDevices(snap.unifiedDevices) }
                 syncLiveActivity()
             }
         }
@@ -1156,8 +1138,8 @@ final class AppModel {
         remoteSharedDeviceColors.removeValue(forKey: deviceID)
         currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
         localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope).clearScoped()
-        devices.removeAll { $0.id == deviceID }
-        await cache?.saveDevices(devices)
+        let res = await kernel.lanTopology.removeCloudDevice(deviceID)
+        await cache?.saveDevices(res.snapshot.unifiedDevices)
         if case .device(let activeID) = destination, activeID == deviceID {
             destination = .newSession()
         } else if case .conversation(let activeID, _) = destination, activeID == deviceID {
@@ -1326,10 +1308,8 @@ final class AppModel {
         await tunnels.invalidate(deviceID: deviceID)
         clearCachedDeviceState(deviceID: deviceID)
         await cache?.deleteSessionSlice(deviceID: deviceID)
-        if cloudRelayedPeersByHost.removeValue(forKey: deviceID) != nil {
-            await reconcileRelayedPeersAndSyncTunnels()
-            rebuildUnifiedDevicesList()
-        }
+        let removedRes = await kernel.lanTopology.removeCloudRelayedPeers(forHost: deviceID)
+        cleanupRemovedLanDevices(removedRes.removedDeviceIDs)
         if normalModeFallbackPromptDeviceID == deviceID {
             normalModeFallbackPromptDeviceID = nil
         }
@@ -1527,21 +1507,17 @@ final class AppModel {
     func renameDevice(deviceID: String, name: String) async throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
-            devices[idx].name = trimmed
-        }
-        if let idx = cloudDevices.firstIndex(where: { $0.id == deviceID }) {
-            cloudDevices[idx].name = trimmed
-        }
         if var info = deviceInfos[deviceID] {
             info.deviceName = trimmed
             info.settings.deviceName = trimmed
             deviceInfos[deviceID] = info
         }
         if isLanDirectDevice(deviceID) {
-            if let updated = lanStore.updateAppearance(deviceID: deviceID, name: trimmed) {
-                replaceLanDirectRecordInMemory(updated)
-            }
+            _ = await kernel.lanTopology.updateDirectPeerAppearance(deviceID: deviceID, name: trimmed)
+        } else if isLanRelayedDevice(deviceID) {
+            _ = kernel.lanTopology.patchRelayedPeerAppearance(peerDeviceID: deviceID, name: trimmed)
+        } else {
+            _ = kernel.lanTopology.patchCloudDeviceAppearance(deviceID: deviceID, name: trimmed)
         }
         trust.updateDeviceNameHint(deviceID: deviceID, name: trimmed)
         syncLiveActivity()
@@ -1557,21 +1533,29 @@ final class AppModel {
     }
 
     func setDeviceColor(deviceID: String, color: String?) async throws {
-        if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
-            devices[idx].color = color
-        }
-        if let idx = cloudDevices.firstIndex(where: { $0.id == deviceID }) {
-            cloudDevices[idx].color = color
-        }
         if var info = deviceInfos[deviceID] {
             info.deviceColor = color
             info.settings.deviceColor = color
             deviceInfos[deviceID] = info
         }
         if isLanDirectDevice(deviceID) {
-            if let updated = lanStore.updateAppearance(deviceID: deviceID, color: color, updateColor: true) {
-                replaceLanDirectRecordInMemory(updated)
-            }
+            _ = await kernel.lanTopology.updateDirectPeerAppearance(
+                deviceID: deviceID,
+                color: color,
+                updateColor: true
+            )
+        } else if isLanRelayedDevice(deviceID) {
+            _ = kernel.lanTopology.patchRelayedPeerAppearance(
+                peerDeviceID: deviceID,
+                updateColor: true,
+                color: color
+            )
+        } else {
+            _ = kernel.lanTopology.patchCloudDeviceAppearance(
+                deviceID: deviceID,
+                updateColor: true,
+                color: color
+            )
         }
         syncLiveActivity()
         if !isLanDevice(deviceID) && isSignedIn {
@@ -1596,10 +1580,8 @@ final class AppModel {
         }
         try await control.deleteDevice(deviceID: deviceID)
         stopDeviceSessionWatcher(deviceID: deviceID)
-        cloudDevices.removeAll { $0.id == deviceID }
-        cloudRelayedPeersByHost.removeValue(forKey: deviceID)
-        await reconcileRelayedPeersAndSyncTunnels()
-        rebuildUnifiedDevicesList()
+        let res = await kernel.lanTopology.removeCloudDevice(deviceID)
+        cleanupRemovedLanDevices(res.removedDeviceIDs)
         clearCachedDeviceState(deviceID: deviceID)
         try? trust.remove(deviceID: deviceID)
         await tunnels.invalidate(deviceID: deviceID)
@@ -1701,15 +1683,17 @@ final class AppModel {
             deviceSortModes[deviceID] = parsedMode
         }
         if isLanDirectDevice(deviceID) {
-            if let updated = lanStore.updateAppearance(
-                deviceID: deviceID,
-                name: info.settings.deviceName ?? info.deviceName,
-                color: info.deviceColor ?? info.settings.deviceColor,
-                updateColor: true,
-                endpoints: info.lanEndpoints
-            ) {
-                replaceLanDirectRecordInMemory(updated)
-                Task { await self.tunnels.registerLanDirectDevice(updated) }
+            let namePatch = info.settings.deviceName ?? info.deviceName
+            let colorPatch = info.deviceColor ?? info.settings.deviceColor
+            let endpointsPatch = info.lanEndpoints
+            Task {
+                _ = await self.kernel.lanTopology.updateDirectPeerAppearance(
+                    deviceID: deviceID,
+                    name: namePatch,
+                    color: colorPatch,
+                    updateColor: true,
+                    endpoints: endpointsPatch
+                )
             }
             if fromSettingsUpdated || prevRelayEnabled != info.lanRelayEnabled {
                 Task { await self.refreshLanJumpPeers(hostDeviceID: deviceID) }
@@ -1722,33 +1706,38 @@ final class AppModel {
             Task { await self.refreshCloudRelayedPeers(hostDeviceID: deviceID) }
         }
         guard propagateAppearanceToDeviceList else { return }
-        if let idx = devices.firstIndex(where: { $0.id == deviceID }) {
-            var updated = devices[idx]
+        if let existing = devices.first(where: { $0.id == deviceID }) {
             let explicitName = info.settings.deviceName?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedName = (explicitName?.isEmpty == false ? explicitName : nil)
                 ?? (!info.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? info.deviceName : nil)
-            if let resolvedName {
-                updated.name = resolvedName
-            }
-            // Overwrite color unconditionally for owned devices (including `nil` when cleared),
-            // while preserving any collaborator-local color override on shared devices.
             let remoteColor = info.deviceColor ?? info.settings.deviceColor
-            if updated.isShared {
+            let effectiveColor: String?
+            if existing.isShared {
                 remoteSharedDeviceColors[deviceID] = remoteColor
-                updated.color = localSharedDeviceColors[deviceID] ?? remoteColor
+                effectiveColor = localSharedDeviceColors[deviceID] ?? remoteColor
             } else {
-                updated.color = remoteColor
+                effectiveColor = remoteColor
             }
-            if devices[idx] != updated {
-                devices[idx] = updated
-                if let cloudIdx = cloudDevices.firstIndex(where: { $0.id == deviceID }) {
-                    cloudDevices[cloudIdx] = updated
+            if existing.name != (resolvedName ?? existing.name) || existing.color != effectiveColor {
+                if isLanRelayedDevice(deviceID) {
+                    _ = kernel.lanTopology.patchRelayedPeerAppearance(
+                        peerDeviceID: deviceID,
+                        name: resolvedName,
+                        updateColor: true,
+                        color: effectiveColor
+                    )
+                } else if !isLanDirectDevice(deviceID) {
+                    let snap = kernel.lanTopology.patchCloudDeviceAppearance(
+                        deviceID: deviceID,
+                        name: resolvedName,
+                        updateColor: true,
+                        color: effectiveColor
+                    )
+                    if isSignedIn {
+                        Task { await self.cache?.saveDevices(snap.cloudDevices) }
+                    }
                 }
-                trust.updateDeviceNameHint(deviceID: deviceID, name: updated.name)
-                if isSignedIn {
-                    let snapshot = cloudDevices
-                    Task { await self.cache?.saveDevices(snapshot) }
-                }
+                trust.updateDeviceNameHint(deviceID: deviceID, name: resolvedName ?? existing.name)
                 syncLiveActivity()
             }
         }
