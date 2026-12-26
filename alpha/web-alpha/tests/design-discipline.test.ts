@@ -167,6 +167,27 @@ describe("Anywhere UI design discipline", () => {
     expect(wordmarkClipOffenders).toEqual([])
   })
 
+  it("defines the warm paper appearance as a complete light-type third theme", () => {
+    const css = readFileSync(path.join(root, "app/globals.css"), "utf8")
+    const block = css.match(/\.paper \{\n([\s\S]*?)\n\}/)?.[1]
+    expect(block).toBeTruthy()
+    expect(block).toContain("color-scheme: light;")
+    for (const token of [
+      "--background", "--foreground", "--card", "--card-foreground", "--popover",
+      "--primary", "--primary-foreground", "--secondary", "--muted", "--muted-foreground",
+      "--accent", "--destructive", "--success", "--warning", "--banner", "--border",
+      "--input", "--ring", "--chart-1", "--chart-5", "--sidebar", "--sidebar-accent",
+      "--sidebar-border", "--sidebar-ring", "--surface-raised", "--surface-hover",
+      "--border-strong", "--foreground-secondary",
+    ]) {
+      expect(block).toContain(`${token}:`)
+    }
+    const providers = readFileSync(path.join(root, "components/web-providers.tsx"), "utf8")
+    expect(providers).toContain('themes={["light", "dark", "paper"]}')
+    const dialog = readFileSync(path.join(root, "components/workbench/settings-dialog.tsx"), "utf8")
+    expect(dialog).toContain('{ id: "paper", label: t("common.themePaper"), Icon: CoffeeIcon }')
+  })
+
   it("enforces the Web Grey Lock redline on /share/accept (green lock only inside Desktop app)", () => {
     const shareAccept = readFileSync(path.join(root, "app/share/accept/page.tsx"), "utf8")
     expect(shareAccept).toContain("isDesktopApp()")
