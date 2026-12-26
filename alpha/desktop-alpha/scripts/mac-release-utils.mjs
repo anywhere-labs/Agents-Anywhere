@@ -40,6 +40,8 @@ export function bundledNodeBinaryName(platform, arch) {
   return `node-${platform}-${arch}${ext}`;
 }
 
+const BUNDLED_STANDARD_NODE_PATH_RE = /(?:^|\/)connector\/bin\/node(?:-[a-z0-9._-]+)?(?:\.exe)?$/u;
+
 /**
  * Returns `true` iff the current/supplied runtime is a standalone standard Node.js binary
  * (NOT Electron running with `ELECTRON_RUN_AS_NODE=1`).
@@ -53,14 +55,16 @@ export function isStandardNodeRuntime({
   }
   const norm = String(execPath ?? "").replace(/\\/g, "/").toLowerCase();
   const base = path.posix.basename(norm);
-  if (
-    base === "electron" ||
-    base === "electron.exe" ||
-    norm.includes("/electron.app/") ||
-    norm.includes("/agents anywhere.app/") ||
-    norm.includes("/agents anywhere alpha.app/")
-  ) {
-    return false;
+  if (!BUNDLED_STANDARD_NODE_PATH_RE.test(norm)) {
+    if (
+      base === "electron" ||
+      base === "electron.exe" ||
+      norm.includes("/electron.app/") ||
+      norm.includes("/agents anywhere.app/") ||
+      norm.includes("/agents anywhere alpha.app/")
+    ) {
+      return false;
+    }
   }
   return Boolean(versions && typeof versions.node === "string" && versions.node.trim().length > 0);
 }
@@ -254,6 +258,135 @@ export function resolveBundledNodePlan({
             : "host-node-not-standalone",
     };
   });
+}
+
+function psSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+/**
+ * Resolves the platform-safe archive extraction command for an official Node.js distribution.
+ * On Windows, explicitly avoids `tar` on `$PATH` (which in Git Bash / MSYS2 is GNU tar and
+ * cannot extract `.zip` archives), preferring `%SystemRoot%\\System32\\tar.exe` (Windows bsdtar)
+ * and falling back to PowerShell `Expand-Archive -LiteralPath`.
+ */
+export function resolveNodeArchiveExtractCommand(
+  spec,
+  archivePath,
+  extractDir,
+  { hostPlatform = process.platform, env = process.env, exists = existsSync } = {},
+) {
+  if (spec.archiveKind === "tar.gz") {
+    return { command: "tar", args: ["-xzf", archivePath, "-C", extractDir, spec.innerBinPath] };
+  }
+  if (spec.archiveKind === "tar.xz") {
+    return { command: "tar", args: ["-xJf", archivePath, "-C", extractDir, spec.innerBinPath] };
+  }
+  if (spec.archiveKind === "zip") {
+    if (hostPlatform === "win32") {
+      const systemRoot = env.SystemRoot?.trim() || env.SYSTEMROOT?.trim() || env.WINDIR?.trim() || "C:\\Windows";
+      const systemTar = path.win32.join(systemRoot, "System32", "tar.exe");
+      if (exists(systemTar)) {
+        return { command: systemTar, args: ["-xf", archivePath, "-C", extractDir, spec.innerBinPath] };
+      }
+      const systemPowerShell = path.win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const psCommand = exists(systemPowerShell) ? systemPowerShell : "powershell.exe";
+      return {
+        command: psCommand,
+        args: [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${psSingleQuote(archivePath)} -DestinationPath ${psSingleQuote(extractDir)} -Force`,
+        ],
+      };
+    }
+    if (hostPlatform === "darwin") {
+      return { command: "tar", args: ["-xf", archivePath, "-C", extractDir, spec.innerBinPath] };
+    }
+    return { command: "unzip", args: ["-qo", archivePath, spec.innerBinPath, "-d", extractDir] };
+  }
+  throw new Error(`Unsupported Node archive kind: ${spec.archiveKind}`);
+}
+
+/**
+ * Builds the `yarn build` environment for `dist-desktop.mjs`:
+ * - Enables `AA_BUNDLED_NODE_DOWNLOAD=1` by default for ALL desktop packaging builds (including
+ *   same-arch macOS builds on Homebrew Node hosts where `isStandaloneNodeBinary()` rejects the
+ *   dynamically-linked stub) unless the caller explicitly set `AA_BUNDLED_NODE_DOWNLOAD` (e.g. `"0"`).
+ * - Sets `AA_REQUIRE_BUNDLED_NODE=1` on signed release builds (unless explicitly overridden) so a
+ *   missing bundled Node runtime fails fast during `build:connector` rather than after code signing.
+ */
+export function resolveDistBuildEnvironment({
+  cleanEnvironment = {},
+  universalMac = false,
+  targetArch,
+  signed = false,
+}) {
+  const hasExplicitDownload =
+    typeof cleanEnvironment.AA_BUNDLED_NODE_DOWNLOAD === "string" &&
+    cleanEnvironment.AA_BUNDLED_NODE_DOWNLOAD.trim().length > 0;
+  const hasExplicitRequire =
+    typeof cleanEnvironment.AA_REQUIRE_BUNDLED_NODE === "string" &&
+    cleanEnvironment.AA_REQUIRE_BUNDLED_NODE.trim().length > 0;
+  return {
+    ...cleanEnvironment,
+    ...(universalMac ? { AA_DESKTOP_MAC_UNIVERSAL: "1" } : {}),
+    ...(targetArch ? { AA_DESKTOP_TARGET_ARCH: targetArch } : {}),
+    ...(!hasExplicitDownload ? { AA_BUNDLED_NODE_DOWNLOAD: "1" } : {}),
+    ...(signed && !hasExplicitRequire ? { AA_REQUIRE_BUNDLED_NODE: "1" } : {}),
+  };
+}
+
+/**
+ * Validates required Connector runtime artifacts inside a staged `build/connector` or packaged
+ * `resources/connector` directory across macOS, Windows, and Linux.
+ */
+export function verifyPackagedConnectorArtifacts({
+  connectorDir,
+  platform,
+  universal = false,
+  targetArch = process.arch,
+  requireBundledNode = false,
+  exists = existsSync,
+  statFile = statSync,
+}) {
+  const errors = [];
+  const requiredFiles = [
+    ["desktop-entry.mjs", "desktop entry"],
+    ["cli-entry.mjs", "CLI entry"],
+    [path.join("dist", "src", "cli-bundle.mjs"), "Connector bundle"],
+    [path.join("dist", "src", "orches-bundle.mjs"), "bundled orches CLI entry"],
+    [path.join("dist", "src", "plugin-host-worker.mjs"), "isolated plugin host worker"],
+  ];
+  for (const [rel, label] of requiredFiles) {
+    if (!exists(path.join(connectorDir, rel))) {
+      errors.push(`missing ${label}: ${rel.replace(/\\/g, "/")}`);
+    }
+  }
+
+  const nodePlatform = platform === "mac" ? "darwin" : platform === "win" ? "win32" : platform;
+  const expectedArches = universal ? ["arm64", "x64"] : [targetArch];
+  if (["darwin", "linux", "win32"].includes(nodePlatform)) {
+    for (const arch of expectedArches) {
+      if (!["arm64", "x64"].includes(arch)) continue;
+      const rel = path.join("bin", bundledNodeBinaryName(nodePlatform, arch));
+      const full = path.join(connectorDir, rel);
+      if (exists(full)) {
+        if (nodePlatform !== "win32") {
+          const mode = statFile(full).mode;
+          if ((mode & 0o111) === 0) {
+            errors.push(`bundled node binary is not executable (mode=${(mode & 0o777).toString(8)}): ${rel.replace(/\\/g, "/")}`);
+          }
+        }
+      } else if (requireBundledNode) {
+        errors.push(`missing bundled standard Node runtime: ${rel.replace(/\\/g, "/")}`);
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
 }
 
 export function findMacUpdateManifestPaths(releaseDir) {

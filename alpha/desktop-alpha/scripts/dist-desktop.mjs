@@ -33,8 +33,10 @@ import { fileURLToPath } from "node:url";
 import {
   findMacUpdateManifestPaths,
   isExcludedConnectorPackage,
+  resolveDistBuildEnvironment,
   syncMacUpdateManifest,
   verifyMacUpdateManifest,
+  verifyPackagedConnectorArtifacts,
   withActoolOnPath,
 } from "./mac-release-utils.mjs";
 import {
@@ -325,19 +327,16 @@ async function verifyMac({
     if ((mode & 0o111) === 0) {
       fail(`Bundled frpc binary is not executable (mode=${(mode & 0o777).toString(8)}): ${relative(app, frpcBin)}`);
     }
-    const nodeBin = join(connectorDir, "bin", `node-darwin-${arch}`);
-    if (existsSync(nodeBin)) {
-      const nodeMode = statSync(nodeBin).mode;
-      if ((nodeMode & 0o111) === 0) {
-        fail(`Bundled node binary is not executable (mode=${(nodeMode & 0o777).toString(8)}): ${relative(app, nodeBin)}`);
-      }
-    } else if (signed || process.env.AA_REQUIRE_BUNDLED_NODE === "1") {
-      fail(`Packaged app is missing bundled standard Node runtime: ${relative(app, nodeBin)}`);
-    }
   }
-  const orchesBundle = join(connectorDir, "dist", "src", "orches-bundle.mjs");
-  if (!existsSync(orchesBundle)) {
-    fail(`Packaged app is missing bundled orches CLI entry: ${relative(app, orchesBundle)}`);
+  const connectorCheck = verifyPackagedConnectorArtifacts({
+    connectorDir,
+    platform: "mac",
+    universal,
+    targetArch: targetArch ?? process.arch,
+    requireBundledNode: signed || process.env.AA_REQUIRE_BUNDLED_NODE === "1",
+  });
+  if (!connectorCheck.ok) {
+    fail(`Packaged macOS app failed connector verification: ${connectorCheck.errors.join("; ")}`);
   }
   const connectorBinaries = findMachOBinaries(connectorDir);
   log(`Discovered ${connectorBinaries.length} native Mach-O binaries inside bundled connector`);
@@ -462,21 +461,20 @@ async function main() {
     : builderFlags.includes("--x64")
       ? "x64"
       : undefined;
-  const crossArch = !universalMac && Boolean(targetArch && targetArch !== process.arch);
-  const buildEnvironment = {
-    ...cleanEnvironment,
-    ...(universalMac ? { AA_DESKTOP_MAC_UNIVERSAL: "1" } : {}),
-    ...(targetArch ? { AA_DESKTOP_TARGET_ARCH: targetArch } : {}),
-    ...((universalMac || crossArch) && cleanEnvironment.AA_BUNDLED_NODE_DOWNLOAD === undefined
-      ? { AA_BUNDLED_NODE_DOWNLOAD: "1" }
-      : {}),
-  };
+  const buildEnvironment = resolveDistBuildEnvironment({
+    cleanEnvironment,
+    universalMac,
+    targetArch,
+    signed,
+  });
 
   if (skipBuild) {
     const required = [
       "dist/src/main/main.js",
       "build/web/index.html",
       "build/connector/desktop-entry.mjs",
+      "build/connector/dist/src/orches-bundle.mjs",
+      "build/connector/dist/src/plugin-host-worker.mjs",
       "build/build-info.json",
     ];
     for (const rel of required) {
@@ -487,6 +485,17 @@ async function main() {
     log("Reusing compiled main, web-v3 static export, and connector-v3 bundle (--skip-build)");
   } else {
     yarn(["build"], buildEnvironment);
+  }
+
+  const stagedConnectorCheck = verifyPackagedConnectorArtifacts({
+    connectorDir: join(PROJECT_ROOT, "build", "connector"),
+    platform,
+    universal: universalMac,
+    targetArch: targetArch ?? process.arch,
+    requireBundledNode: buildEnvironment.AA_REQUIRE_BUNDLED_NODE === "1",
+  });
+  if (!stagedConnectorCheck.ok) {
+    fail(`Staged connector bundle failed verification before packaging: ${stagedConnectorCheck.errors.join("; ")}`);
   }
 
   rmSync(OUTPUT_DIR, { recursive: true, force: true });
@@ -609,6 +618,26 @@ async function main() {
         signed && macSigningTrust?.shouldInjectRequirement ? macSigningTrust.teamIds : [],
       productName,
     });
+  } else if (existsSync(OUTPUT_DIR)) {
+    const unpackedPrefix = platform === "win" ? "win" : "linux";
+    const unpackedDirs = readdirSync(OUTPUT_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith(unpackedPrefix) && entry.name.endsWith("-unpacked"))
+      .map((entry) => join(OUTPUT_DIR, entry.name))
+      .sort();
+    for (const unpackedDir of unpackedDirs) {
+      const connectorDir = join(unpackedDir, "resources", "connector");
+      const check = verifyPackagedConnectorArtifacts({
+        connectorDir,
+        platform,
+        universal: false,
+        targetArch: targetArch ?? process.arch,
+        requireBundledNode: buildEnvironment.AA_REQUIRE_BUNDLED_NODE === "1",
+      });
+      if (!check.ok) {
+        fail(`Packaged ${relative(PROJECT_ROOT, unpackedDir)} failed connector verification: ${check.errors.join("; ")}`);
+      }
+      log(`Verified packaged connector artifacts in ${relative(PROJECT_ROOT, connectorDir)}`);
+    }
   }
 }
 

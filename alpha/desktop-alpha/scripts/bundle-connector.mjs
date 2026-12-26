@@ -26,6 +26,7 @@ import {
   parseNodeShasum,
   resolveBundledNodePlan,
   resolveCodexBridgeSourceDir,
+  resolveNodeArchiveExtractCommand,
   resolveNodeDistSpec,
 } from "./mac-release-utils.mjs";
 
@@ -166,9 +167,11 @@ await esbuild({
   ],
 });
 
-// Bundle the lightweight TS `orches` CLI right next to `cli-bundle.mjs`.
-// Redirect its lazy `./cli/cli-runner.js` login/logout delegate to `./cli-bundle.mjs` so normal
-// `orches` commands stay ultra-fast (~150 KiB) without pulling meshcall/aap/sqlite on startup.
+// Bundle the single-file TS `orches` CLI right next to `cli-bundle.mjs`.
+// Redirect its lazy `./cli/cli-runner.js` login/logout delegate to `./cli-bundle.mjs` and keep
+// `orches-local-probe.ts` decoupled from ConnectorHost/AAP/xterm/Cordis so the single-file ESM
+// bundle stays ~1.8 MiB (real LocalAdmin/credential deps `meshcall`/`zod`/`state-db` stay inlined,
+// vs ~5.5 MiB for `cli-bundle.mjs`) with ~90ms cold startup on bundled standard Node.
 const orchesEntrySrc = path.join(src, "dist", "src", "orches-cli.js");
 const orchesBundlePath = path.join(target, "dist", "src", "orches-bundle.mjs");
 if (!existsSync(orchesEntrySrc)) {
@@ -212,29 +215,32 @@ await esbuild({
 // Bundle the isolated Agent Plugin Host worker right next to `cli-bundle.mjs` so
 // `PluginHostSupervisor` resolves `./plugin-host-worker.mjs` inside packaged Desktop builds.
 const pluginHostEntrySrc = path.join(src, "dist", "src", "plugin-host", "worker-entry.js");
-if (existsSync(pluginHostEntrySrc)) {
-  await esbuild({
-    entryPoints: [pluginHostEntrySrc],
-    outfile: path.join(target, "dist", "src", "plugin-host-worker.mjs"),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
-    nodePaths: [path.join(src, "node_modules")],
-    legalComments: "none",
-    logLevel: "warning",
-    banner: {
-      js: 'import { createRequire as __aaBundleCreateRequire } from "node:module";\nconst require = __aaBundleCreateRequire(import.meta.url);',
-    },
-    external: [
-      "@lydell/node-pty",
-      "@lydell/node-pty-*",
-      "@anthropic-ai/claude-agent-sdk",
-      "@anthropic-ai/claude-agent-sdk-*",
-      "meshcall-router-*",
-    ],
-  });
+const pluginHostWorkerPath = path.join(target, "dist", "src", "plugin-host-worker.mjs");
+if (!existsSync(pluginHostEntrySrc)) {
+  console.error(`plugin host worker entry not found at ${pluginHostEntrySrc}`);
+  process.exit(1);
 }
+await esbuild({
+  entryPoints: [pluginHostEntrySrc],
+  outfile: pluginHostWorkerPath,
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  nodePaths: [path.join(src, "node_modules")],
+  legalComments: "none",
+  logLevel: "warning",
+  banner: {
+    js: 'import { createRequire as __aaBundleCreateRequire } from "node:module";\nconst require = __aaBundleCreateRequire(import.meta.url);',
+  },
+  external: [
+    "@lydell/node-pty",
+    "@lydell/node-pty-*",
+    "@anthropic-ai/claude-agent-sdk",
+    "@anthropic-ai/claude-agent-sdk-*",
+    "meshcall-router-*",
+  ],
+});
 
 // Copy Antigravity native Sidecar plugin runtime scripts next to `cli-bundle.mjs` so
 // `installAgySidecar()`'s `new URL("sidecar.js", import.meta.url)` works inside packaged Electron bundles.
@@ -437,13 +443,8 @@ function downloadAndExtractNodeBinary(nodeVersion, platform, arch, outBin) {
   rmSync(extractDir, { recursive: true, force: true });
   mkdirSync(extractDir, { recursive: true });
   try {
-    if (spec.archiveKind === "tar.gz") {
-      run("tar", ["-xzf", archiveCache, "-C", extractDir, spec.innerBinPath]);
-    } else if (spec.archiveKind === "tar.xz") {
-      run("tar", ["-xJf", archiveCache, "-C", extractDir, spec.innerBinPath]);
-    } else {
-      run("tar", ["-xf", archiveCache, "-C", extractDir, spec.innerBinPath]);
-    }
+    const extractCmd = resolveNodeArchiveExtractCommand(spec, archiveCache, extractDir);
+    run(extractCmd.command, extractCmd.args);
     const extractedBin = path.join(extractDir, ...spec.innerBinPath.split("/"));
     if (!existsSync(extractedBin)) {
       console.error(`extracted Node binary missing at ${extractedBin}`);

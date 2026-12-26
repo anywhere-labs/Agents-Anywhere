@@ -464,4 +464,164 @@ test("bundled Node helpers plan host fast-path, env overrides, standalone check,
   });
   assert.equal(envOverride[0]?.source, "env");
   assert.equal(envOverride[0]?.path, path.resolve("/custom/node"));
+
+  // Bundled standard Node inside an .app bundle is recognized as standard Node (not Electron)
+  assert.equal(
+    mod.isStandardNodeRuntime({
+      versions: { node: "22.23.2" },
+      execPath: "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/bin/node-darwin-arm64",
+    }),
+    true,
+  );
+});
+
+test("resolveNodeArchiveExtractCommand avoids MSYS2 GNU tar on Windows .zip and falls back safely to PowerShell Expand-Archive", async () => {
+  const mod = (await import(moduleUrl)) as {
+    resolveNodeDistSpec(nodeVersion: string, platform: string, arch: string): {
+      archiveKind: string;
+      innerBinPath: string;
+    };
+    resolveNodeArchiveExtractCommand(
+      spec: { archiveKind: string; innerBinPath: string },
+      archivePath: string,
+      extractDir: string,
+      opts?: { hostPlatform?: string; env?: Record<string, string>; exists?: (p: string) => boolean },
+    ): { command: string; args: string[] };
+  };
+
+  const winSpec = mod.resolveNodeDistSpec("22.23.2", "win32", "arm64");
+
+  // Windows with System32\tar.exe present -> explicitly invokes Windows bsdtar (never Git Bash GNU tar on PATH)
+  const winTar = mod.resolveNodeArchiveExtractCommand(
+    winSpec,
+    "C:\\tmp\\node-v22.23.2-win-arm64.zip",
+    "C:\\tmp\\out",
+    {
+      hostPlatform: "win32",
+      env: { SystemRoot: "C:\\Windows" },
+      exists: (p) => p === "C:\\Windows\\System32\\tar.exe",
+    },
+  );
+  assert.equal(winTar.command, "C:\\Windows\\System32\\tar.exe");
+  assert.deepEqual(winTar.args, [
+    "-xf",
+    "C:\\tmp\\node-v22.23.2-win-arm64.zip",
+    "-C",
+    "C:\\tmp\\out",
+    "node-v22.23.2-win-arm64/node.exe",
+  ]);
+
+  // Windows without System32\tar.exe -> PowerShell Expand-Archive with -LiteralPath and escaped single quotes
+  const winPs = mod.resolveNodeArchiveExtractCommand(
+    winSpec,
+    "C:\\dev's [tmp]\\node-v22.23.2-win-arm64.zip",
+    "C:\\dev's [tmp]\\extract",
+    {
+      hostPlatform: "win32",
+      env: { SystemRoot: "C:\\Windows" },
+      exists: (p) => p === "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    },
+  );
+  assert.equal(winPs.command, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  assert.equal(winPs.args[0], "-NoLogo");
+  assert.match(
+    winPs.args.at(-1) ?? "",
+    /Expand-Archive -LiteralPath 'C:\\dev''s \[tmp\]\\node-v22\.23\.2-win-arm64\.zip' -DestinationPath 'C:\\dev''s \[tmp\]\\extract' -Force/,
+  );
+
+  // macOS tar.gz and Linux tar.xz
+  const macSpec = mod.resolveNodeDistSpec("22.23.2", "darwin", "arm64");
+  assert.deepEqual(
+    mod.resolveNodeArchiveExtractCommand(macSpec, "/tmp/node.tar.gz", "/tmp/out", { hostPlatform: "darwin" }),
+    { command: "tar", args: ["-xzf", "/tmp/node.tar.gz", "-C", "/tmp/out", macSpec.innerBinPath] },
+  );
+  const linuxSpec = mod.resolveNodeDistSpec("22.23.2", "linux", "x64");
+  assert.deepEqual(
+    mod.resolveNodeArchiveExtractCommand(linuxSpec, "/tmp/node.tar.xz", "/tmp/out", { hostPlatform: "linux" }),
+    { command: "tar", args: ["-xJf", "/tmp/node.tar.xz", "-C", "/tmp/out", linuxSpec.innerBinPath] },
+  );
+});
+
+test("resolveDistBuildEnvironment defaults AA_BUNDLED_NODE_DOWNLOAD=1 for all dist builds and enforces AA_REQUIRE_BUNDLED_NODE=1 when signed", async () => {
+  const mod = (await import(moduleUrl)) as {
+    resolveDistBuildEnvironment(opts: {
+      cleanEnvironment?: Record<string, string>;
+      universalMac?: boolean;
+      targetArch?: string;
+      signed?: boolean;
+    }): Record<string, string>;
+    verifyPackagedConnectorArtifacts(opts: {
+      connectorDir: string;
+      platform: string;
+      universal?: boolean;
+      targetArch?: string;
+      requireBundledNode?: boolean;
+      exists?: (p: string) => boolean;
+      statFile?: (p: string) => { mode: number };
+    }): { ok: boolean; errors: string[] };
+  };
+
+  // Same-arch signed macOS build on a Homebrew Node host must enable download AND require bundled node upfront
+  const sameArchSigned = mod.resolveDistBuildEnvironment({
+    cleanEnvironment: { PATH: "/opt/homebrew/bin:/usr/bin" },
+    universalMac: false,
+    targetArch: "arm64",
+    signed: true,
+  });
+  assert.equal(sameArchSigned.AA_BUNDLED_NODE_DOWNLOAD, "1");
+  assert.equal(sameArchSigned.AA_REQUIRE_BUNDLED_NODE, "1");
+  assert.equal(sameArchSigned.AA_DESKTOP_TARGET_ARCH, "arm64");
+
+  // Same-arch unsigned build still defaults AA_BUNDLED_NODE_DOWNLOAD=1 unless explicitly set to "0"
+  const unsignedDefault = mod.resolveDistBuildEnvironment({
+    cleanEnvironment: {},
+    universalMac: false,
+    targetArch: "arm64",
+    signed: false,
+  });
+  assert.equal(unsignedDefault.AA_BUNDLED_NODE_DOWNLOAD, "1");
+  assert.equal(unsignedDefault.AA_REQUIRE_BUNDLED_NODE, undefined);
+
+  const explicitDisabled = mod.resolveDistBuildEnvironment({
+    cleanEnvironment: { AA_BUNDLED_NODE_DOWNLOAD: "0", AA_REQUIRE_BUNDLED_NODE: "0" },
+    universalMac: false,
+    targetArch: "arm64",
+    signed: true,
+  });
+  assert.equal(explicitDisabled.AA_BUNDLED_NODE_DOWNLOAD, "0");
+  assert.equal(explicitDisabled.AA_REQUIRE_BUNDLED_NODE, "0");
+
+  // verifyPackagedConnectorArtifacts catches missing plugin-host-worker.mjs and missing required bundled node
+  const baseDir = "/tmp/fake-connector";
+  const allPresent = new Set([
+    path.join(baseDir, "desktop-entry.mjs"),
+    path.join(baseDir, "cli-entry.mjs"),
+    path.join(baseDir, "dist", "src", "cli-bundle.mjs"),
+    path.join(baseDir, "dist", "src", "orches-bundle.mjs"),
+    path.join(baseDir, "dist", "src", "plugin-host-worker.mjs"),
+    path.join(baseDir, "bin", "node-darwin-arm64"),
+  ]);
+  assert.equal(
+    mod.verifyPackagedConnectorArtifacts({
+      connectorDir: baseDir,
+      platform: "mac",
+      targetArch: "arm64",
+      requireBundledNode: true,
+      exists: (p) => allPresent.has(p),
+      statFile: () => ({ mode: 0o100755 }),
+    }).ok,
+    true,
+  );
+
+  allPresent.delete(path.join(baseDir, "dist", "src", "plugin-host-worker.mjs"));
+  const missingWorker = mod.verifyPackagedConnectorArtifacts({
+    connectorDir: baseDir,
+    platform: "mac",
+    targetArch: "arm64",
+    requireBundledNode: true,
+    exists: (p) => allPresent.has(p),
+    statFile: () => ({ mode: 0o100755 }),
+  });
+  assert.equal(missingWorker.ok, false);
+  assert.ok(missingWorker.errors.some((e) => e.includes("plugin-host-worker.mjs")));
 });

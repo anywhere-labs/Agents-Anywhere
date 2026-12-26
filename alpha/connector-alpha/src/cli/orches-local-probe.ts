@@ -2,7 +2,9 @@
  * Lightweight local discovery & LocalAdmin probe helpers for Orches CLI.
  *
  * Intentionally avoids importing `connector-host.ts`, `local-mcp-server.ts`, or `offline-ops.ts`
- * so esbuild's `orches-bundle.mjs` stays compact without pulling in AAP adapters, xterm, or Cordis.
+ * so esbuild's single-file `orches-bundle.mjs` avoids pulling in AAP adapters, xterm, or Cordis
+ * (~1.8 MiB with genuine LocalAdmin/credential runtime deps `meshcall`/`zod`/`state-db` inlined,
+ * down from ~5.1 MiB before extraction).
  */
 
 import { readFileSync } from "node:fs";

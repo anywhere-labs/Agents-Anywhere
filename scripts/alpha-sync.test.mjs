@@ -1048,3 +1048,66 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
   assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go vet \.\/\.\.\./);
   assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go test -race/);
 });
+
+test("RETIRED_ALPHA_MODULES guard rejects resurrected retired dirs/manifest entries and desktop x64ArchFiles drift on promote", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Selecting a retired module explicitly errors with clear retirement guidance
+  assert.throws(() => computeStatus({ repoRoot: dir, modules: ["orches"] }), /retired from alpha/i);
+
+  // Resurrecting a retired Alpha directory fails checkIdentities
+  writeFile(dir, "alpha/orches-cli-alpha/go.mod", "module retired\n");
+  const resurrected = checkIdentities({ repoRoot: dir });
+  assert.equal(resurrected.ok, false);
+  assert.ok(resurrected.errors.some((e) => e.includes("alpha/orches-cli-alpha") && e.includes("retired")));
+  fs.rmSync(path.join(dir, "alpha/orches-cli-alpha"), { recursive: true, force: true });
+
+  // Stale retired module entry in manifest fails checkIdentities
+  const rawManifest = readManifest(dir);
+  rawManifest.modules.orches = { stable: "orches-cli", alpha: "alpha/orches-cli-alpha", files: {} };
+  fs.writeFileSync(path.join(dir, MANIFEST_REL_PATH), `${JSON.stringify(rawManifest, null, 2)}\n`, "utf8");
+  const staleManifest = checkIdentities({ repoRoot: dir });
+  assert.equal(staleManifest.ok, false);
+  assert.ok(staleManifest.errors.some((e) => e.includes('retired Alpha module entry "orches"')));
+  delete rawManifest.modules.orches;
+  writeManifest(dir, rawManifest);
+
+  // Alpha desktop uses bundled standard Node and has node-darwin-* in alpha/desktop-alpha/package.json,
+  // while Stable desktop-v3/package.json still lacks node-darwin-* in x64ArchFiles.
+  const alphaDesktopPkg = JSON.parse(readFile(dir, "alpha/desktop-alpha/package.json"));
+  alphaDesktopPkg.build.mac = { x64ArchFiles: "Contents/Resources/connector/bin/node-darwin-*" };
+  writeFile(dir, "alpha/desktop-alpha/package.json", `${JSON.stringify(alphaDesktopPkg, null, 2)}\n`);
+  writeFile(
+    dir,
+    "alpha/desktop-alpha/scripts/bundle-connector.mjs",
+    "export const plan = resolveBundledNodePlan({ targets: [] }); // stages node-darwin-arm64\n",
+  );
+
+  // Before promote, Stable desktop-v3 has no bundled-node bundle-connector.mjs -> check passes
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+
+  // Promoting desktop emits an explicit protected-packaging-drift reminder for desktop-v3/package.json
+  const promoted = promoteAlpha({ repoRoot: dir, modules: ["desktop"] });
+  assert.ok(
+    promoted.skippedProtected.some(
+      (entry) => entry.reason === "protected-packaging-drift" && entry.message.includes("node-darwin-*"),
+    ),
+  );
+
+  // After promote copies bundle-connector.mjs into desktop-v3/ without updating protected desktop-v3/package.json,
+  // checkIdentities fails fast until desktop-v3/package.json build.mac.x64ArchFiles is updated.
+  const postPromoteCheck = checkIdentities({ repoRoot: dir });
+  assert.equal(postPromoteCheck.ok, false);
+  assert.ok(
+    postPromoteCheck.errors.some(
+      (e) => e.includes("desktop-v3/package.json") && e.includes("node-darwin-*"),
+    ),
+  );
+
+  // Updating desktop-v3/package.json x64ArchFiles clears the error cleanly
+  const stableDesktopPkg = JSON.parse(readFile(dir, "desktop-v3/package.json"));
+  stableDesktopPkg.build.mac = { x64ArchFiles: "Contents/Resources/connector/bin/node-darwin-*" };
+  writeFile(dir, "desktop-v3/package.json", `${JSON.stringify(stableDesktopPkg, null, 2)}\n`);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
