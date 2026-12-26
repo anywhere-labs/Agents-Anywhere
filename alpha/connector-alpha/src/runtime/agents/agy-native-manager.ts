@@ -78,7 +78,7 @@ export function isElectronExecutablePath(candidate: string): boolean {
 export function resolveStandaloneNodeExecutable(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
-  runtime: { execPath?: string; isElectron?: boolean } = {},
+  runtime: { execPath?: string; isElectron?: boolean; bundledNodeBin?: string | null } = {},
 ): string | null {
   const explicit = env.AA_NODE_BIN?.trim();
   if (explicit && existsSync(explicit) && !isElectronExecutablePath(explicit)) {
@@ -94,7 +94,7 @@ export function resolveStandaloneNodeExecutable(
   if (found && !isElectronExecutablePath(found)) {
     return found;
   }
-  const bundledNode = env.AA_BUNDLED_NODE_BIN?.trim();
+  const bundledNode = runtime.bundledNodeBin?.trim() || env.AA_BUNDLED_NODE_BIN?.trim();
   if (bundledNode && existsSync(bundledNode) && !isElectronExecutablePath(bundledNode)) {
     return path.resolve(bundledNode);
   }
@@ -210,12 +210,15 @@ export async function probeAgyNativeStatus(opts: {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   homeDir?: string;
+  bundledNodeBin?: string | null;
 }): Promise<AgyNativeIntegrationStatus> {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const homeDir = opts.homeDir ?? os.homedir();
   const pluginDir = resolveAgyPluginDirectory(env, homeDir);
-  const nodeBin = resolveStandaloneNodeExecutable(env, platform);
+  const nodeBin = resolveStandaloneNodeExecutable(env, platform, {
+    ...(opts.bundledNodeBin !== undefined ? { bundledNodeBin: opts.bundledNodeBin } : {}),
+  });
   const lsPath = resolveAgyLanguageServerPath(env, platform, homeDir);
   const sidecarConnected = checkSidecarDescriptorAlive(pluginDir);
   const desktopRunning = await isAntigravityDesktopRunning(platform);
@@ -280,6 +283,7 @@ export async function installAgySidecarPlugin(opts: {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   homeDir?: string;
+  bundledNodeBin?: string | null;
 }): Promise<{
   outcome: "installed" | "updated" | "current" | "disabled";
   status: AgyNativeIntegrationStatus;
@@ -287,7 +291,9 @@ export async function installAgySidecarPlugin(opts: {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const homeDir = opts.homeDir ?? os.homedir();
-  const nodeBin = resolveStandaloneNodeExecutable(env, platform);
+  const nodeBin = resolveStandaloneNodeExecutable(env, platform, {
+    ...(opts.bundledNodeBin !== undefined ? { bundledNodeBin: opts.bundledNodeBin } : {}),
+  });
   if (!nodeBin) {
     throw new Error("Standalone Node.js runtime not found. Install Node.js to enable the Antigravity desktop plugin.");
   }

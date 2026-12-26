@@ -12,11 +12,13 @@ import { Mesh, MeshCallError, Router } from "meshcall";
 import {
   AAP_SINGLETON_EXPORTS,
   AgentPlatformService,
+  buildWorkerEnv,
   deserializeAapError,
   LocalRouterHost,
   PLUGIN_HOST_SERVICE,
   PLUGIN_KV_MAX_KEYS,
   PluginHostSupervisor,
+  SessionHintsMirror,
   StateDb,
   type PluginAgentExitedEvent,
 } from "../src/index.js";
@@ -314,7 +316,9 @@ test(
                 hints: liveHints
                   ? {
                       autoTitleS1: liveHints.shouldAutoTitle("s1"),
+                      autoTitleS1Prefixed: liveHints.shouldAutoTitle("ext-esm:s1"),
                       autoTitleS2: liveHints.shouldAutoTitle("s2"),
+                      autoTitleUnknown: liveHints.shouldAutoTitle("native-disk-session"),
                       forkChild: liveHints.getForkParent("child-1") ?? null,
                       hasReceipt: liveHints.hasInteractionReceipt("s1", "i-1"),
                     }
@@ -464,7 +468,7 @@ test(
       baseVar: "from-base",
     });
 
-    // C. start_agent with launchMode, initialCatalog, sessionHints -> returns monotonic runtime_epoch
+    // C. start_agent with launchMode, initialCatalog, sessionHints (allowlist) -> monotonic runtime_epoch
     const started1 = await client.startAgent({
       agentId: "ext-esm",
       title: "Ext ESM",
@@ -473,9 +477,9 @@ test(
       initialCatalog: { models: [] } as never,
       sessionHints: {
         autoTitleEnabled: true,
-        autoTitleDisabledSessions: ["s2"],
-        forkParents: { "child-1": "parent-0" },
-        resolvedInteractions: { s1: ["i-1"] },
+        autoTitleAllowedSessions: ["ext-esm:s1"],
+        forkParents: { "ext-esm:child-1": "parent-0" },
+        resolvedInteractions: { "ext-esm:s1": ["i-1"] },
       },
     });
     assert.equal(started1.runtime_epoch, 1);
@@ -492,18 +496,20 @@ test(
     });
     assert.deepEqual(state1.data?.hints, {
       autoTitleS1: true,
+      autoTitleS1Prefixed: true,
       autoTitleS2: false,
+      autoTitleUnknown: false,
       forkChild: "parent-0",
       hasReceipt: true,
     });
 
-    // D. update_agent_runtime updates hints synchronously and calls lifecycle.onSettingsChanged
+    // D. update_agent_runtime updates allowlist hints synchronously and calls lifecycle.onSettingsChanged
     const upd1 = await client.updateAgentRuntime({
       agentId: "ext-esm",
       settings: { mode: "turbo", forceRestart: false },
       hintsPatch: {
-        autoTitleDisabledAdd: ["s1"],
-        autoTitleDisabledRemove: ["s2"],
+        removeAutoTitleAllowed: ["s1"],
+        addAutoTitleAllowed: ["ext-esm:s2"],
         forkParentsSet: { "child-1": null },
         resolvedInteractionsClear: ["s1"],
       },
@@ -519,7 +525,9 @@ test(
     const state2 = await client.invokeAction("ext-esm", "inspect");
     assert.deepEqual(state2.data?.hints, {
       autoTitleS1: false,
+      autoTitleS1Prefixed: false,
       autoTitleS2: true,
+      autoTitleUnknown: false,
       forkChild: null,
       hasReceipt: false,
     });
@@ -619,5 +627,221 @@ test(
           (err as { details?: { reason?: string } }).details?.reason === "plugin_kv_quota_exceeded",
       );
     }
+  },
+);
+
+test("Wave P3-A Reef #1 & #2: SessionHintsMirror allowlist semantics + AgentPlatformService sync onExit race guard", async (t) => {
+  // 1. Direct SessionHintsMirror allowlist semantics (matches StateDb.canAutoTitleSession)
+  const mirror = new SessionHintsMirror(
+    {
+      autoTitleEnabled: true,
+      autoTitleAllowedSessions: ["codex:s-tracked"],
+      forkParents: { "codex:child-a": "parent-a" },
+      resolvedInteractions: { "codex:s-tracked": ["int-1"] },
+    },
+    "codex",
+  );
+  assert.equal(mirror.shouldAutoTitle("s-tracked"), true);
+  assert.equal(mirror.shouldAutoTitle("codex:s-tracked"), true);
+  assert.equal(mirror.shouldAutoTitle("unknown-native-session"), false);
+  assert.equal(mirror.getForkParent("child-a"), "parent-a");
+  assert.equal(mirror.getForkParent("codex:child-a"), "parent-a");
+  assert.equal(mirror.hasInteractionReceipt("s-tracked", "int-1"), true);
+
+  mirror.applyPatch({
+    addAutoTitleAllowed: ["s-added"],
+    removeAutoTitleAllowed: ["s-tracked"],
+  });
+  assert.equal(mirror.shouldAutoTitle("s-tracked"), false);
+  assert.equal(mirror.shouldAutoTitle("s-added"), true);
+
+  mirror.applyPatch({ autoTitleEnabled: false });
+  assert.equal(mirror.shouldAutoTitle("s-added"), false);
+
+  // 2. Synchronous handle.onExit() callback during startAgent must NOT leak a dead handle into _live
+  //    and MUST still emit onAgentExit with the runtimeEpoch and reason.
+  const ctx = new Context();
+  const platform = await ctx.use(AgentPlatformService);
+  t.after(() => ctx.fiber.dispose());
+
+  const exitEvents: PluginAgentExitedEvent[] = [];
+  const offExit = platform.onAgentExit((ev) => exitEvents.push(ev));
+  t.after(offExit);
+
+  let unsubCalled = 0;
+  platform.registerAgent({
+    manifest: {
+      id: "sync-exit-agent",
+      name: "Sync Exit Agent",
+      protocol: "aap",
+      platforms: ["macos", "linux", "windows"],
+    },
+    async probe() {
+      return { installed: true };
+    },
+    async createRuntime() {
+      return {
+        handler: {} as never,
+        protocolVersion: null,
+        async close() {},
+        onExit(cb) {
+          cb("exited synchronously during registration");
+          return () => {
+            unsubCalled += 1;
+          };
+        },
+      };
+    },
+  });
+
+  const started = await platform.startAgent("sync-exit-agent", {
+    title: "Sync Exit",
+    defaultCwd: os.tmpdir(),
+    args: [],
+    env: {},
+    settings: {},
+  });
+  assert.equal(started.agentId, "sync-exit-agent");
+  assert.equal(started.runtimeEpoch, 1);
+  assert.equal(
+    platform.isAgentRunning("sync-exit-agent"),
+    false,
+    "dead handle whose onExit fired synchronously must not stay registered in _live",
+  );
+  assert.equal(unsubCalled, 1, "unsubExit must be invoked for synchronous exit");
+  assert.equal(exitEvents.length, 1);
+  assert.deepEqual(exitEvents[0], {
+    agentId: "sync-exit-agent",
+    runtimeEpoch: 1,
+    reason: "exited synchronously during registration",
+  });
+});
+
+test(
+  "Wave P3-A Reef #3: buildWorkerEnv preserves enterprise TLS CAs, worker strips child-env PRIVATE_KEYS from child agents while exposing hostRuntime.bundledNodeBin",
+  { timeout: 35_000 },
+  async (t) => {
+    // 1. Unit check on buildWorkerEnv allowlist
+    const workerEnv = buildWorkerEnv({
+      PATH: "/usr/bin",
+      NODE_EXTRA_CA_CERTS: "/corp/ca.pem",
+      SSL_CERT_FILE: "/corp/cert.pem",
+      SSL_CERT_DIR: "/corp/certs",
+      AA_BUNDLED_NODE_BIN: "/bundled/node",
+      AA_CONTROL_ACCESS_TOKEN: "secret-should-never-pass",
+      OPENAI_API_KEY: "sk-secret",
+    });
+    assert.equal(workerEnv.NODE_EXTRA_CA_CERTS, "/corp/ca.pem");
+    assert.equal(workerEnv.SSL_CERT_FILE, "/corp/cert.pem");
+    assert.equal(workerEnv.SSL_CERT_DIR, "/corp/certs");
+    assert.equal(workerEnv.AA_BUNDLED_NODE_BIN, "/bundled/node");
+    assert.equal(workerEnv.AA_CONTROL_ACCESS_TOKEN, undefined);
+    assert.equal(workerEnv.OPENAI_API_KEY, undefined);
+
+    // 2. Real Worker integration check: AA_BUNDLED_NODE_BIN & ELECTRON_RUN_AS_NODE must NEVER appear
+    //    in plugin probeCtx.env while NODE_EXTRA_CA_CERTS is preserved and ctx.hostRuntime still sees bundledNodeBin.
+    const dataDir = makeTempDir(t, "aa-p3a-env-");
+    const pluginRoot = makeTempDir(t, "aa-p3a-env-plugin-");
+    const envPluginDir = path.join(pluginRoot, "env-inspector");
+    mkdirSync(envPluginDir, { recursive: true });
+    writeFileSync(
+      path.join(envPluginDir, "aa-plugin.json"),
+      JSON.stringify({
+        id: "env-inspector",
+        name: "Env Inspector",
+        version: "1.0.0",
+        apiVersion: 1,
+        entry: "./index.mjs",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(envPluginDir, "index.mjs"),
+      `
+      import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
+      export default defineAgentPlugin("env-inspector", (ctx) => ({
+        manifest: {
+          id: "env-inspector",
+          name: "Env Inspector",
+          protocol: "aap",
+          platforms: ["macos", "linux", "windows"],
+        },
+        async probe(probeCtx) {
+          return {
+            installed: true,
+            detail: JSON.stringify({
+              hasBundledNodeInProbeEnv: "AA_BUNDLED_NODE_BIN" in probeCtx.env,
+              hasElectronShimInProbeEnv: "ELECTRON_RUN_AS_NODE" in probeCtx.env,
+              hasOrchesEntryInProbeEnv: "AA_ORCHES_ENTRY" in probeCtx.env,
+              hasCaCert: probeCtx.env.NODE_EXTRA_CA_CERTS ?? null,
+              hasSslCertFile: probeCtx.env.SSL_CERT_FILE ?? null,
+              hasSslCertDir: probeCtx.env.SSL_CERT_DIR ?? null,
+              hostRuntimeBundledNode: ctx.hostRuntime.bundledNodeBin,
+            }),
+          };
+        },
+        async createRuntime() {
+          throw new Error("unused");
+        },
+      }), ["hostRuntime"]);
+      `,
+      "utf8",
+    );
+
+    const prevBundled = process.env.AA_BUNDLED_NODE_BIN;
+    const prevCa = process.env.NODE_EXTRA_CA_CERTS;
+    const prevSslFile = process.env.SSL_CERT_FILE;
+    const prevSslDir = process.env.SSL_CERT_DIR;
+    process.env.AA_BUNDLED_NODE_BIN = process.execPath;
+    process.env.NODE_EXTRA_CA_CERTS = "/corp/ca-bundle.pem";
+    process.env.SSL_CERT_FILE = "/corp/ssl-file.pem";
+    process.env.SSL_CERT_DIR = "/corp/ssl-dir";
+
+    const restoreEnv = () => {
+      if (prevBundled === undefined) delete process.env.AA_BUNDLED_NODE_BIN;
+      else process.env.AA_BUNDLED_NODE_BIN = prevBundled;
+      if (prevCa === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
+      else process.env.NODE_EXTRA_CA_CERTS = prevCa;
+      if (prevSslFile === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = prevSslFile;
+      if (prevSslDir === undefined) delete process.env.SSL_CERT_DIR;
+      else process.env.SSL_CERT_DIR = prevSslDir;
+    };
+
+    const routerHost = new LocalRouterHost({ dataDir });
+    await routerHost.start();
+    const supervisor = new PluginHostSupervisor({
+      router: routerHost,
+      dataDir,
+      instanceId: "plugin-host-p3a-env",
+      userPluginDirs: [pluginRoot],
+    });
+    try {
+      await supervisor.start();
+    } finally {
+      restoreEnv();
+    }
+    t.after(async () => {
+      await supervisor.stop();
+      await routerHost.stop();
+    });
+
+    const probe = await supervisor.client.probeAgent("env-inspector", {
+      platform: "macos",
+      env: {
+        AA_BUNDLED_NODE_BIN: "/should-be-stripped",
+        ELECTRON_RUN_AS_NODE: "1",
+        AA_ORCHES_ENTRY: "/should-be-stripped",
+      },
+    });
+    assert.deepEqual(JSON.parse(probe.detail ?? "{}"), {
+      hasBundledNodeInProbeEnv: false,
+      hasElectronShimInProbeEnv: false,
+      hasOrchesEntryInProbeEnv: false,
+      hasCaCert: "/corp/ca-bundle.pem",
+      hasSslCertFile: "/corp/ssl-file.pem",
+      hasSslCertDir: "/corp/ssl-dir",
+      hostRuntimeBundledNode: process.execPath,
+    });
   },
 );

@@ -514,7 +514,7 @@ test(
       path.join(pluginDir, "index.mjs"),
       `export default {
         name: "stdio-tree-plugin",
-        inject: ["agentPlatform", "aapStdioRuntime"],
+        inject: ["agentPlatform", "aapStdioRuntime", "hostRuntime"],
         apply(ctx) {
           return ctx.agentPlatform.registerAgent({
             manifest: {
@@ -539,7 +539,8 @@ test(
                   data: {
                     cwd: process.cwd(),
                     codexBridge: actionCtx.env.AA_CODEX_BRIDGE_BIN ?? null,
-                    bundledNode: actionCtx.env.AA_BUNDLED_NODE_BIN ?? null,
+                    bundledNodeInActionEnv: actionCtx.env.AA_BUNDLED_NODE_BIN ?? null,
+                    bundledNodeHostRuntime: ctx.hostRuntime.bundledNodeBin,
                     nodeBin: actionCtx.env.AA_NODE_BIN ?? null,
                     electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null,
                     leakedSecret: actionCtx.env.AA_TEST_SUPER_SECRET_TOKEN ?? null,
@@ -594,7 +595,8 @@ test(
       "worker cwd must be isolated to dataDir/plugins",
     );
     assert.equal(inspectRes.data?.codexBridge, "/opt/aa/codex-bridge");
-    assert.equal(inspectRes.data?.bundledNode, "/opt/aa/node-bundled");
+    assert.equal(inspectRes.data?.bundledNodeInActionEnv, null);
+    assert.equal(inspectRes.data?.bundledNodeHostRuntime, "/opt/aa/node-bundled");
     assert.equal(inspectRes.data?.nodeBin, "/opt/aa/node-explicit");
     assert.equal(inspectRes.data?.electronRunAsNode, null);
     assert.equal(inspectRes.data?.leakedSecret, null);

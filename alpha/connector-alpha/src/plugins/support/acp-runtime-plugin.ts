@@ -19,6 +19,7 @@ import type {
 import {
   defaultProbeBinary,
   findProgram,
+  mergeBuiltInArgs,
   probeAgentVersion,
   resolveCompanionExecutable,
 } from "../../runtime/agents/agent-catalog.js";
@@ -110,7 +111,7 @@ export class AcpRuntimePluginService extends Service {
 
     if (opts.adapter && !explicitCmd) {
       spawnCommand = process.platform === "win32" ? "npx.cmd" : "npx";
-      spawnArgs = ["-y", opts.adapter, ...(opts.defaultArgs ?? []), ...launchCtx.args];
+      spawnArgs = mergeBuiltInArgs(["-y", opts.adapter, ...(opts.defaultArgs ?? [])], launchCtx.args);
       if (opts.programEnv && detectedPrimary) {
         mergedEnv[opts.programEnv] = detectedPrimary;
       }
@@ -122,7 +123,7 @@ export class AcpRuntimePluginService extends Service {
       };
       const companion = resolveCompanionExecutable(opts.serverPrograms, companionOptions);
       spawnCommand = companion ?? detectedPrimary ?? opts.serverPrograms[0]!;
-      spawnArgs = [...(opts.defaultArgs ?? []), ...launchCtx.args];
+      spawnArgs = mergeBuiltInArgs(opts.defaultArgs ?? [], launchCtx.args);
     } else {
       if (!detectedPrimary) {
         throw new AapError(
@@ -131,7 +132,7 @@ export class AcpRuntimePluginService extends Service {
         );
       }
       spawnCommand = detectedPrimary;
-      spawnArgs = [...(opts.defaultArgs ?? []), ...launchCtx.args];
+      spawnArgs = mergeBuiltInArgs(opts.defaultArgs ?? [], launchCtx.args);
     }
 
     const rpc = AcpJsonRpcConnection.spawn(spawnCommand, spawnArgs, {

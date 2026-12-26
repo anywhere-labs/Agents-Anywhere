@@ -1,17 +1,32 @@
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
 import { createBuiltinAcpPlugins } from "./acp-family.js";
+import { createBuiltinAntigravityPlugin } from "./antigravity-plugin.js";
 import { createBuiltinClaudePlugin } from "./claude-plugin.js";
+import { createBuiltinCodexPlugin } from "./codex-plugin.js";
+import { createBuiltinDshPlugin } from "./dsh-plugin.js";
 import { createBuiltinPiPlugin } from "./pi-plugin.js";
+import { createBuiltinWorkBuddyPlugin } from "./workbuddy-plugin.js";
 
 export * from "./agent-marks.js";
 export * from "./acp-family.js";
+export * from "./antigravity-plugin.js";
 export * from "./claude-plugin.js";
+export * from "./codex-plugin.js";
+export * from "./dsh-plugin.js";
 export * from "./pi-plugin.js";
+export * from "./workbuddy-plugin.js";
 
-/** Returns the Wave P2 pre-installed built-in Agent Cordis plugins (15 plugins: Claude, Pi, + 13 ACP). */
+/**
+ * Returns all 19 pre-installed built-in Agent Cordis plugins
+ * (6 native AAP/dual plugins: Claude, Codex, Antigravity, DSH, WorkBuddy, Pi + 13 ACP plugins).
+ */
 export function createDefaultBuiltinPlugins(): BuiltinPluginPackage[] {
   return [
     createBuiltinClaudePlugin(),
+    createBuiltinCodexPlugin(),
+    createBuiltinAntigravityPlugin(),
+    createBuiltinDshPlugin(),
+    createBuiltinWorkBuddyPlugin(),
     createBuiltinPiPlugin(),
     ...createBuiltinAcpPlugins(),
   ];

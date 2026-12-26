@@ -8,10 +8,14 @@ import type { Mesh } from "meshcall";
 
 import { PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
 import type {
+  AgentAuthCheckResult,
+  AgentBeforeUpdateResult,
   AgentLaunchMode,
   AgentPluginManifest,
   AgentProbeContext,
   AgentProbeResult,
+  AgentSignOutResult,
+  AgentUpdateCheckResult,
   AgentUsageSnapshot,
   InitialAgentCatalog,
   McpConfigDiffEntry,
@@ -29,8 +33,10 @@ import type {
   AgentConfigInspection,
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
+import type { AgentInstallMethod, AgentPlatform } from "../runtime/agents/agent-catalog.js";
 import {
   createRemoteAapHandler,
+  rehydrateEncodedAapError,
   type AapStreamMethod,
   type AapUnaryMethod,
   type RemoteAapHandlerOptions,
@@ -55,6 +61,24 @@ export class PluginRuntimeClient {
       ...(typeof timeoutMs === "number" && timeoutMs > 0 ? { timeoutMs } : {}),
       ...(signal ? { signal } : {}),
     };
+  }
+
+  private async _call<TReq, TRes>(
+    method: string,
+    params: TReq,
+    timeoutMs?: number | null,
+    signal?: AbortSignal,
+  ): Promise<TRes> {
+    try {
+      return await this._getMesh().unary<TReq, TRes>(
+        PLUGIN_RUNTIME_SERVICE,
+        method,
+        params,
+        this._opts(timeoutMs, signal),
+      );
+    } catch (err) {
+      rehydrateEncodedAapError(err);
+    }
   }
 
   async setBaseEnv(env: Record<string, string>, timeoutMs = 5_000): Promise<void> {
@@ -127,17 +151,150 @@ export class PluginRuntimeClient {
     for (const [k, v] of Object.entries(ctx.env)) {
       if (v !== undefined) env[k] = v;
     }
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: AgentProbeResult }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: AgentProbeResult }>(
       "probe_agent",
       {
         agent_id: agentId,
         platform: ctx.platform,
         env,
         ...(ctx.customCommand !== undefined ? { custom_command: ctx.customCommand } : {}),
+        ...(ctx.args !== undefined ? { args: [...ctx.args] } : {}),
         ...(ctx.settings !== undefined ? { settings: ctx.settings } : {}),
       },
-      this._opts(timeoutMs),
+      timeoutMs,
+    );
+    return res.payload;
+  }
+
+  async resolveStartupTimeout(
+    agentId: string,
+    defaultMs: number,
+    opts: { args?: readonly string[]; env?: Record<string, string> } = {},
+    timeoutMs = 5_000,
+  ): Promise<number> {
+    const res = await this._call<Record<string, unknown>, { timeout_ms: number }>(
+      "resolve_startup_timeout",
+      {
+        agent_id: agentId,
+        default_ms: defaultMs,
+        ...(opts.args !== undefined ? { args: [...opts.args] } : {}),
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
+      },
+      timeoutMs,
+    );
+    return res.timeout_ms;
+  }
+
+  async checkAuthStatus(
+    agentId: string,
+    opts: {
+      installed?: boolean;
+      program?: string | null;
+      env?: Record<string, string>;
+      settings?: Record<string, unknown>;
+      activeProvider?: { name: string; hasKey: boolean; official: boolean } | null;
+      runtimeDescriptor?: Record<string, unknown>;
+      signal?: AbortSignal;
+    } = {},
+    timeoutMs = 15_000,
+  ): Promise<AgentAuthCheckResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentAuthCheckResult }>(
+      "check_auth_status",
+      {
+        agent_id: agentId,
+        ...(opts.installed !== undefined ? { installed: opts.installed } : {}),
+        ...(opts.program !== undefined ? { program: opts.program } : {}),
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
+        ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
+        ...(opts.activeProvider !== undefined ? { active_provider: opts.activeProvider } : {}),
+        ...(opts.runtimeDescriptor !== undefined ? { runtime_descriptor: opts.runtimeDescriptor } : {}),
+      },
+      timeoutMs,
+      opts.signal,
+    );
+    return res.payload;
+  }
+
+  async signOutAgent(
+    agentId: string,
+    opts: {
+      program?: string | null;
+      env?: Record<string, string>;
+      settings?: Record<string, unknown>;
+      signal?: AbortSignal;
+    } = {},
+    timeoutMs = 20_000,
+  ): Promise<AgentSignOutResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentSignOutResult }>(
+      "sign_out_agent",
+      {
+        agent_id: agentId,
+        ...(opts.program !== undefined ? { program: opts.program } : {}),
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
+        ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
+      },
+      timeoutMs,
+      opts.signal,
+    );
+    return res.payload;
+  }
+
+  async checkAgentUpdate(
+    agentId: string,
+    opts: {
+      platform?: AgentPlatform;
+      env?: Record<string, string>;
+      program?: string | null;
+      currentVersion?: string | null;
+      availableMethods?: readonly { id: AgentInstallMethod["id"]; command: string; available: boolean }[];
+      externalNpmAvailable?: boolean;
+      settings?: Record<string, unknown>;
+      signal?: AbortSignal;
+    } = {},
+    timeoutMs = 20_000,
+  ): Promise<AgentUpdateCheckResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentUpdateCheckResult }>(
+      "check_agent_update",
+      {
+        agent_id: agentId,
+        ...(opts.platform !== undefined ? { platform: opts.platform } : {}),
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
+        ...(opts.program !== undefined ? { program: opts.program } : {}),
+        ...(opts.currentVersion !== undefined ? { current_version: opts.currentVersion } : {}),
+        ...(opts.availableMethods !== undefined ? { available_methods: [...opts.availableMethods] } : {}),
+        ...(opts.externalNpmAvailable !== undefined ? { external_npm_available: opts.externalNpmAvailable } : {}),
+        ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
+      },
+      timeoutMs,
+      opts.signal,
+    );
+    return res.payload;
+  }
+
+  async prepareAgentUpdate(
+    agentId: string,
+    opts: {
+      platform?: AgentPlatform;
+      env?: Record<string, string>;
+      program?: string | null;
+      settings?: Record<string, unknown>;
+      execute?: boolean;
+      signal?: AbortSignal;
+    } = {},
+    timeoutMs = 15_000,
+  ): Promise<AgentBeforeUpdateResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentBeforeUpdateResult }>(
+      "prepare_agent_update",
+      {
+        agent_id: agentId,
+        ...(opts.platform !== undefined ? { platform: opts.platform } : {}),
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
+        ...(opts.program !== undefined ? { program: opts.program } : {}),
+        ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
+        ...(opts.execute !== undefined ? { execute: opts.execute } : {}),
+      },
+      timeoutMs,
+      opts.signal,
     );
     return res.payload;
   }
@@ -158,11 +315,10 @@ export class PluginRuntimeClient {
     },
     timeoutMs: number | null = null,
   ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
-    return this._getMesh().unary<
+    return this._call<
       Record<string, unknown>,
       { agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }
     >(
-      PLUGIN_RUNTIME_SERVICE,
       "start_agent",
       {
         agent_id: params.agentId,
@@ -178,7 +334,8 @@ export class PluginRuntimeClient {
           : {}),
         ...(params.sessionHints !== undefined ? { session_hints: params.sessionHints } : {}),
       },
-      this._opts(timeoutMs, params.signal),
+      timeoutMs,
+      params.signal,
     );
   }
 
@@ -190,24 +347,22 @@ export class PluginRuntimeClient {
     },
     timeoutMs = 15_000,
   ): Promise<{ restart_required: boolean }> {
-    return this._getMesh().unary<Record<string, unknown>, { restart_required: boolean }>(
-      PLUGIN_RUNTIME_SERVICE,
+    return this._call<Record<string, unknown>, { restart_required: boolean }>(
       "update_agent_runtime",
       {
         agent_id: params.agentId,
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
         ...(params.hintsPatch !== undefined ? { hints_patch: params.hintsPatch } : {}),
       },
-      this._opts(timeoutMs),
+      timeoutMs,
     );
   }
 
   async stopAgent(agentId: string, timeoutMs = 15_000): Promise<void> {
-    await this._getMesh().unary<{ agent_id: string }, { ok: boolean }>(
-      PLUGIN_RUNTIME_SERVICE,
+    await this._call<{ agent_id: string }, { ok: boolean }>(
       "stop_agent",
       { agent_id: agentId },
-      this._opts(timeoutMs),
+      timeoutMs,
     );
   }
 
@@ -216,11 +371,10 @@ export class PluginRuntimeClient {
     opts: { env?: Record<string, string>; settings?: Record<string, unknown> } = {},
     timeoutMs = 15_000,
   ): Promise<PluginAddonStatus | null> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: PluginAddonStatus | null }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: PluginAddonStatus | null }>(
       "get_addon_status",
       { agent_id: agentId, ...(opts.env ? { env: opts.env } : {}), ...(opts.settings ? { settings: opts.settings } : {}) },
-      this._opts(timeoutMs),
+      timeoutMs,
     );
     return res.payload;
   }
@@ -236,8 +390,7 @@ export class PluginRuntimeClient {
     } = {},
     timeoutMs = 60_000,
   ): Promise<PluginActionResult> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: PluginActionResult }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: PluginActionResult }>(
       "invoke_action",
       {
         agent_id: agentId,
@@ -246,7 +399,8 @@ export class PluginRuntimeClient {
         ...(opts.env ? { env: opts.env } : {}),
         ...(opts.settings ? { settings: opts.settings } : {}),
       },
-      this._opts(timeoutMs, opts.signal),
+      timeoutMs,
+      opts.signal,
     );
     return res.payload;
   }
@@ -254,10 +408,9 @@ export class PluginRuntimeClient {
   async readUsage(
     agentId: string,
     opts: { env?: Record<string, string>; program?: string | null; refresh?: boolean } = {},
-    timeoutMs = 20_000,
+    timeoutMs = 50_000,
   ): Promise<AgentUsageSnapshot> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: AgentUsageSnapshot }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: AgentUsageSnapshot }>(
       "read_usage",
       {
         agent_id: agentId,
@@ -265,17 +418,15 @@ export class PluginRuntimeClient {
         ...(opts.program !== undefined ? { program: opts.program } : {}),
         ...(opts.refresh !== undefined ? { refresh: opts.refresh } : {}),
       },
-      this._opts(timeoutMs),
+      timeoutMs,
     );
     return res.payload;
   }
 
   async inspectConfig(agentId: string, env: Record<string, string> = {}): Promise<AgentConfigInspection> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: AgentConfigInspection }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigInspection }>(
       "inspect_config",
       { agent_id: agentId, env },
-      this._opts(),
     );
     return res.payload;
   }
@@ -285,11 +436,9 @@ export class PluginRuntimeClient {
     input: AgentConfigApplyInput,
     env: Record<string, string> = {},
   ): Promise<AgentConfigDiffResult> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: AgentConfigDiffResult }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigDiffResult }>(
       "diff_config",
       { agent_id: agentId, input: input as unknown as Record<string, unknown>, env },
-      this._opts(),
     );
     return res.payload;
   }
@@ -299,21 +448,17 @@ export class PluginRuntimeClient {
     input: AgentConfigApplyInput,
     env: Record<string, string> = {},
   ): Promise<AgentConfigApplyResult> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: AgentConfigApplyResult }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigApplyResult }>(
       "apply_config",
       { agent_id: agentId, input: input as unknown as Record<string, unknown>, env },
-      this._opts(),
     );
     return res.payload;
   }
 
   async restoreConfig(agentId: string, env: Record<string, string> = {}): Promise<AgentConfigRestoreResult> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: AgentConfigRestoreResult }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigRestoreResult }>(
       "restore_config",
       { agent_id: agentId, env },
-      this._opts(),
     );
     return res.payload;
   }
@@ -323,14 +468,12 @@ export class PluginRuntimeClient {
     scope: McpScopeKind,
     opts: { cwd?: string; env?: Record<string, string> } = {},
   ): Promise<readonly McpServerConfigEntry[]> {
-    const res = await this._getMesh().unary<
+    const res = await this._call<
       Record<string, unknown>,
       { payload: readonly McpServerConfigEntry[] }
     >(
-      PLUGIN_RUNTIME_SERVICE,
       "list_mcp",
       { agent_id: agentId, scope, ...(opts.cwd ? { cwd: opts.cwd } : {}), ...(opts.env ? { env: opts.env } : {}) },
-      this._opts(),
     );
     return res.payload;
   }
@@ -341,11 +484,10 @@ export class PluginRuntimeClient {
     scope: McpScopeKind,
     opts: { cwd?: string; env?: Record<string, string> } = {},
   ): Promise<readonly McpConfigDiffEntry[]> {
-    const res = await this._getMesh().unary<
+    const res = await this._call<
       Record<string, unknown>,
       { payload: readonly McpConfigDiffEntry[] }
     >(
-      PLUGIN_RUNTIME_SERVICE,
       "diff_mcp",
       {
         agent_id: agentId,
@@ -354,7 +496,6 @@ export class PluginRuntimeClient {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
         ...(opts.env ? { env: opts.env } : {}),
       },
-      this._opts(),
     );
     return res.payload;
   }
@@ -365,11 +506,10 @@ export class PluginRuntimeClient {
     scope: McpScopeKind,
     opts: { cwd?: string; env?: Record<string, string> } = {},
   ): Promise<{ ok: boolean; changed: number }> {
-    const res = await this._getMesh().unary<
+    const res = await this._call<
       Record<string, unknown>,
       { payload: { ok: boolean; changed: number } }
     >(
-      PLUGIN_RUNTIME_SERVICE,
       "apply_mcp",
       {
         agent_id: agentId,
@@ -378,7 +518,6 @@ export class PluginRuntimeClient {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
         ...(opts.env ? { env: opts.env } : {}),
       },
-      this._opts(),
     );
     return res.payload;
   }
@@ -389,8 +528,7 @@ export class PluginRuntimeClient {
     scope: McpScopeKind,
     opts: { cwd?: string; env?: Record<string, string> } = {},
   ): Promise<{ ok: boolean }> {
-    const res = await this._getMesh().unary<Record<string, unknown>, { payload: { ok: boolean } }>(
-      PLUGIN_RUNTIME_SERVICE,
+    const res = await this._call<Record<string, unknown>, { payload: { ok: boolean } }>(
       "remove_mcp",
       {
         agent_id: agentId,
@@ -399,7 +537,6 @@ export class PluginRuntimeClient {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
         ...(opts.env ? { env: opts.env } : {}),
       },
-      this._opts(),
     );
     return res.payload;
   }

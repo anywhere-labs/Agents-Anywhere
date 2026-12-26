@@ -92,6 +92,35 @@ test("Wave P1 icon-compiler: compiles monochrome SVG primitives and rejects mali
     IconValidationError,
   );
 
+  // Wave P3-A reef #4: top-level <symbol>/<pattern>/<marker>/<linearGradient>/<radialGradient>/<filter>
+  // must also be stripped before shape compilation while still running security checks first.
+  const complexNonRenderedSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    <symbol id="sym0"><rect x="0" y="0" width="24" height="24"/></symbol>
+    <pattern id="pat0" width="4" height="4"><circle cx="2" cy="2" r="2"/></pattern>
+    <marker id="mk0"><path d="M0 0L10 5L0 10Z"/></marker>
+    <linearGradient id="lg0"><stop offset="0%"/></linearGradient>
+    <radialGradient id="rg0"/>
+    <filter id="f0"><feGaussianBlur stdDeviation="1"/></filter>
+    <path d="M6 6H18V18H6Z"/>
+  </svg>`;
+  const compiledComplex = compileSvgToAgentMark(complexNonRenderedSvg);
+  assert.deepEqual(compiledComplex.mark.shapes, ["M6 6H18V18H6Z"]);
+
+  assert.throws(
+    () =>
+      compileSvgToAgentMark(
+        '<svg viewBox="0 0 24 24"><symbol><script>alert(1)</script></symbol><path d="M1 1L2 2"/></svg>',
+      ),
+    IconValidationError,
+  );
+  assert.throws(
+    () =>
+      compileSvgToAgentMark(
+        '<svg viewBox="0 0 24 24"><filter><foreignObject><div>x</div></foreignObject></filter><path d="M1 1L2 2"/></svg>',
+      ),
+    IconValidationError,
+  );
+
   // Lucide / Tabler stroke icons inherit <g fill="none" stroke="..." stroke-width="..." stroke-linecap="..." stroke-linejoin="...">
   const lucideSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
     <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

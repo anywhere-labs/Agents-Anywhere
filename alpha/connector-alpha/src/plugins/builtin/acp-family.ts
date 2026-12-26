@@ -18,6 +18,7 @@ import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
 import { AGENT_CATALOG, type CatalogAgent } from "../../runtime/agents/agent-catalog.js";
 import type { AcpRuntimePluginService } from "../support/acp-runtime-plugin.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
+import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 
 const ALIASES_BY_AGENT: Readonly<Record<string, readonly string[]>> = {
@@ -25,6 +26,16 @@ const ALIASES_BY_AGENT: Readonly<Record<string, readonly string[]>> = {
   minimax: ["mcode"],
   omp: ["oh-my-pi", "ohmypi"],
   qoder: ["qodercli", "qoder-cli"],
+};
+
+const SKILL_DIRS_BY_AGENT: Readonly<Record<string, readonly string[]>> = {
+  cursor: ["~/.cursor/skills"],
+  opencode: ["~/.config/opencode/skills"],
+  qwen: ["~/.qwen/skills"],
+  codebuddy: ["~/.codebuddy/skills"],
+  omp: ["~/.omp/agent/skills"],
+  kimi: ["~/.kimi-code/skills"],
+  copilot: ["~/.copilot/skills"],
 };
 
 function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
@@ -45,7 +56,10 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
     (ctx: Context): AgentPluginDefinition => {
       const acp = (ctx as Context & { acpRuntime: AcpRuntimePluginService }).acpRuntime;
       const configFs = (ctx as Context & { configFs: ConfigUtilsPluginService }).configFs;
+      const updateUtils = (ctx as Context & { updateUtils: UpdateUtilsPluginService }).updateUtils;
       const configDriver = configFs.createConfigFacet(catalogEntry.id);
+      const ops = updateUtils.createOpsFacet(catalogEntry);
+      const auth = updateUtils.createAuthFacet(catalogEntry);
 
       const platforms = new Set<"macos" | "linux" | "windows">();
       for (const method of catalogEntry.install) {
@@ -67,11 +81,16 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
           ...(ALIASES_BY_AGENT[catalogEntry.id] ? { aliases: ALIASES_BY_AGENT[catalogEntry.id] } : {}),
           ...(mark ? { icon: mark } : {}),
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
+          ...(SKILL_DIRS_BY_AGENT[catalogEntry.id] ? { skillDirs: SKILL_DIRS_BY_AGENT[catalogEntry.id] } : {}),
+          lifecycleHints: {
+            probeDependsOn: ["command", "env"],
+          },
           capabilities: {
             supportsArgs: catalogEntry.supportsArgs ?? true,
             supportsLogin: Boolean(catalogEntry.login?.length),
             supportsLogout: Boolean(catalogEntry.logout?.length),
             supportsInstall: catalogEntry.install.length > 0,
+            supportsUpdate: updateUtils.supportsUpdateCheck(catalogEntry.id),
             supportsConfig: Boolean(configDriver),
           },
         },
@@ -97,21 +116,12 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
               ? { acpPreferredVersion: catalogEntry.acpPreferredVersion }
               : {}),
           }),
-        ...(catalogEntry.install.length > 0
-          ? { ops: { installMethods: catalogEntry.install } }
-          : {}),
-        ...(catalogEntry.login || catalogEntry.logout
-          ? {
-              auth: {
-                ...(catalogEntry.login ? { loginArgs: catalogEntry.login } : {}),
-                ...(catalogEntry.logout ? { logoutArgs: catalogEntry.logout } : {}),
-              },
-            }
-          : {}),
+        ops,
+        auth,
         ...(configDriver ? { configDriver } : {}),
       };
     },
-    ["acpRuntime", "configFs"],
+    ["acpRuntime", "configFs", "updateUtils"],
   );
 
   return {

@@ -1,7 +1,8 @@
 /**
  * `ConfigUtilsPluginService` (`"configFs"`): pre-installed support Cordis service
  * inside the isolated Agent Plugin Host providing atomic `0600` native configuration
- * drivers, backups, and model-gateway profile apply helpers.
+ * drivers, backups, provider-format / CC Switch capability metadata, and model-gateway
+ * profile apply helpers.
  */
 
 import { Context, Service } from "cordis";
@@ -11,6 +12,12 @@ import {
   AgentConfigEngine,
   getAgentConfigDriver,
 } from "../../runtime/agent-config/index.js";
+import {
+  ccSwitchAppOf,
+  providerCapabilitiesForApp,
+  type CcSwitchApp,
+  type ProviderAppCapabilities,
+} from "../../runtime/agents/provider-formats.js";
 
 export interface ConfigUtilsPluginConfig {
   readonly dataDir: string;
@@ -27,14 +34,27 @@ export class ConfigUtilsPluginService extends Service {
     this._dataDir = config.dataDir;
   }
 
+  /** Return CC Switch `app_type` alias for `agentId` if applicable. */
+  ccSwitchAppOf(agentId: string): CcSwitchApp | undefined {
+    return ccSwitchAppOf(agentId);
+  }
+
+  /** Return canonical provider-format capabilities metadata for `agentId` if managed. */
+  getProviderCapabilities(agentId: string): ProviderAppCapabilities | undefined {
+    const app = ccSwitchAppOf(agentId);
+    return app ? providerCapabilitiesForApp(app) : undefined;
+  }
+
   /**
    * Build a standard `AgentConfigFacet` backed by `AgentConfigEngine` and the agent's
-   * native file driver (atomic 0600 writes + immutable first-takeover backup).
+   * native file driver (atomic 0600 writes + immutable first-takeover backup + CC Switch metadata).
    */
   createConfigFacet(agentId: string): AgentConfigFacet | undefined {
     const driver = getAgentConfigDriver(agentId);
     if (!driver) return undefined;
     const supportedFormats = [...driver.capabilities.supportedFormats];
+    const ccApp = ccSwitchAppOf(agentId);
+    const ccCaps = ccApp ? providerCapabilitiesForApp(ccApp) : undefined;
 
     const engineFor = (env: NodeJS.ProcessEnv) =>
       new AgentConfigEngine({
@@ -44,6 +64,11 @@ export class ConfigUtilsPluginService extends Service {
 
     return {
       supportedFormats,
+      defaultFormat: driver.capabilities.defaultFormat,
+      supportsMultiModel: driver.capabilities.supportsMultiModel,
+      requiresModel: driver.capabilities.requiresModel,
+      ccSwitchAppType: ccApp ?? null,
+      ccSwitchCompatible: ccCaps?.ccSwitchCompatible ?? false,
       inspect: async ({ env }) => engineFor(env).inspect(agentId),
       diff: async (input, { env }) => engineFor(env).diff(agentId, input),
       apply: async (input, { env }) => engineFor(env).apply(agentId, input),
