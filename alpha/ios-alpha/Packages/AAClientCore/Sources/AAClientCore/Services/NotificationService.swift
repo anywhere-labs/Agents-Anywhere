@@ -147,6 +147,7 @@ public struct LiveActivitySyncState: Sendable, Equatable {
     public let primaryPhase: String?
     public let keepForegroundNotification: Bool
     public let hasActiveTerminal: Bool
+    public let explicitInteractionAlerts: [LiveActivityExplicitInteractionAlert]
 
     public init(
         enabled: Bool = true,
@@ -155,7 +156,8 @@ public struct LiveActivitySyncState: Sendable, Equatable {
         primarySessionID: String? = nil,
         primaryPhase: String? = nil,
         keepForegroundNotification: Bool = false,
-        hasActiveTerminal: Bool = false
+        hasActiveTerminal: Bool = false,
+        explicitInteractionAlerts: [LiveActivityExplicitInteractionAlert] = []
     ) {
         self.enabled = enabled
         self.activeSessionCount = activeSessionCount
@@ -164,6 +166,7 @@ public struct LiveActivitySyncState: Sendable, Equatable {
         self.primaryPhase = primaryPhase
         self.keepForegroundNotification = keepForegroundNotification
         self.hasActiveTerminal = hasActiveTerminal
+        self.explicitInteractionAlerts = explicitInteractionAlerts
     }
 }
 

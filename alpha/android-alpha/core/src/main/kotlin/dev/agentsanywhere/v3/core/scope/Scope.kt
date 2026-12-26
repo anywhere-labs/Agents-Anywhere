@@ -235,11 +235,12 @@ private class InternalCleanupRunner(
     private val lock = Any()
     private val primaryScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher)
     private var retired: Boolean = false
+    private val activePrimaryJobs = LinkedHashSet<Job>()
     private var postDisposeScope: CoroutineScope? = null
     private val activeLateJobs = LinkedHashSet<Job>()
 
     val isActive: Boolean
-        get() = primaryScope.isActive
+        get() = synchronized(lock) { !retired && primaryScope.isActive }
 
     val activeLateCleanupCount: Int
         get() = synchronized(lock) { activeLateJobs.size }
@@ -248,49 +249,81 @@ private class InternalCleanupRunner(
         get() = synchronized(lock) { postDisposeScope?.isActive == true }
 
     fun retire() {
-        synchronized(lock) { retired = true }
-        primaryScope.cancel()
+        val shouldCancelPrimaryNow: Boolean = synchronized(lock) {
+            if (retired) return
+            retired = true
+            activePrimaryJobs.isEmpty()
+        }
+        if (shouldCancelPrimaryNow) {
+            primaryScope.cancel()
+        }
     }
 
     fun launch(block: suspend CoroutineScope.() -> Unit): Job {
-        val lateScope: CoroutineScope? = synchronized(lock) {
+        val jobToStart: Job = synchronized(lock) {
             if (!retired && primaryScope.isActive) {
-                null
-            } else {
-                postDisposeScope?.takeIf { it.isActive }
-                    ?: CoroutineScope(SupervisorJob() + dispatcher).also { postDisposeScope = it }
-            }
-        }
-        if (lateScope == null) {
-            return primaryScope.launch(block = block)
-        }
-        lateinit var trackedJob: Job
-        trackedJob = lateScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                withContext(NonCancellable) { block() }
-            } finally {
-                val scopeToClose: CoroutineScope? = synchronized(lock) {
-                    activeLateJobs.remove(trackedJob)
-                    if (activeLateJobs.isEmpty() && postDisposeScope === lateScope) {
-                        postDisposeScope = null
-                        lateScope
-                    } else {
-                        null
+                lateinit var job: Job
+                job = primaryScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        withContext(NonCancellable) { block() }
+                    } finally {
+                        completePrimaryJob(job)
                     }
                 }
-                scopeToClose?.cancel()
+                activePrimaryJobs.add(job)
+                job.invokeOnCompletion { completePrimaryJob(job) }
+                job
+            } else {
+                val lateScope = postDisposeScope?.takeIf { it.isActive }
+                    ?: CoroutineScope(SupervisorJob() + dispatcher).also { postDisposeScope = it }
+                lateinit var job: Job
+                job = lateScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        withContext(NonCancellable) { block() }
+                    } finally {
+                        completeLateJob(job, lateScope)
+                    }
+                }
+                activeLateJobs.add(job)
+                job.invokeOnCompletion { completeLateJob(job, lateScope) }
+                job
             }
         }
-        synchronized(lock) {
-            activeLateJobs.add(trackedJob)
+        jobToStart.start()
+        return jobToStart
+    }
+
+    private fun completePrimaryJob(job: Job) {
+        val shouldCancelPrimary: Boolean = synchronized(lock) {
+            if (!activePrimaryJobs.remove(job)) return
+            retired && activePrimaryJobs.isEmpty()
         }
-        trackedJob.start()
-        return trackedJob
+        if (shouldCancelPrimary) {
+            primaryScope.cancel()
+        }
+    }
+
+    private fun completeLateJob(job: Job, lateScope: CoroutineScope) {
+        val scopeToClose: CoroutineScope? = synchronized(lock) {
+            if (!activeLateJobs.remove(job)) return
+            if (activeLateJobs.isEmpty() && postDisposeScope === lateScope) {
+                postDisposeScope = null
+                lateScope
+            } else {
+                null
+            }
+        }
+        scopeToClose?.cancel()
     }
 
     suspend fun awaitLateCleanups() {
         while (true) {
-            val snapshot = synchronized(lock) { activeLateJobs.toList() }
+            val snapshot = synchronized(lock) {
+                val out = ArrayList<Job>(activeLateJobs.size + if (retired) activePrimaryJobs.size else 0)
+                if (retired) out.addAll(activePrimaryJobs)
+                out.addAll(activeLateJobs)
+                out
+            }
             if (snapshot.isEmpty()) break
             for (j in snapshot) j.join()
         }
@@ -652,10 +685,10 @@ public class Scope private constructor(
                 parent?.detachChild(this@Scope)
             }
         } finally {
-            deferred.complete(Unit)
             if (parent == null) {
                 internalRunner.retire()
             }
+            deferred.complete(Unit)
         }
     }
 

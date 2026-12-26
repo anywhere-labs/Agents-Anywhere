@@ -951,10 +951,16 @@ struct ArchitectureRatchetTests {
             {
                 observedAppModelMount = true
             }
-            if rel == "AgentsAnywhere/App/AppModel+Notifications.swift" &&
-                stripped.contains("PeripheralKeys.notification")
-            {
-                observedNotificationsExtension = true
+            if rel == "AgentsAnywhere/App/AppModel+Notifications.swift" {
+                if stripped.contains("PeripheralKeys.notification") &&
+                    stripped.contains("notifService.syncLiveActivity(") &&
+                    stripped.contains("notifService.dismissLiveActivity(")
+                {
+                    observedNotificationsExtension = true
+                }
+                if stripped.contains("Task {") {
+                    violations.append("\(rel): forbidden unmanaged `Task {` — bind notification tasks to appScope.launch / launchMainActor")
+                }
             }
             if rel == "AgentsAnywhere/App/AppModel+AccountLifecycle.swift" &&
                 stripped.contains("PeripheralKeys.notification")

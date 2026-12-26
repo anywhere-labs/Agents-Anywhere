@@ -161,8 +161,14 @@ class AndroidNotificationService(
     }
 
     override suspend fun syncLiveActivity(state: LiveActivitySyncState): LiveActivitySyncResult {
+        if (!state.enabled) {
+            return dismissLiveActivity(
+                keepForegroundNotification = state.keepForegroundNotification,
+                hasActiveTerminal = state.hasActiveTerminal,
+            )
+        }
         val multi = state.multiState ?: return LiveActivitySyncResult.Unsupported
-        if (multi.isEmpty || !state.enabled) {
+        if (multi.isEmpty) {
             return dismissLiveActivity(
                 keepForegroundNotification = state.keepForegroundNotification,
                 hasActiveTerminal = state.hasActiveTerminal,

@@ -331,7 +331,9 @@ extension AppModel {
         self.lastPublishedBadgeCount = nil
         self.hasRecordedPushTelemetryThisSession = false
         let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
-        Task { await notifService.setBadgeCount(0) }
+        _ = try? appScope.launch {
+            await notifService.setBadgeCount(0)
+        }
         self.destination = .newSession()
         self.devicesLoaded = false
         self.devicesError = nil

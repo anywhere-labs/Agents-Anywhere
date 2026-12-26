@@ -695,9 +695,6 @@ final class AppModel {
             deviceLabel: UIDevice.current.name
         )
         let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
-        if let iosNotificationDriver = activeNotificationService as? IOSNotificationService {
-            iosNotificationDriver.attachLiveActivity(liveActivity)
-        }
         let telemetry = Self.makeTelemetryReporter(ownerScope: appScope, auth: auth, config: localConfigService, clock: clock)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfigService)
@@ -779,18 +776,13 @@ final class AppModel {
         self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
         let weakBox = WeakAppModelBox(self)
-        _ = activeNotificationService.watchPushToken(scope: appScope) { update in
-            Task { @MainActor in
-                guard let model = weakBox.value, !model.appScope.isDisposed else { return }
-                switch update.provider {
-                case .apns:
-                    await model.handleAPNsHexToken(update.token)
-                case .jpush:
-                    await model.handleJPushRegistrationID(update.token)
-                case .hmsPush, .fcm, .custom:
-                    break
-                }
+        if let iosNotificationDriver = activeNotificationService as? IOSNotificationService {
+            iosNotificationDriver.attachLiveActivity(liveActivity) {
+                weakBox.value?.performLiveActivityCoordinatorSync(explicitInteractionAlerts: $0.explicitInteractionAlerts)
             }
+        }
+        _ = activeNotificationService.watchPushToken(scope: appScope) { update in
+            _ = try? appScope.launchMainActor { await weakBox.value?.handlePushTokenUpdate(update) }
         }
         localConfigService.watchGroup(IOSConfigKeys.chromePrefWatchKeys, scope: appScope) { _ in
             if Thread.isMainThread {

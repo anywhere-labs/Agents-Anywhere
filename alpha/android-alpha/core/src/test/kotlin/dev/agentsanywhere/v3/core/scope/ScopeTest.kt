@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.core.scope
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -10,7 +11,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -568,5 +571,66 @@ class ScopeTest {
         assertEquals(0, root.activeLateCleanupCountForTest, "Zero lingering late cleanup jobs allowed")
         assertFalse(root.hasActivePostDisposeScopeForTest, "Bounded post-dispose scope must cancel & release once drained")
         assertFalse(root.isInternalRunnerActiveForTest)
+    }
+
+    @Test
+    fun `18 concurrent late effects racing with root dispose and retirement all run once with zero leaks`() = runBlocking {
+        // Hammer both InternalCleanupRunner concurrency races on real multi-threaded Dispatchers.Default:
+        // - Race A: concurrent late effects competing with postDisposeScope self-closing;
+        // - Race B: effects arriving right as root dispose() calls internalRunner.retire().
+        val rounds = 20
+        val concurrentEffectsPerRound = 40
+        for (round in 0 until rounds) {
+            val root = Scope.root("race-root-$round", dispatcher = Dispatchers.Default)
+            val perEffectRuns = Array(concurrentEffectsPerRound) { AtomicInteger(0) }
+            val startGate = CountDownLatch(1)
+            val readyLatch = CountDownLatch(concurrentEffectsPerRound + 1)
+            val workers = ArrayList<Thread>(concurrentEffectsPerRound + 1)
+
+            // Disposer thread racing simultaneously with effect registrations.
+            workers.add(
+                Thread {
+                    readyLatch.countDown()
+                    startGate.await()
+                    runBlocking { root.dispose() }
+                },
+            )
+
+            // 40 concurrent threads registering effects before, during, and after root.dispose()/retire().
+            for (i in 0 until concurrentEffectsPerRound) {
+                workers.add(
+                    Thread {
+                        readyLatch.countDown()
+                        startGate.await()
+                        if (i % 2 == 1) Thread.yield()
+                        root.effect {
+                            perEffectRuns[i].incrementAndGet()
+                        }
+                    },
+                )
+            }
+
+            for (t in workers) t.start()
+            readyLatch.await()
+            startGate.countDown()
+            for (t in workers) t.join()
+
+            // Await full disposal + all tracked primary/late cleanups (bounded — must never hang).
+            root.dispose()
+            withTimeout(10_000L) {
+                root.awaitLateCleanupsForTest()
+            }
+
+            for (i in 0 until concurrentEffectsPerRound) {
+                assertEquals(
+                    1,
+                    perEffectRuns[i].get(),
+                    "Round $round effect #$i must execute strictly once (never dropped or double-run)",
+                )
+            }
+            assertEquals(0, root.activeLateCleanupCountForTest, "Round $round must leave 0 active late jobs")
+            assertFalse(root.hasActivePostDisposeScopeForTest, "Round $round must close postDisposeScope")
+            assertFalse(root.isInternalRunnerActiveForTest, "Round $round must cancel primaryScope once drained")
+        }
     }
 }

@@ -149,7 +149,7 @@ extension AppModel {
         notifyTrustStateChanged()
         rebuildUnifiedDevicesList()
         let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
-        Task { _ = await notifService.dismissLiveActivity() }
+        _ = await notifService.dismissLiveActivity()
     }
 
     func startLanOnlySession(boundAccount: Scope? = nil) async {

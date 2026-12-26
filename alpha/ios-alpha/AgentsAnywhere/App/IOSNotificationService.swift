@@ -146,17 +146,15 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, @u
         guard let coordinator else {
             return .unsupported
         }
-        let supported = await MainActor.run { coordinator.isSupportedBySystem }
-        guard supported else {
-            return .unsupported
-        }
         if !state.enabled {
             await MainActor.run { coordinator.endAll() }
             return .updated
         }
-        if let handler {
-            await MainActor.run { handler(state) }
+        let supported = await MainActor.run { coordinator.isSupportedBySystem }
+        guard supported, let handler else {
+            return .unsupported
         }
+        await MainActor.run { handler(state) }
         return .updated
     }
 
