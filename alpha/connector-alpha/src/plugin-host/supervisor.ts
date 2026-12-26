@@ -91,9 +91,9 @@ function resolveDefaultWorkerEntryScript(): string {
 /**
  * Minimal clean environment passed to the isolated Plugin Host subprocess:
  * intentionally omits cloud tokens, router admin passwords, API keys, and arbitrary host secrets
- * while preserving essential runtime binary/config path variables.
+ * while preserving essential runtime binary/config path variables and enterprise TLS CA bundles.
  */
-function buildWorkerEnv(): NodeJS.ProcessEnv {
+export function buildWorkerEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   const allowKeys = [
     "PATH",
@@ -118,6 +118,10 @@ function buildWorkerEnv(): NodeJS.ProcessEnv {
     "LANG",
     "LC_ALL",
     "TZ",
+    // Enterprise TLS trust stores so in-Worker fetch() (usage / update checks) honors custom CAs
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     // Non-secret Agents Anywhere & built-in agent binary/config location overrides
     "AA_CHANNEL",
     "AA_CODEX_BRIDGE_BIN",
@@ -137,7 +141,7 @@ function buildWorkerEnv(): NodeJS.ProcessEnv {
     "AGY_GEMINI_DIR",
   ] as const;
   for (const key of allowKeys) {
-    const val = process.env[key];
+    const val = source[key];
     if (val !== undefined) env[key] = val;
   }
   if (process.versions.electron) {

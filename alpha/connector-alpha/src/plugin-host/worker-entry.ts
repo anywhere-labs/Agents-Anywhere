@@ -21,6 +21,7 @@ import * as cordisNs from "cordis";
 import { Context } from "cordis";
 import { Mesh, Router, RouterCredentials, type RunningServer } from "meshcall";
 
+import { inheritedEnv } from "../common/child-env.js";
 import { PLUGIN_HOST_SERVICE } from "../host/local-router-host.js";
 import * as pluginSdkNs from "../plugin-sdk/index.js";
 import {
@@ -28,6 +29,9 @@ import {
   AcpRuntimePluginService,
   ConfigUtilsPluginService,
   createDefaultBuiltinPlugins,
+  HostRuntimePluginService,
+  PluginKvService,
+  UpdateUtilsPluginService,
 } from "../plugins/index.js";
 import { dispatchAapStream, dispatchAapUnary, serializeAapError } from "./aap-proxy.js";
 import { AAP_SINGLETON_EXPORTS } from "./aap-singleton.js";
@@ -41,12 +45,7 @@ import {
 } from "./protocol.js";
 
 function snapshotSanitizedEnv(source: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (key === "ELECTRON_RUN_AS_NODE" || value === undefined) continue;
-    out[key] = value;
-  }
-  return out;
+  return inheritedEnv(source);
 }
 
 function readBootstrapLine(timeoutMs = 10_000): Promise<PluginHostBootstrapMessage> {
@@ -137,16 +136,26 @@ async function main(): Promise<void> {
     "@anywhere-labs/aap": AAP_SINGLETON_EXPORTS as Record<string, unknown>,
   });
 
+  // Capture host-provided runtime binary hints before stripping `child-env.ts` PRIVATE_KEYS so
+  // `AA_BUNDLED_NODE_BIN` is exposed exclusively via `ctx.hostRuntime` (e.g. for `agy-native-manager`)
+  // and never leaks into arbitrary child Agent CLI spawns.
+  const hostRuntimeConfig = {
+    bundledNodeBin: process.env.AA_BUNDLED_NODE_BIN?.trim() || null,
+    nodeBin: process.env.AA_NODE_BIN?.trim() || null,
+    codexBridgeBin: process.env.AA_CODEX_BRIDGE_BIN?.trim() || null,
+  };
+  delete process.env.AA_BUNDLED_NODE_BIN;
+
   let baselineEnv: Record<string, string> = snapshotSanitizedEnv(process.env);
   const mergeWorkerEnv = (override?: Record<string, string>): Record<string, string> => {
-    const merged: Record<string, string> = { ...baselineEnv };
+    const combined: NodeJS.ProcessEnv = { ...baselineEnv };
     if (override) {
       for (const [k, v] of Object.entries(override)) {
-        if (k === "ELECTRON_RUN_AS_NODE" || v === undefined) continue;
-        merged[k] = v;
+        if (v === undefined) continue;
+        combined[k] = v;
       }
     }
-    return merged;
+    return inheritedEnv(combined);
   };
 
   const bootstrap = await readBootstrapLine();
@@ -243,8 +252,32 @@ async function main(): Promise<void> {
   });
 
   // Mount pre-installed support Cordis plugins shared by built-in & third-party Agent plugins.
+  await cordisRoot.use(HostRuntimePluginService, hostRuntimeConfig);
+  await cordisRoot.use(PluginKvService, {
+    backend: {
+      get: async (pluginId, key) => {
+        const res = await mesh.unary<
+          { plugin_id: string; key: string },
+          { value: string | null }
+        >(PLUGIN_HOST_SERVICE, "get_plugin_kv", { plugin_id: pluginId, key }, { timeoutMs: 5_000 });
+        return res.value;
+      },
+      set: async (pluginId, key, value) => {
+        await mesh.unary<
+          { plugin_id: string; key: string; value: string | null },
+          { ok: boolean }
+        >(
+          PLUGIN_HOST_SERVICE,
+          "set_plugin_kv",
+          { plugin_id: pluginId, key, value },
+          { timeoutMs: 5_000 },
+        );
+      },
+    },
+  });
   await cordisRoot.use(AcpRuntimePluginService);
   await cordisRoot.use(ConfigUtilsPluginService, { dataDir: bootstrap.data_dir });
+  await cordisRoot.use(UpdateUtilsPluginService);
   await cordisRoot.use(AapStdioPluginService);
 
   const pluginLoader = await cordisRoot.use(PluginLoaderService, {
@@ -260,6 +293,14 @@ async function main(): Promise<void> {
       : {}),
   });
 
+  const runWithAapErrors = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (err) {
+      serializeAapError(err);
+    }
+  };
+
   const runtimeService = new PluginRuntimeService({
     instanceId: bootstrap.instance_id,
     safeMode: bootstrap.safe_mode,
@@ -273,61 +314,118 @@ async function main(): Promise<void> {
     disablePlugin: (pluginId) => pluginLoader.disablePlugin(pluginId),
     reloadPlugin: (pluginId) => pluginLoader.reloadPlugin(pluginId),
     probeAgent: (agentId, ctx) =>
-      agentPlatform.probeAgent(agentId, {
-        ...ctx,
-        env: mergeWorkerEnv(ctx.env as Record<string, string>),
-      }),
+      runWithAapErrors(() =>
+        agentPlatform.probeAgent(agentId, {
+          ...ctx,
+          env: mergeWorkerEnv(ctx.env as Record<string, string>),
+        }),
+      ),
+    resolveStartupTimeout: (agentId, defaultMs, args, env) =>
+      runWithAapErrors(() =>
+        agentPlatform.resolveStartupTimeoutMs(agentId, defaultMs, {
+          args,
+          env: mergeWorkerEnv(env),
+        }),
+      ),
+    checkAuthStatus: (agentId, ctx) =>
+      runWithAapErrors(() =>
+        agentPlatform.checkAuthStatus(agentId, {
+          ...ctx,
+          env: mergeWorkerEnv(ctx.env as Record<string, string>),
+        }),
+      ),
+    signOutAgent: (agentId, ctx) =>
+      runWithAapErrors(() =>
+        agentPlatform.signOutAgent(agentId, {
+          ...ctx,
+          env: mergeWorkerEnv(ctx.env),
+        }),
+      ),
+    checkAgentUpdate: (agentId, ctx) =>
+      runWithAapErrors(() =>
+        agentPlatform.checkAgentUpdate(agentId, {
+          ...ctx,
+          env: mergeWorkerEnv(ctx.env as Record<string, string>),
+        }),
+      ),
+    prepareAgentUpdate: (agentId, ctx) =>
+      runWithAapErrors(() =>
+        agentPlatform.prepareAgentUpdate(agentId, {
+          ...ctx,
+          env: mergeWorkerEnv(ctx.env as Record<string, string> | undefined),
+        }),
+      ),
     startAgent: (params) =>
-      agentPlatform.startAgent(params.agentId, {
-        ...params,
-        env: mergeWorkerEnv(params.env),
-      }),
+      runWithAapErrors(() =>
+        agentPlatform.startAgent(params.agentId, {
+          ...params,
+          env: mergeWorkerEnv(params.env),
+        }),
+      ),
     updateAgentRuntime: (params) =>
-      agentPlatform.updateAgentRuntime(params.agentId, {
-        ...(params.settings !== undefined ? { settings: params.settings } : {}),
-        ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
-      }),
-    stopAgent: (agentId) => agentPlatform.stopAgent(agentId),
+      runWithAapErrors(() =>
+        agentPlatform.updateAgentRuntime(params.agentId, {
+          ...(params.settings !== undefined ? { settings: params.settings } : {}),
+          ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
+        }),
+      ),
+    stopAgent: (agentId) => runWithAapErrors(() => agentPlatform.stopAgent(agentId)),
     getAddonStatus: (agentId, env, settings) =>
-      agentPlatform.getAddonStatus(agentId, { env: mergeWorkerEnv(env), settings }),
+      runWithAapErrors(() =>
+        agentPlatform.getAddonStatus(agentId, { env: mergeWorkerEnv(env), settings }),
+      ),
     invokeAction: (agentId, actionId, input, env, settings, signal) =>
-      agentPlatform.invokeAction(agentId, actionId, input, {
-        env: mergeWorkerEnv(env),
-        settings,
-        ...(signal ? { signal } : {}),
-      }),
+      runWithAapErrors(() =>
+        agentPlatform.invokeAction(agentId, actionId, input, {
+          env: mergeWorkerEnv(env),
+          settings,
+          ...(signal ? { signal } : {}),
+        }),
+      ),
     readUsage: (agentId, env, program, refresh) =>
-      agentPlatform.readUsage(agentId, {
-        env: mergeWorkerEnv(env),
-        ...(program !== undefined ? { program } : {}),
-        ...(refresh !== undefined ? { refresh } : {}),
-      }),
-    inspectConfig: (agentId, env) => agentPlatform.inspectConfig(agentId, mergeWorkerEnv(env)),
+      runWithAapErrors(() =>
+        agentPlatform.readUsage(agentId, {
+          env: mergeWorkerEnv(env),
+          ...(program !== undefined ? { program } : {}),
+          ...(refresh !== undefined ? { refresh } : {}),
+        }),
+      ),
+    inspectConfig: (agentId, env) =>
+      runWithAapErrors(() => agentPlatform.inspectConfig(agentId, mergeWorkerEnv(env))),
     diffConfig: (agentId, input, env) =>
-      agentPlatform.diffConfig(agentId, input, mergeWorkerEnv(env)),
+      runWithAapErrors(() => agentPlatform.diffConfig(agentId, input, mergeWorkerEnv(env))),
     applyConfig: (agentId, input, env) =>
-      agentPlatform.applyConfig(agentId, input, mergeWorkerEnv(env)),
-    restoreConfig: (agentId, env) => agentPlatform.restoreConfig(agentId, mergeWorkerEnv(env)),
+      runWithAapErrors(() => agentPlatform.applyConfig(agentId, input, mergeWorkerEnv(env))),
+    restoreConfig: (agentId, env) =>
+      runWithAapErrors(() => agentPlatform.restoreConfig(agentId, mergeWorkerEnv(env))),
     listMcp: (agentId, scope, cwd, env) =>
-      agentPlatform.listMcp(agentId, { env: mergeWorkerEnv(env), scope, ...(cwd ? { cwd } : {}) }),
+      runWithAapErrors(() =>
+        agentPlatform.listMcp(agentId, { env: mergeWorkerEnv(env), scope, ...(cwd ? { cwd } : {}) }),
+      ),
     diffMcp: (agentId, servers, scope, cwd, env) =>
-      agentPlatform.diffMcp(agentId, servers, {
-        env: mergeWorkerEnv(env),
-        scope,
-        ...(cwd ? { cwd } : {}),
-      }),
+      runWithAapErrors(() =>
+        agentPlatform.diffMcp(agentId, servers, {
+          env: mergeWorkerEnv(env),
+          scope,
+          ...(cwd ? { cwd } : {}),
+        }),
+      ),
     applyMcp: (agentId, servers, scope, cwd, env) =>
-      agentPlatform.applyMcp(agentId, servers, {
-        env: mergeWorkerEnv(env),
-        scope,
-        ...(cwd ? { cwd } : {}),
-      }),
+      runWithAapErrors(() =>
+        agentPlatform.applyMcp(agentId, servers, {
+          env: mergeWorkerEnv(env),
+          scope,
+          ...(cwd ? { cwd } : {}),
+        }),
+      ),
     removeMcp: (agentId, serverId, scope, cwd, env) =>
-      agentPlatform.removeMcp(agentId, serverId, {
-        env: mergeWorkerEnv(env),
-        scope,
-        ...(cwd ? { cwd } : {}),
-      }),
+      runWithAapErrors(() =>
+        agentPlatform.removeMcp(agentId, serverId, {
+          env: mergeWorkerEnv(env),
+          scope,
+          ...(cwd ? { cwd } : {}),
+        }),
+      ),
     aapUnary: async (agentId, method, params, signal) => {
       let handler;
       try {

@@ -13,12 +13,20 @@ import { AapError, type AapHandler } from "@anywhere-labs/aap";
 
 import {
   validateAgentMark,
+  type AgentAuthCheckContext,
+  type AgentAuthCheckResult,
+  type AgentBeforeUpdateContext,
+  type AgentBeforeUpdateResult,
   type AgentHandle,
   type AgentPluginDefinition,
   type AgentPluginManifest,
   type AgentProbeContext,
   type AgentProbeResult,
   type AgentRuntimeLaunchContext,
+  type AgentSignOutContext,
+  type AgentSignOutResult,
+  type AgentUpdateCheckContext,
+  type AgentUpdateCheckResult,
   type AgentUsageSnapshot,
   type CompiledAgentMark,
   type McpConfigDiffEntry,
@@ -39,70 +47,96 @@ import type {
 } from "../runtime/agent-config/types.js";
 import type { PluginAgentExitedEvent } from "./protocol.js";
 
-/** Synchronous in-memory mirror of per-agent session hints pushed from Connector Core. */
+/**
+ * Synchronous in-memory mirror of per-agent session hints pushed from Connector Core.
+ *
+ * Uses allowlist semantics for `shouldAutoTitle` matching `StateDb.canAutoTitleSession`
+ * (`SELECT 1 FROM sessions_meta WHERE id = ? AND custom_title IS NULL`), normalizing away
+ * any leading `<agentId>:` prefix so composite and native session IDs match consistently.
+ */
 export class SessionHintsMirror implements RuntimeSessionHintsView {
+  private readonly _agentId: string | null;
   private _autoTitleEnabled: boolean;
-  private readonly _autoTitleDisabled: Set<string>;
+  private readonly _autoTitleAllowed: Set<string>;
   private readonly _forkParents: Map<string, string>;
   private readonly _resolvedInteractions: Map<string, Set<string>>;
 
-  constructor(snapshot?: RuntimeSessionHintsSnapshot) {
+  constructor(snapshot?: RuntimeSessionHintsSnapshot, agentId?: string) {
+    this._agentId = agentId?.trim().toLowerCase() || null;
     this._autoTitleEnabled = snapshot?.autoTitleEnabled === true;
-    this._autoTitleDisabled = new Set(snapshot?.autoTitleDisabledSessions ?? []);
-    this._forkParents = new Map(Object.entries(snapshot?.forkParents ?? {}));
+    this._autoTitleAllowed = new Set(
+      (snapshot?.autoTitleAllowedSessions ?? []).map((sid) => this._normalizeSessionId(sid)),
+    );
+    this._forkParents = new Map();
+    for (const [childId, parentId] of Object.entries(snapshot?.forkParents ?? {})) {
+      this._forkParents.set(this._normalizeSessionId(childId), parentId);
+    }
     this._resolvedInteractions = new Map();
     for (const [sessionId, ids] of Object.entries(snapshot?.resolvedInteractions ?? {})) {
-      this._resolvedInteractions.set(sessionId, new Set(ids));
+      this._resolvedInteractions.set(this._normalizeSessionId(sessionId), new Set(ids));
     }
+  }
+
+  private _normalizeSessionId(sessionId: string): string {
+    const trimmed = sessionId.trim();
+    if (this._agentId) {
+      const prefix = `${this._agentId}:`;
+      if (trimmed.toLowerCase().startsWith(prefix)) {
+        return trimmed.slice(prefix.length);
+      }
+    }
+    return trimmed;
   }
 
   applyPatch(patch: RuntimeSessionHintsPatch): void {
     if (patch.autoTitleEnabled !== undefined) {
       this._autoTitleEnabled = patch.autoTitleEnabled;
     }
-    if (patch.autoTitleDisabledSessions !== undefined) {
-      this._autoTitleDisabled.clear();
-      for (const sid of patch.autoTitleDisabledSessions) {
-        this._autoTitleDisabled.add(sid);
+    if (patch.autoTitleAllowedSessions !== undefined) {
+      this._autoTitleAllowed.clear();
+      for (const sid of patch.autoTitleAllowedSessions) {
+        this._autoTitleAllowed.add(this._normalizeSessionId(sid));
       }
     }
-    for (const sid of patch.autoTitleDisabledAdd ?? []) {
-      this._autoTitleDisabled.add(sid);
+    for (const sid of patch.addAutoTitleAllowed ?? []) {
+      this._autoTitleAllowed.add(this._normalizeSessionId(sid));
     }
-    for (const sid of patch.autoTitleDisabledRemove ?? []) {
-      this._autoTitleDisabled.delete(sid);
+    for (const sid of patch.removeAutoTitleAllowed ?? []) {
+      this._autoTitleAllowed.delete(this._normalizeSessionId(sid));
     }
     if (patch.forkParentsSet) {
       for (const [childId, parentId] of Object.entries(patch.forkParentsSet)) {
-        if (parentId === null) this._forkParents.delete(childId);
-        else this._forkParents.set(childId, parentId);
+        const key = this._normalizeSessionId(childId);
+        if (parentId === null) this._forkParents.delete(key);
+        else this._forkParents.set(key, parentId);
       }
     }
     if (patch.resolvedInteractionsAdd) {
       for (const [sessionId, ids] of Object.entries(patch.resolvedInteractionsAdd)) {
-        let set = this._resolvedInteractions.get(sessionId);
+        const key = this._normalizeSessionId(sessionId);
+        let set = this._resolvedInteractions.get(key);
         if (!set) {
           set = new Set();
-          this._resolvedInteractions.set(sessionId, set);
+          this._resolvedInteractions.set(key, set);
         }
         for (const iid of ids) set.add(iid);
       }
     }
     for (const sessionId of patch.resolvedInteractionsClear ?? []) {
-      this._resolvedInteractions.delete(sessionId);
+      this._resolvedInteractions.delete(this._normalizeSessionId(sessionId));
     }
   }
 
   shouldAutoTitle(sessionId: string): boolean {
-    return this._autoTitleEnabled && !this._autoTitleDisabled.has(sessionId);
+    return this._autoTitleEnabled && this._autoTitleAllowed.has(this._normalizeSessionId(sessionId));
   }
 
   getForkParent(sessionId: string): string | undefined {
-    return this._forkParents.get(sessionId);
+    return this._forkParents.get(this._normalizeSessionId(sessionId));
   }
 
   hasInteractionReceipt(sessionId: string, interactionId: string): boolean {
-    return this._resolvedInteractions.get(sessionId)?.has(interactionId) ?? false;
+    return this._resolvedInteractions.get(this._normalizeSessionId(sessionId))?.has(interactionId) ?? false;
   }
 }
 
@@ -217,7 +251,15 @@ export class AgentPlatformService extends Service {
         supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(definition.mcpDriver),
         supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(definition.usage),
         ...(definition.configDriver
-          ? { supportedApiFormats: definition.configDriver.supportedFormats }
+          ? {
+              supportedApiFormats: definition.configDriver.supportedFormats,
+              ...(definition.configDriver.ccSwitchAppType !== undefined
+                ? { ccSwitchAppType: definition.configDriver.ccSwitchAppType }
+                : {}),
+              ...(definition.configDriver.ccSwitchCompatible !== undefined
+                ? { ccSwitchCompatible: definition.configDriver.ccSwitchCompatible }
+                : {}),
+            }
           : {}),
       },
     };
@@ -284,6 +326,99 @@ export class AgentPlatformService extends Service {
     return entry.definition.probe(ctx);
   }
 
+  async resolveStartupTimeoutMs(
+    rawId: string,
+    defaultMs: number,
+    ctx: { env: NodeJS.ProcessEnv; args?: readonly string[] },
+  ): Promise<number> {
+    const entry = this._requireEntry(rawId);
+    const resolver = entry.definition.lifecycle?.resolveStartupTimeoutMs;
+    if (!resolver) return defaultMs;
+    return resolver(defaultMs, ctx);
+  }
+
+  async checkAuthStatus(rawId: string, ctx: AgentAuthCheckContext): Promise<AgentAuthCheckResult> {
+    const entry = this._requireEntry(rawId);
+    if (!entry.definition.auth?.checkStatus) {
+      return {
+        authenticated: false,
+        status: "unknown",
+        account: null,
+        authMethod: null,
+        canSignIn: Boolean(entry.normalizedManifest.capabilities?.supportsLogin),
+        canSignOut: Boolean(entry.normalizedManifest.capabilities?.supportsLogout),
+        detail: null,
+      };
+    }
+    const res = await entry.definition.auth.checkStatus(ctx);
+    return {
+      ...res,
+      status: res.status ?? (res.authenticated ? "authenticated" : "unauthenticated"),
+      canSignIn: res.canSignIn ?? Boolean(entry.normalizedManifest.capabilities?.supportsLogin),
+      canSignOut: res.canSignOut ?? Boolean(entry.normalizedManifest.capabilities?.supportsLogout),
+    };
+  }
+
+  async signOutAgent(
+    rawId: string,
+    ctx: Omit<AgentSignOutContext, "liveHandler">,
+  ): Promise<AgentSignOutResult> {
+    const entry = this._requireEntry(rawId);
+    const id = entry.normalizedManifest.id;
+    if (!entry.definition.auth?.signOut) {
+      throw new AapError("unsupported_capability", `Agent "${id}" does not support sign-out`);
+    }
+    const liveHandler = this._live.get(id)?.handle.handler ?? null;
+    return entry.definition.auth.signOut({
+      ...ctx,
+      liveHandler,
+    });
+  }
+
+  async checkAgentUpdate(
+    rawId: string,
+    ctx: AgentUpdateCheckContext,
+  ): Promise<AgentUpdateCheckResult> {
+    const entry = this._requireEntry(rawId);
+    if (!entry.definition.ops?.checkUpdate) {
+      return {
+        supported: false,
+        status: "unsupported",
+        currentVersion: ctx.currentVersion ?? null,
+        latestVersion: null,
+        updateAvailable: false,
+        canUpdate: false,
+        updateMethod: null,
+        updateCommand: null,
+        checkedAt: null,
+        detail: null,
+      };
+    }
+    return entry.definition.ops.checkUpdate(ctx);
+  }
+
+  async prepareAgentUpdate(
+    rawId: string,
+    ctx: AgentBeforeUpdateContext,
+  ): Promise<AgentBeforeUpdateResult> {
+    const entry = this._requireEntry(rawId);
+    if (!entry.definition.ops?.beforeUpdate) {
+      return {
+        stopRunning: ctx.platform === "windows",
+        preCommands: [],
+        fallbackManagers: [],
+      };
+    }
+    const res = await entry.definition.ops.beforeUpdate(ctx);
+    return {
+      stopRunning: res?.stopRunning ?? ctx.platform === "windows",
+      preCommands: res?.preCommands ?? [],
+      ...(res?.settleMs !== undefined ? { settleMs: res.settleMs } : {}),
+      fallbackManagers: res?.fallbackManagers ?? [],
+      ...(res?.detail !== undefined ? { detail: res.detail } : {}),
+    };
+  }
+
   async startAgent(
     rawId: string,
     launchCtx: Omit<AgentRuntimeLaunchContext, "agentId" | "onStderr" | "sessionHints"> & {
@@ -317,7 +452,7 @@ export class AgentPlatformService extends Service {
         throw new AapError("cancelled", `Plugin agent "${id}" was unloaded before start completed`);
       }
 
-      const hintsMirror = new SessionHintsMirror(launchCtx.sessionHints);
+      const hintsMirror = new SessionHintsMirror(launchCtx.sessionHints, id);
       const runtimeEpoch = ++this._nextRuntimeEpoch;
       const { sessionHints: _snap, ...restLaunch } = launchCtx;
       const handle = await entry.definition.createRuntime({
@@ -341,26 +476,47 @@ export class AgentPlatformService extends Service {
         throw new AapError("cancelled", `Plugin agent "${id}" was stopped during startup`);
       }
 
+      const emitExited = (reason: string) => {
+        const ev: PluginAgentExitedEvent = {
+          agentId: id,
+          runtimeEpoch,
+          reason: reason || "agent runtime exited",
+        };
+        for (const cb of this._onAgentExitListeners) {
+          try {
+            cb(ev);
+          } catch {
+            // isolate listener errors
+          }
+        }
+      };
+
+      let liveRegistered = false;
+      let syncExitReason: string | null = null;
       const unsubExit = handle.onExit((reason) => {
+        if (!liveRegistered) {
+          if (syncExitReason === null) {
+            syncExitReason = reason || "agent runtime exited";
+          }
+          return;
+        }
         const current = this._live.get(id);
         if (current?.handle === handle) {
           this._live.delete(id);
           current.unsubExit();
-          const ev: PluginAgentExitedEvent = {
-            agentId: id,
-            runtimeEpoch,
-            reason: reason || "agent runtime exited",
-          };
-          for (const cb of this._onAgentExitListeners) {
-            try {
-              cb(ev);
-            } catch {
-              // isolate listener errors
-            }
-          }
+          emitExited(reason);
         }
       });
-      this._live.set(id, { agentId: id, runtimeEpoch, handle, hintsMirror, unsubExit });
+
+      if (syncExitReason !== null) {
+        // Third-party/native plugin fired onExit synchronously during registration:
+        // do not leak a dead handle into `_live`, and still notify Connector Core.
+        unsubExit();
+        emitExited(syncExitReason);
+      } else {
+        liveRegistered = true;
+        this._live.set(id, { agentId: id, runtimeEpoch, handle, hintsMirror, unsubExit });
+      }
       return {
         agentId: id,
         protocolVersion: handle.protocolVersion ?? null,

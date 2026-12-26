@@ -6,7 +6,7 @@
  */
 
 import type { Context } from "cordis";
-import type { AapHandler } from "@anywhere-labs/aap";
+import type { AapHandler, AgentDescriptor } from "@anywhere-labs/aap";
 
 import type {
   AgentConfigApplyInput,
@@ -17,6 +17,7 @@ import type {
   ProviderApiFormat,
 } from "../runtime/agent-config/types.js";
 import type { AgentInstallMethod, AgentPlatform, AgentProtocol } from "../runtime/agents/agent-catalog.js";
+import type { AgentUpdateMethodKind, EmbeddedCodexApp } from "../runtime/agents/agent-updater.js";
 import type { AgentHandle, InitialAgentCatalog } from "../runtime/agents/drivers/types.js";
 
 export const PLUGIN_SDK_API_VERSION = 1 as const;
@@ -109,6 +110,8 @@ export interface AgentPluginCapabilities {
   readonly supportsMcp?: boolean;
   readonly supportsUsage?: boolean;
   readonly supportedApiFormats?: readonly ProviderApiFormat[];
+  readonly ccSwitchAppType?: string | null;
+  readonly ccSwitchCompatible?: boolean;
 }
 
 export interface AgentPluginLifecycleHints {
@@ -138,6 +141,7 @@ export interface AgentProbeContext {
   readonly platform: AgentPlatform;
   readonly env: NodeJS.ProcessEnv;
   readonly customCommand?: string | null;
+  readonly args?: readonly string[];
   readonly settings?: Readonly<Record<string, unknown>>;
 }
 
@@ -150,10 +154,14 @@ export interface AgentProbeResult {
 
 export type AgentLaunchMode = "interactive" | "background_reconnect";
 
-/** Generic read-only session hint snapshot pushed from Core when starting a runtime. */
+/**
+ * Generic read-only session hint snapshot pushed from Core when starting a runtime.
+ * `autoTitleAllowedSessions` uses allowlist semantics matching `StateDb.canAutoTitleSession`
+ * (only sessions explicitly tracked without a custom title may be auto-titled).
+ */
 export interface RuntimeSessionHintsSnapshot {
   readonly autoTitleEnabled?: boolean;
-  readonly autoTitleDisabledSessions?: readonly string[];
+  readonly autoTitleAllowedSessions?: readonly string[];
   readonly forkParents?: Readonly<Record<string, string>>;
   readonly resolvedInteractions?: Readonly<Record<string, readonly string[]>>;
 }
@@ -161,9 +169,9 @@ export interface RuntimeSessionHintsSnapshot {
 /** Incremental patch applied to a live runtime's in-memory session hints mirror. */
 export interface RuntimeSessionHintsPatch {
   readonly autoTitleEnabled?: boolean;
-  readonly autoTitleDisabledSessions?: readonly string[];
-  readonly autoTitleDisabledAdd?: readonly string[];
-  readonly autoTitleDisabledRemove?: readonly string[];
+  readonly autoTitleAllowedSessions?: readonly string[];
+  readonly addAutoTitleAllowed?: readonly string[];
+  readonly removeAutoTitleAllowed?: readonly string[];
   readonly forkParentsSet?: Readonly<Record<string, string | null>>;
   readonly resolvedInteractionsAdd?: Readonly<Record<string, readonly string[]>>;
   readonly resolvedInteractionsClear?: readonly string[];
@@ -191,39 +199,120 @@ export interface AgentRuntimeLaunchContext {
   readonly signal?: AbortSignal;
 }
 
+export interface AgentUpdateCheckContext {
+  readonly env: NodeJS.ProcessEnv;
+  readonly platform: AgentPlatform;
+  readonly program?: string | null;
+  readonly currentVersion?: string | null;
+  readonly availableMethods?: readonly {
+    readonly id: AgentInstallMethod["id"];
+    readonly command: string;
+    readonly available: boolean;
+  }[];
+  readonly externalNpmAvailable?: boolean;
+  readonly settings?: Readonly<Record<string, unknown>>;
+  readonly signal?: AbortSignal;
+}
+
+export interface AgentUpdateCheckResult {
+  readonly supported?: boolean;
+  readonly status?: "unsupported" | "up_to_date" | "update_available" | "error";
+  readonly currentVersion?: string | null;
+  readonly latestVersion?: string | null;
+  readonly updateAvailable: boolean;
+  readonly canUpdate?: boolean;
+  readonly updateMethod?: AgentUpdateMethodKind | null;
+  readonly updateCommand?: string | null;
+  readonly updateManagedBy?: EmbeddedCodexApp | null;
+  readonly stagedBinary?: { readonly targetPath: string; readonly binaryName: string } | null;
+  readonly managedNpm?: { readonly packageSpec: string; readonly extraFlags: readonly string[] } | null;
+  readonly managerPath?: string | null;
+  readonly managerBinDir?: string | null;
+  readonly checkedAt?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface AgentBeforeUpdateContext {
+  readonly platform: AgentPlatform;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly program?: string | null;
+  readonly settings?: Readonly<Record<string, unknown>>;
+  readonly execute?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export interface AgentBeforeUpdateResult {
+  readonly stopRunning?: boolean;
+  readonly preCommands?: readonly string[];
+  readonly settleMs?: number;
+  readonly fallbackManagers?: readonly ("npm" | "pnpm" | "bun" | "yarn")[];
+  readonly detail?: string | null;
+}
+
 export interface AgentOpsFacet {
   readonly installMethods?: readonly AgentInstallMethod[];
   readonly install?: (
     methodId: AgentInstallMethod["id"] | undefined,
     ctx: { env: NodeJS.ProcessEnv; platform: AgentPlatform; signal?: AbortSignal; onOutput?: (chunk: string) => void },
   ) => Promise<{ ok: boolean; output: string; error?: string }>;
-  readonly checkUpdate?: (ctx: {
-    env: NodeJS.ProcessEnv;
-    platform: AgentPlatform;
-    currentVersion?: string | null;
-  }) => Promise<{ latestVersion?: string | null; updateAvailable: boolean; detail?: string }>;
+  readonly checkUpdate?: (ctx: AgentUpdateCheckContext) => Promise<AgentUpdateCheckResult>;
   readonly update?: (ctx: {
     env: NodeJS.ProcessEnv;
     platform: AgentPlatform;
     signal?: AbortSignal;
     onOutput?: (chunk: string) => void;
   }) => Promise<{ ok: boolean; output: string; error?: string }>;
-  readonly beforeUpdate?: (ctx: { platform: AgentPlatform }) => Promise<{ stopRunning?: boolean } | void>;
+  readonly beforeUpdate?: (ctx: AgentBeforeUpdateContext) => Promise<AgentBeforeUpdateResult | void>;
   readonly afterUpdate?: (ctx: { platform: AgentPlatform; ok: boolean }) => Promise<void>;
+}
+
+export interface AgentAuthCheckContext {
+  readonly env: NodeJS.ProcessEnv;
+  readonly installed?: boolean;
+  readonly program?: string | null;
+  readonly settings?: Readonly<Record<string, unknown>>;
+  readonly activeProvider?: { readonly name: string; readonly hasKey: boolean; readonly official: boolean } | null;
+  readonly runtimeDescriptor?: AgentDescriptor;
+  readonly signal?: AbortSignal;
+}
+
+export interface AgentAuthCheckResult {
+  readonly authenticated: boolean;
+  readonly status?: "authenticated" | "unauthenticated" | "unknown";
+  readonly account?: string | null;
+  readonly authMethod?: string | null;
+  readonly canSignIn?: boolean;
+  readonly canSignOut?: boolean;
+  readonly detail?: string | null;
+}
+
+export interface AgentSignOutContext {
+  readonly env: NodeJS.ProcessEnv;
+  readonly program?: string | null;
+  readonly settings?: Readonly<Record<string, unknown>>;
+  readonly liveHandler?: AapHandler | null;
+  readonly signal?: AbortSignal;
+}
+
+export interface AgentSignOutResult {
+  readonly ok: boolean;
+  readonly detail?: string | null;
 }
 
 export interface AgentAuthFacet {
   readonly loginArgs?: readonly string[];
   readonly logoutArgs?: readonly string[];
-  readonly checkStatus?: (ctx: {
-    env: NodeJS.ProcessEnv;
-    program?: string | null;
-  }) => Promise<{ authenticated: boolean; account?: string | null; detail?: string | null }>;
-  readonly signOut?: (ctx: { env: NodeJS.ProcessEnv; program?: string | null }) => Promise<{ ok: boolean; detail?: string }>;
+  readonly checkStatus?: (ctx: AgentAuthCheckContext) => Promise<AgentAuthCheckResult>;
+  readonly signOut?: (ctx: AgentSignOutContext) => Promise<AgentSignOutResult>;
 }
 
 export interface AgentConfigFacet {
   readonly supportedFormats: readonly ProviderApiFormat[];
+  readonly defaultFormat?: ProviderApiFormat | null;
+  readonly supportsMultiModel?: boolean;
+  readonly requiresModel?: boolean;
+  readonly ccSwitchAppType?: string | null;
+  readonly ccSwitchCompatible?: boolean;
   readonly inspect: (ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigInspection>;
   readonly diff: (input: AgentConfigApplyInput, ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigDiffResult>;
   readonly apply: (input: AgentConfigApplyInput, ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigApplyResult>;
@@ -310,7 +399,10 @@ export interface AgentReconnectPolicy {
 
 export interface AgentLifecycleFacet {
   readonly reconnectPolicy?: AgentReconnectPolicy;
-  readonly resolveStartupTimeoutMs?: (defaultMs: number, ctx: { env: NodeJS.ProcessEnv }) => Promise<number> | number;
+  readonly resolveStartupTimeoutMs?: (
+    defaultMs: number,
+    ctx: { env: NodeJS.ProcessEnv; args?: readonly string[] },
+  ) => Promise<number> | number;
   readonly onSettingsChanged?: (
     handle: AgentHandle,
     nextSettings: Readonly<Record<string, unknown>>,

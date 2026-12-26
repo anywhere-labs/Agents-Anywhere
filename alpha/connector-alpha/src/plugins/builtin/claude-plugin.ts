@@ -23,6 +23,7 @@ import { resolveClaudeExecutableForSpec } from "../../runtime/agents/drivers/reg
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
+import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 
 export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
@@ -42,7 +43,10 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
     "builtin-claude",
     (ctx: Context): AgentPluginDefinition => {
       const configFs = (ctx as Context & { configFs: ConfigUtilsPluginService }).configFs;
+      const updateUtils = (ctx as Context & { updateUtils: UpdateUtilsPluginService }).updateUtils;
       const configDriver = configFs.createConfigFacet("claude");
+      const ops = updateUtils.createOpsFacet(catalogEntry);
+      const auth = updateUtils.createAuthFacet(catalogEntry);
 
       return {
         manifest: {
@@ -54,12 +58,16 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           aliases: ["claude-code", "claudecode"],
           icon: mark,
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
+          skillDirs: ["~/.claude/skills"],
+          lifecycleHints: {
+            probeDependsOn: ["command", "env"],
+          },
           capabilities: {
             supportsArgs: false,
             supportsLogin: Boolean(catalogEntry.login?.length),
             supportsLogout: Boolean(catalogEntry.logout?.length),
             supportsInstall: catalogEntry.install.length > 0,
-            supportsUpdate: true,
+            supportsUpdate: updateUtils.supportsUpdateCheck("claude"),
             supportsConfig: Boolean(configDriver),
             supportsUsage: true,
           },
@@ -122,11 +130,8 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
             onExit: () => () => undefined,
           };
         },
-        ops: { installMethods: catalogEntry.install },
-        auth: {
-          ...(catalogEntry.login ? { loginArgs: catalogEntry.login } : {}),
-          ...(catalogEntry.logout ? { logoutArgs: catalogEntry.logout } : {}),
-        },
+        ops,
+        auth,
         ...(configDriver ? { configDriver } : {}),
         usage: {
           async readUsage({ env }) {
@@ -150,7 +155,7 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
         },
       };
     },
-    ["configFs"],
+    ["configFs", "updateUtils"],
   );
 
   return { manifest, icon: mark, plugin };

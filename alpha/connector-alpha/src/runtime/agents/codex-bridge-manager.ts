@@ -640,8 +640,14 @@ WantedBy=default.target
   return createDetachedServiceDriver();
 }
 
+export interface CodexBridgeKvStore {
+  getBackup(key: string): Promise<CodexBridgeConfigBackup | null> | CodexBridgeConfigBackup | null;
+  setBackup(key: string, value: CodexBridgeConfigBackup | null): Promise<void> | void;
+}
+
 export interface CodexBridgeManagerOptions {
-  stateDb: StateDb;
+  stateDb?: StateDb;
+  kvStore?: CodexBridgeKvStore;
   resolveBinary?: (env?: NodeJS.ProcessEnv) => string | null;
   serviceDriver?: CodexBridgeServiceDriver;
   platform?: NodeJS.Platform;
@@ -649,7 +655,8 @@ export interface CodexBridgeManagerOptions {
 }
 
 export class CodexBridgeManager {
-  private readonly stateDb: StateDb;
+  private readonly stateDb: StateDb | undefined;
+  private readonly kvStore: CodexBridgeKvStore | undefined;
   private readonly resolveBinaryFn: (env?: NodeJS.ProcessEnv) => string | null;
   private readonly driver: CodexBridgeServiceDriver;
   private readonly platform: NodeJS.Platform;
@@ -660,6 +667,7 @@ export class CodexBridgeManager {
 
   constructor(options: CodexBridgeManagerOptions) {
     this.stateDb = options.stateDb;
+    this.kvStore = options.kvStore;
     this.platform = options.platform ?? process.platform;
     this.logFn = options.log ?? (() => undefined);
     this.resolveBinaryFn = options.resolveBinary ?? ((env) => resolveCodexBridgeBinary(env, this.platform));
@@ -667,6 +675,7 @@ export class CodexBridgeManager {
   }
 
   private readLegacyStateBackupSafe(): CodexBridgeConfigBackup | null {
+    if (!this.stateDb) return null;
     try {
       return this.stateDb.getKv<CodexBridgeConfigBackup>(CODEX_BRIDGE_BACKUP_KV_KEY);
     } catch {
@@ -675,11 +684,46 @@ export class CodexBridgeManager {
   }
 
   private clearLegacyStateBackupSafe(): void {
+    if (!this.stateDb) return;
     try {
       this.stateDb.setKv(CODEX_BRIDGE_BACKUP_KV_KEY, null);
     } catch {
       // Ignore if StateDb was already closed.
     }
+  }
+
+  private async readStoredBackupSafe(): Promise<CodexBridgeConfigBackup | null> {
+    if (this.kvStore) {
+      try {
+        return await this.kvStore.getBackup(CODEX_BRIDGE_BACKUP_KV_KEY);
+      } catch {
+        return null;
+      }
+    }
+    return this.readLegacyStateBackupSafe();
+  }
+
+  private async writeStoredBackupSafe(backup: CodexBridgeConfigBackup): Promise<void> {
+    if (this.kvStore) {
+      try {
+        await this.kvStore.setBackup(CODEX_BRIDGE_BACKUP_KV_KEY, backup);
+      } catch {
+        // Best-effort KV mirror alongside serviceDir/backup.json.
+      }
+      return;
+    }
+    this.clearLegacyStateBackupSafe();
+  }
+
+  private async clearStoredBackupSafe(): Promise<void> {
+    if (this.kvStore) {
+      try {
+        await this.kvStore.setBackup(CODEX_BRIDGE_BACKUP_KV_KEY, null);
+      } catch {
+        // Best-effort KV cleanup.
+      }
+    }
+    this.clearLegacyStateBackupSafe();
   }
 
   /**
@@ -830,10 +874,10 @@ export class CodexBridgeManager {
         throw new Error("Codex desktop bridge service did not become ready in time");
       }
 
-      const existingBackup = readServiceBackupFile(serviceDir) ?? this.readLegacyStateBackupSafe();
+      const existingBackup = readServiceBackupFile(serviceDir) ?? (await this.readStoredBackupSafe());
       const backup = patchCodexConfigForBridge(configPath, liveDesc.chatgptBaseUrl, existingBackup, liveDesc.pid);
       writeServiceBackupFile(serviceDir, backup);
-      this.clearLegacyStateBackupSafe();
+      await this.writeStoredBackupSafe(backup);
 
       this.lastError = null;
       this.logFn("info", "Codex desktop bridge background service ready", {
@@ -866,7 +910,7 @@ export class CodexBridgeManager {
     const installedBin = installedCodexBridgeBinaryPath(serviceDir, this.platform);
 
     let configRestored = false;
-    const backup = readServiceBackupFile(serviceDir) ?? this.readLegacyStateBackupSafe();
+    const backup = readServiceBackupFile(serviceDir) ?? (await this.readStoredBackupSafe());
     if (backup) {
       try {
         const res = restoreCodexConfigFromBackup(backup);
@@ -905,7 +949,7 @@ export class CodexBridgeManager {
     removeFileQuietly(path.join(serviceDir, "backup.json"));
     removeFileQuietly(path.join(serviceDir, "config.json"));
     removeFileQuietly(installedBin);
-    this.clearLegacyStateBackupSafe();
+    await this.clearStoredBackupSafe();
     this.lastError = null;
 
     const status = await this.getStatus({ enabled: opts?.enabled ?? false, env, homeDir });
@@ -943,7 +987,7 @@ export class CodexBridgeManager {
 
     const hasInstalledBin = existsSync(installedBin);
     const registered = this.driver.isRegistered(serviceDir, homeDir);
-    const backup = readServiceBackupFile(serviceDir) ?? this.readLegacyStateBackupSafe();
+    const backup = readServiceBackupFile(serviceDir) ?? (await this.readStoredBackupSafe());
     const current = readTopLevelChatgptBaseUrl(configPath);
     const configPatched = isAaLoopbackBridgeUrl(current.value);
 

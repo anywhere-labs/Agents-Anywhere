@@ -90,6 +90,24 @@ export function serializeAapError(err: unknown): never {
   throw err;
 }
 
+/** Rehydrate ONLY explicitly encoded `aap.v1.*` `MeshCallError`s back into `AapError`, rethrowing other errors as-is. */
+export function rehydrateEncodedAapError(err: unknown): never {
+  if (err instanceof MeshCallError) {
+    const details = err.details as { aap_code?: string; aap_details?: Record<string, unknown> } | undefined;
+    if (details?.aap_code) {
+      throw new AapError(details.aap_code as RpcErrorCode, err.message, {
+        retryable: err.retryable,
+        ...(details.aap_details ? { details: details.aap_details } : {}),
+      });
+    }
+    if (err.code.startsWith(AAP_ERROR_NAMESPACE)) {
+      const code = err.code.slice(AAP_ERROR_NAMESPACE.length) as RpcErrorCode;
+      throw new AapError(code, err.message, { retryable: err.retryable });
+    }
+  }
+  throw err;
+}
+
 /** Rehydrate a `MeshCallError` from `aap_call` / `aap_stream` back into an `AapError`. */
 export function deserializeAapError(err: unknown): never {
   if (err instanceof MeshCallError) {

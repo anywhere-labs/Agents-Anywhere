@@ -23,6 +23,7 @@ import {
 import { createExitChannel } from "../../runtime/agents/drivers/registry.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
+import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 
 export function createBuiltinPiPlugin(): BuiltinPluginPackage {
@@ -42,7 +43,10 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
     "builtin-pi",
     (ctx: Context): AgentPluginDefinition => {
       const configFs = (ctx as Context & { configFs: ConfigUtilsPluginService }).configFs;
+      const updateUtils = (ctx as Context & { updateUtils: UpdateUtilsPluginService }).updateUtils;
       const configDriver = configFs.createConfigFacet("pi");
+      const ops = updateUtils.createOpsFacet(catalogEntry);
+      const auth = updateUtils.createAuthFacet(catalogEntry);
 
       return {
         manifest: {
@@ -53,12 +57,16 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
           platforms: ["macos", "linux", "windows"],
           icon: mark,
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
+          skillDirs: ["~/.pi/agent/skills"],
+          lifecycleHints: {
+            probeDependsOn: ["command", "env"],
+          },
           capabilities: {
             supportsArgs: true,
             supportsLogin: Boolean(catalogEntry.login?.length),
             supportsLogout: Boolean(catalogEntry.logout?.length),
             supportsInstall: catalogEntry.install.length > 0,
-            supportsUpdate: true,
+            supportsUpdate: updateUtils.supportsUpdateCheck("pi"),
             supportsConfig: Boolean(configDriver),
           },
         },
@@ -131,11 +139,12 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
             onExit: exit.onExit,
           };
         },
-        ops: { installMethods: catalogEntry.install },
+        ops,
+        auth,
         ...(configDriver ? { configDriver } : {}),
       };
     },
-    ["configFs"],
+    ["configFs", "updateUtils"],
   );
 
   return { manifest, icon: mark, plugin };

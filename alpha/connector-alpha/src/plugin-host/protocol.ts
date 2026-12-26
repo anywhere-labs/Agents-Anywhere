@@ -11,10 +11,17 @@ import { mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE, PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
 import type {
+  AgentAuthCheckContext,
+  AgentAuthCheckResult,
+  AgentBeforeUpdateContext,
+  AgentBeforeUpdateResult,
   AgentLaunchMode,
   AgentPluginManifest,
   AgentProbeContext,
   AgentProbeResult,
+  AgentSignOutResult,
+  AgentUpdateCheckContext,
+  AgentUpdateCheckResult,
   AgentUsageSnapshot,
   InitialAgentCatalog,
   McpConfigDiffEntry,
@@ -32,7 +39,7 @@ import type {
   AgentConfigInspection,
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
-import type { AgentPlatform } from "../runtime/agents/agent-catalog.js";
+import type { AgentInstallMethod, AgentPlatform } from "../runtime/agents/agent-catalog.js";
 import {
   AAP_STREAM_METHODS,
   AAP_UNARY_METHODS,
@@ -122,12 +129,18 @@ export const PluginUpdateAgentRuntimeOutputSchema = z
   })
   .meta({ id: "PluginUpdateAgentRuntimeOutput" });
 
+export const PluginStartupTimeoutOutputSchema = z
+  .object({
+    timeout_ms: z.number().int().positive(),
+  })
+  .meta({ id: "PluginStartupTimeoutOutput" });
+
 export const AgentLaunchModeSchema = z.enum(["interactive", "background_reconnect"]);
 
 export const RuntimeSessionHintsSnapshotSchema = z
   .object({
     autoTitleEnabled: z.boolean().optional(),
-    autoTitleDisabledSessions: z.array(z.string()).optional(),
+    autoTitleAllowedSessions: z.array(z.string()).optional(),
     forkParents: z.record(z.string(), z.string()).optional(),
     resolvedInteractions: z.record(z.string(), z.array(z.string())).optional(),
   })
@@ -136,9 +149,9 @@ export const RuntimeSessionHintsSnapshotSchema = z
 export const RuntimeSessionHintsPatchSchema = z
   .object({
     autoTitleEnabled: z.boolean().optional(),
-    autoTitleDisabledSessions: z.array(z.string()).optional(),
-    autoTitleDisabledAdd: z.array(z.string()).optional(),
-    autoTitleDisabledRemove: z.array(z.string()).optional(),
+    autoTitleAllowedSessions: z.array(z.string()).optional(),
+    addAutoTitleAllowed: z.array(z.string()).optional(),
+    removeAutoTitleAllowed: z.array(z.string()).optional(),
     forkParentsSet: z.record(z.string(), z.string().nullable()).optional(),
     resolvedInteractionsAdd: z.record(z.string(), z.array(z.string())).optional(),
     resolvedInteractionsClear: z.array(z.string()).optional(),
@@ -162,6 +175,7 @@ export const PluginAapStreamEventSchema = z
 const AapUnaryMethodSchema = z.enum(AAP_UNARY_METHODS);
 const AapStreamMethodSchema = z.enum(AAP_STREAM_METHODS);
 const PlatformSchema = z.enum(["macos", "linux", "windows"]);
+const InstallMethodIdSchema = z.enum(["script", "npm", "brew", "winget", "uv"]);
 const McpScopeSchema = z.enum(["user", "project"]);
 
 /** Bootstrap envelope sent once from Connector Core to the Plugin Host over stdin. */
@@ -320,6 +334,33 @@ export interface PluginRuntimeHandlers {
   readonly disablePlugin: (pluginId: string) => Promise<PluginSummary>;
   readonly reloadPlugin: (pluginId: string) => Promise<PluginSummary>;
   readonly probeAgent: (agentId: string, ctx: AgentProbeContext) => Promise<AgentProbeResult>;
+  readonly resolveStartupTimeout?: (
+    agentId: string,
+    defaultMs: number,
+    args: readonly string[],
+    env: Record<string, string>,
+  ) => Promise<number>;
+  readonly checkAuthStatus?: (
+    agentId: string,
+    ctx: AgentAuthCheckContext,
+  ) => Promise<AgentAuthCheckResult>;
+  readonly signOutAgent?: (
+    agentId: string,
+    ctx: {
+      env: Record<string, string>;
+      program?: string | null;
+      settings?: Record<string, unknown>;
+      signal?: AbortSignal;
+    },
+  ) => Promise<AgentSignOutResult>;
+  readonly checkAgentUpdate?: (
+    agentId: string,
+    ctx: AgentUpdateCheckContext,
+  ) => Promise<AgentUpdateCheckResult>;
+  readonly prepareAgentUpdate?: (
+    agentId: string,
+    ctx: AgentBeforeUpdateContext,
+  ) => Promise<AgentBeforeUpdateResult>;
   readonly setBaseEnv?: (env: Record<string, string>) => void;
   readonly startAgent: (params: {
     agentId: string;
@@ -492,6 +533,7 @@ export class PluginRuntimeService {
       platform: PlatformSchema,
       env: z.record(z.string(), z.string()),
       custom_command: z.string().nullable().optional(),
+      args: z.array(z.string()).optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
     },
     output: PluginPayloadOutputSchema,
@@ -501,6 +543,7 @@ export class PluginRuntimeService {
     platform: AgentPlatform,
     env: Record<string, string>,
     custom_command: string | null | undefined,
+    args: string[] | undefined,
     settings: Record<string, unknown> | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
@@ -508,7 +551,198 @@ export class PluginRuntimeService {
       platform,
       env,
       ...(custom_command !== undefined ? { customCommand: custom_command } : {}),
+      ...(args !== undefined ? { args } : {}),
       ...(settings !== undefined ? { settings } : {}),
+    });
+    return { payload: res };
+  }
+
+  @query({
+    description: "Resolve a plugin agent's startup timeout budget (e.g. DSH bridge cold-start timeout).",
+    input: {
+      agent_id: z.string().min(1),
+      default_ms: z.number().int().positive(),
+      args: z.array(z.string()).optional(),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginStartupTimeoutOutputSchema,
+  })
+  async resolve_startup_timeout(
+    agent_id: string,
+    default_ms: number,
+    args: string[] | undefined,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ timeout_ms: number }> {
+    const timeout = this._handlers.resolveStartupTimeout
+      ? await this._handlers.resolveStartupTimeout(agent_id, default_ms, args ?? [], env ?? {})
+      : default_ms;
+    return { timeout_ms: Math.max(1, Math.round(timeout)) };
+  }
+
+  @query({
+    description: "Inspect a plugin agent's read-only authentication status.",
+    input: {
+      agent_id: z.string().min(1),
+      installed: z.boolean().optional(),
+      program: z.string().nullable().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+      active_provider: z
+        .object({
+          name: z.string(),
+          hasKey: z.boolean(),
+          official: z.boolean(),
+        })
+        .nullable()
+        .optional(),
+      runtime_descriptor: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async check_auth_status(
+    agent_id: string,
+    installed: boolean | undefined,
+    program: string | null | undefined,
+    env: Record<string, string> | undefined,
+    settings: Record<string, unknown> | undefined,
+    active_provider: { name: string; hasKey: boolean; official: boolean } | null | undefined,
+    runtime_descriptor: Record<string, unknown> | undefined,
+    ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    if (!this._handlers.checkAuthStatus) {
+      return { payload: { authenticated: false, status: "unknown", account: null, detail: null } };
+    }
+    const res = await this._handlers.checkAuthStatus(agent_id, {
+      env: env ?? {},
+      ...(installed !== undefined ? { installed } : {}),
+      ...(program !== undefined ? { program } : {}),
+      ...(settings !== undefined ? { settings } : {}),
+      ...(active_provider !== undefined ? { activeProvider: active_provider } : {}),
+      ...(runtime_descriptor !== undefined
+        ? { runtimeDescriptor: runtime_descriptor as unknown as AgentAuthCheckContext["runtimeDescriptor"] }
+        : {}),
+      signal: ctx.signal,
+    });
+    return { payload: res };
+  }
+
+  @mutates({
+    description: "Run non-interactive sign-out for a plugin agent (CLI logout or live AAP logout).",
+    input: {
+      agent_id: z.string().min(1),
+      program: z.string().nullable().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async sign_out_agent(
+    agent_id: string,
+    program: string | null | undefined,
+    env: Record<string, string> | undefined,
+    settings: Record<string, unknown> | undefined,
+    ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    if (!this._handlers.signOutAgent) {
+      return { payload: { ok: false, detail: `${agent_id} does not support sign-out` } };
+    }
+    const res = await this._handlers.signOutAgent(agent_id, {
+      env: env ?? {},
+      ...(program !== undefined ? { program } : {}),
+      ...(settings !== undefined ? { settings } : {}),
+      signal: ctx.signal,
+    });
+    return { payload: res };
+  }
+
+  @query({
+    description: "Check upstream latest version and update plan metadata for a plugin agent.",
+    input: {
+      agent_id: z.string().min(1),
+      platform: PlatformSchema.optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      program: z.string().nullable().optional(),
+      current_version: z.string().nullable().optional(),
+      available_methods: z
+        .array(
+          z.object({
+            id: InstallMethodIdSchema,
+            command: z.string(),
+            available: z.boolean(),
+          }),
+        )
+        .optional(),
+      external_npm_available: z.boolean().optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async check_agent_update(
+    agent_id: string,
+    platform: AgentPlatform | undefined,
+    env: Record<string, string> | undefined,
+    program: string | null | undefined,
+    current_version: string | null | undefined,
+    available_methods:
+      | Array<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>
+      | undefined,
+    external_npm_available: boolean | undefined,
+    settings: Record<string, unknown> | undefined,
+    ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    const resolvedPlatform: AgentPlatform =
+      platform ?? (process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux");
+    if (!this._handlers.checkAgentUpdate) {
+      return { payload: { supported: false, status: "unsupported", updateAvailable: false, canUpdate: false } };
+    }
+    const res = await this._handlers.checkAgentUpdate(agent_id, {
+      platform: resolvedPlatform,
+      env: env ?? {},
+      ...(program !== undefined ? { program } : {}),
+      ...(current_version !== undefined ? { currentVersion: current_version } : {}),
+      ...(available_methods !== undefined ? { availableMethods: available_methods } : {}),
+      ...(external_npm_available !== undefined ? { externalNpmAvailable: external_npm_available } : {}),
+      ...(settings !== undefined ? { settings } : {}),
+      signal: ctx.signal,
+    });
+    return { payload: res };
+  }
+
+  @mutates({
+    description: "Run a plugin agent's pre-update preparation hook (ops.beforeUpdate).",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      platform: PlatformSchema.optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      program: z.string().nullable().optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+      execute: z.boolean().optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async prepare_agent_update(
+    agent_id: string,
+    platform: AgentPlatform | undefined,
+    env: Record<string, string> | undefined,
+    program: string | null | undefined,
+    settings: Record<string, unknown> | undefined,
+    execute: boolean | undefined,
+    ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    const resolvedPlatform: AgentPlatform =
+      platform ?? (process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux");
+    if (!this._handlers.prepareAgentUpdate) {
+      return { payload: { stopRunning: resolvedPlatform === "windows", preCommands: [], fallbackManagers: [] } };
+    }
+    const res = await this._handlers.prepareAgentUpdate(agent_id, {
+      platform: resolvedPlatform,
+      env: env ?? {},
+      ...(program !== undefined ? { program } : {}),
+      ...(settings !== undefined ? { settings } : {}),
+      ...(execute !== undefined ? { execute } : {}),
+      signal: ctx.signal,
     });
     return { payload: res };
   }

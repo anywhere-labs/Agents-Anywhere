@@ -137,8 +137,8 @@ const INHERITABLE_GROUP_ATTRS = [
 ] as const;
 
 const NON_RENDERED_SVG_BLOCK_RES: readonly RegExp[] = [
-  /<(defs|clipPath|mask|title|desc|metadata)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
-  /<(defs|clipPath|mask|title|desc|metadata)\b[^>]*\/>/gi,
+  /<(defs|clipPath|mask|title|desc|metadata|symbol|pattern|marker|linearGradient|radialGradient|filter)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+  /<(defs|clipPath|mask|title|desc|metadata|symbol|pattern|marker|linearGradient|radialGradient|filter)\b[^>]*\/>/gi,
 ];
 
 function stripNonRenderedSvgBlocks(svg: string): string {
