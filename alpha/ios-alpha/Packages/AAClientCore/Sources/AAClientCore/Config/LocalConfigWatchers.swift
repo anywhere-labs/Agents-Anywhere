@@ -80,9 +80,16 @@ final class LocalConfigWatcherRegistry: @unchecked Sendable {
                     isAccountScoped: true
                 ))
             case .scoped:
+                let physicalKey = LocalConfigService.qualifiedScopedKey(prefix: prefix, keyID: k.id)
+                do {
+                    try ConfigKeySecurity.assertSafeKeyID(physicalKey)
+                } catch {
+                    onError?(error, "LocalConfigService.watchGroup")
+                    return {}
+                }
                 targets.append(WatchedConfigTarget(
                     namespace: boundAccountID.map(LocalConfigService.accountNamespace) ?? LocalConfigService.deviceNamespace,
-                    physicalKey: LocalConfigService.qualifiedScopedKey(prefix: prefix, keyID: k.id),
+                    physicalKey: physicalKey,
                     logicalKeyID: k.id,
                     isAccountScoped: boundAccountID != nil
                 ))

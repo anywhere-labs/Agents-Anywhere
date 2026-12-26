@@ -166,6 +166,7 @@ public interface LocalConfigDomain {
     public fun schemaVersion(scope: ConfigScope = ConfigScope.Device): Int
     public fun hydrateSync()
     public suspend fun hydrate()
+    public suspend fun hydrateAccount(accountId: String)
     public fun <T> get(key: ConfigKey<T>): T
     public fun <T> set(key: ConfigKey<T>, value: T)
     public fun <T> remove(key: ConfigKey<T>)

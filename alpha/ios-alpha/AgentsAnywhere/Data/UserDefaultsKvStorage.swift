@@ -1,5 +1,8 @@
 // iOS production Layer 2 `KvStorageService` backed by `UserDefaults`.
 //
+// Reads only the target app/suite persistent domain when available and filters Apple system
+// global-domain noise keys (`Apple*`, `NS*`, `WebKit*`, `com.apple.*`, etc.) so `deviceCache`
+// stays focused on application configuration and legacy migration keys.
 // Safely distinguishes `Bool`, `Int64`, `Double`, `String`, `[String]`, `[String: String]`, and
 // UTF-8 `Data` (for legacy JSON payloads like `aa.v3.newSession.lastStart`) via CoreFoundation
 // type checks (`CFBooleanGetTypeID` / `CFNumberIsFloatType`), eliminating NSNumber ambiguity.
@@ -12,14 +15,46 @@ final class UserDefaultsKvStorage: KvStorageService, @unchecked Sendable {
     static let accountStoragePrefix = "acct::"
     static let customNamespaceStoragePrefix = "ns::"
 
+    private static let systemNoisePrefixes: [String] = [
+        "Apple",
+        "NS",
+        "WebKit",
+        "com.apple.",
+        "UIKit",
+        "_NS",
+        "Metal",
+        "AddingEmoji",
+        "NavPanel",
+        "AKLast",
+        "PKLog",
+        "CKPerBoot",
+        "INNext",
+    ]
+
+    private static let exactSystemNoiseKeys: Set<String> = [
+        "Country",
+        "Languages",
+    ]
+
     private let defaults: UserDefaults
+    private let domainName: String?
     private let appGroupDefaults: UserDefaults?
+    private let appGroupSuiteName: String?
 
     init(
         defaults: UserDefaults = .standard,
+        domainName: String? = nil,
         appGroupSuiteName: String? = nil
     ) {
         self.defaults = defaults
+        if let domainName {
+            self.domainName = domainName
+        } else if defaults === UserDefaults.standard {
+            self.domainName = Bundle.main.bundleIdentifier
+        } else {
+            self.domainName = nil
+        }
+        self.appGroupSuiteName = appGroupSuiteName
         self.appGroupDefaults = appGroupSuiteName.flatMap { UserDefaults(suiteName: $0) }
     }
 
@@ -38,21 +73,49 @@ final class UserDefaultsKvStorage: KvStorageService, @unchecked Sendable {
         "\(storagePrefix(for: namespace))\(key)"
     }
 
-    private func targetDefaults(for namespace: String) -> UserDefaults {
-        if namespace == "app_group", let appGroupDefaults {
-            return appGroupDefaults
+    static func isSystemNoiseKey(_ key: String) -> Bool {
+        if exactSystemNoiseKeys.contains(key) {
+            return true
         }
-        return defaults
+        for prefix in systemNoisePrefixes where key.hasPrefix(prefix) {
+            return true
+        }
+        return false
+    }
+
+    private func targetDefaults(for namespace: String) -> (UserDefaults, String?) {
+        if namespace == "app_group", let appGroupDefaults {
+            return (appGroupDefaults, appGroupSuiteName)
+        }
+        return (defaults, domainName)
     }
 
     func loadAllSync(namespace: String) -> [String: KvValue]? {
-        let store = targetDefaults(for: namespace)
-        let dict = store.dictionaryRepresentation()
+        let (store, resolvedDomain) = targetDefaults(for: namespace)
+        // Prefer the target domain's persistent dictionary when known so NSGlobalDomain keys never
+        // enter `deviceCache` (including on fresh installs where `persistentDomain` is nil).
+        // Only fall back to `dictionaryRepresentation()` for custom suites created without an
+        // explicit `domainName`, stripping both Apple system prefixes and `NSGlobalDomain` keys.
+        let dict: [String: Any]
+        let globalNoiseKeys: Set<String>
+        if let resolvedDomain {
+            dict = store.persistentDomain(forName: resolvedDomain) ?? [:]
+            globalNoiseKeys = []
+        } else {
+            dict = store.dictionaryRepresentation()
+            globalNoiseKeys = Set(
+                (UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain) ?? [:]).keys
+            )
+        }
         guard !dict.isEmpty else { return [:] }
         var result: [String: KvValue] = [:]
         if namespace == LocalConfigService.deviceNamespace {
             for (rawKey, rawVal) in dict {
-                if rawKey.hasPrefix(Self.accountStoragePrefix) || rawKey.hasPrefix(Self.customNamespaceStoragePrefix) {
+                if rawKey.hasPrefix(Self.accountStoragePrefix)
+                    || rawKey.hasPrefix(Self.customNamespaceStoragePrefix)
+                    || Self.isSystemNoiseKey(rawKey)
+                    || globalNoiseKeys.contains(rawKey)
+                {
                     continue
                 }
                 if let decoded = Self.decodeRawValue(rawVal) {
@@ -77,7 +140,7 @@ final class UserDefaultsKvStorage: KvStorageService, @unchecked Sendable {
     }
 
     func set(namespace: String, key: String, value: KvValue) async {
-        let store = targetDefaults(for: namespace)
+        let (store, _) = targetDefaults(for: namespace)
         let physical = Self.physicalKey(namespace: namespace, key: key)
         switch value {
         case .bool(let v):
@@ -96,7 +159,7 @@ final class UserDefaultsKvStorage: KvStorageService, @unchecked Sendable {
     }
 
     func remove(namespace: String, key: String) async {
-        let store = targetDefaults(for: namespace)
+        let (store, _) = targetDefaults(for: namespace)
         store.removeObject(forKey: Self.physicalKey(namespace: namespace, key: key))
     }
 

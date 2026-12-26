@@ -62,9 +62,11 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     private let watcherRegistry: LocalConfigWatcherRegistry
     private var deviceCache: [String: KvValue] = [:]
     private var accountCaches: [String: [String: KvValue]] = [:]
+    private var hydratedAccounts: Set<String> = []
     private var pendingOps: [PendingOp] = []
     private var accountBindingGen: UInt64 = 0
     private var hydrated: Bool = false
+    private var syncHydrateUnsupported: Bool = false
     private var activeAccountID: String?
     private var accountAbortDisposable: Disposable?
     private var drainTask: Task<Void, Never>?
@@ -119,12 +121,19 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     }
 
     public func hydrateSync() {
-        let loaded = storage.loadAllSync(namespace: Self.deviceNamespace) ?? [:]
+        guard let loaded = storage.loadAllSync(namespace: Self.deviceNamespace) else {
+            // Purely asynchronous storage driver (e.g. ArkData / DataStore): NEVER mark hydrated,
+            // run migrations, or advance `__config.schema_version` on an empty pre-load snapshot.
+            lock.withLock { syncHydrateUnsupported = true }
+            return
+        }
         var errors: [(any Error, String)] = []
         var needsDrain = false
         let accountsToRefresh: [String] = lock.withLock {
             mergeLoaded(loaded, into: &deviceCache)
+            replayPendingOpsLocked(namespace: Self.deviceNamespace, into: &deviceCache)
             hydrated = true
+            syncHydrateUnsupported = false
             if runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors) {
                 needsDrain = true
             }
@@ -134,11 +143,13 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         }
         for aid in accountsToRefresh {
             let ns = Self.accountNamespace(aid)
-            let loadedAccount = storage.loadAllSync(namespace: ns) ?? [:]
+            guard let loadedAccount = storage.loadAllSync(namespace: ns) else { continue }
             lock.withLock {
                 var map = accountCaches[aid] ?? [:]
                 mergeLoaded(loadedAccount, into: &map)
+                replayPendingOpsLocked(namespace: ns, into: &map)
                 accountCaches[aid] = map
+                hydratedAccounts.insert(aid)
                 if runMigrationsLocked(scope: .account, namespace: ns, accountID: aid, errors: &errors) {
                     needsDrain = true
                 }
@@ -154,7 +165,9 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         var needsFlush = false
         let accountsToRefresh: [String] = lock.withLock {
             mergeLoaded(loaded, into: &deviceCache)
+            replayPendingOpsLocked(namespace: Self.deviceNamespace, into: &deviceCache)
             hydrated = true
+            syncHydrateUnsupported = false
             if runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors) {
                 needsFlush = true
             }
@@ -168,10 +181,37 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             lock.withLock {
                 var map = accountCaches[aid] ?? [:]
                 mergeLoaded(loadedAccount, into: &map)
+                replayPendingOpsLocked(namespace: ns, into: &map)
                 accountCaches[aid] = map
+                hydratedAccounts.insert(aid)
                 if runMigrationsLocked(scope: .account, namespace: ns, accountID: aid, errors: &errors) {
                     needsFlush = true
                 }
+            }
+        }
+        reportErrors(errors)
+        if needsFlush { await flush() }
+    }
+
+    public func hydrateAccount(_ accountID: String) async {
+        let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let deviceHydrated = lock.withLock { hydrated }
+        if !deviceHydrated {
+            await hydrate()
+        }
+        let ns = Self.accountNamespace(trimmed)
+        let loadedAccount = await storage.loadAll(namespace: ns)
+        var errors: [(any Error, String)] = []
+        var needsFlush = false
+        lock.withLock {
+            var map = accountCaches[trimmed] ?? [:]
+            mergeLoaded(loadedAccount, into: &map)
+            replayPendingOpsLocked(namespace: ns, into: &map)
+            accountCaches[trimmed] = map
+            hydratedAccounts.insert(trimmed)
+            if runMigrationsLocked(scope: .account, namespace: ns, accountID: trimmed, errors: &errors) {
+                needsFlush = true
             }
         }
         reportErrors(errors)
@@ -275,6 +315,15 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         scheduleDrain()
     }
 
+    /// Throwing variant of `scoped(prefix:scope:)` enforcing sensitive/reserved-meta prefix guards.
+    public func scopedValidated(prefix: String, scope: Scope) throws -> any LocalConfigDomain {
+        let cleaned = Self.normalizePrefixSegment(prefix)
+        precondition(!cleaned.isEmpty, "Scoped config prefix must not be blank")
+        try ConfigKeySecurity.assertSafeKeyID(cleaned)
+        try ConfigKeySecurity.assertSafeKeyID("\(cleaned).")
+        return ScopedLocalConfigView(root: self, boundScope: scope, boundAccountID: nil, prefix: cleaned)
+    }
+
     public func scoped(prefix: String, scope: Scope) -> any LocalConfigDomain {
         createScopedView(parentAccountID: nil, parentPrefix: nil, segment: prefix, scope: scope)
     }
@@ -348,6 +397,21 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         let cleaned = Self.normalizePrefixSegment(segment)
         precondition(!cleaned.isEmpty, "Scoped config prefix must not be blank")
         let combined = (parentPrefix?.isEmpty == false) ? "\(parentPrefix!).\(cleaned)" : cleaned
+        do {
+            try ConfigKeySecurity.assertSafeKeyID(cleaned)
+            try ConfigKeySecurity.assertSafeKeyID("\(cleaned).")
+            try ConfigKeySecurity.assertSafeKeyID(combined)
+            try ConfigKeySecurity.assertSafeKeyID("\(combined).")
+        } catch {
+            onError?(error, "LocalConfigService.scoped")
+            return ScopedLocalConfigView(
+                root: self,
+                boundScope: scope,
+                boundAccountID: parentAccountID,
+                prefix: combined,
+                blockedBySecurity: true
+            )
+        }
         return ScopedLocalConfigView(root: self, boundScope: scope, boundAccountID: parentAccountID, prefix: combined)
     }
 
@@ -359,6 +423,9 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     ) -> T {
         do {
             try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            if key.scope == .scoped {
+                try ConfigKeySecurity.assertSafeKeyID(Self.qualifiedScopedKey(prefix: prefix, keyID: key.id))
+            }
         } catch {
             onError?(error, "LocalConfigService.get")
             return key.defaultValue
@@ -456,6 +523,9 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     ) {
         do {
             try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            if key.scope == .scoped {
+                try ConfigKeySecurity.assertSafeKeyID(Self.qualifiedScopedKey(prefix: prefix, keyID: key.id))
+            }
         } catch {
             onError?(error, "LocalConfigService.set")
             return
@@ -522,6 +592,9 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     ) {
         do {
             try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            if key.scope == .scoped {
+                try ConfigKeySecurity.assertSafeKeyID(Self.qualifiedScopedKey(prefix: prefix, keyID: key.id))
+            }
         } catch {
             onError?(error, "LocalConfigService.remove")
             return
@@ -651,26 +724,44 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     // MARK: - Private helpers
 
     private func ensureAccountHydratedAndMigrated(_ accountID: String) {
+        let alreadyHydrated = lock.withLock { hydratedAccounts.contains(accountID) }
+        if alreadyHydrated { return }
+
         let ns = Self.accountNamespace(accountID)
-        let loaded = storage.loadAllSync(namespace: ns) ?? [:]
+        guard let loaded = storage.loadAllSync(namespace: ns) else {
+            // Purely asynchronous storage driver: register the account namespace so `await hydrate()`
+            // or `await hydrateAccount(accountID)` loads and migrates real data without prematurely
+            // advancing `__config.schema_version` on an empty pre-load snapshot.
+            lock.withLock {
+                if accountCaches[accountID] == nil {
+                    accountCaches[accountID] = [:]
+                }
+            }
+            return
+        }
         var errors: [(any Error, String)] = []
         var needsDrain = false
         lock.withLock {
             var map = accountCaches[accountID] ?? [:]
             mergeLoaded(loaded, into: &map)
-            for op in pendingOps where op.namespace == ns {
-                switch op {
-                case .set(_, let key, let value): map[key] = value
-                case .remove(_, let key): map.removeValue(forKey: key)
-                }
-            }
+            replayPendingOpsLocked(namespace: ns, into: &map)
             accountCaches[accountID] = map
+            hydratedAccounts.insert(accountID)
             if runMigrationsLocked(scope: .account, namespace: ns, accountID: accountID, errors: &errors) {
                 needsDrain = true
             }
         }
         reportErrors(errors)
         if needsDrain { scheduleDrain() }
+    }
+
+    private func replayPendingOpsLocked(namespace: String, into map: inout [String: KvValue]) {
+        for op in pendingOps where op.namespace == namespace {
+            switch op {
+            case .set(_, let key, let value): map[key] = value
+            case .remove(_, let key): map.removeValue(forKey: key)
+            }
+        }
     }
 
     private func readScopedPartitionLocked(boundAccountID: String?) -> (String, [String: KvValue]) {
@@ -765,8 +856,8 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     }
 
     private func ensureHydratedSyncIfNeeded() {
-        let alreadyHydrated = lock.withLock { hydrated }
-        if !alreadyHydrated { hydrateSync() }
+        let shouldAttempt = lock.withLock { !hydrated && !syncHydrateUnsupported }
+        if shouldAttempt { hydrateSync() }
     }
 
     private func unbindIfMatchingGeneration(_ expectedGen: UInt64) {

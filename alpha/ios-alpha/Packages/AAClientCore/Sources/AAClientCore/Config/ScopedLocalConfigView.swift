@@ -13,22 +13,25 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
     private let boundScope: Scope
     private let boundAccountID: String?
     private let prefix: String?
+    private let blockedBySecurity: Bool
 
     init(
         root: LocalConfigService,
         boundScope: Scope,
         boundAccountID: String?,
-        prefix: String?
+        prefix: String?,
+        blockedBySecurity: Bool = false
     ) {
         self.root = root
         self.boundScope = boundScope
         self.boundAccountID = boundAccountID
         self.prefix = prefix
+        self.blockedBySecurity = blockedBySecurity
     }
 
     var currentAccountID: String? { boundAccountID ?? root.currentAccountID }
     var scopePrefix: String? { prefix }
-    var isDisposed: Bool { boundScope.isDisposed }
+    var isDisposed: Bool { blockedBySecurity || boundScope.isDisposed }
 
     func schemaVersion(for scope: ConfigScope) -> Int {
         root.schemaVersionInternal(for: scope, boundAccountID: boundAccountID)
@@ -36,16 +39,20 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
 
     func hydrateSync() { root.hydrateSync() }
     func hydrate() async { await root.hydrate() }
+    func hydrateAccount(_ accountID: String) async { await root.hydrateAccount(accountID) }
 
     func get<T>(_ key: ConfigKey<T>) -> T {
-        root.getInternal(key, boundAccountID: boundAccountID, prefix: prefix, viewScope: boundScope)
+        if blockedBySecurity { return key.defaultValue }
+        return root.getInternal(key, boundAccountID: boundAccountID, prefix: prefix, viewScope: boundScope)
     }
 
     func set<T>(_ key: ConfigKey<T>, _ value: T) {
+        if blockedBySecurity { return }
         root.setInternal(key, value, boundAccountID: boundAccountID, prefix: prefix, viewScope: boundScope)
     }
 
     func remove<T>(_ key: ConfigKey<T>) {
+        if blockedBySecurity { return }
         root.removeInternal(key, boundAccountID: boundAccountID, prefix: prefix, viewScope: boundScope)
     }
 
@@ -62,7 +69,16 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
     func unbindAccountScope() { root.unbindAccountScope() }
 
     func scoped(prefix: String, scope: Scope) -> any LocalConfigDomain {
-        root.createScopedView(
+        if blockedBySecurity {
+            return ScopedLocalConfigView(
+                root: root,
+                boundScope: scope,
+                boundAccountID: boundAccountID,
+                prefix: self.prefix,
+                blockedBySecurity: true
+            )
+        }
+        return root.createScopedView(
             parentAccountID: boundAccountID,
             parentPrefix: self.prefix,
             segment: prefix,
@@ -71,6 +87,7 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
     }
 
     func clearScoped() {
+        if blockedBySecurity { return }
         root.clearScopedInternal(boundAccountID: boundAccountID, prefix: prefix, viewScope: boundScope)
     }
 
@@ -80,8 +97,12 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
         scope: Scope?,
         onChange: @escaping @Sendable (T) -> Void
     ) -> Disposable {
+        if blockedBySecurity { return {} }
         do {
             try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            if key.scope == .scoped {
+                try ConfigKeySecurity.assertSafeKeyID(LocalConfigService.qualifiedScopedKey(prefix: prefix, keyID: key.id))
+            }
         } catch {
             root.reportSecurityError(error, context: "LocalConfigService.watch")
             return {}
@@ -105,6 +126,7 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
         scope: Scope?,
         onChange: @escaping @Sendable (Set<String>) -> Void
     ) -> Disposable {
+        if blockedBySecurity { return {} }
         let targetScope = scope ?? boundScope
         return root.watchGroupInternal(
             keys,

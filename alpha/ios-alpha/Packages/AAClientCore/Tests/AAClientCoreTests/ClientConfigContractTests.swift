@@ -621,6 +621,143 @@ struct ClientConfigContractTests {
 
         await boot2Scope.dispose()
     }
+
+    @Test("Async-only KvStorage (loadAllSync == nil) defers device and account migrations until async hydrate")
+    func asyncOnlyKvStorageDefersMigrationsUntilAsyncHydrate() async throws {
+        let backing = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                "chat_detail": .string("compact"),
+                "aa.v3.updates.lastCheckedAt": .double(1_735_200_000.0),
+                "aa.v3.localSharedDeviceColors": .stringMap(["dev-1": "coral"]),
+                "aa.v3.notifySharedActivity": .bool(true),
+            ],
+        ])
+        let asyncOnly = AsyncOnlyKvStorage(backing: backing)
+        let appScope = Scope.root("async-only")
+        let config = LocalConfigService(
+            storage: asyncOnly,
+            appScope: appScope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+
+        // First-frame sync hydrate & account bind must NOT prematurely advance schema_version or write empty state.
+        config.hydrateSync()
+        let scopeA = try appScope.fork("account:a")
+        let viewA = config.bindAccountScope(accountID: "acct-a", accountScope: scopeA)
+        let callsAfterBootSync = asyncOnly.syncLoadCalls
+        #expect(config.get(ClientConfigKeys.chatDetail) == "normal")
+        #expect(config.get(ClientConfigKeys.chatDetail) == "normal")
+        #expect(asyncOnly.syncLoadCalls == callsAfterBootSync)
+        #expect(config.schemaVersion(for: .device) == 0)
+        #expect(viewA.schemaVersion(for: .account) == 0)
+        #expect(backing.writeCount == 0)
+        #expect(backing.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == nil)
+
+        // Async hydrate loads real v0 data and runs both device & bound-account v0->v1 migrations cleanly.
+        await config.hydrate()
+        #expect(config.schemaVersion(for: .device) == 1)
+        #expect(viewA.schemaVersion(for: .account) == 1)
+        #expect(config.get(ClientConfigKeys.chatDetail) == "compact")
+        #expect(config.get(ClientConfigKeys.updatesLastCheckedAtMs) == 1_735_200_000_000)
+        #expect(viewA.get(ClientConfigKeys.workspaceSharedDeviceColors) == ["dev-1": "coral"])
+        #expect(viewA.get(ClientConfigKeys.notificationsSharedActivity) == true)
+
+        // Binding a second account after hydrate + async hydrateAccount migrates cleanly with zero cross-bleed.
+        await scopeA.dispose()
+        let scopeB = try appScope.fork("account:b")
+        let viewB = config.bindAccountScope(accountID: "acct-b", accountScope: scopeB)
+        #expect(viewB.schemaVersion(for: .account) == 0)
+        await config.hydrateAccount("acct-b")
+        #expect(viewB.schemaVersion(for: .account) == 1)
+        #expect(viewB.get(ClientConfigKeys.workspaceSharedDeviceColors) == [:])
+        #expect(viewB.get(ClientConfigKeys.notificationsSharedActivity) == false)
+
+        await appScope.dispose()
+    }
+
+    @Test("Scoped prefix and assembled physicalKey sensitive/reserved guards match Kotlin 1:1")
+    func scopedPrefixAndPhysicalKeyGuardsHold() async throws {
+        let appScope = Scope.root("sec-scoped")
+        let storage = InMemoryKvStorage()
+        let errorCount = LockedCounter()
+        let config = LocalConfigService(
+            storage: storage,
+            appScope: appScope,
+            onError: { _, _ in errorCount.increment() }
+        )
+        await config.hydrate()
+
+        // Throwing validated entrypoints reject sensitive & reserved-meta prefixes.
+        #expect(throws: SensitiveConfigKeyError.self) {
+            _ = try config.scopedValidated(prefix: "auth_token", scope: appScope)
+        }
+        #expect(throws: ReservedConfigMetaKeyError.self) {
+            _ = try config.scopedValidated(prefix: "__config", scope: appScope)
+        }
+        #expect(throws: ReservedConfigMetaKeyError.self) {
+            _ = try config.scopedValidated(prefix: "__config.meta", scope: appScope)
+        }
+
+        // Non-throwing `scoped(prefix:scope:)` reports error, marks view blocked, and persists 0 writes.
+        let blocked = config.scoped(prefix: "auth_token", scope: appScope)
+        #expect(blocked.isDisposed == true)
+        let safeKey = ConfigKey<String>.scopedString(id: "value", defaultValue: "fallback")
+        blocked.set(safeKey, "leaked")
+        #expect(blocked.get(safeKey) == "fallback")
+
+        let blockedMeta = config.scoped(prefix: "__config", scope: appScope)
+        #expect(blockedMeta.isDisposed == true)
+        blockedMeta.set(ConfigKey<String>.scopedString(id: "schema_version", defaultValue: ""), "99")
+        #expect(config.schemaVersion(for: .device) == 0)
+
+        let parent = config.scoped(prefix: "user.api", scope: appScope)
+        let blockedChild = parent.scoped(prefix: "my_secret", scope: appScope)
+        #expect(blockedChild.isDisposed == true)
+        blockedChild.set(safeKey, "leaked2")
+        #expect(blockedChild.get(safeKey) == "fallback")
+
+        let safeView = config.scoped(prefix: "user.profile", scope: appScope)
+        let sensitiveScopedKey = ConfigKey<String>.scopedString(id: "api_key_backup", defaultValue: "none")
+        safeView.set(sensitiveScopedKey, "leaked3")
+        #expect(safeView.get(sensitiveScopedKey) == "none")
+
+        #expect(errorCount.value >= 3)
+        #expect(storage.writeCount == 0)
+        await appScope.dispose()
+    }
+}
+
+private final class AsyncOnlyKvStorage: KvStorageService, @unchecked Sendable {
+    private let backing: InMemoryKvStorage
+    private let lock = NSLock()
+    private var _syncLoadCalls = 0
+
+    init(backing: InMemoryKvStorage) {
+        self.backing = backing
+    }
+
+    var syncLoadCalls: Int { lock.withLock { _syncLoadCalls } }
+
+    func loadAllSync(namespace: String) -> [String: KvValue]? {
+        lock.withLock { _syncLoadCalls += 1 }
+        return nil
+    }
+
+    func loadAll(namespace: String) async -> [String: KvValue] {
+        await backing.loadAll(namespace: namespace)
+    }
+
+    func set(namespace: String, key: String, value: KvValue) async {
+        await backing.set(namespace: namespace, key: key, value: value)
+    }
+
+    func remove(namespace: String, key: String) async {
+        await backing.remove(namespace: namespace, key: key)
+    }
+
+    func flush(namespace: String?) async {
+        await backing.flush(namespace: namespace)
+    }
 }
 
 private final class LockedCounter: @unchecked Sendable {

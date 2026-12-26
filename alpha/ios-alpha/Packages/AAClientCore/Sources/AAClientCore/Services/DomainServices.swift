@@ -276,6 +276,7 @@ public protocol LocalConfigDomain: Sendable {
     func schemaVersion(for scope: ConfigScope) -> Int
     func hydrateSync()
     func hydrate() async
+    func hydrateAccount(_ accountID: String) async
     func get<T>(_ key: ConfigKey<T>) -> T
     func set<T>(_ key: ConfigKey<T>, _ value: T)
     func remove<T>(_ key: ConfigKey<T>)

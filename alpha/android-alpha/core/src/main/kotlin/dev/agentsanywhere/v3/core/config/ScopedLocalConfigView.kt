@@ -35,6 +35,8 @@ internal class ScopedLocalConfigView(
 
     override suspend fun hydrate() = root.hydrate()
 
+    override suspend fun hydrateAccount(accountId: String) = root.hydrateAccount(accountId)
+
     override fun <T> get(key: ConfigKey<T>): T =
         root.getInternal(key, boundAccountId, prefix, boundScope)
 

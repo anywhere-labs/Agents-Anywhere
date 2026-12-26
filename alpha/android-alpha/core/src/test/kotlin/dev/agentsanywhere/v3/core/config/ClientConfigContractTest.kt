@@ -549,4 +549,102 @@ class ClientConfigContractTest {
         appScope.dispose()
         assertTrue(storage.flushCount > flushesBefore, "appScope dispose must flush pending writes")
     }
+
+    @Test
+    fun asyncOnlyKvStorageDefersDeviceAndAccountMigrationsUntilAsyncHydrate() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val backing = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    "chat_detail" to KvValue.StringValue("compact"),
+                    "aa.v3.updates.lastCheckedAt" to KvValue.DoubleValue(1735200000.0),
+                    "aa.v3.localSharedDeviceColors" to KvValue.StringMapValue(mapOf("dev-1" to "coral")),
+                    "aa.v3.notifySharedActivity" to KvValue.BoolValue(true),
+                ),
+            ),
+        )
+        var syncLoadCalls = 0
+        val asyncOnlyStorage = object : dev.agentsanywhere.v3.core.services.KvStorageService {
+            override fun loadAllSync(namespace: String): Map<String, KvValue>? {
+                syncLoadCalls += 1
+                return null
+            }
+            override suspend fun loadAll(namespace: String): Map<String, KvValue> = backing.loadAll(namespace)
+            override suspend fun set(namespace: String, key: String, value: KvValue) = backing.set(namespace, key, value)
+            override suspend fun remove(namespace: String, key: String) = backing.remove(namespace, key)
+            override suspend fun flush(namespace: String?) = backing.flush(namespace)
+        }
+
+        val appScope = Scope.root("async-only", dispatcher = dispatcher)
+        val config = LocalConfigService(
+            storage = asyncOnlyStorage,
+            appScope = appScope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "ios"),
+            ioDispatcher = dispatcher,
+        )
+
+        // First-frame sync hydrate & account bind must NOT prematurely advance schema_version or write empty state.
+        config.hydrateSync()
+        val scopeA = appScope.fork("account:a", dispatcher = dispatcher)
+        val viewA = config.bindAccountScope("acct-a", scopeA)
+        val callsAfterBootSync = syncLoadCalls
+        assertEquals("normal", config.get(ClientConfigKeys.chatDetail))
+        assertEquals("normal", config.get(ClientConfigKeys.chatDetail))
+        assertEquals(callsAfterBootSync, syncLoadCalls, "syncHydrateUnsupported must prevent spin-calling loadAllSync")
+        assertEquals(0, config.schemaVersion(ConfigScope.Device))
+        assertEquals(0, viewA.schemaVersion(ConfigScope.Account))
+        assertEquals(0, backing.writeCount)
+        assertNull(backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY))
+
+        // Async hydrate loads real v0 data and runs both device & bound-account v0->v1 migrations cleanly.
+        config.hydrate()
+        assertEquals(1, config.schemaVersion(ConfigScope.Device))
+        assertEquals(1, viewA.schemaVersion(ConfigScope.Account))
+        assertEquals("compact", config.get(ClientConfigKeys.chatDetail))
+        assertEquals(1735200000000L, config.get(ClientConfigKeys.updatesLastCheckedAtMs))
+        assertEquals(mapOf("dev-1" to "coral"), viewA.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(true, viewA.get(ClientConfigKeys.notificationsSharedActivity))
+
+        // Binding a second account after hydrate + async hydrateAccount("acct-b") migrates cleanly with zero cross-bleed.
+        scopeA.dispose()
+        val scopeB = appScope.fork("account:b", dispatcher = dispatcher)
+        val viewB = config.bindAccountScope("acct-b", scopeB)
+        assertEquals(0, viewB.schemaVersion(ConfigScope.Account))
+        config.hydrateAccount("acct-b")
+        assertEquals(1, viewB.schemaVersion(ConfigScope.Account))
+        assertEquals(emptyMap(), viewB.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(false, viewB.get(ClientConfigKeys.notificationsSharedActivity))
+
+        appScope.dispose()
+    }
+
+    @Test
+    fun scopedPrefixAndPhysicalKeySensitiveGuardsHold() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = Scope.root("sec-scoped", dispatcher = dispatcher)
+        val storage = InMemoryKvStorage()
+        val config = LocalConfigService(storage = storage, appScope = appScope, ioDispatcher = dispatcher)
+        config.hydrate()
+
+        assertFailsWith<SensitiveConfigKeyException> {
+            config.scoped("auth_token", appScope)
+        }
+        assertFailsWith<ReservedConfigMetaKeyException> {
+            config.scoped("__config", appScope)
+        }
+        assertFailsWith<ReservedConfigMetaKeyException> {
+            config.scoped("__config.meta", appScope)
+        }
+        // Split prefix segments that form a sensitive physical key when combined must also be rejected.
+        val parent = config.scoped("user.api", appScope)
+        assertFailsWith<SensitiveConfigKeyException> {
+            parent.scoped("my_secret", appScope)
+        }
+        val safeView = config.scoped("user.profile", appScope)
+        assertFailsWith<SensitiveConfigKeyException> {
+            safeView.set(ConfigKey.scopedString("api_key_backup"), "leaked")
+        }
+        assertEquals(0, storage.writeCount)
+        appScope.dispose()
+    }
 }

@@ -58,13 +58,17 @@ internal class LocalConfigWatcherRegistry(
                     logicalKeyId = k.id,
                     isAccountScoped = true,
                 )
-                ConfigScope.Scoped -> WatchedConfigTarget(
-                    namespace = boundAccountId?.let(LocalConfigService::accountNamespace)
-                        ?: LocalConfigService.DEVICE_NAMESPACE,
-                    physicalKey = LocalConfigService.qualifiedScopedKey(prefix, k.id),
-                    logicalKeyId = k.id,
-                    isAccountScoped = boundAccountId != null,
-                )
+                ConfigScope.Scoped -> {
+                    val physicalKey = LocalConfigService.qualifiedScopedKey(prefix, k.id)
+                    ConfigKeySecurity.assertSafeKeyId(physicalKey)
+                    WatchedConfigTarget(
+                        namespace = boundAccountId?.let(LocalConfigService::accountNamespace)
+                            ?: LocalConfigService.DEVICE_NAMESPACE,
+                        physicalKey = physicalKey,
+                        logicalKeyId = k.id,
+                        isAccountScoped = boundAccountId != null,
+                    )
+                }
             }
             targets.add(target)
         }
