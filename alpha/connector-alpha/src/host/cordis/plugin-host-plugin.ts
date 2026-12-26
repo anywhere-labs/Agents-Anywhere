@@ -7,6 +7,7 @@ import { Context, Service, type Disposable } from "cordis";
 
 import {
   PluginHostSupervisor,
+  type PluginAgentExitedEvent,
   type PluginHostSnapshot,
   type PluginRuntimeClient,
   type PluginRuntimeHealthOutput,
@@ -38,6 +39,7 @@ export class PluginHostService extends Service {
   static readonly inject = ["localRouter", "storage", "hostBus"] as const;
 
   private readonly _config: PluginHostServiceConfig;
+  private readonly _onAgentExitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
   private _supervisor: PluginHostSupervisor | null = null;
 
   constructor(ctx: Context, config: PluginHostServiceConfig) {
@@ -119,6 +121,18 @@ export class PluginHostService extends Service {
           this.ctx.hostBus.emit("pluginHost:state_changed", snapshot);
         }
       },
+      onAgentExit: (event) => {
+        if (!this.ctx.fiber.signal.aborted) {
+          this.ctx.hostBus.emit("pluginHost:agent_exited", event);
+        }
+        for (const cb of this._onAgentExitListeners) {
+          try {
+            cb(event);
+          } catch {
+            // isolate listener errors
+          }
+        }
+      },
     });
     this._supervisor = supervisor;
 
@@ -140,6 +154,13 @@ export class PluginHostService extends Service {
       const sup = this._supervisor;
       this._supervisor = null;
       await sup?.stop().catch(() => undefined);
+    };
+  }
+
+  onAgentExit(listener: (event: PluginAgentExitedEvent) => void): () => void {
+    this._onAgentExitListeners.add(listener);
+    return () => {
+      this._onAgentExitListeners.delete(listener);
     };
   }
 

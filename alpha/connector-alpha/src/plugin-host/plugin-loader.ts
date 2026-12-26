@@ -7,7 +7,7 @@
  * and Cordis child Fiber lifecycle (`enable` / `disable` / `reload`).
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -71,7 +71,12 @@ function resolveContainedFile(pluginDir: string, relativeFile: string, label: st
   if (!existsSync(resolved) || !statSync(resolved).isFile()) {
     throw new Error(`Plugin ${label} file not found: "${relativeFile}"`);
   }
-  return resolved;
+  const realRoot = realpathSync(root);
+  const realTarget = realpathSync(resolved);
+  if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${path.sep}`)) {
+    throw new Error(`Plugin ${label} symlink escapes package root: "${relativeFile}"`);
+  }
+  return realTarget;
 }
 
 function parsePluginManifest(pluginDir: string): PluginPackageManifest | null {
@@ -320,7 +325,9 @@ export class PluginLoaderService extends Service {
     }
     this._disabledSet.add(id);
     rec.enabled = false;
+    await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
     await rec.fiber?.dispose().catch(() => undefined);
+    await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
     rec.fiber = null;
     rec.status = "disabled";
     rec.error = null;
@@ -340,7 +347,9 @@ export class PluginLoaderService extends Service {
         { retryable: false, details: { reason: "safe_mode_active", plugin_id: id } },
       );
     }
+    await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
     await rec.fiber?.dispose().catch(() => undefined);
+    await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
     rec.fiber = null;
     rec.reloadCounter += 1;
     rec.enabled = true;

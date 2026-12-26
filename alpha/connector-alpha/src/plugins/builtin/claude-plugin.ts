@@ -13,13 +13,14 @@ import {
   type PluginPackageManifest,
 } from "../../plugin-sdk/index.js";
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
-import { findExecutable } from "../../common/executable.js";
 import {
   AGENT_CATALOG,
   defaultProbeBinary,
   findProgram,
   probeAgentVersion,
 } from "../../runtime/agents/agent-catalog.js";
+import { resolveClaudeExecutableForSpec } from "../../runtime/agents/drivers/registry.js";
+import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
@@ -64,6 +65,7 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           },
         },
         async probe(probeCtx) {
+          const folders = [...(catalogEntry.folders ?? []), ...managedToolsCatalogFolders(probeCtx.env)];
           if (probeCtx.customCommand?.trim()) {
             const nodePlat: NodeJS.Platform =
               probeCtx.platform === "windows"
@@ -72,6 +74,7 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
                   ? "darwin"
                   : "linux";
             const found = findProgram([probeCtx.customCommand.trim()], {
+              folders,
               env: probeCtx.env,
               platform: nodePlat,
             });
@@ -80,7 +83,7 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
             return { installed: true, program: found, version };
           }
           const res = await defaultProbeBinary(catalogEntry.programs, {
-            folders: catalogEntry.folders ?? [],
+            folders,
             env: probeCtx.env,
           });
           return {
@@ -90,13 +93,10 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           };
         },
         async createRuntime(launchCtx) {
-          const explicit = launchCtx.command?.trim();
-          const claudeExecutable =
-            explicit ||
-            findExecutable(catalogEntry.programs, {
-              ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
-              env: launchCtx.env,
-            });
+          const claudeExecutable = resolveClaudeExecutableForSpec(
+            { command: launchCtx.command ?? null, env: launchCtx.env },
+            launchCtx.env,
+          );
           if (!claudeExecutable) {
             throw new AapError(
               "not_found",

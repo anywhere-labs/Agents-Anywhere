@@ -22,6 +22,14 @@ import {
   probeAgentVersion,
   resolveCompanionExecutable,
 } from "../../runtime/agents/agent-catalog.js";
+import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
+
+function effectiveAcpFolders(
+  folders: readonly string[] | undefined,
+  env: NodeJS.ProcessEnv,
+): readonly string[] {
+  return [...(folders ?? []), ...managedToolsCatalogFolders(env)];
+}
 
 export interface AcpProbeSpec {
   readonly programs: readonly string[];
@@ -49,10 +57,12 @@ export class AcpRuntimePluginService extends Service {
   }
 
   async probe(spec: AcpProbeSpec, ctx: AgentProbeContext): Promise<AgentProbeResult> {
+    const folders = effectiveAcpFolders(spec.folders, ctx.env);
     if (ctx.customCommand?.trim()) {
       const nodePlat: NodeJS.Platform =
         ctx.platform === "windows" ? "win32" : ctx.platform === "macos" ? "darwin" : "linux";
       const found = findProgram([ctx.customCommand.trim()], {
+        folders,
         env: ctx.env,
         platform: nodePlat,
       });
@@ -64,7 +74,7 @@ export class AcpRuntimePluginService extends Service {
     }
 
     const res = await defaultProbeBinary(spec.programs, {
-      folders: spec.folders ?? [],
+      folders,
       env: ctx.env,
     });
     if (!res.path) {
@@ -85,11 +95,12 @@ export class AcpRuntimePluginService extends Service {
       ...(opts.extraEnv ?? {}),
       ...launchCtx.env,
     };
+    const folders = effectiveAcpFolders(opts.folders, mergedEnv);
     const explicitCmd = launchCtx.command?.trim();
     const detectedPrimary =
       explicitCmd ||
       findProgram(opts.programs, {
-        ...(opts.folders ? { folders: opts.folders } : {}),
+        folders,
         env: mergedEnv,
       }) ||
       opts.programs[0];
@@ -104,11 +115,12 @@ export class AcpRuntimePluginService extends Service {
         mergedEnv[opts.programEnv] = detectedPrimary;
       }
     } else if (opts.serverPrograms?.length && !explicitCmd) {
-      const companion = resolveCompanionExecutable(opts.serverPrograms, {
-        ...(detectedPrimary ? { primaryProgram: detectedPrimary } : {}),
-        ...(opts.folders ? { folders: opts.folders } : {}),
+      const companionOptions: Parameters<typeof resolveCompanionExecutable>[1] = {
+        ...(detectedPrimary ? { program: detectedPrimary } : {}),
+        folders,
         env: mergedEnv,
-      });
+      };
+      const companion = resolveCompanionExecutable(opts.serverPrograms, companionOptions);
       spawnCommand = companion ?? detectedPrimary ?? opts.serverPrograms[0]!;
       spawnArgs = [...(opts.defaultArgs ?? []), ...launchCtx.args];
     } else {

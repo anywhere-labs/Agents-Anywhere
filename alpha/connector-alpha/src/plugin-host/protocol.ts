@@ -11,15 +11,19 @@ import { mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE, PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
 import type {
+  AgentLaunchMode,
   AgentPluginManifest,
   AgentProbeContext,
   AgentProbeResult,
   AgentUsageSnapshot,
+  InitialAgentCatalog,
   McpConfigDiffEntry,
   McpScopeKind,
   McpServerConfigEntry,
   PluginActionResult,
   PluginAddonStatus,
+  RuntimeSessionHintsPatch,
+  RuntimeSessionHintsSnapshot,
 } from "../plugin-sdk/index.js";
 import type {
   AgentConfigApplyInput,
@@ -108,8 +112,46 @@ export const PluginStartAgentOutputSchema = z
   .object({
     agent_id: z.string(),
     protocol_version: z.union([z.literal(1), z.literal(2)]).nullable(),
+    runtime_epoch: z.number().int().positive(),
   })
   .meta({ id: "PluginStartAgentOutput" });
+
+export const PluginUpdateAgentRuntimeOutputSchema = z
+  .object({
+    restart_required: z.boolean(),
+  })
+  .meta({ id: "PluginUpdateAgentRuntimeOutput" });
+
+export const AgentLaunchModeSchema = z.enum(["interactive", "background_reconnect"]);
+
+export const RuntimeSessionHintsSnapshotSchema = z
+  .object({
+    autoTitleEnabled: z.boolean().optional(),
+    autoTitleDisabledSessions: z.array(z.string()).optional(),
+    forkParents: z.record(z.string(), z.string()).optional(),
+    resolvedInteractions: z.record(z.string(), z.array(z.string())).optional(),
+  })
+  .meta({ id: "RuntimeSessionHintsSnapshot" });
+
+export const RuntimeSessionHintsPatchSchema = z
+  .object({
+    autoTitleEnabled: z.boolean().optional(),
+    autoTitleDisabledSessions: z.array(z.string()).optional(),
+    autoTitleDisabledAdd: z.array(z.string()).optional(),
+    autoTitleDisabledRemove: z.array(z.string()).optional(),
+    forkParentsSet: z.record(z.string(), z.string().nullable()).optional(),
+    resolvedInteractionsAdd: z.record(z.string(), z.array(z.string())).optional(),
+    resolvedInteractionsClear: z.array(z.string()).optional(),
+  })
+  .meta({ id: "RuntimeSessionHintsPatch" });
+
+export interface PluginAgentExitedEvent {
+  readonly agentId: string;
+  readonly runtimeEpoch: number;
+  readonly reason: string;
+  readonly code?: number | null;
+  readonly signal?: string | null;
+}
 
 export const PluginAapStreamEventSchema = z
   .object({
@@ -155,6 +197,7 @@ export interface PluginHostControlHandlers {
     message: string,
     fields?: Record<string, unknown>,
   ) => void;
+  readonly onAgentExited?: (event: PluginAgentExitedEvent) => void;
   readonly getPluginKv?: (pluginId: string, key: string) => string | null;
   readonly setPluginKv?: (pluginId: string, key: string, value: string | null) => void;
 }
@@ -235,6 +278,36 @@ export class PluginHostControlService {
     this._handlers.setPluginKv?.(plugin_id, key, value);
     return { ok: true };
   }
+
+  @mutates({
+    description: "Notify Connector Core that a live plugin agent runtime exited unexpectedly.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1).max(128),
+      runtime_epoch: z.number().int().positive(),
+      reason: z.string().min(1).max(2048),
+      code: z.number().int().nullable().optional(),
+      signal: z.string().max(64).nullable().optional(),
+    },
+    output: PluginHostOkOutputSchema,
+  })
+  async notify_agent_exited(
+    agent_id: string,
+    runtime_epoch: number,
+    reason: string,
+    code: number | null | undefined,
+    signal: string | null | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ ok: boolean }> {
+    this._handlers.onAgentExited?.({
+      agentId: agent_id,
+      runtimeEpoch: runtime_epoch,
+      reason,
+      ...(code !== undefined ? { code } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
+    return { ok: true };
+  }
 }
 
 export interface PluginRuntimeHandlers {
@@ -247,6 +320,7 @@ export interface PluginRuntimeHandlers {
   readonly disablePlugin: (pluginId: string) => Promise<PluginSummary>;
   readonly reloadPlugin: (pluginId: string) => Promise<PluginSummary>;
   readonly probeAgent: (agentId: string, ctx: AgentProbeContext) => Promise<AgentProbeResult>;
+  readonly setBaseEnv?: (env: Record<string, string>) => void;
   readonly startAgent: (params: {
     agentId: string;
     title: string;
@@ -255,8 +329,16 @@ export interface PluginRuntimeHandlers {
     args: readonly string[];
     env: Record<string, string>;
     settings: Record<string, unknown>;
+    launchMode?: AgentLaunchMode;
+    initialCatalog?: InitialAgentCatalog;
+    sessionHints?: RuntimeSessionHintsSnapshot;
     signal?: AbortSignal;
-  }) => Promise<{ agentId: string; protocolVersion: 1 | 2 | null }>;
+  }) => Promise<{ agentId: string; protocolVersion: 1 | 2 | null; runtimeEpoch: number }>;
+  readonly updateAgentRuntime: (params: {
+    agentId: string;
+    settings?: Record<string, unknown>;
+    hintsPatch?: RuntimeSessionHintsPatch;
+  }) => Promise<{ restartRequired: boolean }>;
   readonly stopAgent: (agentId: string) => Promise<void>;
   readonly getAddonStatus: (
     agentId: string,
@@ -432,6 +514,22 @@ export class PluginRuntimeService {
   }
 
   @mutates({
+    description: "Update the Plugin Host's baseline process environment used as defaults for execution RPCs.",
+    idempotent: true,
+    input: {
+      env: z.record(z.string(), z.string()),
+    },
+    output: PluginHostOkOutputSchema,
+  })
+  async set_base_env(
+    env: Record<string, string>,
+    _ctx: RpcContext,
+  ): Promise<{ ok: boolean }> {
+    this._handlers.setBaseEnv?.(env);
+    return { ok: true };
+  }
+
+  @mutates({
     description: "Start a registered plugin agent runtime inside the isolated Plugin Host.",
     idempotent: true,
     input: {
@@ -442,6 +540,9 @@ export class PluginRuntimeService {
       args: z.array(z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
+      launch_mode: AgentLaunchModeSchema.optional(),
+      initial_catalog: z.record(z.string(), z.unknown()).optional(),
+      session_hints: RuntimeSessionHintsSnapshotSchema.optional(),
     },
     output: PluginStartAgentOutputSchema,
   })
@@ -453,8 +554,11 @@ export class PluginRuntimeService {
     args: string[] | undefined,
     env: Record<string, string> | undefined,
     settings: Record<string, unknown> | undefined,
+    launch_mode: AgentLaunchMode | undefined,
+    initial_catalog: Record<string, unknown> | undefined,
+    session_hints: RuntimeSessionHintsSnapshot | undefined,
     ctx: RpcContext,
-  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null }> {
+  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
     const res = await this._handlers.startAgent({
       agentId: agent_id,
       title,
@@ -463,9 +567,42 @@ export class PluginRuntimeService {
       args: args ?? [],
       env: env ?? {},
       settings: settings ?? {},
+      ...(launch_mode !== undefined ? { launchMode: launch_mode } : {}),
+      ...(initial_catalog !== undefined
+        ? { initialCatalog: initial_catalog as unknown as InitialAgentCatalog }
+        : {}),
+      ...(session_hints !== undefined ? { sessionHints: session_hints } : {}),
       signal: ctx.signal,
     });
-    return { agent_id: res.agentId, protocol_version: res.protocolVersion };
+    return {
+      agent_id: res.agentId,
+      protocol_version: res.protocolVersion,
+      runtime_epoch: res.runtimeEpoch,
+    };
+  }
+
+  @mutates({
+    description: "Push live settings or session hint updates to a running plugin agent runtime.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      settings: z.record(z.string(), z.unknown()).optional(),
+      hints_patch: RuntimeSessionHintsPatchSchema.optional(),
+    },
+    output: PluginUpdateAgentRuntimeOutputSchema,
+  })
+  async update_agent_runtime(
+    agent_id: string,
+    settings: Record<string, unknown> | undefined,
+    hints_patch: RuntimeSessionHintsPatch | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ restart_required: boolean }> {
+    const res = await this._handlers.updateAgentRuntime({
+      agentId: agent_id,
+      ...(settings !== undefined ? { settings } : {}),
+      ...(hints_patch !== undefined ? { hintsPatch: hints_patch } : {}),
+    });
+    return { restart_required: res.restartRequired };
   }
 
   @mutates({

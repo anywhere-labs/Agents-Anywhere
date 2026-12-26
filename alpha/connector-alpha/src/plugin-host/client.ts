@@ -8,15 +8,19 @@ import type { Mesh } from "meshcall";
 
 import { PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
 import type {
+  AgentLaunchMode,
   AgentPluginManifest,
   AgentProbeContext,
   AgentProbeResult,
   AgentUsageSnapshot,
+  InitialAgentCatalog,
   McpConfigDiffEntry,
   McpScopeKind,
   McpServerConfigEntry,
   PluginActionResult,
   PluginAddonStatus,
+  RuntimeSessionHintsPatch,
+  RuntimeSessionHintsSnapshot,
 } from "../plugin-sdk/index.js";
 import type {
   AgentConfigApplyInput,
@@ -29,6 +33,7 @@ import {
   createRemoteAapHandler,
   type AapStreamMethod,
   type AapUnaryMethod,
+  type RemoteAapHandlerOptions,
 } from "./aap-proxy.js";
 import type {
   PluginRuntimeHealthOutput,
@@ -44,12 +49,21 @@ export class PluginRuntimeClient {
     this._instanceId = instanceId;
   }
 
-  private _opts(timeoutMs = 15_000, signal?: AbortSignal) {
+  private _opts(timeoutMs?: number | null, signal?: AbortSignal) {
     return {
       instance: this._instanceId,
-      timeoutMs,
+      ...(typeof timeoutMs === "number" && timeoutMs > 0 ? { timeoutMs } : {}),
       ...(signal ? { signal } : {}),
     };
+  }
+
+  async setBaseEnv(env: Record<string, string>, timeoutMs = 5_000): Promise<void> {
+    await this._getMesh().unary<{ env: Record<string, string> }, { ok: boolean }>(
+      PLUGIN_RUNTIME_SERVICE,
+      "set_base_env",
+      { env },
+      this._opts(timeoutMs),
+    );
   }
 
   async health(timeoutMs = 5_000): Promise<PluginRuntimeHealthOutput> {
@@ -137,13 +151,16 @@ export class PluginRuntimeClient {
       args?: readonly string[];
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
+      launchMode?: AgentLaunchMode;
+      initialCatalog?: InitialAgentCatalog;
+      sessionHints?: RuntimeSessionHintsSnapshot;
       signal?: AbortSignal;
     },
-    timeoutMs = 30_000,
-  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null }> {
+    timeoutMs: number | null = null,
+  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
     return this._getMesh().unary<
       Record<string, unknown>,
-      { agent_id: string; protocol_version: 1 | 2 | null }
+      { agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }
     >(
       PLUGIN_RUNTIME_SERVICE,
       "start_agent",
@@ -155,8 +172,33 @@ export class PluginRuntimeClient {
         ...(params.args !== undefined ? { args: [...params.args] } : {}),
         ...(params.env !== undefined ? { env: params.env } : {}),
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.launchMode !== undefined ? { launch_mode: params.launchMode } : {}),
+        ...(params.initialCatalog !== undefined
+          ? { initial_catalog: params.initialCatalog as unknown as Record<string, unknown> }
+          : {}),
+        ...(params.sessionHints !== undefined ? { session_hints: params.sessionHints } : {}),
       },
       this._opts(timeoutMs, params.signal),
+    );
+  }
+
+  async updateAgentRuntime(
+    params: {
+      agentId: string;
+      settings?: Record<string, unknown>;
+      hintsPatch?: RuntimeSessionHintsPatch;
+    },
+    timeoutMs = 15_000,
+  ): Promise<{ restart_required: boolean }> {
+    return this._getMesh().unary<Record<string, unknown>, { restart_required: boolean }>(
+      PLUGIN_RUNTIME_SERVICE,
+      "update_agent_runtime",
+      {
+        agent_id: params.agentId,
+        ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.hintsPatch !== undefined ? { hints_patch: params.hintsPatch } : {}),
+      },
+      this._opts(timeoutMs),
     );
   }
 
@@ -363,15 +405,22 @@ export class PluginRuntimeClient {
   }
 
   /** Build a full `@anywhere-labs/aap` `AapHandler` proxying over `LocalRouterHost` to a live plugin agent. */
-  createRemoteAapHandler(agentId: string): AapHandler {
+  createRemoteAapHandler(agentId: string, options: RemoteAapHandlerOptions = {}): AapHandler {
     return createRemoteAapHandler(
       {
-        callUnary: async (id: string, method: AapUnaryMethod, params: Record<string, unknown>, signal?: AbortSignal) => {
+        callUnary: async (
+          id: string,
+          method: AapUnaryMethod,
+          params: Record<string, unknown>,
+          signal?: AbortSignal,
+          timeoutMs?: number | null,
+        ) => {
+          const effectiveTimeout = timeoutMs === undefined ? 60_000 : timeoutMs;
           const res = await this._getMesh().unary<Record<string, unknown>, { payload: unknown }>(
             PLUGIN_RUNTIME_SERVICE,
             "aap_call",
             { agent_id: id, method, params },
-            this._opts(60_000, signal),
+            this._opts(effectiveTimeout, signal),
           );
           return res.payload;
         },
@@ -388,13 +437,18 @@ export class PluginRuntimeClient {
             { agent_id: id, method, params },
             { instance: this._instanceId, ...(signal ? { signal } : {}) },
           );
-          for await (const item of stream) {
-            if (signal?.aborted) return;
-            yield item.event;
+          try {
+            for await (const item of stream) {
+              if (signal?.aborted) return;
+              yield item.event;
+            }
+          } finally {
+            await stream.cancel().catch(() => undefined);
           }
         }.bind(this),
       },
       agentId,
+      options,
     );
   }
 }

@@ -6,10 +6,12 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { InvalidArgumentError, Mesh, Router, type RunningServer } from "meshcall";
+import { killChildProcessTree } from "@anywhere-labs/aap/adapters";
+import { InvalidArgumentError, Mesh, MeshCallError, Router, type RunningServer } from "meshcall";
 
 import type { LocalRouterHost } from "../host/local-router-host.js";
 import type { LogStore } from "../storage/log-store.js";
@@ -17,6 +19,7 @@ import type { StateDb } from "../storage/state-db.js";
 import { PluginRuntimeClient } from "./client.js";
 import {
   PluginHostControlService,
+  type PluginAgentExitedEvent,
   type PluginHostBootstrapMessage,
   type PluginHostReadyMessage,
   type PluginLogLevel,
@@ -60,13 +63,16 @@ export interface PluginHostSupervisorOptions {
   readonly shutdownTimeoutMs?: number;
   readonly entryScript?: string;
   readonly onStateChange?: (snapshot: PluginHostSnapshot) => void;
+  readonly onAgentExit?: (event: PluginAgentExitedEvent) => void;
 }
 
 const DEFAULT_BACKOFF_SCHEDULE_MS = [500, 2_000, 5_000, 15_000] as const;
 const DEFAULT_MAX_CRASHES_IN_WINDOW = 5;
 const DEFAULT_CRASH_WINDOW_MS = 60_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
-const DEFAULT_SHUTDOWN_TIMEOUT_MS = 2_000;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 6_000;
+export const PLUGIN_KV_MAX_KEYS = 64;
+export const PLUGIN_KV_MAX_TOTAL_BYTES = 256 * 1024;
 
 function resolveDefaultWorkerEntryScript(): string {
   const envOverride = process.env.AA_PLUGIN_HOST_ENTRY?.trim();
@@ -84,7 +90,8 @@ function resolveDefaultWorkerEntryScript(): string {
 
 /**
  * Minimal clean environment passed to the isolated Plugin Host subprocess:
- * intentionally omits cloud tokens, API keys, and arbitrary host secrets.
+ * intentionally omits cloud tokens, router admin passwords, API keys, and arbitrary host secrets
+ * while preserving essential runtime binary/config path variables.
  */
 function buildWorkerEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -99,15 +106,35 @@ function buildWorkerEnv(): NodeJS.ProcessEnv {
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
     "TMPDIR",
     "TEMP",
     "TMP",
     "SystemRoot",
+    "SystemDrive",
+    "WINDIR",
     "ComSpec",
     "PATHEXT",
     "LANG",
     "LC_ALL",
     "TZ",
+    // Non-secret Agents Anywhere & built-in agent binary/config location overrides
+    "AA_CHANNEL",
+    "AA_CODEX_BRIDGE_BIN",
+    "AA_BUNDLED_NODE_BIN",
+    "AA_NODE_BIN",
+    "AA_FRPC_BIN",
+    "AA_AGY_TRANSPORT",
+    "CLAUDE_CODE_EXECUTABLE",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CODEX_PATH",
+    "PI_EXECUTABLE",
+    "PI_CODING_AGENT_DIR",
+    "PI_CONFIG_DIR",
+    "DSH_AGENT_BRIDGE_HOME",
+    "AGY_LANGUAGE_SERVER",
+    "AGY_GEMINI_DIR",
   ] as const;
   for (const key of allowKeys) {
     const val = process.env[key];
@@ -132,6 +159,7 @@ export class PluginHostSupervisor {
   private _coreServing: RunningServer | null = null;
   private readonly _client: PluginRuntimeClient;
   private readonly _fallbackKv = new Map<string, string>();
+  private readonly _onAgentExitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
   private _child: ChildProcess | null = null;
   private _restartTimer: NodeJS.Timeout | null = null;
 
@@ -159,6 +187,13 @@ export class PluginHostSupervisor {
 
   get client(): PluginRuntimeClient {
     return this._client;
+  }
+
+  onAgentExit(listener: (event: PluginAgentExitedEvent) => void): () => void {
+    this._onAgentExitListeners.add(listener);
+    return () => {
+      this._onAgentExitListeners.delete(listener);
+    };
   }
 
   get instanceId(): string {
@@ -259,6 +294,20 @@ export class PluginHostSupervisor {
       onEmitLog: (pluginId, level, message, fields) => {
         this._recordLog(level, `[plugin:${pluginId}] ${message}`, fields);
       },
+      onAgentExited: (event) => {
+        try {
+          this._options.onAgentExit?.(event);
+        } catch {
+          // isolate listener errors
+        }
+        for (const cb of this._onAgentExitListeners) {
+          try {
+            cb(event);
+          } catch {
+            // isolate listener errors
+          }
+        }
+      },
       getPluginKv: (pluginId, key) => {
         const k = scopedKvKey(pluginId, key);
         if (this._options.stateDb) {
@@ -269,12 +318,69 @@ export class PluginHostSupervisor {
       },
       setPluginKv: (pluginId, key, value) => {
         const k = scopedKvKey(pluginId, key);
-        if (this._options.stateDb) {
-          this._options.stateDb.setKv(k, value);
+        const prefix = `plugin_kv:${pluginId}:`;
+        if (value === null) {
+          if (this._options.stateDb) {
+            this._options.stateDb.deleteKv(k);
+          } else {
+            this._fallbackKv.delete(k);
+          }
           return;
         }
-        if (value === null) this._fallbackKv.delete(k);
-        else this._fallbackKv.set(k, value);
+
+        // Enforce per-plugin KV quotas (max keys & max total UTF-8 bytes)
+        let existingKeys = 0;
+        let hasKey = false;
+        let otherBytes = 0;
+        if (this._options.stateDb) {
+          for (const entry of this._options.stateDb.listKvByPrefix(prefix)) {
+            existingKeys += 1;
+            if (entry.key === k) {
+              hasKey = true;
+            } else {
+              otherBytes += Buffer.byteLength(entry.key, "utf8") + Buffer.byteLength(entry.valueJson, "utf8");
+            }
+          }
+        } else {
+          for (const [ek, ev] of this._fallbackKv.entries()) {
+            if (!ek.startsWith(prefix)) continue;
+            existingKeys += 1;
+            if (ek === k) {
+              hasKey = true;
+            } else {
+              otherBytes += Buffer.byteLength(ek, "utf8") + Buffer.byteLength(JSON.stringify(ev), "utf8");
+            }
+          }
+        }
+
+        const nextKeys = hasKey ? existingKeys : existingKeys + 1;
+        if (nextKeys > PLUGIN_KV_MAX_KEYS) {
+          throw new MeshCallError(
+            "resource_exhausted",
+            `Plugin "${pluginId}" exceeded KV key quota (${PLUGIN_KV_MAX_KEYS} keys max)`,
+            {
+              retryable: false,
+              details: { reason: "plugin_kv_quota_exceeded", max_keys: PLUGIN_KV_MAX_KEYS },
+            },
+          );
+        }
+        const newEntryBytes = Buffer.byteLength(k, "utf8") + Buffer.byteLength(JSON.stringify(value), "utf8");
+        if (otherBytes + newEntryBytes > PLUGIN_KV_MAX_TOTAL_BYTES) {
+          throw new MeshCallError(
+            "resource_exhausted",
+            `Plugin "${pluginId}" exceeded KV byte quota (${PLUGIN_KV_MAX_TOTAL_BYTES} bytes max)`,
+            {
+              retryable: false,
+              details: { reason: "plugin_kv_quota_exceeded", max_bytes: PLUGIN_KV_MAX_TOTAL_BYTES },
+            },
+          );
+        }
+
+        if (this._options.stateDb) {
+          this._options.stateDb.setKv(k, value);
+        } else {
+          this._fallbackKv.set(k, value);
+        }
       },
     });
     mesh.mount(hostService, {
@@ -318,11 +424,17 @@ export class PluginHostSupervisor {
         : {}),
     };
 
+    const pluginsWorkDir = path.join(this._options.dataDir, "plugins");
+    mkdirSync(pluginsWorkDir, { recursive: true });
+
     const child = spawn(process.execPath, [this._entryScript], {
-      cwd: this._options.dataDir,
+      cwd: pluginsWorkDir,
       env: buildWorkerEnv(),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      // On POSIX, place the worker in its own process group so timeout SIGKILL tears down the
+      // entire worker + child/grandchild process tree with zero orphan leakage.
+      ...(process.platform !== "win32" ? { detached: true } : {}),
     });
     this._child = child;
 
@@ -525,7 +637,14 @@ export class PluginHostSupervisor {
       }
       const killTimer = setTimeout(() => {
         try {
-          child.kill("SIGKILL");
+          if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              // group already exited
+            }
+          }
+          killChildProcessTree(child, { signal: "SIGKILL" });
         } catch {
           // already gone
         }

@@ -241,6 +241,12 @@ await esbuild({
     "meshcall-router-*",
   ],
 });
+if (readFileSync(pluginHostWorkerPath, "utf8").includes("spec/v0.1/schema.json")) {
+  console.error(
+    "plugin-host-worker.mjs unexpectedly bundled @anywhere-labs/aap export-schema.js CLI side effect!",
+  );
+  process.exit(1);
+}
 
 // Copy Antigravity native Sidecar plugin runtime scripts next to `cli-bundle.mjs` so
 // `installAgySidecar()`'s `new URL("sidecar.js", import.meta.url)` works inside packaged Electron bundles.

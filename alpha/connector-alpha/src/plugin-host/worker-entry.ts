@@ -1,19 +1,28 @@
 /**
- * Isolated Agent Plugin Host child-process entry point (Wave P1).
+ * Isolated Agent Plugin Host child-process entry point (Wave P1/P2+).
  *
  * Security & lifecycle invariants:
+ * - Immediately strips `ELECTRON_RUN_AS_NODE` before loading any plugin or spawning any child.
+ * - Registers synchronous `module.registerHooks()` singleton interception so external `.mjs` and
+ *   `.cjs` plugins share the exact in-memory `"cordis"`, `"@anywhere-labs/plugin-sdk"`, and
+ *   `"@anywhere-labs/aap"` instances even when running from a single-file esbuild bundle.
  * - Receives its one-time `plugin_host` Router credentials strictly over stdin (never CLI argv,
  *   never written to disk).
  * - Keeps stdin open as a parent-death sentinel: if Connector Core exits or is SIGKILLed, stdin
- *   EOF immediately triggers clean Cordis teardown and process exit (zero orphan workers).
- * - Runs its own standalone Cordis v4 root (`Context`) mounting `AgentPlatformService` and
- *   `PluginLoaderService`, loading built-in and user plugins symmetrically in isolated child Fibers.
+ *   EOF or pipe error immediately triggers fast Cordis teardown and process exit (zero orphans).
+ * - Maintains a sanitized `baselineEnv` merged beneath every execution RPC's incremental `env`
+ *   so passing `env: {}` never wipes out `HOME`/`PATH`/`USERPROFILE`/`APPDATA`/`SystemRoot`.
  */
 
+// Strip Electron's Node shim flag immediately before loading plugins or spawning child agents.
+delete process.env.ELECTRON_RUN_AS_NODE;
+
+import * as cordisNs from "cordis";
 import { Context } from "cordis";
 import { Mesh, Router, RouterCredentials, type RunningServer } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE } from "../host/local-router-host.js";
+import * as pluginSdkNs from "../plugin-sdk/index.js";
 import {
   AapStdioPluginService,
   AcpRuntimePluginService,
@@ -21,13 +30,24 @@ import {
   createDefaultBuiltinPlugins,
 } from "../plugins/index.js";
 import { dispatchAapStream, dispatchAapUnary, serializeAapError } from "./aap-proxy.js";
+import { AAP_SINGLETON_EXPORTS } from "./aap-singleton.js";
 import { AgentPlatformService } from "./agent-platform-service.js";
+import { installPluginHostModuleHooks } from "./module-hook.js";
 import { PluginLoaderService } from "./plugin-loader.js";
 import {
   PluginRuntimeService,
   type PluginHostBootstrapMessage,
   type PluginHostReadyMessage,
 } from "./protocol.js";
+
+function snapshotSanitizedEnv(source: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (key === "ELECTRON_RUN_AS_NODE" || value === undefined) continue;
+    out[key] = value;
+  }
+  return out;
+}
 
 function readBootstrapLine(timeoutMs = 10_000): Promise<PluginHostBootstrapMessage> {
   return new Promise((resolve, reject) => {
@@ -55,32 +75,37 @@ function readBootstrapLine(timeoutMs = 10_000): Promise<PluginHostBootstrapMessa
 
     const onData = (chunk: Buffer | string) => {
       buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      const nl = buffer.indexOf("\n");
-      if (nl === -1) return;
-      const line = buffer.slice(0, nl).trim();
-      if (!line) return;
-      try {
-        const parsed = JSON.parse(line) as Partial<PluginHostBootstrapMessage>;
-        if (
-          parsed.v !== 1 ||
-          typeof parsed.router_url !== "string" ||
-          !parsed.router_url ||
-          typeof parsed.username !== "string" ||
-          !parsed.username ||
-          typeof parsed.password !== "string" ||
-          !parsed.password ||
-          typeof parsed.instance_id !== "string" ||
-          !parsed.instance_id ||
-          typeof parsed.safe_mode !== "boolean" ||
-          typeof parsed.data_dir !== "string"
-        ) {
-          throw new Error("Invalid Plugin Host bootstrap envelope");
+      while (true) {
+        const nl = buffer.indexOf("\n");
+        if (nl === -1) return;
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const parsed = JSON.parse(line) as Partial<PluginHostBootstrapMessage>;
+          if (
+            parsed.v !== 1 ||
+            typeof parsed.router_url !== "string" ||
+            !parsed.router_url ||
+            typeof parsed.username !== "string" ||
+            !parsed.username ||
+            typeof parsed.password !== "string" ||
+            !parsed.password ||
+            typeof parsed.instance_id !== "string" ||
+            !parsed.instance_id ||
+            typeof parsed.safe_mode !== "boolean" ||
+            typeof parsed.data_dir !== "string"
+          ) {
+            throw new Error("Invalid Plugin Host bootstrap envelope");
+          }
+          settled = true;
+          cleanup();
+          resolve(parsed as PluginHostBootstrapMessage);
+          return;
+        } catch (err) {
+          fail(err instanceof Error ? err : new Error(String(err)));
+          return;
         }
-        settled = true;
-        cleanup();
-        resolve(parsed as PluginHostBootstrapMessage);
-      } catch (err) {
-        fail(err instanceof Error ? err : new Error(String(err)));
       }
     };
 
@@ -101,7 +126,29 @@ function readBootstrapLine(timeoutMs = 10_000): Promise<PluginHostBootstrapMessa
 }
 
 async function main(): Promise<void> {
+  delete process.env.ELECTRON_RUN_AS_NODE;
   const startedAtMs = Date.now();
+
+  // Register full namespace exports (prevents esbuild tree-shaking in single-file desktop bundles)
+  // so external .mjs and .cjs plugins always receive the host's singleton module instances.
+  installPluginHostModuleHooks({
+    cordis: cordisNs as unknown as Record<string, unknown>,
+    "@anywhere-labs/plugin-sdk": pluginSdkNs as unknown as Record<string, unknown>,
+    "@anywhere-labs/aap": AAP_SINGLETON_EXPORTS as Record<string, unknown>,
+  });
+
+  let baselineEnv: Record<string, string> = snapshotSanitizedEnv(process.env);
+  const mergeWorkerEnv = (override?: Record<string, string>): Record<string, string> => {
+    const merged: Record<string, string> = { ...baselineEnv };
+    if (override) {
+      for (const [k, v] of Object.entries(override)) {
+        if (k === "ELECTRON_RUN_AS_NODE" || v === undefined) continue;
+        merged[k] = v;
+      }
+    }
+    return merged;
+  };
+
   const bootstrap = await readBootstrapLine();
 
   const cordisRoot = new Context();
@@ -137,23 +184,14 @@ async function main(): Promise<void> {
   const shutdown = async (reason: string, exitCode: number) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    try {
-      await mesh
-        .unary(
-          PLUGIN_HOST_SERVICE,
-          "emit_log",
-          {
-            plugin_id: "plugin-host",
-            level: exitCode === 0 ? "info" : "error",
-            message: `Plugin Host shutting down (${reason})`,
-            fields: { pid: process.pid, exit_code: exitCode },
-          },
-          { timeoutMs: 1_000 },
-        )
-        .catch(() => undefined);
-    } catch {
-      // best effort
-    }
+    // Never await `emit_log` RPC during shutdown (Core may already be closing concurrently);
+    // fire-and-forget log best-effort and immediately dispose Cordis + child processes.
+    emitHostLog(
+      "plugin-host",
+      exitCode === 0 ? "info" : "error",
+      `Plugin Host shutting down (${reason})`,
+      { pid: process.pid, exit_code: exitCode },
+    );
     await serving?.close({ drain: false }).catch(() => undefined);
     serving = null;
     await cordisRoot.fiber.dispose().catch(() => undefined);
@@ -165,6 +203,9 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void shutdown("SIGINT", 0));
   process.stdin.on("end", () => void shutdown("stdin_eof", 0));
   process.stdin.on("close", () => void shutdown("stdin_close", 0));
+  process.stdin.on("error", (err) => {
+    void shutdown(`stdin_error: ${err instanceof Error ? err.message : String(err)}`, 0);
+  });
   process.on("uncaughtException", (err) => {
     process.stderr.write(`[plugin-host] uncaughtException: ${err.stack ?? err.message}\n`);
     void shutdown(`uncaughtException: ${err.message}`, 1);
@@ -183,6 +224,22 @@ async function main(): Promise<void> {
     if (line.trim()) {
       emitHostLog(agentId, "debug", line);
     }
+  });
+  agentPlatform.onAgentExit((ev) => {
+    void mesh
+      .unary(
+        PLUGIN_HOST_SERVICE,
+        "notify_agent_exited",
+        {
+          agent_id: ev.agentId,
+          runtime_epoch: ev.runtimeEpoch,
+          reason: ev.reason.slice(0, 2000),
+          ...(ev.code !== undefined ? { code: ev.code } : {}),
+          ...(ev.signal !== undefined ? { signal: ev.signal } : {}),
+        },
+        { timeoutMs: 5_000 },
+      )
+      .catch(() => undefined);
   });
 
   // Mount pre-installed support Cordis plugins shared by built-in & third-party Agent plugins.
@@ -207,35 +264,70 @@ async function main(): Promise<void> {
     instanceId: bootstrap.instance_id,
     safeMode: bootstrap.safe_mode,
     startedAtMs,
+    setBaseEnv: (env) => {
+      baselineEnv = mergeWorkerEnv(env);
+    },
     listPlugins: () => pluginLoader.listPlugins(),
     listCatalog: () => agentPlatform.listCatalog(),
     enablePlugin: (pluginId) => pluginLoader.enablePlugin(pluginId),
     disablePlugin: (pluginId) => pluginLoader.disablePlugin(pluginId),
     reloadPlugin: (pluginId) => pluginLoader.reloadPlugin(pluginId),
-    probeAgent: (agentId, ctx) => agentPlatform.probeAgent(agentId, ctx),
-    startAgent: (params) => agentPlatform.startAgent(params.agentId, params),
+    probeAgent: (agentId, ctx) =>
+      agentPlatform.probeAgent(agentId, {
+        ...ctx,
+        env: mergeWorkerEnv(ctx.env as Record<string, string>),
+      }),
+    startAgent: (params) =>
+      agentPlatform.startAgent(params.agentId, {
+        ...params,
+        env: mergeWorkerEnv(params.env),
+      }),
+    updateAgentRuntime: (params) =>
+      agentPlatform.updateAgentRuntime(params.agentId, {
+        ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
+      }),
     stopAgent: (agentId) => agentPlatform.stopAgent(agentId),
-    getAddonStatus: (agentId, env, settings) => agentPlatform.getAddonStatus(agentId, { env, settings }),
+    getAddonStatus: (agentId, env, settings) =>
+      agentPlatform.getAddonStatus(agentId, { env: mergeWorkerEnv(env), settings }),
     invokeAction: (agentId, actionId, input, env, settings, signal) =>
-      agentPlatform.invokeAction(agentId, actionId, input, { env, settings, ...(signal ? { signal } : {}) }),
+      agentPlatform.invokeAction(agentId, actionId, input, {
+        env: mergeWorkerEnv(env),
+        settings,
+        ...(signal ? { signal } : {}),
+      }),
     readUsage: (agentId, env, program, refresh) =>
       agentPlatform.readUsage(agentId, {
-        env,
+        env: mergeWorkerEnv(env),
         ...(program !== undefined ? { program } : {}),
         ...(refresh !== undefined ? { refresh } : {}),
       }),
-    inspectConfig: (agentId, env) => agentPlatform.inspectConfig(agentId, env),
-    diffConfig: (agentId, input, env) => agentPlatform.diffConfig(agentId, input, env),
-    applyConfig: (agentId, input, env) => agentPlatform.applyConfig(agentId, input, env),
-    restoreConfig: (agentId, env) => agentPlatform.restoreConfig(agentId, env),
+    inspectConfig: (agentId, env) => agentPlatform.inspectConfig(agentId, mergeWorkerEnv(env)),
+    diffConfig: (agentId, input, env) =>
+      agentPlatform.diffConfig(agentId, input, mergeWorkerEnv(env)),
+    applyConfig: (agentId, input, env) =>
+      agentPlatform.applyConfig(agentId, input, mergeWorkerEnv(env)),
+    restoreConfig: (agentId, env) => agentPlatform.restoreConfig(agentId, mergeWorkerEnv(env)),
     listMcp: (agentId, scope, cwd, env) =>
-      agentPlatform.listMcp(agentId, { env, scope, ...(cwd ? { cwd } : {}) }),
+      agentPlatform.listMcp(agentId, { env: mergeWorkerEnv(env), scope, ...(cwd ? { cwd } : {}) }),
     diffMcp: (agentId, servers, scope, cwd, env) =>
-      agentPlatform.diffMcp(agentId, servers, { env, scope, ...(cwd ? { cwd } : {}) }),
+      agentPlatform.diffMcp(agentId, servers, {
+        env: mergeWorkerEnv(env),
+        scope,
+        ...(cwd ? { cwd } : {}),
+      }),
     applyMcp: (agentId, servers, scope, cwd, env) =>
-      agentPlatform.applyMcp(agentId, servers, { env, scope, ...(cwd ? { cwd } : {}) }),
+      agentPlatform.applyMcp(agentId, servers, {
+        env: mergeWorkerEnv(env),
+        scope,
+        ...(cwd ? { cwd } : {}),
+      }),
     removeMcp: (agentId, serverId, scope, cwd, env) =>
-      agentPlatform.removeMcp(agentId, serverId, { env, scope, ...(cwd ? { cwd } : {}) }),
+      agentPlatform.removeMcp(agentId, serverId, {
+        env: mergeWorkerEnv(env),
+        scope,
+        ...(cwd ? { cwd } : {}),
+      }),
     aapUnary: async (agentId, method, params, signal) => {
       let handler;
       try {

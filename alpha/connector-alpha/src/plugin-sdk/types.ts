@@ -111,6 +111,12 @@ export interface AgentPluginCapabilities {
   readonly supportedApiFormats?: readonly ProviderApiFormat[];
 }
 
+export interface AgentPluginLifecycleHints {
+  readonly probeDependsOn?: readonly ("command" | "args" | "env" | "settings")[];
+  readonly reprobeOnLaunchMiss?: boolean;
+  readonly autoReconnect?: { readonly backoffMs: readonly number[] };
+}
+
 export interface AgentPluginManifest {
   readonly id: string;
   readonly name: string;
@@ -121,7 +127,9 @@ export interface AgentPluginManifest {
   readonly icon?: AgentMark;
   readonly iconHash?: string;
   readonly scratchDirs?: readonly string[];
+  readonly skillDirs?: readonly string[];
   readonly capabilities?: AgentPluginCapabilities;
+  readonly lifecycleHints?: AgentPluginLifecycleHints;
   readonly settingsSchema?: readonly PluginSettingField[];
   readonly actions?: readonly PluginActionDescriptor[];
 }
@@ -140,6 +148,34 @@ export interface AgentProbeResult {
   readonly detail?: string | null;
 }
 
+export type AgentLaunchMode = "interactive" | "background_reconnect";
+
+/** Generic read-only session hint snapshot pushed from Core when starting a runtime. */
+export interface RuntimeSessionHintsSnapshot {
+  readonly autoTitleEnabled?: boolean;
+  readonly autoTitleDisabledSessions?: readonly string[];
+  readonly forkParents?: Readonly<Record<string, string>>;
+  readonly resolvedInteractions?: Readonly<Record<string, readonly string[]>>;
+}
+
+/** Incremental patch applied to a live runtime's in-memory session hints mirror. */
+export interface RuntimeSessionHintsPatch {
+  readonly autoTitleEnabled?: boolean;
+  readonly autoTitleDisabledSessions?: readonly string[];
+  readonly autoTitleDisabledAdd?: readonly string[];
+  readonly autoTitleDisabledRemove?: readonly string[];
+  readonly forkParentsSet?: Readonly<Record<string, string | null>>;
+  readonly resolvedInteractionsAdd?: Readonly<Record<string, readonly string[]>>;
+  readonly resolvedInteractionsClear?: readonly string[];
+}
+
+/** Pure synchronous read-only view exposed to Agent adapters (matching `vendor/aap` sync callbacks). */
+export interface RuntimeSessionHintsView {
+  shouldAutoTitle(sessionId: string): boolean;
+  getForkParent(sessionId: string): string | undefined;
+  hasInteractionReceipt(sessionId: string, interactionId: string): boolean;
+}
+
 export interface AgentRuntimeLaunchContext {
   readonly agentId: string;
   readonly title: string;
@@ -148,7 +184,9 @@ export interface AgentRuntimeLaunchContext {
   readonly args: readonly string[];
   readonly env: NodeJS.ProcessEnv;
   readonly settings: Readonly<Record<string, unknown>>;
+  readonly launchMode?: AgentLaunchMode;
   readonly initialCatalog?: InitialAgentCatalog;
+  readonly sessionHints?: RuntimeSessionHintsView;
   readonly onStderr: (line: string) => void;
   readonly signal?: AbortSignal;
 }
@@ -306,7 +344,7 @@ export interface PluginPackageManifest {
 }
 
 export interface AgentPlatformRegistrar {
-  registerAgent(definition: AgentPluginDefinition): () => void;
+  registerAgent(definition: AgentPluginDefinition): () => void | Promise<void>;
 }
 
 /**
@@ -325,8 +363,8 @@ export function defineAgentPlugin<TConfig = void>(
       const platform = (ctx as Context & { agentPlatform: AgentPlatformRegistrar }).agentPlatform;
       const definition = await factory(ctx, config);
       const unregister = platform.registerAgent(definition);
-      return () => {
-        unregister();
+      return async () => {
+        await unregister();
       };
     },
   };

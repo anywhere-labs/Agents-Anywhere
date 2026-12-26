@@ -21,6 +21,7 @@ import {
   probeAgentVersion,
 } from "../../runtime/agents/agent-catalog.js";
 import { createExitChannel } from "../../runtime/agents/drivers/registry.js";
+import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 
@@ -62,6 +63,7 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
           },
         },
         async probe(probeCtx) {
+          const folders = [...(catalogEntry.folders ?? []), ...managedToolsCatalogFolders(probeCtx.env)];
           if (probeCtx.customCommand?.trim()) {
             const nodePlat: NodeJS.Platform =
               probeCtx.platform === "windows"
@@ -70,6 +72,7 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
                   ? "darwin"
                   : "linux";
             const found = findProgram([probeCtx.customCommand.trim()], {
+              folders,
               env: probeCtx.env,
               platform: nodePlat,
             });
@@ -78,7 +81,7 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
             return { installed: true, program: found, version };
           }
           const res = await defaultProbeBinary(catalogEntry.programs, {
-            folders: catalogEntry.folders ?? [],
+            folders,
             env: probeCtx.env,
           });
           return {
@@ -89,11 +92,18 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
         },
         async createRuntime(launchCtx) {
           const exit = createExitChannel();
+          const folders = [
+            "%PI_CODING_AGENT_DIR%/bin",
+            "~/.pi/agent/bin",
+            ...(catalogEntry.folders ?? []),
+            ...managedToolsCatalogFolders(launchCtx.env),
+          ];
+          const explicitCmd = launchCtx.command?.trim();
           const piExecutable =
             launchCtx.env.PI_EXECUTABLE?.trim() ||
-            (launchCtx.command && launchCtx.command !== "pi" ? launchCtx.command : undefined) ||
+            (explicitCmd && explicitCmd !== "pi" ? explicitCmd : undefined) ||
             findExecutable(["pi"], {
-              folders: ["%PI_CODING_AGENT_DIR%/bin", "~/.pi/agent/bin"],
+              folders,
               env: launchCtx.env,
             }) ||
             "pi";
@@ -106,6 +116,7 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
             defaultCwd: launchCtx.defaultCwd,
             env: launchCtx.env,
             ...(launchCtx.initialCatalog ? { initialCatalog: launchCtx.initialCatalog } : {}),
+            shouldAutoTitle: (sessionId) => launchCtx.sessionHints?.shouldAutoTitle(sessionId) ?? false,
             onStderr: launchCtx.onStderr,
             onExit: exit.fire,
           });
