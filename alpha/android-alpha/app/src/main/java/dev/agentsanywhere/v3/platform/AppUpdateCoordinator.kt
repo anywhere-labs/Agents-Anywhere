@@ -2,13 +2,14 @@ package dev.agentsanywhere.v3.platform
 
 import android.app.Application
 import android.content.Context
-import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.AppChannelConfig
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.LocalConfigDomain
 import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateController
@@ -29,7 +30,7 @@ import java.io.File
  */
 internal class AppUpdateCoordinator(
     private val app: Application,
-    private val prefs: SharedPreferences,
+    private val config: LocalConfigDomain,
     private val appScope: Scope,
     private val ioDispatcher: CoroutineDispatcher,
     private val isDebugDemoActive: () -> Boolean,
@@ -51,14 +52,12 @@ internal class AppUpdateCoordinator(
         allowPrerelease = if (AppChannelConfig.current.isAlpha) {
             true
         } else {
-            prefs.getBoolean(
-                PREF_UPDATE_ALLOW_PRERELEASE,
-                AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
-            )
+            config.get(ClientConfigKeys.updatesAllowPrerelease)
+                ?: AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME)
         },
-        autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
-        ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
-        lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
+        autoDownload = config.get(ClientConfigKeys.updatesAutoDownload),
+        ignoredVersion = config.get(ClientConfigKeys.updatesIgnoredVersions).lastOrNull()?.takeIf { it.isNotEmpty() },
+        lastCheckedAtMs = config.get(ClientConfigKeys.updatesLastCheckedAtMs),
     )
 
     var appUpdateState by mutableStateOf(initialAppUpdateState)
@@ -107,14 +106,15 @@ internal class AppUpdateCoordinator(
             }
         },
         onStateChanged = { next -> appUpdateState = next },
-        onPersistLastCheckedAtMs = { now -> prefs.edit().putLong(PREF_UPDATE_LAST_CHECKED_MS, now).apply() },
-        onPersistAllowPrerelease = { allow -> prefs.edit().putBoolean(PREF_UPDATE_ALLOW_PRERELEASE, allow).apply() },
-        onPersistAutoDownload = { enabled -> prefs.edit().putBoolean(PREF_UPDATE_AUTO_DOWNLOAD, enabled).apply() },
+        onPersistLastCheckedAtMs = { now -> config.set(ClientConfigKeys.updatesLastCheckedAtMs, now) },
+        onPersistAllowPrerelease = { allow -> config.set(ClientConfigKeys.updatesAllowPrerelease, allow) },
+        onPersistAutoDownload = { enabled -> config.set(ClientConfigKeys.updatesAutoDownload, enabled) },
         onPersistIgnoredVersion = { version ->
-            prefs.edit().apply {
-                if (version.isNullOrBlank()) remove(PREF_UPDATE_IGNORED_VERSION)
-                else putString(PREF_UPDATE_IGNORED_VERSION, version)
-            }.apply()
+            val trimmed = version?.trim().orEmpty()
+            config.set(
+                ClientConfigKeys.updatesIgnoredVersions,
+                if (trimmed.isEmpty()) emptyList() else listOf(trimmed),
+            )
         },
         onShowToast = onShowToast,
         onOpenUpdateSheet = { setUpdateSheetOpen(true) },
@@ -338,10 +338,6 @@ internal class AppUpdateCoordinator(
     }
 
     companion object {
-        private const val PREF_UPDATE_ALLOW_PRERELEASE = "update_allow_prerelease"
-        private const val PREF_UPDATE_AUTO_DOWNLOAD = "update_auto_download"
-        private const val PREF_UPDATE_IGNORED_VERSION = "update_ignored_version"
-        private const val PREF_UPDATE_LAST_CHECKED_MS = "update_last_checked_ms"
         private const val UPDATE_INITIAL_CHECK_DELAY_MS = 15_000L
         private const val UPDATE_PERIODIC_CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
     }

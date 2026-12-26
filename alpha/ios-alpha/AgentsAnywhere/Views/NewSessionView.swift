@@ -130,10 +130,10 @@ private struct NewSessionLastStartRecord: Codable {
 }
 
 private enum NewSessionLastStartStore {
-    private static let defaultsKey = "aa.v3.newSession.lastStart"
-
-    static func load() -> NewSessionLastStartRecord {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+    @MainActor
+    static func load(from appModel: AppModel) -> NewSessionLastStartRecord {
+        guard let raw = appModel.loadNewSessionLastStartJSON(),
+              let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(NewSessionLastStartRecord.self, from: data)
         else {
             return NewSessionLastStartRecord()
@@ -141,9 +141,12 @@ private enum NewSessionLastStartStore {
         return decoded
     }
 
-    static func save(_ record: NewSessionLastStartRecord) {
-        guard let data = try? JSONEncoder().encode(record) else { return }
-        UserDefaults.standard.set(data, forKey: defaultsKey)
+    @MainActor
+    static func save(_ record: NewSessionLastStartRecord, to appModel: AppModel) {
+        guard let data = try? JSONEncoder().encode(record),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
+        appModel.saveNewSessionLastStartJSON(json)
     }
 }
 
@@ -173,7 +176,7 @@ final class NewSessionController {
 
     var activeSheet: NewSessionSheetKind?
 
-    private var lastStart = NewSessionLastStartStore.load()
+    private var lastStart: NewSessionLastStartRecord
     private var draftSaveTask: Task<Void, Never>?
     private var inspectTask: Task<Void, Never>?
     private var inspectGeneration: UInt64 = 0
@@ -181,7 +184,8 @@ final class NewSessionController {
 
     init(appModel: AppModel) {
         self.appModel = appModel
-        let savedDraft = ConversationModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
+        self.lastStart = NewSessionLastStartStore.load(from: appModel)
+        let savedDraft = appModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
         if !savedDraft.isEmpty {
             self.draft.restore(fromEncoded: savedDraft)
         }
@@ -192,8 +196,8 @@ final class NewSessionController {
         draftSaveTask?.cancel()
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, self != nil else { return }
-            ConversationModel.draftStore.save(encoded, for: ComposerDraftStore.newSessionKey)
+            guard !Task.isCancelled, let self else { return }
+            self.appModel.draftStore.save(encoded, for: ComposerDraftStore.newSessionKey)
         }
     }
 
@@ -519,7 +523,7 @@ final class NewSessionController {
             lastStart.agentByDevice[selectedDeviceID] = selectedAgentID
         }
         lastStart.directoryByDevice[selectedDeviceID] = directoryChoice.serializedValue
-        NewSessionLastStartStore.save(lastStart)
+        NewSessionLastStartStore.save(lastStart, to: appModel)
     }
 
     func refreshInspectContext() async {
@@ -668,7 +672,7 @@ final class NewSessionController {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
             draftSaveTask?.cancel()
-            ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+            appModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
             let previewTitle = SessionTitles.titleFromMessage(compiledPrompt)
             appModel.prependSession(created.session, deviceID: selectedDeviceID, previewTitle: previewTitle)
             appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
@@ -722,7 +726,7 @@ struct NewSessionView: View {
                 let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
                 if debugRoute == "new", env["AA_DEBUG_CLEAR_DRAFT"] == "1" {
                     controller.draft.clear()
-                    ConversationModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+                    controller.appModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
                 }
                 if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
                     controller.draft.setPlainText(sample)

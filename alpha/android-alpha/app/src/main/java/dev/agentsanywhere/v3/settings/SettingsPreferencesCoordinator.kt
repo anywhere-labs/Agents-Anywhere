@@ -5,6 +5,7 @@ import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
 import dev.agentsanywhere.v3.core.auth.McpGrantItem
 import dev.agentsanywhere.v3.core.cache.CacheStore
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
 import dev.agentsanywhere.v3.core.scope.Scope
@@ -45,47 +46,67 @@ internal class SettingsPreferencesCoordinator(
         }
 
     fun updateSortMode(mode: String) {
-        state.sortMode = mode
-        state.prefs.edit().putString("sort_mode", mode).apply()
+        state.localConfigService.set(ClientConfigKeys.uiSortMode, mode)
+        state.sortMode = state.localConfigService.get(ClientConfigKeys.uiSortMode)
     }
 
     fun updateAppearance(mode: String) {
-        state.appearance = mode
-        state.prefs.edit().putString("appearance", mode).apply()
+        val normalized = ClientConfigKeys.uiAppearance.normalize(mode)
+        state.appearance = normalized
+        state.localConfigService.set(ClientConfigKeys.uiAppearance, normalized)
     }
 
     fun updateChatFontSize(value: String) {
-        state.chatFontSize = value
-        state.prefs.edit().putString("chat_font_size", value).apply()
+        val normalized = ClientConfigKeys.uiChatFontSize.normalize(value)
+        state.chatFontSize = normalized
+        state.localConfigService.set(ClientConfigKeys.uiChatFontSize, normalized)
     }
 
     fun updateChatDetail(value: String) {
-        state.chatDetail = value
-        state.prefs.edit().putString("chat_detail", value).apply()
-        state.broadcastChromePrefs()
+        val normalized = ClientConfigKeys.chatDetail.normalize(value)
+        state.chatDetail = normalized
+        state.localConfigService.set(ClientConfigKeys.chatDetail, normalized)
     }
 
     fun updateSubagentDetail(value: String) {
-        state.subagentDetail = value
-        state.prefs.edit().putString("subagent_detail", value).apply()
-        state.broadcastChromePrefs()
+        val normalized = ClientConfigKeys.chatSubagentDetail.normalize(value)
+        state.subagentDetail = normalized
+        state.localConfigService.set(ClientConfigKeys.chatSubagentDetail, normalized)
     }
 
     fun updateComposerPlacement(mode: String) {
-        state.composerPlacement = mode
-        state.prefs.edit().putString("composer_placement", mode).apply()
+        state.localConfigService.set(ClientConfigKeys.composerPlacement, mode)
+        state.composerPlacement = state.localConfigService.get(ClientConfigKeys.composerPlacement)
     }
 
     fun updateSendWhileRunning(mode: String) {
-        state.sendWhileRunning = mode
-        state.prefs.edit().putString("send_while_running", mode).apply()
-        state.broadcastChromePrefs()
+        val normalized = ClientConfigKeys.chatSendWhileRunning.normalize(mode)
+        state.sendWhileRunning = normalized
+        state.localConfigService.set(ClientConfigKeys.chatSendWhileRunning, normalized)
     }
 
     fun updatePanelSheetPrefersLarge(large: Boolean) {
         if (state.panelSheetPrefersLarge == large) return
         state.panelSheetPrefersLarge = large
-        state.prefs.edit().putBoolean("panel_sheet_prefers_large", large).apply()
+        state.localConfigService.set(AndroidConfigKeys.panelSheetPrefersLarge, large)
+    }
+
+    fun isPickerUsageExpanded(deviceId: String, agentId: String): Boolean {
+        if (deviceId.isBlank() || agentId.isBlank()) return false
+        val scopedView = state.localConfigService.scoped(
+            "${AndroidConfigKeys.SCOPED_PICKER_USAGE_PREFIX}$deviceId",
+            state.appScope,
+        )
+        return scopedView.get(AndroidConfigKeys.pickerUsageExpandedForAgent(deviceId, agentId))
+    }
+
+    fun setPickerUsageExpanded(deviceId: String, agentId: String, expanded: Boolean) {
+        if (deviceId.isBlank() || agentId.isBlank()) return
+        val scopedView = state.localConfigService.scoped(
+            "${AndroidConfigKeys.SCOPED_PICKER_USAGE_PREFIX}$deviceId",
+            state.appScope,
+        )
+        scopedView.set(AndroidConfigKeys.pickerUsageExpandedForAgent(deviceId, agentId), expanded)
     }
 
     fun clearOfflineCache() {

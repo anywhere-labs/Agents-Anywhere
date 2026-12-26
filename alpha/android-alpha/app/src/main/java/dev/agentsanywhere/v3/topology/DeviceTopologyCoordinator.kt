@@ -3,7 +3,7 @@ package dev.agentsanywhere.v3.topology
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.SasPairingUiState
-import dev.agentsanywhere.v3.core.AAJson
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.generated.DeviceClient
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
@@ -27,10 +27,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 /**
  * Owns cloud device topology transitions (`WatchDevicesEvent` snapshot/upsert/remove, E2EE
@@ -109,32 +105,13 @@ internal class DeviceTopologyCoordinator(
             state.sharedDeviceColors + (deviceId to normalized)
         }
         state.sharedDeviceColors = next
-        persistSharedDeviceColors(state.activeAccountScopeKey ?: state.auth.accountScopeKey(), next)
+        state.currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, next)
         state.pushDevicesToActiveWebViews()
         state.refreshLiveUpdatesForDeviceChange()
     }
 
-    private fun sharedColorsPrefsKey(scopeKey: String): String = "shared_device_colors_${scopeKey.hashCode()}"
-
-    fun loadSharedDeviceColors(scopeKey: String): Map<String, String> {
-        val raw = state.prefs.getString(sharedColorsPrefsKey(scopeKey), null) ?: return emptyMap()
-        return runCatching {
-            val obj = AAJson.parseToJsonElement(raw) as? JsonObject ?: return emptyMap()
-            buildMap<String, String> {
-                for ((k, v) in obj) {
-                    val col = DeviceSync.normalizeDeviceColor((v as? JsonPrimitive)?.content)
-                    if (col != null) put(k, col)
-                }
-            }
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun persistSharedDeviceColors(scopeKey: String, map: Map<String, String>) {
-        val encoded = buildJsonObject {
-            for ((k, v) in map) put(k, v)
-        }.toString()
-        state.prefs.edit().putString(sharedColorsPrefsKey(scopeKey), encoded).apply()
-    }
+    fun loadSharedDeviceColors(): Map<String, String> =
+        state.currentAccountConfig.get(ClientConfigKeys.workspaceSharedDeviceColors)
 
     fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean {
         @Suppress("UNUSED_VARIABLE")
@@ -366,8 +343,9 @@ internal class DeviceTopologyCoordinator(
         if (deviceId in state.sharedDeviceColors) {
             val nextColors = state.sharedDeviceColors - deviceId
             state.sharedDeviceColors = nextColors
-            persistSharedDeviceColors(state.activeAccountScopeKey ?: state.auth.accountScopeKey(), nextColors)
+            state.currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, nextColors)
         }
+        state.localConfigService.scoped("${dev.agentsanywhere.v3.settings.AndroidConfigKeys.SCOPED_PICKER_USAGE_PREFIX}$deviceId", state.appScope).clearScoped()
         state.deviceInfoById = state.deviceInfoById - deviceId
         state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents - deviceId
         state.deviceAgentMetadataLoaded = state.deviceAgentMetadataLoaded - deviceId

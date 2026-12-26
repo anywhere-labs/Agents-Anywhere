@@ -1,16 +1,16 @@
 /*
  * Canonical Cordis-Lite v0.3 Layer 4 domain contracts (`WorkspaceSyncDomain`,
- * `ConversationSyncDomain`, `DeviceTrustDomain`, `BridgeTransportDomain`), service keys
- * (`DomainKeys`), and unified core domain mount helper (`mountCoreDomainServices`).
+ * `ConversationSyncDomain`, `DeviceTrustDomain`, `BridgeTransportDomain`, `LocalConfigDomain`),
+ * service keys (`DomainKeys`), and unified core domain mount helper (`mountCoreDomainServices`).
  *
  * 1:1 mirror of iOS `AAClientCore/Services/DomainServices.swift`.
  *
  * ## Injection & Resolution Guide
  * - **App root composition (`AppState` / `AppModel`)**: constructs the concrete Layer 4 service
  *   implementations (`WorkspaceSyncService`, `ConversationSyncService`, `DeviceTrustService`,
- *   `BridgeTransportDispatcher`), mounts them once onto `appScope` (or `bridgeScope`) via
- *   `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`, and exposes
- *   them as domain interface types to downstream coordinators.
+ *   `BridgeTransportDispatcher`, `LocalConfigService`), mounts them once onto `appScope` (or
+ *   `bridgeScope`) via `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`,
+ *   and exposes them as domain interface types to downstream coordinators.
  * - **Cross-domain & feature coordinators**: depend ONLY on the minimal domain interfaces below
  *   (or resolve them dynamically via `scope.require(DomainKeys.*)` / `scope.get(DomainKeys.*)`)
  *   so coordinators, hosts, and behavioral tests remain decoupled from concrete service wiring.
@@ -19,8 +19,12 @@ package dev.agentsanywhere.v3.core.services
 
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
+import dev.agentsanywhere.v3.core.config.AnyConfigKey
+import dev.agentsanywhere.v3.core.config.ConfigKey
+import dev.agentsanywhere.v3.core.config.ConfigScope
 import dev.agentsanywhere.v3.core.generated.DeviceWatchEvent
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
+import dev.agentsanywhere.v3.core.scope.Disposable
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopedTaskSlot
 import dev.agentsanywhere.v3.core.scope.ServiceKey
@@ -153,6 +157,42 @@ public interface BridgeTransportDomain {
     public fun cancelAll(includeTerminals: Boolean = false)
 }
 
+/** Minimal Layer 4 contract for unified, scope-aware, non-sensitive client local configuration. */
+public interface LocalConfigDomain {
+    public val currentAccountId: String?
+    public val scopePrefix: String?
+    public val isDisposed: Boolean
+
+    public fun schemaVersion(scope: ConfigScope = ConfigScope.Device): Int
+    public fun hydrateSync()
+    public suspend fun hydrate()
+    public suspend fun hydrateAccount(accountId: String)
+    public fun <T> get(key: ConfigKey<T>): T
+    public fun <T> set(key: ConfigKey<T>, value: T)
+    public fun <T> remove(key: ConfigKey<T>)
+
+    public fun forAccount(accountId: String, accountScope: Scope): LocalConfigDomain
+    public fun bindAccountScope(accountId: String, accountScope: Scope): LocalConfigDomain
+    public fun unbindAccountScope()
+
+    public fun scoped(prefix: String, scope: Scope): LocalConfigDomain
+    public fun clearScoped()
+
+    public fun <T> watch(
+        key: ConfigKey<T>,
+        scope: Scope? = null,
+        onChange: (T) -> Unit,
+    ): Disposable
+
+    public fun watchGroup(
+        keys: Collection<AnyConfigKey>,
+        scope: Scope? = null,
+        onChange: (Set<String>) -> Unit,
+    ): Disposable
+
+    public suspend fun flush()
+}
+
 /**
  * Canonical Cordis-Lite service keys for Layer 4 domain services shared across Android (`:core`)
  * and iOS (`AAClientCore`).
@@ -164,6 +204,7 @@ public object DomainKeys {
     public val conversationSync: ServiceKey<ConversationSyncDomain> = ServiceKey("domain:conversationSync")
     public val deviceTrust: ServiceKey<DeviceTrustDomain> = ServiceKey("domain:deviceTrust")
     public val bridgeTransport: ServiceKey<BridgeTransportDomain> = ServiceKey("domain:bridgeTransport")
+    public val localConfig: ServiceKey<LocalConfigDomain> = ServiceKey("domain:localConfig")
 }
 
 /** Bundle of core Layer 4 domain services mounted onto `appScope`. */
@@ -173,11 +214,12 @@ public data class MountedCoreDomains(
     public val deviceTrust: DeviceTrustDomain? = null,
     public val workspaceSync: WorkspaceSyncDomain? = null,
     public val conversationSync: ConversationSyncDomain? = null,
+    public val localConfig: LocalConfigDomain? = null,
 )
 
 /**
  * Provides all `appScope`-level Layer 4 domain services (`accountSession`, `deviceTopology`,
- * and optional `deviceTrust`, `workspaceSync`, `conversationSync`) onto [appScope].
+ * and optional `deviceTrust`, `workspaceSync`, `conversationSync`, `localConfig`) onto [appScope].
  */
 public fun mountCoreDomainServices(
     appScope: Scope,
@@ -186,6 +228,7 @@ public fun mountCoreDomainServices(
     deviceTrust: DeviceTrustDomain? = null,
     workspaceSync: WorkspaceSyncDomain? = null,
     conversationSync: ConversationSyncDomain? = null,
+    localConfig: LocalConfigDomain? = null,
 ): MountedCoreDomains {
     appScope.provide(DomainKeys.accountSession, accountSession)
     appScope.provide(DomainKeys.deviceTopology, deviceTopology)
@@ -198,11 +241,15 @@ public fun mountCoreDomainServices(
     if (conversationSync != null) {
         appScope.provide(DomainKeys.conversationSync, conversationSync)
     }
+    if (localConfig != null) {
+        appScope.provide(DomainKeys.localConfig, localConfig)
+    }
     return MountedCoreDomains(
         accountSession = accountSession,
         deviceTopology = deviceTopology,
         deviceTrust = deviceTrust,
         workspaceSync = workspaceSync,
         conversationSync = conversationSync,
+        localConfig = localConfig,
     )
 }

@@ -8,6 +8,7 @@ import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.auth.PushPreferencesResponse
 import dev.agentsanywhere.v3.core.auth.PutPushPreferencesRequest
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
@@ -95,14 +96,14 @@ internal class AppStateNotificationHost(
     override fun showToast(message: String, tone: String) = state.showToast(message, tone)
 
     override fun loadLocalNotificationPreferences(accountScope: String): NotificationPreferences =
-        NotificationPrefsStore.load(state.prefs, accountScope)
+        NotificationPrefsStore.load(state.currentAccountConfig)
 
     override fun persistNotificationPreferences(preferences: NotificationPreferences, accountScope: String) {
-        NotificationPrefsStore.save(state.prefs, preferences, accountScope = accountScope)
+        NotificationPrefsStore.save(state.currentAccountConfig, preferences)
     }
 
     override fun persistPrivacyConsented() {
-        state.prefs.edit().putBoolean("privacy_consented", true).apply()
+        state.localConfigService.set(ClientConfigKeys.appPrivacyConsented, true)
     }
 
     override fun updatePushRuntimeSnapshot(snapshot: PushRuntimeSnapshot) {

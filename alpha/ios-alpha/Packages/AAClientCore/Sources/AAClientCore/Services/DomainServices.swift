@@ -1,15 +1,15 @@
 // Canonical Cordis-Lite v0.3 Layer 4 domain contracts (`WorkspaceSyncDomain`,
-// `ConversationSyncDomain`, `DeviceTrustDomain`, `BridgeTransportDomain`), service keys
-// (`DomainKeys`), and unified core domain mount helper (`mountCoreDomainServices`).
+// `ConversationSyncDomain`, `DeviceTrustDomain`, `BridgeTransportDomain`, `LocalConfigDomain`),
+// service keys (`DomainKeys`), and unified core domain mount helper (`mountCoreDomainServices`).
 //
 // 1:1 mirror of Android `:core/services/DomainServices.kt`.
 //
 // ## Injection & Resolution Guide
 // - **App root composition (`AppModel` / `AppState`)**: constructs concrete Layer 4 services
 //   (`WorkspaceSyncService`, `ConversationSyncService`, `DeviceTrustService`,
-//   `BridgeTransportDispatcher`), mounts them once onto `appScope` (or `bridgeScope`) via
-//   `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`, and exposes
-//   them as protocol existentials (`any *Domain`) to downstream view models and coordinators.
+//   `BridgeTransportDispatcher`, `LocalConfigService`), mounts them once onto `appScope` (or
+//   `bridgeScope`) via `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`,
+//   and exposes them as protocol existentials (`any *Domain`) to downstream view models and coordinators.
 // - **Cross-domain & feature coordinators**: depend ONLY on the minimal domain protocols below
 //   (or resolve them dynamically via `scope.require(DomainKeys.*)` / `scope.get(DomainKeys.*)`)
 //   so coordinators, view controllers, and behavioral tests stay decoupled from concrete wiring.
@@ -267,6 +267,72 @@ public extension BridgeTransportDomain {
     }
 }
 
+/// Minimal Layer 4 contract for unified, scope-aware, non-sensitive client local configuration.
+public protocol LocalConfigDomain: Sendable {
+    var currentAccountID: String? { get }
+    var scopePrefix: String? { get }
+    var isDisposed: Bool { get }
+
+    func schemaVersion(for scope: ConfigScope) -> Int
+    func hydrateSync()
+    func hydrate() async
+    func hydrateAccount(_ accountID: String) async
+    func get<T>(_ key: ConfigKey<T>) -> T
+    func set<T>(_ key: ConfigKey<T>, _ value: T)
+    func remove<T>(_ key: ConfigKey<T>)
+
+    @discardableResult
+    func forAccount(accountID: String, accountScope: Scope) -> any LocalConfigDomain
+
+    @discardableResult
+    func bindAccountScope(accountID: String, accountScope: Scope) -> any LocalConfigDomain
+
+    func unbindAccountScope()
+
+    func scoped(prefix: String, scope: Scope) -> any LocalConfigDomain
+    func clearScoped()
+
+    @discardableResult
+    func watch<T>(
+        _ key: ConfigKey<T>,
+        scope: Scope?,
+        onChange: @escaping @Sendable (T) -> Void
+    ) -> Disposable
+
+    @discardableResult
+    func watchGroup(
+        _ keys: [AnyConfigKey],
+        scope: Scope?,
+        onChange: @escaping @Sendable (Set<String>) -> Void
+    ) -> Disposable
+
+    func flush() async
+}
+
+public extension LocalConfigDomain {
+    func schemaVersion(for scope: ConfigScope = .device) -> Int {
+        schemaVersion(for: scope)
+    }
+
+    @discardableResult
+    func watch<T>(
+        _ key: ConfigKey<T>,
+        scope: Scope? = nil,
+        onChange: @escaping @Sendable (T) -> Void
+    ) -> Disposable {
+        watch(key, scope: scope, onChange: onChange)
+    }
+
+    @discardableResult
+    func watchGroup(
+        _ keys: [AnyConfigKey],
+        scope: Scope? = nil,
+        onChange: @escaping @Sendable (Set<String>) -> Void
+    ) -> Disposable {
+        watchGroup(keys, scope: scope, onChange: onChange)
+    }
+}
+
 /// Canonical Cordis-Lite service keys for Layer 4 domain services shared across iOS (`AAClientCore`)
 /// and Android (`:core`).
 public enum DomainKeys {
@@ -276,6 +342,7 @@ public enum DomainKeys {
     public static let conversationSync = ServiceKey<any ConversationSyncDomain>("domain:conversationSync")
     public static let deviceTrust = ServiceKey<any DeviceTrustDomain>("domain:deviceTrust")
     public static let bridgeTransport = ServiceKey<any BridgeTransportDomain>("domain:bridgeTransport")
+    public static let localConfig = ServiceKey<any LocalConfigDomain>("domain:localConfig")
 }
 
 /// Bundle of core Layer 4 domain services mounted onto `appScope`.
@@ -285,24 +352,27 @@ public struct MountedCoreDomains: Sendable {
     public let deviceTrust: (any DeviceTrustDomain)?
     public let workspaceSync: (any WorkspaceSyncDomain)?
     public let conversationSync: (any ConversationSyncDomain)?
+    public let localConfig: (any LocalConfigDomain)?
 
     public init(
         accountSession: AccountSessionService,
         deviceTopology: DeviceTopologyService,
         deviceTrust: (any DeviceTrustDomain)? = nil,
         workspaceSync: (any WorkspaceSyncDomain)? = nil,
-        conversationSync: (any ConversationSyncDomain)? = nil
+        conversationSync: (any ConversationSyncDomain)? = nil,
+        localConfig: (any LocalConfigDomain)? = nil
     ) {
         self.accountSession = accountSession
         self.deviceTopology = deviceTopology
         self.deviceTrust = deviceTrust
         self.workspaceSync = workspaceSync
         self.conversationSync = conversationSync
+        self.localConfig = localConfig
     }
 }
 
 /// Provides all `appScope`-level Layer 4 domain services (`accountSession`, `deviceTopology`,
-/// and optional `deviceTrust`, `workspaceSync`, `conversationSync`) onto `appScope`.
+/// and optional `deviceTrust`, `workspaceSync`, `conversationSync`, `localConfig`) onto `appScope`.
 @discardableResult
 public func mountCoreDomainServices(
     _ appScope: Scope,
@@ -310,7 +380,8 @@ public func mountCoreDomainServices(
     deviceTopology: DeviceTopologyService,
     deviceTrust: (any DeviceTrustDomain)? = nil,
     workspaceSync: (any WorkspaceSyncDomain)? = nil,
-    conversationSync: (any ConversationSyncDomain)? = nil
+    conversationSync: (any ConversationSyncDomain)? = nil,
+    localConfig: (any LocalConfigDomain)? = nil
 ) throws -> MountedCoreDomains {
     try appScope.provide(DomainKeys.accountSession, accountSession)
     try appScope.provide(DomainKeys.deviceTopology, deviceTopology)
@@ -323,11 +394,15 @@ public func mountCoreDomainServices(
     if let conversationSync {
         try appScope.provide(DomainKeys.conversationSync, conversationSync)
     }
+    if let localConfig {
+        try appScope.provide(DomainKeys.localConfig, localConfig)
+    }
     return MountedCoreDomains(
         accountSession: accountSession,
         deviceTopology: deviceTopology,
         deviceTrust: deviceTrust,
         workspaceSync: workspaceSync,
-        conversationSync: conversationSync
+        conversationSync: conversationSync,
+        localConfig: localConfig
     )
 }

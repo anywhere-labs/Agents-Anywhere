@@ -184,11 +184,10 @@ struct ComposerLogicTests {
 
     @Test("DraftStore persists and clears drafts per session key")
     func draftStoreRoundTrip() {
-        let suiteName = "aa.v3.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let config = LocalConfigService(storage: InMemoryKvStorage())
+        config.hydrateSync()
 
-        let store = ComposerDraftStore(defaults: defaults)
+        let store = ComposerDraftStore(config: config)
         let key = ComposerDraftStore.sessionKey(deviceID: "dev1", sessionID: "sess1")
         #expect(store.load(for: key) == "")
 

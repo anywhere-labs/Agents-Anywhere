@@ -4,7 +4,7 @@
 // - Strict allowlists for event names, built-in agent IDs, error codes, features, and dimensions.
 // - Privacy by construction: NEVER sends `Authorization` headers, cookies, credentials, `user_id`,
 //   `device_id`, `device_name`, `hostname`, paths, prompts, titles, or custom agent names.
-// - Monthly UTC rotating 32-hex `anon_id` stored in `UserDefaults` (`aa.telemetry.anon_id`),
+// - Monthly UTC rotating 32-hex `anon_id` stored via `LocalConfigDomain` (`telemetry.anon_id`),
 //   completely independent of any user or device identity.
 // - Sends ONLY to the currently configured control server (`${serverUrl}/telemetry/batch`) using an
 //   ephemeral `URLSessionConfiguration`, and silently swallows 404/422/5xx/offline failures.
@@ -241,50 +241,38 @@ public protocol TelemetryPreferencesStore: Sendable {
     func getOrRotateAnonID(now: Date) -> String
 }
 
-/// `UserDefaults`-backed store for local telemetry preference (`aa.telemetry.enabled`, default `true`)
-/// and monthly UTC rotating 32-hex anonymous identifier (`aa.telemetry.anon_id`).
-public final class UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesStore, @unchecked Sendable {
+/// `LocalConfigDomain`-backed store for local telemetry preference (`telemetry.enabled`, default
+/// `true`) and monthly UTC rotating 32-hex anonymous identifier (`telemetry.anon_id`).
+public final class LocalConfigTelemetryPreferencesStore: TelemetryPreferencesStore, @unchecked Sendable {
     private let lock = NSLock()
-    private let defaults: UserDefaults
-    private let enabledKey: String
-    private let anonIDKey: String
-    private let anonIDMonthKey: String
+    private let config: any LocalConfigDomain
     private let idGenerator: @Sendable () -> String
 
     public init(
-        defaults: UserDefaults = .standard,
-        enabledKey: String = TelemetryContract.enabledUserDefaultsKey,
-        anonIDKey: String = TelemetryContract.anonIDUserDefaultsKey,
-        anonIDMonthKey: String = TelemetryContract.anonIDMonthUserDefaultsKey,
+        config: any LocalConfigDomain = LocalConfigService(storage: InMemoryKvStorage()),
         idGenerator: @escaping @Sendable () -> String = TelemetryReporter.generateAnonID
     ) {
-        self.defaults = defaults
-        self.enabledKey = enabledKey
-        self.anonIDKey = anonIDKey
-        self.anonIDMonthKey = anonIDMonthKey
+        self.config = config
         self.idGenerator = idGenerator
     }
 
     public func isEnabled() -> Bool {
         lock.withLock {
-            guard let stored = defaults.object(forKey: enabledKey) as? Bool else {
-                return TelemetryContract.defaultEnabled
-            }
-            return stored
+            config.get(ClientConfigKeys.telemetryEnabled)
         }
     }
 
     public func setEnabled(_ enabled: Bool) {
         lock.withLock {
-            defaults.set(enabled, forKey: enabledKey)
+            config.set(ClientConfigKeys.telemetryEnabled, enabled)
         }
     }
 
     public func getOrRotateAnonID(now: Date = Date()) -> String {
         let currentMonth = TelemetryReporter.utcYearMonth(from: now)
         return lock.withLock {
-            let storedID = defaults.string(forKey: anonIDKey)
-            let storedMonth = defaults.string(forKey: anonIDMonthKey)
+            let storedID = config.get(ClientConfigKeys.telemetryAnonID)
+            let storedMonth = config.get(ClientConfigKeys.telemetryAnonIDMonth)
             if storedMonth == currentMonth, let storedID, TelemetryReporter.isValidAnonID(storedID) {
                 return storedID
             }
@@ -292,8 +280,8 @@ public final class UserDefaultsTelemetryPreferencesStore: TelemetryPreferencesSt
             let freshID = TelemetryReporter.isValidAnonID(generated)
                 ? generated
                 : TelemetryReporter.generateAnonID()
-            defaults.set(freshID, forKey: anonIDKey)
-            defaults.set(currentMonth, forKey: anonIDMonthKey)
+            config.set(ClientConfigKeys.telemetryAnonID, freshID)
+            config.set(ClientConfigKeys.telemetryAnonIDMonth, currentMonth)
             return freshID
         }
     }
@@ -352,7 +340,7 @@ public actor TelemetryReporter {
     private var isFlushing = false
 
     public init(
-        preferences: any TelemetryPreferencesStore = UserDefaultsTelemetryPreferencesStore(),
+        preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
         getServerURL: @escaping @Sendable () async -> String?,
         transport: (any TelemetryHTTPTransport)? = nil,
         channel: String = AppChannelConfig.current.channel,

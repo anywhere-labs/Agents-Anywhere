@@ -15,7 +15,6 @@ import UniformTypeIdentifiers
 import WebKit
 
 final class EmbeddedWebPageViewController: UIViewController, UISheetPresentationControllerDelegate, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
-    private static let panelSheetDetentDefaultsKey = "aa.v3.panelSheetDetent"
     private var pendingDriveUploadFolder: String = "/"
     let model: AppModel
     let webHost: NativeWebViewHost
@@ -1858,9 +1857,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 sheet.prefersEdgeAttachedInCompactHeight = true
                 sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false
             } else {
-                let savedDetent = UserDefaults.standard.string(forKey: Self.panelSheetDetentDefaultsKey)
                 let initialDetent: UISheetPresentationController.Detent.Identifier =
-                    (savedDetent == "large") ? .large : .medium
+                    model.panelSheetPrefersLargeDetent ? .large : .medium
                 sheet.detents = [.medium(), .large()]
                 sheet.selectedDetentIdentifier = initialDetent
                 sheet.prefersGrabberVisible = true
@@ -1876,8 +1874,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         guard traitCollection.horizontalSizeClass != .regular,
               traitCollection.verticalSizeClass != .compact
         else { return }
-        let raw = (sheetPresentationController.selectedDetentIdentifier == .large) ? "large" : "medium"
-        UserDefaults.standard.set(raw, forKey: Self.panelSheetDetentDefaultsKey)
+        model.setPanelSheetDetent(isLarge: sheetPresentationController.selectedDetentIdentifier == .large)
     }
 
     private func menuButtonPressed() {

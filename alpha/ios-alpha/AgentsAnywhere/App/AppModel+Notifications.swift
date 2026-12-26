@@ -87,7 +87,6 @@ extension AppModel {
 
     func setPushEnabled(_ enabled: Bool) async {
         pushEnabledByUser = enabled
-        UserDefaults.standard.set(enabled, forKey: "aa.v3.pushEnabled")
         if isSignedIn {
             await syncPushRegistration(ensureSystemPermission: enabled)
             // Note: `DELETE /push/token` on server-v3 also removes the Push-to-Start token;

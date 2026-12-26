@@ -208,8 +208,6 @@ final class ComposerDraft {
 @MainActor
 @Observable
 final class ConversationModel {
-    static let draftStore = ComposerDraftStore()
-
     let deviceID: String
     let sessionID: String
     let windowID: String
@@ -432,7 +430,7 @@ final class ConversationModel {
         self.appModel = appModel
         self.webHost = webHost
         self.handle = appModel.conversationSyncService.openConversation(deviceID: deviceID, sessionID: sessionID, windowID: windowID)
-        let restored = Self.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
+        let restored = appModel.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
         if !restored.isEmpty {
             self.draft.restore(fromEncoded: restored)
         }
@@ -457,14 +455,14 @@ final class ConversationModel {
         handle.draftSaveSlot.replace(under: handle.scope, name: "draft-save") { @MainActor [weak self] slotScope in
             defer { handle.draftSaveSlot.finish(slotScope) }
             try? await handle.clock.sleep(ms: 250, scope: slotScope)
-            guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive, self != nil else { return }
-            Self.draftStore.save(encoded, for: key)
+            guard !Task.isCancelled, !slotScope.isDisposed, handle.isLive, let self else { return }
+            self.appModel.draftStore.save(encoded, for: key)
         }
     }
 
     func flushDraftPersist() {
         handle?.draftSaveSlot.clear()
-        Self.draftStore.save(draft.encodedDraft, for: draftKey)
+        appModel.draftStore.save(draft.encodedDraft, for: draftKey)
     }
 
     func start() {
@@ -927,7 +925,7 @@ final class ConversationModel {
                 if !wasPrecleared {
                     draft.clear()
                 }
-                Self.draftStore.clear(for: draftKey)
+                appModel.draftStore.clear(for: draftKey)
             } else if wasPrecleared {
                 restoreDraftIfStillEmpty()
             }
@@ -1017,7 +1015,7 @@ final class ConversationModel {
             if !wasPrecleared {
                 draft.clear()
             }
-            Self.draftStore.clear(for: draftKey)
+            appModel.draftStore.clear(for: draftKey)
             appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
             return true
         } catch {
@@ -1284,7 +1282,7 @@ final class ConversationModel {
             try await withFreshTunnelRetry { sessions in
                 try await sessions.delete(sessionID: sessionID)
             }
-            Self.draftStore.clear(for: draftKey)
+            appModel.draftStore.clear(for: draftKey)
             return true
         } catch {
             errorBanner = error.localizedDescription

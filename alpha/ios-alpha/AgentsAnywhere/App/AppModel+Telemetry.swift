@@ -6,7 +6,10 @@ import UIKit
 
 @MainActor
 extension AppModel {
-    static func makeTelemetryReporter(auth: AuthSession) -> TelemetryReporter {
+    static func makeTelemetryReporter(
+        auth: AuthSession,
+        config: any LocalConfigDomain
+    ) -> TelemetryReporter {
         let idiom = UIDevice.current.userInterfaceIdiom
         let formFactor: TelemetryFormFactor = switch idiom {
         case .pad: .tablet
@@ -15,7 +18,7 @@ extension AppModel {
         }
         let systemName = idiom == .pad ? "iPadOS" : "iOS"
         return TelemetryReporter(
-            preferences: UserDefaultsTelemetryPreferencesStore(),
+            preferences: LocalConfigTelemetryPreferencesStore(config: config),
             getServerURL: { [auth] in
                 await auth.serverURL?.absoluteString
             },
