@@ -106,7 +106,7 @@ internal class AppRuntimeController(
         if (state.debugDemoActive) return
         state.telemetry.onBackground()
         // Always stop low-priority device settings/projects watchers in background.
-        state.workspaceSync.stopDeviceSettingsWatchersOnly()
+        state.kernel.workspaceSyncEngine.stopDeviceSettingsWatchersOnly()
 
         // If on-demand Foreground Service is active (running Agent, pending approval, or open remote terminal),
         // keep active conversation watch, terminal duplex stream, and session status streams alive so the
@@ -118,7 +118,7 @@ internal class AppRuntimeController(
 
         // Otherwise stop sidebar session watchers immediately and release idle sockets after the 30s grace window
         // (keeps brief photo-picker / Custom Tabs / notification shade hops instantaneous).
-        state.workspaceSync.stopAllWatchLoopsForBackground()
+        state.kernel.workspaceSyncEngine.stopAllWatchLoopsForBackground()
         state.keepAliveCoordinator.scheduleBackgroundIdleClose()
     }
 
@@ -128,7 +128,7 @@ internal class AppRuntimeController(
             val tunnelsTask = async { state.tunnelPool.checkAllConnections(4_000L) }
             controlTask.await() to tunnelsTask.await()
         }
-        if (state.isSignedInCloud && (!alive || !state.workspaceSync.isControlWatchActive || state.devicesError != null)) {
+        if (state.isSignedInCloud && (!alive || !state.kernel.workspaceSyncEngine.isControlWatchActive || state.devicesError != null)) {
             state.startControlPlaneSync()
         } else {
             if (state.isSignedInCloud && pruned.isNotEmpty()) {

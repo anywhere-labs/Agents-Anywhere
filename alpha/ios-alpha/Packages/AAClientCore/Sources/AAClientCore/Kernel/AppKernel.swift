@@ -60,6 +60,7 @@ public struct AppKernelDrivers: Sendable {
     public let lanFetchJumpPeers: LanTopologyEngine.FetchLanJumpPeersHandler?
     public let lanDisplayNameResolver: (@Sendable (String) -> String?)?
     public let lanIsSuspendedProvider: (@Sendable () -> Bool)?
+    public let workspaceSyncTransport: (any WorkspaceSyncTransport)?
 
     public init(
         http: any HttpService,
@@ -81,7 +82,8 @@ public struct AppKernelDrivers: Sendable {
         lanOpenPeerTunnel: LanTopologyEngine.OpenPeerTunnelHandler? = nil,
         lanFetchJumpPeers: LanTopologyEngine.FetchLanJumpPeersHandler? = nil,
         lanDisplayNameResolver: (@Sendable (String) -> String?)? = nil,
-        lanIsSuspendedProvider: (@Sendable () -> Bool)? = nil
+        lanIsSuspendedProvider: (@Sendable () -> Bool)? = nil,
+        workspaceSyncTransport: (any WorkspaceSyncTransport)? = nil
     ) {
         self.http = http
         self.lanHttp = lanHttp ?? http
@@ -103,6 +105,7 @@ public struct AppKernelDrivers: Sendable {
         self.lanFetchJumpPeers = lanFetchJumpPeers
         self.lanDisplayNameResolver = lanDisplayNameResolver
         self.lanIsSuspendedProvider = lanIsSuspendedProvider
+        self.workspaceSyncTransport = workspaceSyncTransport
     }
 }
 
@@ -169,6 +172,9 @@ public final class AppKernel: Sendable {
 
     /// Layer 4 workspace watch & backoff coordinator.
     public let workspaceSync: any WorkspaceSyncDomain
+
+    /// Layer 4 pure Core workspace sync, persistence, and optimistic mutations engine.
+    public let workspaceSyncEngine: WorkspaceSyncEngine
 
     /// Layer 4 multi-window active conversation lifecycle coordinator.
     public let conversationSync: any ConversationSyncDomain
@@ -291,6 +297,30 @@ public final class AppKernel: Sendable {
             conversationSync: conversationSyncService,
             localConfig: configService
         )
+        let defaultSyncTransport = KernelWorkspaceSyncTransport(
+            control: controlClient,
+            tunnels: tunnelPool,
+            deviceTopology: topologyService,
+            accountScopeProvider: { [accountSessionService, rootScope] in
+                accountSessionService.currentAccountScope ?? rootScope
+            }
+        )
+        let activeSyncTransport: any WorkspaceSyncTransport = drivers.workspaceSyncTransport ?? defaultSyncTransport
+        let syncEngine = WorkspaceSyncEngine(
+            appScope: rootScope,
+            accountSession: accountSessionService,
+            deviceTopology: topologyService,
+            lanTopology: lanTopologyEngine,
+            deviceTrust: trustService,
+            trustStore: trust,
+            workspaceSync: workspaceSyncService,
+            appRuntime: mountedPeripherals.appRuntime,
+            clock: mountedPeripherals.clock,
+            transport: activeSyncTransport,
+            onCacheBound: { [defaultSyncTransport] cache in
+                defaultSyncTransport.bindCache(cache)
+            }
+        )
         let sasCoordinator = SASPairingCoordinator(
             relay: controlClient,
             identity: identityStore,
@@ -317,6 +347,7 @@ public final class AppKernel: Sendable {
         self.lanTopology = lanTopologyEngine
         self.deviceTrust = trustService
         self.workspaceSync = workspaceSyncService
+        self.workspaceSyncEngine = syncEngine
         self.conversationSync = conversationSyncService
         self.domains = mountedDomains
 
@@ -399,6 +430,7 @@ public final class AppKernel: Sendable {
         }
         let namespace = accountCacheNamespace(for: accountScopeKey)
         let cache = LocalCache(storage: peripherals.cacheStorage, namespace: namespace)
+        workspaceSyncEngine.bindAccountCache(cache)
         let persistence = CacheStorageSubscriptionUsagePersistence(
             storage: peripherals.cacheStorage,
             namespace: namespace

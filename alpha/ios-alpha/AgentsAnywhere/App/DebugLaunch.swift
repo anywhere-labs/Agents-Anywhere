@@ -179,8 +179,8 @@ extension AppModel {
             || mode == "cloud_relay_settings"
             || mode == "cloud_relay_host_lan_settings" {
             applyDebugLifecyclePreview(scopeLabel: "cloud:debug-preview")
-            devicesLoaded = true
-            devicesError = nil
+            kernel.workspaceSyncEngine.setDevicesLoaded(true, error: nil)
+            applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
             let nowISO = clockService.nowISO8601()
             let cloudHost = ListDevicesResponseDeviceRecord(
                 id: "cloud-debug-mac-studio",
@@ -246,7 +246,8 @@ extension AppModel {
         }
 
         applyDebugLifecyclePreview(scopeLabel: "lan")
-        devicesLoaded = true
+        kernel.workspaceSyncEngine.setDevicesLoaded(true, error: nil)
+        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         let directHost = LanDirectDeviceRecord(
             deviceID: "lan-debug-mac-studio",
             name: "Mac Studio（机房）",

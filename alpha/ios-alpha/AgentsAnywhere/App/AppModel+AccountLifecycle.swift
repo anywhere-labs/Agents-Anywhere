@@ -302,21 +302,12 @@ extension AppModel {
         self.localSharedDeviceColors = [:]
         _ = kernel.lanTopology.resetForScopeRotation()
         self.remoteSharedDeviceColors = [:]
-        self.merger = SessionMerger()
-        self.mergedSessions = []
-        self.projectsStore.resetAll()
-        self.deviceProjects = [:]
-        self.deviceSortModes = [:]
-        self.deviceScratchRoots = [:]
-        self.deviceInfos = [:]
-        self.devicePairedClientsRevision = [:]
-        self.deviceUsageSupportedAgents = [:]
-        self.deviceAgents = [:]
+        kernel.workspaceSyncEngine.resetForAccountScopeRotation()
+        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         self.revokedRepairPrompt = nil
         self.normalModeFallbackPromptDeviceID = nil
         self.dismissedNormalFallbackDeviceIDs = []
         self.trustRevision &+= 1
-        self.deviceAgentMetadataLoaded = []
         self.subscriptionUsageStore.clearAll()
         self.interruptTracker.removeAll()
         self.sessionNotificationTracker.removeAll()
@@ -328,8 +319,6 @@ extension AppModel {
             await notifService.setBadgeCount(0)
         }
         self.destination = .newSession()
-        self.devicesLoaded = false
-        self.devicesError = nil
     }
 
     #if DEBUG

@@ -15,6 +15,7 @@ import dev.agentsanywhere.v3.core.lan.LanTunnelOpenResponse
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRoute
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeState
+import dev.agentsanywhere.v3.core.scope.ScopedSnapshotHub
 import dev.agentsanywhere.v3.core.security.DeviceTrustService
 import dev.agentsanywhere.v3.core.security.InMemorySecureStore
 import dev.agentsanywhere.v3.core.security.TrustStore
@@ -50,6 +51,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -603,8 +605,8 @@ class LanTopologyEngineTest {
                     assertEquals(0, h.engine.activeWatcherCount, "Round $round: watcher leaked")
                 }
 
-                // Phase B: Direct out-of-order & duplicate revision filtering on ScopedTopologyWatcherHub.
-                val hub = ScopedTopologyWatcherHub<LanTopologySnapshot>(revisionOf = { it.revision })
+                // Phase B: Direct out-of-order & duplicate revision filtering on ScopedSnapshotHub.
+                val hub = ScopedSnapshotHub<LanTopologySnapshot>(revisionOf = { it.revision })
                 val monoScope = h.appScope.fork("mono-check", Dispatchers.Default)
                 val received = mutableListOf<Long>()
                 hub.watch(monoScope) { received.add(it.revision) }
@@ -620,4 +622,80 @@ class LanTopologyEngineTest {
                 h.appScope.dispose()
             }
         }
+
+    @Test
+    fun `9 ScopedLanDeviceRouteResolver blocks late callbacks from disposed accountScope`() = runBlocking {
+        val root = Scope.root("app", dispatcher = Dispatchers.Unconfined)
+        try {
+            val account1 = root.fork("account:__lan__#1")
+            val peer1Old = account1.fork("lan-peer:lan-1")
+
+            var currentPeerScope: Scope? = peer1Old
+            val deliveredConnectedScopes = mutableListOf<Scope>()
+            val deliveredFailedScopes = mutableListOf<Scope>()
+            val route = LanDeviceRoute.Direct(samplePeer("lan-1"))
+
+            val resolver1 = ScopedLanDeviceRouteResolver(
+                boundAccountScope = account1,
+                resolveRoute = { route },
+                currentPeerScope = { currentPeerScope },
+                onConnected = { _, _, _, _, _, expectedScope -> deliveredConnectedScopes += expectedScope },
+                onFailed = { _, _, _, expectedScope -> deliveredFailedScopes += expectedScope },
+            )
+
+            assertNotNull(resolver1.resolve("lan-1"))
+            resolver1.onDirectLanConnected("lan-1", sampleEndpoint(), 4L, sampleHello("lan-1"), sampleOpened())
+            assertEquals(1, deliveredConnectedScopes.size)
+            assertSame(peer1Old, deliveredConnectedScopes.single())
+
+            account1.dispose()
+            val account2 = root.fork("account:__lan__#2")
+            val peer1New = account2.fork("lan-peer:lan-1")
+            currentPeerScope = peer1New
+
+            assertNull(resolver1.resolve("lan-1"))
+            resolver1.onDirectLanConnected("lan-1", sampleEndpoint(), 6L, sampleHello("lan-1"), sampleOpened())
+            resolver1.onDirectLanFailed("lan-1", RuntimeException("stale disconnect"), revoked = true)
+            assertEquals(1, deliveredConnectedScopes.size)
+            assertEquals(0, deliveredFailedScopes.size)
+
+            val resolver2 = ScopedLanDeviceRouteResolver(
+                boundAccountScope = account2,
+                resolveRoute = { route },
+                currentPeerScope = { currentPeerScope },
+                onConnected = { _, _, _, _, _, expectedScope -> deliveredConnectedScopes += expectedScope },
+                onFailed = { _, _, _, expectedScope -> deliveredFailedScopes += expectedScope },
+            )
+            resolver2.onDirectLanFailed("lan-1", RuntimeException("real disconnect"), revoked = false)
+            assertEquals(1, deliveredFailedScopes.size)
+            assertSame(peer1New, deliveredFailedScopes.single())
+        } finally {
+            root.dispose()
+        }
+    }
+
+    @Test
+    fun `10 ScopedLanDeviceRouteResolver never crosses into another account peerScope`() = runBlocking {
+        val root = Scope.root("app", dispatcher = Dispatchers.Unconfined)
+        try {
+            val account1 = root.fork("account:1")
+            val account2 = root.fork("account:2")
+            val foreignPeerScope = account2.fork("lan-peer:lan-1")
+
+            val deliveredScopes = mutableListOf<Scope>()
+            val resolver1 = ScopedLanDeviceRouteResolver(
+                boundAccountScope = account1,
+                resolveRoute = { null },
+                currentPeerScope = { foreignPeerScope },
+                onConnected = { _, _, _, _, _, expectedScope -> deliveredScopes += expectedScope },
+                onFailed = { _, _, _, expectedScope -> deliveredScopes += expectedScope },
+            )
+
+            resolver1.onDirectLanFailed("lan-1", RuntimeException("err"), revoked = false)
+            assertEquals(1, deliveredScopes.size)
+            assertSame(account1, deliveredScopes.single(), "Must fall back to boundAccountScope, never foreign peerScope")
+        } finally {
+            root.dispose()
+        }
+    }
 }

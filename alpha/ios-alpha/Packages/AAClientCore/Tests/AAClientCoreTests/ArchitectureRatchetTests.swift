@@ -13,7 +13,7 @@ struct ArchitectureRatchetTests {
 
     private static let legacyCeilings: [String: Int] = [
         "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2820,
-        "AgentsAnywhere/App/AppModel.swift": 1765,
+        "AgentsAnywhere/App/AppModel.swift": 1515,
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": 2300,
         "Packages/AAClientCore/Sources/AAClientCore/Push/LiveActivityModels.swift": 2280,
         "AgentsAnywhere/Web/WebViewPool.swift": 2250,
@@ -1014,17 +1014,29 @@ struct ArchitectureRatchetTests {
         let root = Self.iosProjectRoot()
         let fm = FileManager.default
         let kernelRel = "Packages/AAClientCore/Sources/AAClientCore/Kernel/AppKernel.swift"
+        let snapshotHubRel = "Packages/AAClientCore/Sources/AAClientCore/Scope/ScopedSnapshotHub.swift"
         let lanEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Topology/LanTopologyEngine.swift"
+        let workspaceEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Sync/WorkspaceSyncEngine.swift"
         let appModelRel = "AgentsAnywhere/App/AppModel.swift"
         let appModelLanRel = "AgentsAnywhere/App/AppModel+LAN.swift"
+        let appModelScopedSyncRel = "AgentsAnywhere/App/AppModel+ScopedSync.swift"
+        let appModelMutationsRel = "AgentsAnywhere/App/AppModel+WorkspaceMutations.swift"
         let kernelURL = root.appendingPathComponent(kernelRel)
+        let snapshotHubURL = root.appendingPathComponent(snapshotHubRel)
         let lanEngineURL = root.appendingPathComponent(lanEngineRel)
+        let workspaceEngineURL = root.appendingPathComponent(workspaceEngineRel)
         let appModelURL = root.appendingPathComponent(appModelRel)
         let appModelLanURL = root.appendingPathComponent(appModelLanRel)
+        let appModelScopedSyncURL = root.appendingPathComponent(appModelScopedSyncRel)
+        let appModelMutationsURL = root.appendingPathComponent(appModelMutationsRel)
         #expect(fm.fileExists(atPath: kernelURL.path), "Gate 5 requires pure Core AppKernel at \(kernelRel)")
+        #expect(fm.fileExists(atPath: snapshotHubURL.path), "Gate 5 (Wave C-3a) requires shared Layer 1 ScopedSnapshotHub at \(snapshotHubRel)")
         #expect(fm.fileExists(atPath: lanEngineURL.path), "Gate 5 (Wave C-2) requires pure Core LanTopologyEngine at \(lanEngineRel)")
+        #expect(fm.fileExists(atPath: workspaceEngineURL.path), "Gate 5 (Wave C-3a) requires pure Core WorkspaceSyncEngine at \(workspaceEngineRel)")
         #expect(fm.fileExists(atPath: appModelURL.path), "Expected AppModel.swift at \(appModelRel)")
         #expect(fm.fileExists(atPath: appModelLanURL.path), "Expected AppModel+LAN.swift at \(appModelLanRel)")
+        #expect(fm.fileExists(atPath: appModelScopedSyncURL.path), "Expected AppModel+ScopedSync.swift at \(appModelScopedSyncRel)")
+        #expect(fm.fileExists(atPath: appModelMutationsURL.path), "Expected AppModel+WorkspaceMutations.swift at \(appModelMutationsRel)")
 
         let scanRoots = [
             "AgentsAnywhere",
@@ -1068,10 +1080,13 @@ struct ArchitectureRatchetTests {
             pattern: #"\bfunc\s+(?:mountPeripheralServices|mountCoreDomainServices)\s*\("#
         )
         let forbiddenShellDomainInstantiationRegex = try NSRegularExpression(
-            pattern: #"\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncService|ConversationSyncService)\s*\("#
+            pattern: #"\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncEngine|WorkspaceSyncService|ConversationSyncService|SessionMerger|DeviceProjectsStore)\s*\("#
         )
         let forbiddenShellLanCalcRegex = try NSRegularExpression(
             pattern: #"\bfunc\s+(?:computeReconciledRelayedPeers|rebuildUnifiedDevicesList)\s*\("#
+        )
+        let forbiddenDuplicateHubDeclRegex = try NSRegularExpression(
+            pattern: #"\b(?:class|struct|actor)\s+ScopedTopologyWatcherHub\b"#
         )
 
         func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
@@ -1083,10 +1098,14 @@ struct ArchitectureRatchetTests {
         var observedKernelPeripheralsMount = false
         var observedKernelDomainsMount = false
         var observedKernelLanTopologyMount = false
+        var observedKernelWorkspaceSyncEngineMount = false
+        var observedLanUsesSnapshotHub = false
+        var observedWorkspaceUsesSnapshotHub = false
         var observedAppModelKernelConstruction = false
         var observedScopedSyncBindAccountResources = false
         var observedLanBindAccountResources = false
         var observedLanTopologyWatch = false
+        var observedWorkspaceSyncWatch = false
 
         for (rel, url) in allProdFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
@@ -1096,15 +1115,23 @@ struct ArchitectureRatchetTests {
                 if stripped.contains("public let lanTopology: LanTopologyEngine") && stripped.contains("LanTopologyEngine(") {
                     observedKernelLanTopologyMount = true
                 }
+                if stripped.contains("public let workspaceSyncEngine: WorkspaceSyncEngine") && stripped.contains("WorkspaceSyncEngine(") {
+                    observedKernelWorkspaceSyncEngineMount = true
+                }
                 continue
+            }
+            if rel == lanEngineRel && stripped.contains("ScopedSnapshotHub<") {
+                observedLanUsesSnapshotHub = true
+            }
+            if rel == workspaceEngineRel && stripped.contains("ScopedSnapshotHub<") {
+                observedWorkspaceUsesSnapshotHub = true
             }
             if rel == appModelRel && stripped.contains("AppKernel(drivers:") {
                 observedAppModelKernelConstruction = true
             }
-            if rel == "AgentsAnywhere/App/AppModel+ScopedSync.swift" &&
-                stripped.contains("kernel.bindAccountResources(")
-            {
-                observedScopedSyncBindAccountResources = true
+            if rel == appModelScopedSyncRel {
+                if stripped.contains("kernel.bindAccountResources(") { observedScopedSyncBindAccountResources = true }
+                if stripped.contains("kernel.workspaceSyncEngine.watch(") { observedWorkspaceSyncWatch = true }
             }
             if rel == appModelLanRel {
                 if stripped.contains("kernel.bindAccountResources(") { observedLanBindAccountResources = true }
@@ -1122,10 +1149,15 @@ struct ArchitectureRatchetTests {
                     "\(rel): forbidden direct mountPeripheralServices/mountCoreDomainServices call — AppKernel.swift is the sole production assembly root"
                 )
             }
+            if matches(forbiddenDuplicateHubDeclRegex, in: stripped) {
+                violations.append(
+                    "\(rel): forbidden duplicate ScopedTopologyWatcherHub — reuse Layer 1 ScopedSnapshotHub"
+                )
+            }
             if rel.hasPrefix("AgentsAnywhere/") {
                 if matches(forbiddenShellDomainInstantiationRegex, in: stripped) {
                     violations.append(
-                        "\(rel): forbidden direct Core domain/service assembly inside iOS app shell — delegate to AppKernel"
+                        "\(rel): forbidden direct Core domain/engine/store assembly inside iOS app shell — delegate to AppKernel"
                     )
                 }
                 if matches(forbiddenShellLanCalcRegex, in: stripped) {
@@ -1138,8 +1170,8 @@ struct ArchitectureRatchetTests {
 
         let appModelCeiling = try #require(Self.legacyCeilings[appModelRel])
         #expect(
-            appModelCeiling <= 1765,
-            "Gate 5 (Wave C-2) requires AppModel.swift ceiling (\(appModelCeiling)) <= 1765 (down from 1803 -> 1780)"
+            appModelCeiling <= 1515,
+            "Gate 5 (Wave C-3a) requires AppModel.swift ceiling (\(appModelCeiling)) <= 1515 (down from 1803 -> 1780 -> 1765)"
         )
         let appModelContent = try String(contentsOf: appModelURL, encoding: .utf8)
         let appModelLines = appModelContent.split(separator: "\n", omittingEmptySubsequences: false).count
@@ -1156,9 +1188,34 @@ struct ArchitectureRatchetTests {
             )
         }
 
+        let appModelScopedSyncCeiling = 280
+        let appModelScopedSyncContent = try String(contentsOf: appModelScopedSyncURL, encoding: .utf8)
+        let appModelScopedSyncLines = appModelScopedSyncContent.split(separator: "\n", omittingEmptySubsequences: false).count
+        if appModelScopedSyncLines > appModelScopedSyncCeiling {
+            violations.append(
+                "\(appModelScopedSyncRel): \(appModelScopedSyncLines) lines exceeds Wave C-3a Gate 5 ceiling of \(appModelScopedSyncCeiling) (down from 817)"
+            )
+        }
+
+        let appModelMutationsCeiling = 180
+        let appModelMutationsContent = try String(contentsOf: appModelMutationsURL, encoding: .utf8)
+        let appModelMutationsLines = appModelMutationsContent.split(separator: "\n", omittingEmptySubsequences: false).count
+        if appModelMutationsLines > appModelMutationsCeiling {
+            violations.append(
+                "\(appModelMutationsRel): \(appModelMutationsLines) lines exceeds Wave C-3a Gate 5 ceiling of \(appModelMutationsCeiling) (down from 536)"
+            )
+        }
+
         #expect(
-            observedKernelPeripheralsMount && observedKernelDomainsMount && observedKernelLanTopologyMount,
-            "Gate 5 must observe AppKernel.swift mounting peripherals, core domains, and lanTopology: LanTopologyEngine (non-vacuous check)"
+            observedKernelPeripheralsMount
+                && observedKernelDomainsMount
+                && observedKernelLanTopologyMount
+                && observedKernelWorkspaceSyncEngineMount,
+            "Gate 5 must observe AppKernel.swift mounting peripherals, core domains, lanTopology, and workspaceSyncEngine (non-vacuous check)"
+        )
+        #expect(
+            observedLanUsesSnapshotHub && observedWorkspaceUsesSnapshotHub,
+            "Gate 5 (Wave C-3a) must observe both LanTopologyEngine and WorkspaceSyncEngine using shared ScopedSnapshotHub<...> (non-vacuous check)"
         )
         #expect(
             observedAppModelKernelConstruction,
@@ -1171,6 +1228,10 @@ struct ArchitectureRatchetTests {
         #expect(
             observedLanTopologyWatch,
             "Gate 5 (Wave C-2) must observe AppModel+LAN.swift subscribing to kernel.lanTopology.watch(...) (non-vacuous check)"
+        )
+        #expect(
+            observedWorkspaceSyncWatch,
+            "Gate 5 (Wave C-3a) must observe AppModel+ScopedSync.swift subscribing to kernel.workspaceSyncEngine.watch(...) (non-vacuous check)"
         )
         #expect(
             violations.isEmpty,

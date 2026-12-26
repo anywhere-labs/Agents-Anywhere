@@ -173,7 +173,7 @@ class AppKernelIntegrationTest {
             assertSame(h.cacheStorage, k.appScope.require(PeripheralKeys.cacheStorage))
             assertSame(h.notification, k.appScope.require(PeripheralKeys.notification))
 
-            // All 6 appScope Layer 4 core domains + LanTopologyEngine resolve cleanly.
+            // All 6 appScope Layer 4 core domains + LanTopologyEngine + WorkspaceSyncEngine resolve cleanly.
             assertSame(k.accountSession, k.appScope.require(DomainKeys.accountSession))
             assertSame(k.deviceTopology, k.appScope.require(DomainKeys.deviceTopology))
             assertSame(k.deviceTrust, k.appScope.require(DomainKeys.deviceTrust))
@@ -182,6 +182,9 @@ class AppKernelIntegrationTest {
             assertSame(k.localConfig, k.appScope.require(DomainKeys.localConfig))
             assertNotNull(k.lanTopology)
             assertTrue(k.lanTopology.snapshot.revision >= 1L)
+            assertNotNull(k.workspaceSyncEngine)
+            assertTrue(k.workspaceSyncEngine.snapshot.mergedSessions.isEmpty())
+            assertEquals(0, k.workspaceSyncEngine.activeWatcherCount)
         } finally {
             k.dispose()
         }
@@ -321,17 +324,20 @@ class AppKernelIntegrationTest {
         val lanEvents = AtomicInteger(0)
         val pushTokenEvents = AtomicInteger(0)
         val topologyEvents = AtomicInteger(0)
+        val workspaceSyncEvents = AtomicInteger(0)
 
         h.appRuntime.watchLifecycle(k.appScope) { lifecycleEvents.incrementAndGet() }
         h.appRuntime.watchNetwork(k.appScope) { networkEvents.incrementAndGet() }
         h.lanDiscovery.startBrowse(scope = k.appScope) { lanEvents.incrementAndGet() }
         h.notification.watchPushToken(k.appScope) { pushTokenEvents.incrementAndGet() }
         k.lanTopology.watch(k.appScope) { topologyEvents.incrementAndGet() }
+        k.workspaceSyncEngine.watch(k.appScope) { workspaceSyncEvents.incrementAndGet() }
 
         assertEquals(2, h.appRuntime.activeWatcherCount)
         assertEquals(1, h.lanDiscovery.activeBrowseCount)
         assertEquals(1, h.notification.activePushTokenWatcherCount)
         assertEquals(1, k.lanTopology.activeWatcherCount)
+        assertEquals(1, k.workspaceSyncEngine.activeWatcherCount)
 
         // Launch a long-lived child task on appScope to confirm deterministic cancellation on dispose().
         val taskStarted = CompletableDeferred<Unit>()
@@ -363,6 +369,7 @@ class AppKernelIntegrationTest {
         assertEquals(0, h.lanDiscovery.activeBrowseCount)
         assertEquals(0, h.notification.activePushTokenWatcherCount)
         assertEquals(0, k.lanTopology.activeWatcherCount)
+        assertEquals(0, k.workspaceSyncEngine.activeWatcherCount)
 
         // Post-dispose mutations on all fake drivers must deliver ZERO late callbacks.
         val beforeLifecycle = lifecycleEvents.get()
@@ -370,6 +377,7 @@ class AppKernelIntegrationTest {
         val beforeLan = lanEvents.get()
         val beforeToken = pushTokenEvents.get()
         val beforeTopology = topologyEvents.get()
+        val beforeWorkspaceSync = workspaceSyncEvents.get()
 
         h.appRuntime.setLifecycle(AppLifecycleState.BACKGROUND)
         h.appRuntime.setNetwork(NetworkConnectivityState.OFFLINE)
@@ -383,12 +391,14 @@ class AppKernelIntegrationTest {
         )
         h.notification.emitPushToken(PushTokenUpdate(provider = PushTokenProviderKind.JPUSH, token = "late-token"))
         k.lanTopology.recomputeUnifiedDevices()
+        k.workspaceSyncEngine.setDevicesLoaded(true)
 
         assertEquals(beforeLifecycle, lifecycleEvents.get())
         assertEquals(beforeNetwork, networkEvents.get())
         assertEquals(beforeLan, lanEvents.get())
         assertEquals(beforeToken, pushTokenEvents.get())
         assertEquals(beforeTopology, topologyEvents.get())
+        assertEquals(beforeWorkspaceSync, workspaceSyncEvents.get())
 
         // Unflushed config mutation was durably flushed to backing InMemoryKvStorage during dispose().
         assertEquals(

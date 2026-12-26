@@ -57,7 +57,6 @@ internal class DebugDemoSeeder(
             scopeLabel = "cloud:${demoUser.id}",
             signedInOverride = AuthState.SignedIn(AppChannelConfig.current.defaultServerUrl, "cid_demo", demoUser),
         )
-        state.devicesLoaded = true
         val baseDemoDevices = DebugDemoFixtures.baseDevices()
         state.kernel.lanTopology.applyPreviewSnapshot(
             modeOverride = AccountLifecycleStatus.SignedIn,
@@ -67,12 +66,8 @@ internal class DebugDemoSeeder(
             lanRelayedByHost = emptyMap(),
             cloudRelayedByHost = emptyMap(),
         )
-        state.projectsStore.replaceAllForDebugDemo(DebugDemoFixtures.baseProjectsByDevice())
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.resetAll()
-
         val demoSessions = DebugDemoFixtures.baseSessions()
-        state.mergeState = SessionMerge.applyEvent(
+        val demoMergeState = SessionMerge.applyEvent(
             SessionMerge.createState(),
             MergeEventSource.CLIENT_TUNNEL,
             MergeDeviceResult(
@@ -81,6 +76,11 @@ internal class DebugDemoSeeder(
                 DeviceSessionSlicePayload(listOf("/Users/t4wefan/code/Agents-Anywhere"), demoSessions),
             ),
             emptySet(),
+        )
+        state.kernel.workspaceSyncEngine.applyDebugPreviewState(
+            devicesLoaded = true,
+            projectsByDevice = DebugDemoFixtures.baseProjectsByDevice(),
+            mergeState = demoMergeState,
         )
 
         state.destination = PrimaryDestination.Conversation("dev-mac", "claude:s1")

@@ -14,19 +14,31 @@ extension AppModel {
 
     func installLanTopologyObserver() {
         let weakBox = WeakAppModelBox(self)
+        let rootScope = appScope
+        let kernelRef = kernel
+        kernel.lanTopology.setSuspended(isDebugLifecyclePreview)
         kernel.lanTopology.setDisplayNameResolver { deviceID in
-            guard Thread.isMainThread else { return nil }
-            return MainActor.assumeIsolated { weakBox.value?.resolveDeviceDisplayName(deviceID: deviceID) }
+            let dev = kernelRef.lanTopology.snapshot.unifiedDevices.first(where: { $0.id == deviceID })
+            let info = kernelRef.workspaceSyncEngine.snapshot.deviceInfoByID[deviceID]
+            return DeviceSync.resolveDeviceDisplayName(
+                settingsName: info?.settings.deviceName,
+                deviceName: dev?.name,
+                statusName: info?.deviceName,
+                hostname: info?.hostname,
+                deviceID: deviceID
+            )
         }
-        kernel.lanTopology.setSuspendedProvider {
-            guard Thread.isMainThread else { return false }
-            return MainActor.assumeIsolated { weakBox.value?.isDebugLifecyclePreview == true }
-        }
-        _ = kernel.lanTopology.watch(scope: appScope, emitCurrent: true) { snap in
+        _ = kernel.lanTopology.watch(scope: rootScope, emitCurrent: true) { snap in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { weakBox.value?.applyLanTopologySnapshot(snap) }
+                MainActor.assumeIsolated {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyLanTopologySnapshot(snap)
+                }
             } else {
-                Task { @MainActor in weakBox.value?.applyLanTopologySnapshot(snap) }
+                _ = try? rootScope.launchMainActor {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyLanTopologySnapshot(snap)
+                }
             }
         }
     }
@@ -132,15 +144,11 @@ extension AppModel {
         for id in directIDs { try? trust.remove(deviceID: id) }
         _ = await kernel.lanTopology.clearAllDirectPeers()
 
-        merger = SessionMerger()
-        mergedSessions = []
-        projectsStore.resetAll()
-        deviceProjects = [:]
+        kernel.workspaceSyncEngine.resetForAccountScopeRotation()
+        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         sessionNotificationTracker.removeAll()
         notificationDedup.removeAll()
         interruptTracker.removeAll()
-        devicesLoaded = false
-        devicesError = nil
         showingSettings = false
         deviceSettingsTarget = nil
         showingLanConnectSheet = false
@@ -163,16 +171,12 @@ extension AppModel {
         let localCache = resources.cache
         self.cache = localCache
         self.subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
-        let slices = await localCache.allSessionSlices(deviceIDs: devices.map(\.id))
+        await kernel.workspaceSyncEngine.hydrateOfflineCache(
+            includeCloudDevices: false,
+            boundAccount: activeAccount
+        )
         guard !activeAccount.isDisposed else { return }
-        self.projectsStore.resetAll()
-        self.deviceProjects = [:]
-        self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
-        let hydrated = merger.mergedSessions(sortMode: sortMode)
-        self.seedObservedSessionStates(hydrated)
-        self.mergedSessions = hydrated
-        self.devicesLoaded = true
-        self.devicesError = nil
+        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         if pushEnabledByUser {
             onEnsureLocalNotificationPermission?()
         }

@@ -56,7 +56,7 @@ extension AppModel {
         isAppInForeground = false
         backgroundedAt = clockService.nowDate()
         // Pause live watch loops only; preserve queued/in-flight per-device `cacheSave` writes.
-        workspaceSyncService.pauseAllWatchLoopsForBackground()
+        kernel.workspaceSyncEngine.stopAllWatchLoopsForBackground()
         handleTelemetryDidEnterBackground()
     }
 
@@ -95,7 +95,7 @@ extension AppModel {
         let prunedDevices = await prunedDevicesTask
 
         if isSignedIn {
-            if !controlAlive || !workspaceSyncService.isControlWatchActive || devicesError != nil {
+            if !controlAlive || !kernel.workspaceSyncEngine.isControlWatchActive || devicesError != nil {
                 startWatchingDevices()
             }
             if !controlAlive || !prunedDevices.isEmpty {

@@ -1,12 +1,8 @@
-// AppModel extension for structured Cordis-Lite `Scope`-driven Control Plane sync,
-// per-device `watch_sessions` / `Device/watch` streams, and debounced offline slice persistence.
+// Thin UI shell adapter for Cordis-Lite Core `AppKernel.workspaceSyncEngine`.
 //
-// Scope tree owned here via `workspaceSyncService` under `accountScope`:
-// - `workspaceSyncService.controlWatchSlot`: `ControlPlaneClient.watchDevices()` stream
-// - `workspaceSyncService.sessionsListSlot`: `ControlPlaneClient.listSessions()` + encrypted catch-up
-// - `workspaceSyncService.ensureDeviceSlots(for:)` (`device:<id>`): owns generated `CordisRpcPlugins`
-//   plus per-device `sessionWatch`, `deviceWatch`, and debounced `cacheSave` child slots so
-//   offline/removal/account reset disposes all of them atomically.
+// All control-plane device/session watch loops, per-device `watch_sessions` / `Device/watch`
+// streams, debounced offline cache persistence, and device lifecycle transitions live in pure
+// Core `AAClientCore/Sync/WorkspaceSyncEngine.swift`.
 
 import AAClientCore
 import Foundation
@@ -39,21 +35,139 @@ final class AccountScopeObserverEntry: @unchecked Sendable {
     }
 }
 
-private final class LockedProjectWatchToken: @unchecked Sendable {
-    private let lock = NSLock()
-    private var token: ProjectWatchStreamToken?
-
-    func set(_ value: ProjectWatchStreamToken) {
-        lock.withLock { token = value }
-    }
-
-    func get() -> ProjectWatchStreamToken? {
-        lock.withLock { token }
-    }
-}
-
 @MainActor
 extension AppModel {
+    // MARK: - Snapshot & Event Observation (`AppKernel.workspaceSyncEngine`)
+
+    func installWorkspaceSyncObserver() {
+        let weakBox = WeakAppModelBox(self)
+        let rootScope = appScope
+        kernel.workspaceSyncEngine.setSuspended(isDebugLifecyclePreview)
+        kernel.workspaceSyncEngine.setLocalSharedDeviceColors(localSharedDeviceColors)
+        #if DEBUG
+        kernel.workspaceSyncEngine.setDeniedAccessibilityDeviceIDs(
+            debugDowngradedDeviceID.map { [$0] } ?? []
+        )
+        #endif
+        _ = kernel.workspaceSyncEngine.watch(scope: rootScope, emitCurrent: true) { snap in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyWorkspaceSyncSnapshot(snap)
+                }
+            } else {
+                _ = try? rootScope.launchMainActor {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.applyWorkspaceSyncSnapshot(snap)
+                }
+            }
+        }
+        _ = kernel.workspaceSyncEngine.watchEvents(scope: rootScope) { event in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.handleWorkspaceSyncEvent(event)
+                }
+            } else {
+                _ = try? rootScope.launchMainActor {
+                    guard let model = weakBox.value, !model.appScope.isDisposed else { return }
+                    model.handleWorkspaceSyncEvent(event)
+                }
+            }
+        }
+    }
+
+    func applyWorkspaceSyncSnapshot(_ snap: WorkspaceSyncSnapshot) {
+        guard snap.revision >= workspaceSyncRevision else { return }
+        if mergedSessions != snap.mergedSessions { mergedSessions = snap.mergedSessions }
+        if deviceProjects != snap.projectsByDevice { deviceProjects = snap.projectsByDevice }
+        if deviceSortModes != snap.sortModeByDevice { deviceSortModes = snap.sortModeByDevice }
+        if deviceScratchRoots != snap.deviceScratchRoots { deviceScratchRoots = snap.deviceScratchRoots }
+        if deviceInfos != snap.deviceInfoByID { deviceInfos = snap.deviceInfoByID }
+        if devicePairedClientsRevision != snap.devicePairedClientsRevision {
+            devicePairedClientsRevision = snap.devicePairedClientsRevision
+        }
+        if deviceUsageSupportedAgents != snap.deviceUsageSupportedAgents {
+            deviceUsageSupportedAgents = snap.deviceUsageSupportedAgents
+        }
+        if deviceAgents != snap.deviceAgentsByID { deviceAgents = snap.deviceAgentsByID }
+        if deviceAgentMetadataLoaded != snap.deviceAgentMetadataLoaded {
+            deviceAgentMetadataLoaded = snap.deviceAgentMetadataLoaded
+        }
+        remoteSharedDeviceColors = snap.remoteSharedDeviceColors
+        if devicesLoaded != snap.devicesLoaded { devicesLoaded = snap.devicesLoaded }
+        if devicesError != snap.devicesError { devicesError = snap.devicesError }
+        workspaceSyncRevision = snap.revision
+    }
+
+    private func handleWorkspaceSyncEvent(_ event: WorkspaceSyncEvent) {
+        switch event {
+        case .sessionWatchEventReceived(let deviceID, let watchEvent, let stateChanged):
+            var didSyncLive = false
+            switch watchEvent.type {
+            case "session_upsert":
+                if let session = watchEvent.session {
+                    let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+                    didSyncLive = evaluateLiveSessionUpsert(deviceID: deviceID, session: item)
+                }
+            case "session_deleted", "session_delete":
+                if let sessionID = watchEvent.sessionID {
+                    removeObservedSessionState(deviceID: deviceID, sessionID: sessionID)
+                }
+            default:
+                break
+            }
+            if stateChanged && !didSyncLive { syncLiveActivity() }
+        case .sessionsHydrated(let deviceID, let sessions):
+            seedObservedSessionStates(sessions, deviceID: deviceID)
+        case .deviceRemoved(let deviceID, let wasShared):
+            sessionNotificationTracker.removeDevice(deviceID)
+            subscriptionUsageStore.invalidateDevice(deviceID)
+            if wasShared {
+                localSharedDeviceColors.removeValue(forKey: deviceID)
+                remoteSharedDeviceColors.removeValue(forKey: deviceID)
+                kernel.workspaceSyncEngine.removeSharedDeviceColorState(for: deviceID)
+                currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
+            }
+            localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope).clearScoped()
+            if case .device(let activeID) = destination, activeID == deviceID {
+                destination = .newSession()
+            } else if case .conversation(let activeID, _) = destination, activeID == deviceID {
+                destination = .newSession()
+            }
+        case .lanDevicesRemoved(let removedIDs):
+            for id in removedIDs {
+                sessionNotificationTracker.removeDevice(id)
+                subscriptionUsageStore.invalidateDevice(id)
+            }
+        case .deviceEncryptedModeConfirmed(let deviceID):
+            dismissedNormalFallbackDeviceIDs.remove(deviceID)
+            if normalModeFallbackPromptDeviceID == deviceID { normalModeFallbackPromptDeviceID = nil }
+        case .deviceAppearanceChanged:
+            break
+        case .activeConversationClosed(let deviceID, let sessionID):
+            if destination == .conversation(deviceID: deviceID, sessionID: sessionID) {
+                destination = .newSession(deviceID: deviceID)
+            }
+        case .relayedPeersRefreshRequested(let hostDeviceID, let isLanDirect):
+            let bound = accountScope
+            _ = try? bound.launch { @MainActor [weak self] in
+                guard let self, !bound.isDisposed else { return }
+                if isLanDirect, let hostID = hostDeviceID {
+                    await self.refreshLanJumpPeers(hostDeviceID: hostID)
+                } else {
+                    await self.refreshCloudRelayedPeers(hostDeviceID: hostDeviceID)
+                }
+            }
+        case .connectivityEpochBumped:
+            connectivityEpoch &+= 1
+        case .liveActivitySyncRequested:
+            syncLiveActivity()
+        case .trustStateChanged:
+            notifyTrustStateChanged()
+        }
+    }
+
     // MARK: - Scoped RPC Resolution & Account Scope Observation
 
     func observeAccountScopeChanges(owner: AnyObject, _ handler: @escaping @MainActor (Scope) -> Void) {
@@ -70,11 +184,8 @@ extension AppModel {
                 }
                 entry.handler(nextAccount)
             }
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { invoke() }
-            } else {
-                Task { @MainActor in invoke() }
-            }
+            if Thread.isMainThread { MainActor.assumeIsolated { invoke() } }
+            else { Task { @MainActor in invoke() } }
         }
         entry.setDisposer(disposer)
         accountScopeObserverEntries.append(entry)
@@ -82,85 +193,48 @@ extension AppModel {
 
     func removeAccountScopeObserver(owner: AnyObject) {
         let targetID = ObjectIdentifier(owner)
-        var remaining: [AccountScopeObserverEntry] = []
-        remaining.reserveCapacity(accountScopeObserverEntries.count)
-        for entry in accountScopeObserverEntries {
+        accountScopeObserverEntries = accountScopeObserverEntries.filter { entry in
             if entry.owner == nil || entry.ownerID == targetID {
                 entry.dispose()
-            } else {
-                remaining.append(entry)
+                return false
             }
+            return true
         }
-        accountScopeObserverEntries = remaining
     }
 
-    /// Resolves the mounted Cordis-Lite `DeviceClient` from `deviceTopologyService`, falling back
-    /// to a `ScopedMeshCallRPC`-wrapped `TunnelDeviceRPC` bound to `accountScope` when `deviceID`
-    /// is not yet in the active topology.
     func scopedDeviceClient(for deviceID: String) -> DeviceClient {
-        if let mounted = deviceTopologyService.deviceClient(for: deviceID) {
-            return mounted
-        }
-        return DeviceClient(
-            ScopedMeshCallRPC(tunnels.deviceRPC(for: deviceID), scope: accountScope),
-            instance: deviceID
-        )
+        deviceTopologyService.deviceClient(for: deviceID)
+            ?? DeviceClient(ScopedMeshCallRPC(tunnels.deviceRPC(for: deviceID), scope: accountScope), instance: deviceID)
     }
 
-    /// Resolves the mounted Cordis-Lite `AgentsClient` from `deviceTopologyService`, falling back
-    /// to a `ScopedMeshCallRPC`-wrapped `TunnelDeviceRPC` bound to `accountScope`.
     func scopedAgentsClient(for deviceID: String) -> AgentsClient {
-        if let mounted = deviceTopologyService.agentsClient(for: deviceID) {
-            return mounted
-        }
-        return AgentsClient(
-            ScopedMeshCallRPC(tunnels.deviceRPC(for: deviceID), scope: accountScope),
-            instance: deviceID
-        )
+        deviceTopologyService.agentsClient(for: deviceID)
+            ?? AgentsClient(ScopedMeshCallRPC(tunnels.deviceRPC(for: deviceID), scope: accountScope), instance: deviceID)
     }
 
-    // MARK: - Live Streams & Offline Hydration
+    // MARK: - Connected Session Bootstrap & Thin Sync Forwarders
 
     func startConnectedSession(boundAccount: Scope? = nil) async {
         let activeAccount = boundAccount ?? accountScope
         guard isSignedIn, !activeAccount.isDisposed else { return }
-        self.projectsStore.resetAll()
-        self.deviceProjects = [:]
         await tunnels.setClientUserName(currentUser?.displayName)
         guard !activeAccount.isDisposed else { return }
         _ = try? activeAccount.launch { @MainActor [weak self] in
             guard let self, !activeAccount.isDisposed else { return }
-            if let fresh = try? await self.auth.refreshCurrentUser(force: false),
-               !activeAccount.isDisposed {
+            if let fresh = try? await self.auth.refreshCurrentUser(force: false), !activeAccount.isDisposed {
                 self.currentUser = fresh
                 await self.tunnels.setClientUserName(fresh.displayName)
             }
         }
         if let uid = currentUser?.id {
-            let resources = kernel.bindAccountResources(
-                accountID: uid,
-                accountScopeKey: uid,
-                accountScope: activeAccount
-            )
-            let localCache = resources.cache
-            self.cache = localCache
+            let resources = kernel.bindAccountResources(accountID: uid, accountScopeKey: uid, accountScope: activeAccount)
+            self.cache = resources.cache
             self.subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
-            Task(priority: .utility) {
-                await localCache.clearConversationSnapshots()
-            }
-            let cachedDevices = await localCache.devices().map { applyingLocalSharedColor($0) }
+            let localCache = resources.cache
+            _ = try? activeAccount.launch { await localCache.clearConversationSnapshots() }
+            await kernel.workspaceSyncEngine.hydrateOfflineCache(includeCloudDevices: true, boundAccount: activeAccount)
             guard !activeAccount.isDisposed else { return }
-            if !cachedDevices.isEmpty {
-                _ = kernel.lanTopology.setCloudDevicesSync(cachedDevices.filter { !isLanDevice($0.id) })
-                let slices = await localCache.allSessionSlices(deviceIDs: self.devices.map(\.id))
-                guard !activeAccount.isDisposed else { return }
-                self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
-                let hydrated = merger.mergedSessions(sortMode: sortMode)
-                self.seedObservedSessionStates(hydrated)
-                self.mergedSessions = hydrated
-            }
         }
-
         await syncPushRegistration(ensureSystemPermission: true)
         guard !activeAccount.isDisposed else { return }
         _ = try? activeAccount.launch { @MainActor [weak self] in
@@ -170,648 +244,14 @@ extension AppModel {
         startWatchingDevices()
     }
 
-    func startWatchingDevices() {
-        let clock = workspaceSyncService.clock
-        workspaceSyncService.controlWatchSlot.replace(under: accountScope, name: "devices-watch") { @MainActor [weak self] watchScope in
-            let backoff = WatchBackoffController(clock: clock, policy: .default)
-            while !Task.isCancelled && !watchScope.isDisposed {
-                guard let self, self.isSignedIn, !watchScope.isDisposed else { return }
-                do {
-                    let stream = try await self.control.watchDevices()
-                    for try await event in stream {
-                        guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                        backoff.reset()
-                        await self.applyDeviceWatchEvent(event, boundScope: watchScope)
-                    }
-                    // Stream ended cleanly (e.g. server restart / proxy idle close): reconnect with backoff.
-                    guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    await self.control.close()
-                } catch {
-                    guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    if !self.devicesLoaded {
-                        self.devicesError = error.localizedDescription
-                    }
-                    await self.control.close()
-                }
-                try? await clock.sleep(ms: backoff.nextDelayMs(), scope: watchScope)
-            }
-        }
-    }
-
-    private func applyDeviceWatchEvent(_ event: WatchDevicesEvent, boundScope: Scope) async {
-        guard !boundScope.isDisposed else { return }
-        if devicesError != nil { devicesError = nil }
-        let boundAccount = accountScope
-        switch event.type {
-        case "snapshot":
-            if let rawList = event.devices {
-                let list = rawList.map { applyingLocalSharedColor($0) }
-                let prevMap = Dictionary(uniqueKeysWithValues: cloudDevices.map { ($0.id, $0) })
-                let validCloudIDs = Set(list.map(\.id))
-
-                for (oldID, oldDev) in prevMap where !validCloudIDs.contains(oldID) {
-                    stopDeviceSessionWatcher(deviceID: oldID)
-                    clearCachedDeviceState(deviceID: oldID)
-                    await tunnels.invalidate(deviceID: oldID)
-                    await cache?.deleteSessionSlice(deviceID: oldID)
-                    guard !boundScope.isDisposed else { return }
-                    if oldDev.isShared {
-                        try? trust.remove(deviceID: oldID)
-                        localSharedDeviceColors.removeValue(forKey: oldID)
-                        remoteSharedDeviceColors.removeValue(forKey: oldID)
-                        currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
-                        notifyTrustStateChanged()
-                    }
-                    localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(oldID)", scope: appScope).clearScoped()
-                    if case .device(let activeID) = destination, activeID == oldID {
-                        destination = .newSession()
-                    } else if case .conversation(let activeID, _) = destination, activeID == oldID {
-                        destination = .newSession()
-                    }
-                }
-
-                let snapshotRes = await kernel.lanTopology.setCloudDevices(list)
-                guard !boundScope.isDisposed else { return }
-                cleanupRemovedLanDevices(snapshotRes.removedDeviceIDs)
-                let allValidIDs = Set(devices.map(\.id))
-                if !devicesLoaded { devicesLoaded = true }
-                merger.retainDevices(allValidIDs)
-                trust.syncDeviceNameHints(from: list)
-                await tunnels.updateModeHints(list)
-                await cache?.saveDevices(cloudDevices)
-                await cache?.pruneSessionSlices(keeping: allValidIDs)
-                guard !boundScope.isDisposed else { return }
-
-                if !prevMap.isEmpty {
-                    for dev in list {
-                        await applyDeviceTransitionEffects(
-                            previous: prevMap[dev.id],
-                            next: dev,
-                            skipNormalRefresh: true
-                        )
-                        guard !boundScope.isDisposed else { return }
-                    }
-                }
-
-                refreshSessionLists()
-                syncDeviceSessionWatchers()
-                for device in list where isDeviceAccessible(device) {
-                    _ = try? boundAccount.launch { @MainActor [weak self] in
-                        guard let self, !boundAccount.isDisposed else { return }
-                        await self.refreshDeviceMetadata(deviceID: device.id)
-                    }
-                }
-                _ = try? boundAccount.launch { @MainActor [weak self] in
-                    guard let self, !boundAccount.isDisposed else { return }
-                    await self.refreshCloudRelayedPeers()
-                }
-                syncLiveActivity()
-                connectivityEpoch &+= 1
-            }
-        case "upsert":
-            if let rawUpdated = event.device {
-                let updated = applyingLocalSharedColor(rawUpdated)
-                let previous = cloudDevices.first(where: { $0.id == updated.id })
-                let deviceRecordChanged = (previous != updated)
-                let upsertRes = await kernel.lanTopology.upsertCloudDevice(updated)
-                guard !boundScope.isDisposed else { return }
-                cleanupRemovedLanDevices(upsertRes.removedDeviceIDs)
-                trust.updateDeviceNameHint(deviceID: updated.id, name: updated.name)
-                let modeChanged = previous?.modeHint != updated.modeHint
-                let pubHintChanged = previous?.e2ePublicKeyHint != updated.e2ePublicKeyHint
-                if modeChanged || pubHintChanged {
-                    await tunnels.updateModeHint(
-                        deviceID: updated.id,
-                        modeHint: updated.modeHint,
-                        e2ePublicKeyHint: updated.e2ePublicKeyHint
-                    )
-                    guard !boundScope.isDisposed else { return }
-                }
-                if updated.modeHint == "encrypted" {
-                    dismissedNormalFallbackDeviceIDs.remove(updated.id)
-                    if normalModeFallbackPromptDeviceID == updated.id {
-                        normalModeFallbackPromptDeviceID = nil
-                    }
-                }
-                if deviceRecordChanged {
-                    await cache?.saveDevices(cloudDevices)
-                    guard !boundScope.isDisposed else { return }
-                }
-
-                await applyDeviceTransitionEffects(
-                    previous: previous,
-                    next: updated,
-                    skipNormalRefresh: false
-                )
-                guard !boundScope.isDisposed else { return }
-
-                let becameOnline = (previous?.presence != "online" && updated.presence == "online")
-                let needsMetadataRefresh = (previous == nil || becameOnline || modeChanged || deviceProjects[updated.id] == nil)
-                if needsMetadataRefresh && isDeviceAccessible(updated) {
-                    _ = try? boundAccount.launch { @MainActor [weak self] in
-                        guard let self, !boundAccount.isDisposed else { return }
-                        await self.refreshDeviceMetadata(deviceID: updated.id)
-                    }
-                    if !updated.isShared {
-                        _ = try? boundAccount.launch { @MainActor [weak self] in
-                            guard let self, !boundAccount.isDisposed else { return }
-                            await self.refreshCloudRelayedPeers(hostDeviceID: updated.id)
-                        }
-                    }
-                }
-                syncDeviceSessionWatchers()
-                if becameOnline {
-                    connectivityEpoch &+= 1
-                }
-            }
-        case "remove":
-            if let removedID = event.deviceID {
-                let removedWasShared = cloudDevices.first(where: { $0.id == removedID })?.isShared == true
-                stopDeviceSessionWatcher(deviceID: removedID)
-                let removeRes = await kernel.lanTopology.removeCloudDevice(removedID)
-                guard !boundScope.isDisposed else { return }
-                cleanupRemovedLanDevices(removeRes.removedDeviceIDs)
-                clearCachedDeviceState(deviceID: removedID)
-                await tunnels.invalidate(deviceID: removedID)
-                await cache?.deleteSessionSlice(deviceID: removedID)
-                guard !boundScope.isDisposed else { return }
-                if removedWasShared {
-                    try? trust.remove(deviceID: removedID)
-                    localSharedDeviceColors.removeValue(forKey: removedID)
-                    remoteSharedDeviceColors.removeValue(forKey: removedID)
-                    currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
-                    notifyTrustStateChanged()
-                }
-                localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(removedID)", scope: appScope).clearScoped()
-                if case .device(let activeID) = destination, activeID == removedID {
-                    destination = .newSession()
-                } else if case .conversation(let activeID, _) = destination, activeID == removedID {
-                    destination = .newSession()
-                }
-                await cache?.saveDevices(cloudDevices)
-                syncLiveActivity()
-            }
-        default:
-            break
-        }
-    }
-
-    /// Mirrors `applyDeviceTransitionEffects` in `web-v3/lib/state/workbench-provider.tsx`.
-    func applyDeviceTransitionEffects(
-        previous: ListDevicesResponseDeviceRecord?,
-        next: ListDevicesResponseDeviceRecord,
-        skipNormalRefresh: Bool
-    ) async {
-        let boundAccount = accountScope
-        let hasTrust = isDevicePaired(next.id)
-        let transition = DeviceSync.classifyDeviceUpsertTransition(
-            previous: previous,
-            next: next,
-            hasTrust: hasTrust,
-            // Paired encrypted devices on iOS stay auto-activated in foreground so reconnect is seamless.
-            isActivatedEncrypted: hasTrust
-        )
-
-        if transition.wentOffline {
-            stopDeviceSessionWatcher(deviceID: next.id)
-            await tunnels.invalidate(deviceID: next.id)
-            if let hosted = cloudRelayedPeersByHost[next.id] {
-                for peer in hosted {
-                    stopDeviceSessionWatcher(deviceID: peer.peerDeviceID)
-                    await tunnels.invalidate(deviceID: peer.peerDeviceID)
-                }
-            }
-            guard !boundAccount.isDisposed else { return }
-            merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: next.id, status: "offline"))
-            let nextMerged = merger.mergedSessions(sortMode: sortMode)
-            if mergedSessions != nextMerged {
-                mergedSessions = nextMerged
-            }
-            syncLiveActivity()
-        }
-
-        if transition.switchedToEncryptedUnpaired {
-            // Strict E2EE zero-plaintext-residual invariant: drop all plaintext sessions, projects & offline cache.
-            stopDeviceSessionWatcher(deviceID: next.id)
-            await tunnels.invalidate(deviceID: next.id)
-            guard !boundAccount.isDisposed else { return }
-            clearCachedDeviceState(deviceID: next.id)
-            await cache?.deleteSessionSlice(deviceID: next.id)
-            guard !boundAccount.isDisposed else { return }
-            let unpairRes = await kernel.lanTopology.removeCloudRelayedPeers(forHost: next.id)
-            guard !boundAccount.isDisposed else { return }
-            cleanupRemovedLanDevices(unpairRes.removedDeviceIDs)
-            syncLiveActivity()
-        }
-
-        if transition.switchedToNormal {
-            stopDeviceSessionWatcher(deviceID: next.id)
-            await tunnels.invalidate(deviceID: next.id)
-            guard !boundAccount.isDisposed else { return }
-            if hasTrust {
-                // Keep `trust` record intact so anti-downgrade protection & user confirmation modal trigger immediately,
-                // while clearing any stale encrypted sessions/projects from memory and disk.
-                clearCachedDeviceState(deviceID: next.id)
-                await cache?.deleteSessionSlice(deviceID: next.id)
-                guard !boundAccount.isDisposed else { return }
-                let fallbackRes = await kernel.lanTopology.removeCloudRelayedPeers(forHost: next.id)
-                guard !boundAccount.isDisposed else { return }
-                cleanupRemovedLanDevices(fallbackRes.removedDeviceIDs)
-                syncLiveActivity()
-            }
-        }
-
-        if transition.shouldAutoReconnectEncrypted {
-            stopDeviceSessionWatcher(deviceID: next.id)
-            await tunnels.invalidate(deviceID: next.id)
-            guard !boundAccount.isDisposed else { return }
-            _ = try? boundAccount.launch { @MainActor [weak self] in
-                guard let self, !boundAccount.isDisposed else { return }
-                await self.refreshEncryptedDeviceSessions(deviceID: next.id)
-                guard !boundAccount.isDisposed else { return }
-                await self.refreshDeviceMetadata(deviceID: next.id)
-                guard !boundAccount.isDisposed else { return }
-                if !next.isShared {
-                    await self.refreshCloudRelayedPeers(hostDeviceID: next.id)
-                }
-            }
-        }
-
-        if transition.shouldRefreshNormalOnline && !skipNormalRefresh {
-            _ = try? boundAccount.launch { @MainActor [weak self] in
-                guard let self, !boundAccount.isDisposed else { return }
-                await self.refreshDeviceSessionsDirect(deviceID: next.id)
-                guard !boundAccount.isDisposed else { return }
-                await self.refreshDeviceMetadata(deviceID: next.id)
-                guard !boundAccount.isDisposed else { return }
-                if !next.isShared {
-                    await self.refreshCloudRelayedPeers(hostDeviceID: next.id)
-                }
-            }
-        }
-
-        if transition.appearanceChanged {
-            if var info = deviceInfos[next.id] {
-                info.deviceName = next.name
-                info.deviceColor = next.color
-                info.settings.deviceName = next.name
-                info.settings.deviceColor = next.color
-                deviceInfos[next.id] = info
-            }
-            syncLiveActivity()
-        }
-    }
-
-    func refreshSessionLists() {
-        workspaceSyncService.sessionsListSlot.replace(under: accountScope, name: "sessions-list") { @MainActor [weak self] listScope in
-            guard let self, !listScope.isDisposed else { return }
-            merger.localE2EEDevices = trust.pinnedDeviceIDs()
-            if isSignedIn {
-                do {
-                    let stream = try await control.listSessions()
-                    for try await result in stream {
-                        guard !Task.isCancelled, !listScope.isDisposed else { return }
-                        // Preserve richer live `watch_sessions` slices (with `sort_key` and real-time status)
-                        // once a device's direct session stream is already active.
-                        if result.status == "ok",
-                           workspaceSyncService.isSessionWatchActive(for: result.deviceID),
-                           merger.hasLiveTunnelSlice(for: result.deviceID)
-                        {
-                            continue
-                        }
-                        let slice = result.value.map { payload in
-                            DeviceSessionSlice(
-                                projects: payload.projects ?? [],
-                                sessions: (payload.sessions ?? []).map { MergedSessionItem(summary: $0) }
-                            )
-                        }
-                        merger.apply(
-                            SessionMergeEvent(
-                                source: .controlPlane,
-                                deviceID: result.deviceID,
-                                status: result.status,
-                                value: slice,
-                                errorCode: result.error?.code,
-                                errorMessage: result.error?.message
-                            )
-                        )
-                        if result.status == "ok", let slice {
-                            seedObservedSessionStates(slice.sessions)
-                            await cache?.saveSessionSlice(slice, deviceID: result.deviceID)
-                            guard !Task.isCancelled, !listScope.isDisposed else { return }
-                        }
-                        let nextMerged = merger.mergedSessions(sortMode: sortMode)
-                        if mergedSessions != nextMerged {
-                            mergedSessions = nextMerged
-                            syncLiveActivity()
-                        }
-                    }
-                } catch {
-                    // Keep cached slices intact on transient control-plane failures.
-                }
-            }
-
-            guard !Task.isCancelled, !listScope.isDisposed else { return }
-            for device in devices where isDeviceAccessible(device) && (device.modeHint == "encrypted" || isLanDevice(device.id)) {
-                guard !Task.isCancelled, !listScope.isDisposed else { return }
-                await refreshEncryptedDeviceSessions(deviceID: device.id)
-            }
-        }
-    }
-
-    // MARK: - Live Per-Device `watch_sessions` Subscriptions (1:1 with Web / Desktop v3)
-
-    /// Reconciles live per-device `aap.v1.Sessions/watch_sessions` and `aa.v3.Device/watch` streams
-    /// against the current set of online accessible devices. Streams stay active while the workspace
-    /// is active (signed-in cloud or LAN-only mode) and in the foreground.
+    func startWatchingDevices() { kernel.workspaceSyncEngine.startControlPlaneSync() }
+    func refreshSessionLists() { kernel.workspaceSyncEngine.refreshAllSessions() }
     func syncDeviceSessionWatchers(forceRestart: Bool = false) {
-        guard hasActiveWorkspace else {
-            stopAllDeviceSessionWatchers()
-            return
-        }
-        guard isAppInForeground else {
-            workspaceSyncService.pauseAllWatchLoopsForBackground()
-            return
-        }
-        syncDeviceTopologyDomain()
-        let targetIDs = Set(devices.filter { isDeviceAccessible($0) }.map(\.id))
-
-        if forceRestart {
-            stopAllDeviceSessionWatchers()
-        }
-
-        for deviceID in targetIDs {
-            guard let (deviceScope, slots) = workspaceSyncService.ensureDeviceSlots(for: deviceID) else { continue }
-            if !slots.sessionWatch.isActive {
-                startDeviceSessionWatcher(deviceID: deviceID, deviceScope: deviceScope, slot: slots.sessionWatch)
-            }
-            if !slots.deviceWatch.isActive {
-                startDeviceWatcher(deviceID: deviceID)
-            }
-        }
+        kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild: forceRestart)
     }
-
-    func stopDeviceSessionWatcher(deviceID: String) {
-        workspaceSyncService.stopDeviceWatchers(for: deviceID)
-    }
-
-    func stopAllDeviceSessionWatchers() {
-        workspaceSyncService.stopAllDeviceWatchers()
-    }
-
-    private func startDeviceWatcher(deviceID: String) {
-        let tokenBox = LockedProjectWatchToken()
-        workspaceSyncService.startDeviceWatch(
-            for: deviceID,
-            retryPolicy: .deviceWatch,
-            shouldContinue: { @MainActor [weak self] in
-                guard let self, self.hasActiveWorkspace, self.isAppInForeground else { return false }
-                guard let dev = self.devices.first(where: { $0.id == deviceID }) else { return false }
-                return self.isDeviceAccessible(dev)
-            },
-            onAttemptStart: { @MainActor [weak self] in
-                guard let self else { return }
-                tokenBox.set(self.projectsStore.beginWatchStream(deviceID: deviceID))
-            },
-            classifyError: { [weak self] error in
-                guard let self else { return error }
-                return await self.tunnels.classifyStreamError(deviceID: deviceID, error: error)
-            },
-            onEvent: { @MainActor [weak self] event in
-                guard let self, let watchToken = tokenBox.get() else { return }
-                self.applyDeviceStreamEvent(deviceID: deviceID, event: event, watchToken: watchToken)
-            },
-            onRetryableError: { [weak self] classified in
-                guard let self else { return }
-                if let mc = classified as? MeshCallError,
-                   mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
-                {
-                    await self.tunnels.invalidate(deviceID: deviceID)
-                }
-            }
-        )
-    }
-
-    private func applyDeviceStreamEvent(
-        deviceID: String,
-        event: DeviceWatchEvent,
-        watchToken: ProjectWatchStreamToken
-    ) {
-        guard projectsStore.isCurrentDeviceLifecycle(watchToken) else { return }
-        let boundAccount = accountScope
-        switch event.type {
-        case "snapshot":
-            if let projects = event.projects,
-               projectsStore.applyWatchSnapshot(watchToken, projects: projects) {
-                syncDeviceProjectsFromStore(deviceID: deviceID)
-            }
-            if let info = event.info {
-                applyDeviceInfoUpdate(deviceID: deviceID, info: info, propagateAppearanceToDeviceList: true)
-            }
-        case "projects_updated":
-            if let projects = event.projects,
-               projectsStore.applyWatchProjectsUpdated(watchToken, projects: projects) {
-                syncDeviceProjectsFromStore(deviceID: deviceID)
-            }
-        case "settings_updated":
-            if let info = event.info {
-                let prevSortMode = deviceSortModes[deviceID]
-                let prevMode = devices.first(where: { $0.id == deviceID })?.modeHint
-                applyDeviceInfoUpdate(
-                    deviceID: deviceID,
-                    info: info,
-                    propagateAppearanceToDeviceList: true,
-                    fromSettingsUpdated: true
-                )
-                if let reportedMode = info.mode,
-                   (reportedMode == "normal" || reportedMode == "encrypted"),
-                   let previous = devices.first(where: { $0.id == deviceID }),
-                   prevMode != reportedMode {
-                    var updated = previous
-                    updated.modeHint = reportedMode
-                    _ = kernel.lanTopology.patchCloudDeviceModeHint(deviceID: deviceID, modeHint: reportedMode)
-                    _ = try? boundAccount.launch { @MainActor [weak self] in
-                        guard let self, !boundAccount.isDisposed else { return }
-                        await self.tunnels.updateModeHint(
-                            deviceID: deviceID,
-                            modeHint: reportedMode,
-                            e2ePublicKeyHint: updated.e2ePublicKeyHint
-                        )
-                        guard !boundAccount.isDisposed else { return }
-                        await self.applyDeviceTransitionEffects(
-                            previous: previous,
-                            next: updated,
-                            skipNormalRefresh: false
-                        )
-                        guard !boundAccount.isDisposed else { return }
-                        self.syncDeviceSessionWatchers()
-                    }
-                }
-                if prevSortMode != .manual && deviceSortModes[deviceID] == .manual {
-                    _ = try? boundAccount.launch { @MainActor [weak self] in
-                        guard let self, !boundAccount.isDisposed else { return }
-                        await self.refreshDeviceSessionsDirect(deviceID: deviceID)
-                    }
-                }
-            }
-        case "paired_clients_updated":
-            devicePairedClientsRevision[deviceID, default: 0] &+= 1
-        default:
-            break
-        }
-    }
-
-    private func startDeviceSessionWatcher(deviceID: String, deviceScope: Scope, slot: ScopedTaskSlot) {
-        let clock = workspaceSyncService.clock
-        slot.replace(under: deviceScope, name: "sessions-watch:\(deviceID)") { @MainActor [weak self] watchScope in
-            let backoff = WatchBackoffController(clock: clock, policy: .deviceWatch)
-            while !Task.isCancelled && !watchScope.isDisposed {
-                guard let self, self.hasActiveWorkspace, self.isAppInForeground, !watchScope.isDisposed else { return }
-                guard let dev = self.devices.first(where: { $0.id == deviceID }),
-                      self.isDeviceAccessible(dev)
-                else {
-                    return
-                }
-
-                backoff.markStreamStarted()
-                var activeTunnel: DeviceTunnelPool.PooledTunnel?
-                do {
-                    let (pooled, stream) = try await self.tunnels.openSessionsWatchStream(
-                        for: deviceID,
-                        summaryOnly: true
-                    )
-                    activeTunnel = pooled
-                    for try await event in stream {
-                        guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                        backoff.onEventReceived()
-                        self.applySessionWatchEvent(deviceID: deviceID, event: event)
-                    }
-                } catch {
-                    guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    let classified = await self.tunnels.classifyStreamError(
-                        deviceID: deviceID,
-                        error: error,
-                        tunnelID: activeTunnel?.id,
-                        wasEncrypted: activeTunnel?.info.encrypted,
-                        pinnedPub: activeTunnel?.pinnedPub
-                    )
-                    guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                    if WatchErrorClassifier.classify(classified) != .retryable {
-                        return
-                    }
-                    if let failedTunnelID = activeTunnel?.id,
-                       let mc = classified as? MeshCallError,
-                       mc.code == .unavailable || mc.code == .unauthenticated || mc.code == .deadlineExceeded
-                    {
-                        await self.tunnels.invalidate(deviceID: deviceID, ifMatching: failedTunnelID)
-                    }
-                }
-
-                guard !Task.isCancelled, !watchScope.isDisposed else { return }
-                try? await clock.sleep(ms: backoff.nextDelayMs(), scope: watchScope)
-            }
-        }
-    }
-
-    private func applySessionWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) {
-        let changed = merger.applyWatchEvent(deviceID: deviceID, event: event)
-        var didSyncLiveActivity = false
-        if changed {
-            let nextMerged = merger.mergedSessions(sortMode: sortMode)
-            if mergedSessions != nextMerged {
-                mergedSessions = nextMerged
-            }
-            scheduleSessionSliceCacheSave(deviceID: deviceID)
-        }
-        switch event.type {
-        case "sessions_snapshot", "snapshot":
-            if let slice = merger.slices[deviceID] {
-                seedObservedSessionStates(slice.sessions, deviceID: deviceID)
-            }
-        case "session_upsert":
-            if let session = event.session {
-                let mergedItem = MergedSessionItem(aapSession: session, deviceID: deviceID)
-                didSyncLiveActivity = evaluateLiveSessionUpsert(deviceID: deviceID, session: mergedItem)
-                refreshDeviceProjectsIfUnknownCwd(
-                    deviceID: deviceID,
-                    cwd: session.cwd ?? "",
-                    agent: session.agent.id
-                )
-            }
-        case "session_deleted", "session_delete":
-            if let sessionID = event.sessionID {
-                removeObservedSessionState(deviceID: deviceID, sessionID: sessionID)
-            }
-        default:
-            break
-        }
-        if changed && !didSyncLiveActivity {
-            syncLiveActivity()
-        }
-    }
-
-    func scheduleSessionSliceCacheSave(deviceID: String) {
-        let boundAccount = accountScope
-        let clock = workspaceSyncService.clock
-        if let (deviceScope, slots) = workspaceSyncService.ensureDeviceSlots(for: deviceID) {
-            slots.cacheSave.replace(under: deviceScope, name: "cache-save:\(deviceID)") { @MainActor [weak self] saveScope in
-                try? await clock.sleep(ms: 600, scope: saveScope)
-                guard !Task.isCancelled, !saveScope.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
-                await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
-            }
-            return
-        }
-        guard !boundAccount.isDisposed else { return }
-        _ = try? boundAccount.launch { @MainActor [weak self] in
-            try? await clock.sleep(ms: 600, scope: boundAccount)
-            guard !Task.isCancelled, !boundAccount.isDisposed, let self, let slice = self.merger.slices[deviceID] else { return }
-            await self.cache?.saveSessionSlice(slice, deviceID: deviceID)
-        }
-    }
-
-    func refreshDeviceProjectsIfUnknownCwd(deviceID: String, cwd: String, agent: String) {
-        guard !cwd.isEmpty else { return }
-        let knownProjects = deviceProjects[deviceID] ?? []
-        let inputs = knownProjects.map(SidebarProjectInput.init(record:))
-        guard let resolvedCwd = SidebarTree.resolveProjectCwd(
-            cwd,
-            agent: agent,
-            deviceScratchRoot: deviceScratchRoots[deviceID],
-            explicitManualCwds: SidebarTree.explicitProjectCwdSet(inputs)
-        ) else { return }
-        let alreadyKnown = knownProjects.contains {
-            SidebarTree.projectCwdOf($0.cwd) == resolvedCwd
-        }
-        if !alreadyKnown {
-            let boundAccount = accountScope
-            _ = try? boundAccount.launch { @MainActor [weak self] in
-                guard let self, !boundAccount.isDisposed else { return }
-                await self.refreshDeviceProjects(deviceID: deviceID)
-            }
-        }
-    }
-
+    func stopDeviceSessionWatcher(deviceID: String) { kernel.workspaceSyncEngine.stopDeviceWatchers(for: deviceID) }
+    func stopAllDeviceSessionWatchers() { kernel.workspaceSyncEngine.stopAllDeviceWatchers() }
     func refreshEncryptedDeviceSessions(deviceID: String) async {
-        let boundAccount = accountScope
-        do {
-            let (sessions, _) = try await tunnels.withAAPSessions(for: deviceID) { sessionsClient in
-                try await sessionsClient.getSessions(summaryOnly: true)
-            }
-            guard !boundAccount.isDisposed else { return }
-            let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
-            let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
-            let slice = DeviceSessionSlice(projects: projects, sessions: items)
-            merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
-            seedObservedSessionStates(items)
-            await cache?.saveSessionSlice(slice, deviceID: deviceID)
-            guard !boundAccount.isDisposed else { return }
-            let nextMerged = merger.mergedSessions(sortMode: sortMode)
-            if mergedSessions != nextMerged {
-                mergedSessions = nextMerged
-                syncLiveActivity()
-            }
-        } catch {
-            // Preserve offline cached slice if handshake/network fails.
-        }
+        await kernel.workspaceSyncEngine.refreshEncryptedDeviceSessions(deviceID: deviceID)
     }
 }

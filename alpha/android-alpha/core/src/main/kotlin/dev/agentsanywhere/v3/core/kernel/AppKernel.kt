@@ -56,8 +56,11 @@ import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.services.mountCoreDomainServices
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.sync.ConversationSyncService
+import dev.agentsanywhere.v3.core.sync.KernelWorkspaceSyncTransport
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncEngine
 import dev.agentsanywhere.v3.core.sync.WorkspaceSyncService
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncTransport
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.topology.LanTopologyEngine
 import io.github.t4wefan.meshcall.CallOptions
@@ -130,6 +133,9 @@ public class AppKernelDrivers(
     public val lanDisplayNameResolver: ((String) -> String?)? = null,
     public val lanIsSuspendedProvider: (() -> Boolean)? = null,
     public val onLanDebugLog: ((String) -> Unit)? = null,
+    public val workspaceSyncTransport: WorkspaceSyncTransport? = null,
+    public val onWorkspaceSyncInfoLog: ((String) -> Unit)? = null,
+    public val onWorkspaceSyncWarnLog: ((String) -> Unit)? = null,
 )
 
 /**
@@ -228,6 +234,9 @@ public class AppKernel(
     /** Layer 4 workspace watch & backoff coordinator. */
     public val workspaceSync: WorkspaceSyncDomain
 
+    /** Layer 4 pure Core workspace sync, persistence, and optimistic mutations engine. */
+    public val workspaceSyncEngine: WorkspaceSyncEngine
+
     /** Layer 4 multi-window active conversation lifecycle coordinator. */
     public val conversationSync: ConversationSyncDomain
 
@@ -319,6 +328,34 @@ public class AppKernel(
             workspaceSync = workspaceSync,
             conversationSync = conversationSync,
             localConfig = localConfig,
+        )
+
+        var activeWorkspaceCache: LocalCache = accountCache(initialAccountKey)
+        val syncTransport = drivers.workspaceSyncTransport ?: KernelWorkspaceSyncTransport(
+            control = control,
+            tunnelsProvider = { if (tunnelsReady) tunnels else null },
+            deviceTopology = deviceTopology,
+            lanTopology = lanTopology,
+            accountScopeProvider = { accountScope },
+            cacheProvider = { activeWorkspaceCache },
+            ioDispatcher = drivers.ioDispatcher,
+        )
+        workspaceSyncEngine = WorkspaceSyncEngine(
+            appScope = appScope,
+            accountSession = accountSession,
+            deviceTopology = deviceTopology,
+            lanTopology = lanTopology,
+            deviceTrust = deviceTrust,
+            workspaceSync = workspaceSync,
+            appRuntime = peripherals.appRuntime,
+            clock = peripherals.clock,
+            transport = syncTransport,
+            ioDispatcher = drivers.ioDispatcher,
+            cacheFactory = { key -> accountCache(key) },
+            onCacheBound = { next -> activeWorkspaceCache = next },
+            onError = drivers.onScopeError,
+            onInfoLog = drivers.onWorkspaceSyncInfoLog,
+            onWarnLog = drivers.onWorkspaceSyncWarnLog,
         )
 
         subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore(initialAccountKey))
@@ -490,6 +527,7 @@ public class AppKernel(
 
         val nextUsageStore = createSubscriptionUsageStore(nextCacheStore)
         replaceSubscriptionUsageStore(nextUsageStore)
+        workspaceSyncEngine.bindAccountCache(accountScopeKey, nextCache)
 
         return BoundAccountResources(
             accountScopeKey = accountScopeKey,

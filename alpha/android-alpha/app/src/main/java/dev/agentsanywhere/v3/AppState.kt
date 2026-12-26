@@ -118,13 +118,20 @@ import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
-import dev.agentsanywhere.v3.core.sync.DeviceProjectMutationCoordinator
-import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
-import dev.agentsanywhere.v3.core.sync.SessionMetaMutationCoordinator
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncEngine
+import dev.agentsanywhere.v3.core.sync.WorkspaceSyncSnapshot
+import dev.agentsanywhere.v3.core.sync.markSessionRead
+import dev.agentsanywhere.v3.core.sync.refreshAllDeviceProjects
+import dev.agentsanywhere.v3.core.sync.refreshAllSessions
+import dev.agentsanywhere.v3.core.sync.refreshDeviceProjects
+import dev.agentsanywhere.v3.core.sync.refreshDeviceTelemetryInfo
+import dev.agentsanywhere.v3.core.sync.refreshNow
+import dev.agentsanywhere.v3.core.sync.updateDeviceAppearance
+import dev.agentsanywhere.v3.core.sync.updateDeviceTelemetry
 import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.data.AndroidFileCacheStorageService
@@ -147,10 +154,8 @@ import dev.agentsanywhere.v3.session.ConversationRuntimeController
 import dev.agentsanywhere.v3.settings.AndroidConfigKeys
 import dev.agentsanywhere.v3.settings.AndroidConfigMigrations
 import dev.agentsanywhere.v3.settings.SettingsPreferencesCoordinator
-import dev.agentsanywhere.v3.sync.AppStateWorkspaceSyncHost
 import dev.agentsanywhere.v3.sync.DeviceRpcActions
 import dev.agentsanywhere.v3.sync.SidebarProjectionController
-import dev.agentsanywhere.v3.sync.WorkspaceSyncController
 import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.agentsanywhere.v3.topology.LanUiActions
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
@@ -223,6 +228,8 @@ class AppState(
             onConfigError = { err, ctx -> Log.w("AAv3Config", "LocalConfig error ($ctx): ${err.message}", err) },
             tunnelPoolFactory = ::buildAndroidTunnelPool,
             onLanDebugLog = { msg -> Log.d(TAG, msg) },
+            onWorkspaceSyncInfoLog = { msg -> Log.i("AAv3Sync", msg) },
+            onWorkspaceSyncWarnLog = { msg -> Log.w("AAv3Sync", msg) },
             subscriptionUsageFetcher = { deviceId, agentId, refresh ->
                 val boundAccount = accountScope
                 val res = settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
@@ -266,6 +273,7 @@ class AppState(
     val deviceTopologyService: DeviceTopologyService get() = kernel.deviceTopology
     val lanTopologyEngine: LanTopologyEngine get() = kernel.lanTopology
     val workspaceSyncService: WorkspaceSyncDomain get() = kernel.workspaceSync
+    val workspaceSyncEngine: WorkspaceSyncEngine get() = kernel.workspaceSyncEngine
     val conversationSyncService: ConversationSyncDomain get() = kernel.conversationSync
     val coreDomains: MountedCoreDomains get() = kernel.domains
     var subscriptionUsageStore: SubscriptionUsageStore
@@ -297,10 +305,6 @@ class AppState(
         host = AppStateDeviceTrustHost(this),
         ioDispatcher = ioDispatcher,
     )
-    internal val workspaceSync: WorkspaceSyncController = WorkspaceSyncController(
-        host = AppStateWorkspaceSyncHost(this, ioDispatcher),
-        ioDispatcher = ioDispatcher,
-    )
     private val sidebarProjection: SidebarProjectionController = SidebarProjectionController(this)
     private val deviceRpcActions: DeviceRpcActions = DeviceRpcActions(this)
     internal val bridgeCoordinator: AppBridgeCoordinator = AppBridgeCoordinator(
@@ -317,7 +321,7 @@ class AppState(
         onStopAllWatchersAndStreams = {
             cancelAllDeviceWatchers()
             conversationRuntime.stopWatch(clearState = false)
-            workspaceSync.stopControlPlaneWatch()
+            kernel.workspaceSyncEngine.stopControlPlaneWatch()
             bridgeCoordinator.cancelAllActiveStreams()
         },
     )
@@ -396,40 +400,24 @@ class AppState(
     val cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>> get() = lanTopologySnapshot.cloudRelayedByHost
     val lanRelayedPeers: List<LanRelayedPeerEntry> get() = lanTopologySnapshot.lanRelayedPeers
     val devices: List<ListDevicesResponseDeviceRecord> get() = lanTopologySnapshot.unifiedDevices
-    var devicesLoaded by mutableStateOf(false); internal set
-    var devicesError by mutableStateOf<String?>(null); internal set
-    var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); internal set
-    var deviceUsageSupportedAgents by mutableStateOf<Map<String, Set<String>>>(emptyMap()); internal set
-    var deviceAgentMetadataLoaded by mutableStateOf<Set<String>>(emptySet()); internal set
+    internal var workspaceSyncSnapshot by mutableStateOf<WorkspaceSyncSnapshot>(kernel.workspaceSyncEngine.snapshot)
+    val devicesLoaded: Boolean get() = workspaceSyncSnapshot.devicesLoaded
+    val devicesError: String? get() = workspaceSyncSnapshot.devicesError
+    val deviceInfoById: Map<String, CachedDeviceInfoState> get() = workspaceSyncSnapshot.deviceInfoById
+    val deviceUsageSupportedAgents: Map<String, Set<String>> get() = workspaceSyncSnapshot.deviceUsageSupportedAgents
+    val deviceAgentMetadataLoaded: Set<String> get() = workspaceSyncSnapshot.deviceAgentMetadataLoaded
     var sharedDeviceColors by mutableStateOf<Map<String, String>>(emptyMap()); internal set
     var subscriptionUsageRevision by mutableIntStateOf(0); internal set
     var trustStoreRevision by mutableIntStateOf(0); internal set
-    var encryptedConnectionErrorByDevice by mutableStateOf<Map<String, String>>(emptyMap()); internal set
+    val encryptedConnectionErrorByDevice: Map<String, String> get() = workspaceSyncSnapshot.encryptedConnectionErrorByDevice
     var dismissedNormalFallbackIds by mutableStateOf<Set<String>>(emptySet()); internal set
     var manualNormalFallbackDeviceId by mutableStateOf<String?>(null); internal set
     var confirmingNormalFallback by mutableStateOf(false); internal set
     var unpairConfirmDeviceId by mutableStateOf<String?>(null); internal set
     var unpairingDevice by mutableStateOf(false); internal set
-    var mergeState by mutableStateOf(SessionMerge.createState()); internal set
-    internal val projectsStore = DeviceProjectsStore(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
-    internal val projectMutations = DeviceProjectMutationCoordinator(
-        store = projectsStore,
-        currentAccountScope = { currentProjectAccountScope() },
-        isDevicePresent = { devId -> devices.any { it.id == devId } },
-        onSnapshotChanged = { snapshot -> projectsByDevice = snapshot },
-    )
-    internal val sessionMetaMutations = SessionMetaMutationCoordinator(
-        captureLifecycle = { devId -> projectMutations.captureLifecycle(devId) },
-        isLifecycleCurrent = { lifecycle -> projectMutations.isLifecycleCurrent(lifecycle) },
-        getMergeState = { mergeState },
-        setMergeState = { next -> mergeState = next },
-        activeConversationTarget = { destination.asSessionTargetKey() },
-        getActiveSession = { activeSession },
-        setActiveSession = { next -> activeSession = next },
-        onSliceMutated = { devId -> scheduleSlicePersist(devId) },
-    )
-    var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); internal set
-    var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); internal set
+    val mergeState: dev.agentsanywhere.v3.core.merge.SessionMergeState get() = workspaceSyncSnapshot.mergeState
+    val projectsByDevice: Map<String, List<SidebarProjectInput>> get() = workspaceSyncSnapshot.projectsByDevice
+    val sortModeByDevice: Map<String, SessionSortMode> get() = workspaceSyncSnapshot.sortModeByDevice
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); internal set
     var drawerOpen by mutableStateOf(false)
     var splitSidebarOpen by mutableStateOf(true)
@@ -580,7 +568,6 @@ class AppState(
         conversationRuntime.stopWatch(clearState = true)
         kernel.lanTopology.disposeAllPeerScopes()
         deviceTrust.onAccountScopeReset()
-        workspaceSync.onAccountScopeReset()
         bridgeCoordinator.onAccountScopeReset()
         notificationCoordinator.onAccountScopeReset()
         settingsPreferences.onAccountScopeReset()
@@ -724,6 +711,7 @@ class AppState(
         val initialPool = tunnelPool
         accountScope.effect { withContext(ioDispatcher) { initialPool.closeAll() } }
         lanUiActions.attach(appScope)
+        sidebarProjection.attach(appScope)
         observeSubscriptionUsageStore()
         wireTunnelPoolRevocation()
         wireDeviceFileReader()
@@ -1087,7 +1075,7 @@ class AppState(
         }
     }
 
-    internal fun startControlPlaneSync() = workspaceSync.startControlPlaneSync()
+    internal fun startControlPlaneSync() = kernel.workspaceSyncEngine.startControlPlaneSync()
 
     internal fun applyDeviceEvent(ev: WatchDevicesEvent) = deviceTopology.applyDeviceEvent(ev)
 
@@ -1101,31 +1089,19 @@ class AppState(
 
     internal fun cleanupRemovedDevice(deviceId: String) = deviceTopology.cleanupRemovedDevice(deviceId)
 
-    internal fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) {
-        if (clearUnsupported) {
-            workspaceSync.clearDeviceWatchUnsupported(deviceId)
-        }
-        workspaceSync.cancelOfflineSlicePersist(deviceId)
-        deviceTopologyService.disposeDeviceScope(deviceId)
-    }
+    internal fun disposeDeviceScope(deviceId: String, clearUnsupported: Boolean = false) =
+        kernel.workspaceSyncEngine.disposeDeviceScope(deviceId, clearUnsupported)
 
     internal fun clearDeviceWatchUnsupported(deviceId: String? = null) =
-        workspaceSync.clearDeviceWatchUnsupported(deviceId)
+        kernel.workspaceSyncEngine.clearDeviceWatchUnsupported(deviceId)
 
-    internal fun cancelAllDeviceWatchers() {
-        workspaceSync.cancelAllOfflineSlicePersists()
-        deviceTopologyService.disposeAllDeviceScopes()
-    }
+    internal fun cancelAllDeviceWatchers() = kernel.workspaceSyncEngine.cancelAllDeviceWatchers()
 
-    internal fun restartWatchersForDevice(deviceId: String) {
-        reconcileDeviceTopologyDomain()
-        workspaceSync.restartWatchersForDevice(deviceId)
-    }
+    internal fun restartWatchersForDevice(deviceId: String) =
+        kernel.workspaceSyncEngine.restartWatchersForDevice(deviceId)
 
-    internal fun syncDeviceWatchers(forceRebuild: Boolean) {
-        reconcileDeviceTopologyDomain()
-        workspaceSync.syncDeviceWatchers(forceRebuild)
-    }
+    internal fun syncDeviceWatchers(forceRebuild: Boolean) =
+        kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild)
 
     /**
      * Subscribes to `aa.v3.Agents/watch` for [deviceId] (used by `NewSessionScreen` for live available agents).
@@ -1134,7 +1110,7 @@ class AppState(
     suspend fun watchAgentsForDevice(
         deviceId: String,
         onAgentsUpdated: (List<AgentsListResponseAgentInfo>) -> Unit,
-    ) = workspaceSync.watchAgentsForDevice(deviceId, onAgentsUpdated)
+    ) = kernel.workspaceSyncEngine.watchAgentsForDevice(deviceId, onAgentsUpdated)
 
     /** Updates device name and/or color (passing `hasColor = true, color = null` clears color) with optimistic sync. */
     suspend fun updateDeviceAppearance(
@@ -1142,21 +1118,19 @@ class AppState(
         name: String? = null,
         hasColor: Boolean = false,
         color: String? = null,
-    ) = workspaceSync.updateDeviceAppearance(deviceId, name, hasColor, color)
+    ) = kernel.workspaceSyncEngine.updateDeviceAppearance(deviceId, name, hasColor, color)
 
     suspend fun refreshDeviceTelemetryInfo(deviceId: String) =
-        workspaceSync.refreshDeviceTelemetryInfo(deviceId)
+        kernel.workspaceSyncEngine.refreshDeviceTelemetryInfo(deviceId)
 
     suspend fun updateDeviceTelemetry(deviceId: String, enabled: Boolean) =
-        workspaceSync.updateDeviceTelemetry(deviceId, enabled)
+        kernel.workspaceSyncEngine.updateDeviceTelemetry(deviceId, enabled)
 
     internal fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) =
-        workspaceSync.scheduleDevicesPersist(snapshot)
+        kernel.workspaceSyncEngine.scheduleDevicesPersist(snapshot)
 
-    internal fun removeSessionSliceAsync(deviceId: String) {
-        val targetCache = cache
-        ioScope.launch { targetCache.removeSessionSlice(deviceId) }
-    }
+    internal fun removeSessionSliceAsync(deviceId: String) =
+        kernel.workspaceSyncEngine.removeSessionSliceAsync(deviceId)
 
     internal fun updateTrustNameHintAsync(deviceId: String, name: String?) {
         val trimmed = name?.trim()?.takeIf { it.isNotEmpty() } ?: return
@@ -1171,19 +1145,18 @@ class AppState(
         }
     }
 
-    internal fun scheduleSlicePersist(deviceId: String) = workspaceSync.scheduleSlicePersist(deviceId)
+    internal fun scheduleSlicePersist(deviceId: String) = kernel.workspaceSyncEngine.scheduleSlicePersist(deviceId)
 
-    fun refreshNow() = workspaceSync.refreshNow()
+    fun refreshNow() = kernel.workspaceSyncEngine.refreshNow()
 
-    suspend fun refreshAllSessions() = workspaceSync.refreshAllSessions()
+    suspend fun refreshAllSessions() = kernel.workspaceSyncEngine.refreshAllSessions()
 
-    internal fun refreshAllDeviceProjects() = workspaceSync.refreshAllDeviceProjects()
+    internal fun refreshAllDeviceProjects() = kernel.workspaceSyncEngine.refreshAllDeviceProjects()
 
     internal fun currentProjectAccountScope(): String =
-        if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE
-        else activeAccountScopeKey ?: DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
+        kernel.workspaceSyncEngine.currentProjectAccountScope()
 
-    suspend fun refreshDeviceProjects(deviceId: String) = workspaceSync.refreshDeviceProjects(deviceId)
+    suspend fun refreshDeviceProjects(deviceId: String) = kernel.workspaceSyncEngine.refreshDeviceProjects(deviceId)
 
     // ── SidebarTree Helpers & Unified Hide / Recovery (delegates to `SidebarProjectionController`) ──
 
@@ -1247,18 +1220,7 @@ class AppState(
         destination = dest
         publishPushRuntimeSnapshot()
         syncLiveUpdateFromMerged()
-        val wasUnread = mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == sessionId }?.unread == true
-        if (wasUnread) {
-            mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, unread = false)
-            scheduleSlicePersist(deviceId)
-            if (!debugDemoActive) {
-                launchInAccountScope {
-                    runCatching {
-                        tunnelPool.withDeviceClient(deviceId) { it.markSessionRead(sessionId, unread = false) }
-                    }
-                }
-            }
-        }
+        launchInAccountScope { kernel.workspaceSyncEngine.markSessionRead(deviceId, sessionId) }
         bridgeCoordinator.navigateMainForDestination(dest)
         if (!debugDemoActive) {
             conversationRuntime.openOrReconnect(deviceId, sessionId)
@@ -1749,7 +1711,7 @@ class AppState(
     // ── Debug-only Visual Demo Seeder (delegates to `debug/DebugDemoSeeder.kt`, NEVER active in Release) ──
 
     internal fun stopBackgroundTasksForDebugDemo() {
-        workspaceSync.stopControlPlaneWatch()
+        kernel.workspaceSyncEngine.stopControlPlaneWatch()
         conversationRuntime.stopWatch(clearState = false)
         cancelAllDeviceWatchers()
         kernel.lanTopology.disposeAllPeerScopes()

@@ -40,7 +40,7 @@ public final class LanTopologyEngine: @unchecked Sendable {
     private let fetchLanJumpPeersHandler: FetchLanJumpPeersHandler?
 
     private let lock = NSLock()
-    private let snapshotHub = ScopedTopologyWatcherHub<LanTopologySnapshot>(revisionOf: { $0.revision })
+    private let snapshotHub = ScopedSnapshotHub<LanTopologySnapshot>(revisionOf: { $0.revision })
     private let peerScopes = ScopedKeyedRegistry<String>()
     private var cloudLanListUnsupported: Set<String> = []
 
@@ -57,6 +57,7 @@ public final class LanTopologyEngine: @unchecked Sendable {
     private var lastAccountEpoch: Int64
     private var customDisplayNameResolver: (@Sendable (String) -> String?)?
     private var customSuspendedProvider: (@Sendable () -> Bool)?
+    private var suspendedState: Bool = false
 
     public init(
         appScope: Scope,
@@ -115,6 +116,10 @@ public final class LanTopologyEngine: @unchecked Sendable {
 
     public func setSuspendedProvider(_ provider: (@Sendable () -> Bool)?) {
         lock.withLock { customSuspendedProvider = provider }
+    }
+
+    public func setSuspended(_ suspended: Bool) {
+        lock.withLock { suspendedState = suspended }
     }
 
     @discardableResult
@@ -763,7 +768,9 @@ public final class LanTopologyEngine: @unchecked Sendable {
         return recomputeLockedAndPublish(syncDomain: true).0
     }
 
-    private func isSuspended() -> Bool { lock.withLock { customSuspendedProvider }?() == true }
+    private func isSuspended() -> Bool {
+        lock.withLock { suspendedState || (customSuspendedProvider?() == true) }
+    }
     private func activeAccountScope() -> Scope { accountSession.currentAccountScope ?? appScope }
     private func effectiveStatus() -> AccountLifecycleStatus { lock.withLock { previewModeOverride } ?? accountSession.snapshot.status }
     private func effectiveIsSignedInCloud() -> Bool { effectiveStatus() == .signedIn }
@@ -786,16 +793,24 @@ public final class LanTopologyEngine: @unchecked Sendable {
 
     private func computeReconciledRelayedPeers() -> (removedIDs: Set<String>, nextMap: [String: LanRelayedDeviceMeta]) {
         let status = effectiveStatus()
-        let resolver = lock.withLock { customDisplayNameResolver }
-        return lock.withLock {
-            let nextMap = LanTopologyProjector.reconcileRelayed(
-                status: status,
-                cloudDevices: cloudDevicesState,
-                lanDirectDevices: lanDirectDevicesState,
-                lanRelayedPeersByHost: lanRelayedPeersByHostState,
-                cloudRelayedPeersByHost: cloudRelayedPeersByHostState,
-                displayNameResolver: resolver
+        let inputs = lock.withLock {
+            (
+                cloudDevicesState,
+                lanDirectDevicesState,
+                lanRelayedPeersByHostState,
+                cloudRelayedPeersByHostState,
+                customDisplayNameResolver
             )
+        }
+        let nextMap = LanTopologyProjector.reconcileRelayed(
+            status: status,
+            cloudDevices: inputs.0,
+            lanDirectDevices: inputs.1,
+            lanRelayedPeersByHost: inputs.2,
+            cloudRelayedPeersByHost: inputs.3,
+            displayNameResolver: inputs.4
+        )
+        return lock.withLock {
             let removedIDs = Set(lanRelayedPeersState.keys).subtracting(nextMap.keys)
             lanRelayedPeersState = nextMap
             return (removedIDs, nextMap)

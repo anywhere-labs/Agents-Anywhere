@@ -579,8 +579,8 @@ struct LanTopologyEngineTests {
             #expect(h.engine.activeWatcherCount == 0, "Round \(round): watcher leaked")
         }
 
-        // Phase B: Direct out-of-order & duplicate revision filtering on ScopedTopologyWatcherHub.
-        let hub = ScopedTopologyWatcherHub<LanTopologySnapshot>(revisionOf: { $0.revision })
+        // Phase B: Direct out-of-order & duplicate revision filtering on ScopedSnapshotHub.
+        let hub = ScopedSnapshotHub<LanTopologySnapshot>(revisionOf: { $0.revision })
         let monoScope = try h.kernel.appScope.fork("mono-check")
         let received = LanEngineTestList<UInt64>()
         _ = hub.watch(scope: monoScope) { received.append($0.revision) }

@@ -11,7 +11,6 @@ import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
 import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
-import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.SasPairingPollResult
 import dev.agentsanywhere.v3.core.security.SasPairingSession
@@ -41,10 +40,10 @@ internal class AppStateDeviceTrustHost(
         }
     override var encryptedConnectionErrorByDevice: Map<String, String>
         get() = state.encryptedConnectionErrorByDevice
-        set(value) { state.encryptedConnectionErrorByDevice = value }
+        set(value) { state.kernel.workspaceSyncEngine.replaceEncryptedConnectionErrors(value) }
     override var deviceInfoById: Map<String, CachedDeviceInfoState>
         get() = state.deviceInfoById
-        set(value) { state.deviceInfoById = value }
+        set(value) { state.kernel.workspaceSyncEngine.replaceDeviceInfoMap(value) }
     override var dismissedNormalFallbackIds: Set<String>
         get() = state.dismissedNormalFallbackIds
         set(value) { state.dismissedNormalFallbackIds = value }
@@ -98,17 +97,8 @@ internal class AppStateDeviceTrustHost(
 
     override fun purgeDeviceLocalStateAfterTrustRemoval(deviceId: String) {
         state.activatedEncryptedDevices.remove(deviceId)
-        state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - deviceId
-        state.deviceInfoById = state.deviceInfoById - deviceId
-        state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents - deviceId
-        state.deviceAgentMetadataLoaded = state.deviceAgentMetadataLoaded - deviceId
-        state.projectsStore.removeDevice(state.currentProjectAccountScope(), deviceId)
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.onDeviceRemoved(deviceId)
-        state.sortModeByDevice = state.sortModeByDevice - deviceId
         state.subscriptionUsageStore.invalidateDevice(deviceId)
-        state.mergeState = SessionMerge.removeDevice(state.mergeState, deviceId)
-        state.removeSessionSliceAsync(deviceId)
+        state.kernel.workspaceSyncEngine.clearDeviceState(deviceId)
     }
 
     override fun stopConversationWatch(clearState: Boolean) = state.stopConversationWatch(clearState)

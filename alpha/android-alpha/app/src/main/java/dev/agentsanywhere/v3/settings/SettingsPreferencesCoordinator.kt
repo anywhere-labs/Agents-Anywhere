@@ -149,48 +149,17 @@ internal class SettingsPreferencesCoordinator(
 
     // ── Subscription Usage & Per-Agent Usage Capabilities ──
 
-    fun subscriptionUsageSupported(deviceId: String, agentId: String): Boolean? {
-        if (deviceId !in state.deviceAgentMetadataLoaded) return null
-        return state.deviceUsageSupportedAgents[deviceId]?.contains(agentId) == true
-    }
+    fun subscriptionUsageSupported(deviceId: String, agentId: String): Boolean? =
+        state.kernel.workspaceSyncEngine.subscriptionUsageSupported(deviceId, agentId)
 
-    fun updateAgentUsageCapabilities(deviceId: String, agents: List<AgentsListResponseAgentInfo>) {
-        val supported = agents.filter { it.usageSupported }.mapTo(LinkedHashSet()) { it.agentId }
-        if (state.deviceUsageSupportedAgents[deviceId] != supported) {
-            state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents + (deviceId to supported)
-        }
-        if (deviceId !in state.deviceAgentMetadataLoaded) {
-            state.deviceAgentMetadataLoaded = state.deviceAgentMetadataLoaded + deviceId
-        }
-    }
+    fun updateAgentUsageCapabilities(deviceId: String, agents: List<AgentsListResponseAgentInfo>) =
+        state.kernel.workspaceSyncEngine.updateAgentUsageCapabilities(deviceId, agents)
 
-    fun recordAgentUsageSupport(deviceId: String, agentId: String, supported: Boolean) {
-        val current = state.deviceUsageSupportedAgents[deviceId].orEmpty()
-        val updated = if (supported) current + agentId else current - agentId
-        if (updated != current || deviceId !in state.deviceUsageSupportedAgents) {
-            state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents + (deviceId to updated)
-        }
-        if (deviceId !in state.deviceAgentMetadataLoaded) {
-            state.deviceAgentMetadataLoaded = state.deviceAgentMetadataLoaded + deviceId
-        }
-    }
+    fun recordAgentUsageSupport(deviceId: String, agentId: String, supported: Boolean) =
+        state.kernel.workspaceSyncEngine.recordAgentUsageSupport(deviceId, agentId, supported)
 
-    suspend fun ensureAgentUsageCapabilities(deviceId: String) {
-        if (state.debugDemoActive || deviceId in state.deviceAgentMetadataLoaded) return
-        val dev = state.devices.firstOrNull { it.id == deviceId } ?: return
-        if (!state.isDeviceAccessible(dev)) return
-        val boundAccount = state.accountScope
-        if (boundAccount.isDisposed) return
-        try {
-            val resp = state.tunnelPool.withAgentsClient(deviceId) { it.list() }
-            if (boundAccount.isDisposed) return
-            updateAgentUsageCapabilities(deviceId, resp.agents)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Leave unknown on transient errors; sheet stays clean without spurious usage section.
-        }
-    }
+    suspend fun ensureAgentUsageCapabilities(deviceId: String) =
+        state.kernel.workspaceSyncEngine.ensureAgentUsageCapabilities(deviceId)
 
     suspend fun fetchSubscriptionUsage(
         deviceId: String,
