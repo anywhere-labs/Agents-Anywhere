@@ -439,6 +439,90 @@ class ArchitectureRatchetTest {
         )
     }
 
+    private data class ManagedTaskPrimitiveEntry(
+        val file: String,
+        val symbol: String,
+        val ownerScope: String,
+        val cancelMechanism: String,
+        val reason: String,
+    )
+
+    /**
+     * Gate 4 (Unmanaged-Task Gate): `:core` business files must NEVER create standalone
+     * `CoroutineScope(...)`, `SupervisorJob(...)`, `GlobalScope`, `MainScope(...)`, or unmanaged
+     * JVM timer/executor threads outside `Scope.kt`.
+     *
+     * Rules:
+     * - Free-text source comments (e.g. `// unmanaged-task-allow`) are NEVER parsed as exemptions.
+     * - Only the explicit structured [MANAGED_TASK_PRIMITIVE_REGISTRY] in this ratchet test is
+     *   permitted, with mandatory freshness verification and explicit `Scope` binding for any
+     *   non-`Scope.kt` entry.
+     */
+    @Test
+    fun coreUnmanagedTaskLifecycleGateHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val coreMainDir = File(androidRoot, "core/src/main")
+        assertTrue(coreMainDir.isDirectory)
+        val coreFiles = coreMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .sortedBy { it.invariantSeparatorsPath }
+            .toList()
+        assertTrue(coreFiles.size > 40, "Expected > 40 Android :core Kotlin files, found ${coreFiles.size}")
+
+        // Structured registry: 0 business entries allowed; only Cordis-Lite `Scope.kt` itself owns
+        // the underlying `SupervisorJob` and `CoroutineScope` primitives.
+        val managedTaskPrimitiveRegistry = listOf(
+            ManagedTaskPrimitiveEntry(
+                file = "core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/Scope.kt",
+                symbol = "Scope.coroutineScope / Scope.internalRunner",
+                ownerScope = "Scope (root & forked tree)",
+                cancelMechanism = "Scope.dispose() / Scope.disposeAsync() cascades SupervisorJob cancellation",
+                reason = "Authoritative Cordis-Lite lifecycle kernel owning all core coroutine jobs",
+            ),
+        )
+        val registryByFile = managedTaskPrimitiveRegistry.associateBy { it.file }
+
+        val forbiddenUnmanagedTaskRegex = Regex(
+            """\b(?:CoroutineScope\s*\(|SupervisorJob\s*\(|GlobalScope\b|MainScope\s*\(|Executors\.new\w+\s*\(|ScheduledExecutorService\b|java\.util\.Timer\b)""",
+        )
+
+        val violations = mutableListOf<String>()
+        val matchedRegistryFiles = mutableSetOf<String>()
+
+        for (file in coreFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+            if (forbiddenUnmanagedTaskRegex.containsMatchIn(stripped)) {
+                val entry = registryByFile[rel]
+                if (entry == null) {
+                    violations += "$rel: forbidden unmanaged CoroutineScope/SupervisorJob/GlobalScope/Executor in :core — bind tasks to an injected ownerScope: Scope"
+                } else {
+                    matchedRegistryFiles += rel
+                    if (rel != "core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/Scope.kt" &&
+                        !stripped.contains("Scope")
+                    ) {
+                        violations += "$rel: allowlisted managed task primitive (${entry.symbol}) must explicitly reference Scope"
+                    }
+                }
+            }
+        }
+
+        for (entry in managedTaskPrimitiveRegistry) {
+            if (entry.file !in matchedRegistryFiles) {
+                violations += "${entry.file}: stale Gate 4 registry entry (${entry.symbol}) — remove from registry"
+            }
+        }
+
+        assertTrue(
+            matchedRegistryFiles.contains("core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/Scope.kt"),
+            "Gate 4 must observe Scope.kt (non-vacuous check)",
+        )
+        assertTrue(
+            violations.isEmpty(),
+            "Android Gate 4 (Core Unmanaged-Task Lifecycle Gate) violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
     private fun stripKotlinComments(raw: String): String =
         raw.replace(Regex("""/\*[\s\S]*?\*/"""), "")
             .replace(Regex("""(?m)//.*$"""), "")

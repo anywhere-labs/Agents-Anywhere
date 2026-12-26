@@ -227,6 +227,7 @@ class AppState(
         config = localConfigService,
         httpService = OkHttpService.anonymousTelemetry(ioDispatcher = ioDispatcher),
         clock = peripheralServices.clock,
+        ownerScope = appScope,
     )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
@@ -245,7 +246,7 @@ class AppState(
         settingsPreferences.createSubscriptionUsageStore(detachedUsageScope, accountCacheStore)
         internal set
 
-    val control = ControlPlaneClient(auth, peripheralServices.clock) { force ->
+    val control = ControlPlaneClient(auth, peripheralServices.clock, appScope, ioDispatcher = ioDispatcher) { force ->
         accountSessionService.validAccessToken(forceRefresh = force)
     }
     private val accountLifecycleCoordinator = AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
@@ -312,6 +313,8 @@ class AppState(
         trustStore = targetTrustStore,
         identityStore = identityStore,
         clock = peripheralServices.clock,
+        ownerScope = boundAccountScope,
+        ioDispatcher = ioDispatcher,
         userDisplayNameProvider = ::currentUserDisplayName,
         lanRouteResolver = ScopedLanDeviceRouteResolver(
             boundAccountScope = boundAccountScope,
@@ -364,6 +367,7 @@ class AppState(
         tunnels = tunnelPool,
         httpService = peripheralServices.http,
         clock = peripheralServices.clock,
+        ownerScope = accountScope,
         onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
     )
         internal set

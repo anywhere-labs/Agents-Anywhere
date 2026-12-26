@@ -27,6 +27,7 @@ private struct FakeTunnelIssuer: TunnelIssuer {
         )
     )
     let pool = DeviceTunnelPool(
+        ownerScope: Scope.root("test-security-anti-downgrade"),
         issuer: plainIssuer,
         trust: trust,
         identity: identity,
@@ -131,6 +132,7 @@ private actor CountingTunnelIssuer: TunnelIssuer {
     let trust = TrustStore(store: secrets)
     let issuer = CountingTunnelIssuer(delay: .milliseconds(15))
     let pool = DeviceTunnelPool(
+        ownerScope: Scope.root("test-security-invalidation"),
         issuer: issuer,
         trust: trust,
         identity: identity,

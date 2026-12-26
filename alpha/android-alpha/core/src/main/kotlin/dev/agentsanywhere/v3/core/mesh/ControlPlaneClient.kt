@@ -12,6 +12,7 @@ import dev.agentsanywhere.v3.core.generated.PairingStartResponse
 import dev.agentsanywhere.v3.core.generated.PairingStatusResponse
 import dev.agentsanywhere.v3.core.generated.RevokeTunnelResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.SasPairingRelay
 import io.github.t4wefan.meshcall.DeadlineExceededException
 import io.github.t4wefan.meshcall.Mesh
@@ -20,17 +21,16 @@ import io.github.t4wefan.meshcall.Router
 import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import dev.agentsanywhere.v3.core.services.ClockService
 import okhttp3.OkHttpClient
@@ -54,9 +54,11 @@ interface TunnelIssuer {
 class ControlPlaneClient(
     private val auth: AuthSession,
     private val clock: ClockService,
+    private val ownerScope: Scope,
     private val okHttpClient: OkHttpClient? = null,
     private val tokenIssuer: (suspend () -> List<RouterTokenEntry>)? = null,
     private val meshFactory: ((List<String>, String) -> Mesh)? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val accessTokenProvider: (suspend (Boolean) -> String)? = null,
 ) : TunnelIssuer, SasPairingRelay {
     private fun nowMs(): Long = clock.nowMs()
@@ -73,10 +75,17 @@ class ControlPlaneClient(
     }
 
     private val stateMutex = Mutex()
-    private val connectScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectScope: Scope =
+        if (ownerScope.isLive) ownerScope.fork("control-plane", dispatcher = ioDispatcher) else ownerScope
     @Volatile private var active: ActiveControlMesh? = null
     private var opening: Pair<String, Deferred<ActiveControlMesh>>? = null
     private var lifecycleGeneration: Long = 0L
+
+    init {
+        ownerScope.effect {
+            withContext(ioDispatcher) { close() }
+        }
+    }
 
     /**
      * Acquires a fresh control-plane Mesh connection.
@@ -87,12 +96,18 @@ class ControlPlaneClient(
      * `CancellationException("StandaloneCoroutine was cancelled")`.
      */
     private suspend fun acquireConnection(): ActiveControlMesh {
+        if (connectScope.isDisposed) {
+            throw CancellationException("ControlPlaneClient ownerScope \"${ownerScope.name}\" is disposed")
+        }
         // Fast path
         active?.let { current ->
             if (current.isFresh(nowMs())) return current
         }
 
         val deferredToAwait: Deferred<ActiveControlMesh> = stateMutex.withLock {
+            if (connectScope.isDisposed) {
+                throw CancellationException("ControlPlaneClient ownerScope \"${ownerScope.name}\" is disposed")
+            }
             val current = active
             if (current != null && current.isFresh(nowMs())) {
                 return current
@@ -108,7 +123,7 @@ class ControlPlaneClient(
             } else {
                 val opId = UUID.randomUUID().toString()
                 val startGen = lifecycleGeneration
-                val created = connectScope.async {
+                val created = connectScope.coroutineScope.async(ioDispatcher) {
                     val opened = try {
                         openConnection()
                     } catch (err: Throwable) {
@@ -196,7 +211,15 @@ class ControlPlaneClient(
     }
 
     private fun retireAsync(mesh: Mesh) {
-        connectScope.launch { runCatching { mesh.close() } }
+        if (connectScope.isLive) {
+            runCatching {
+                connectScope.launch(ioDispatcher) { runCatching { mesh.close() } }
+            }.onFailure {
+                runCatching { mesh.close() }
+            }
+        } else {
+            runCatching { mesh.close() }
+        }
     }
 
     private suspend fun fetchRouterTokens(): List<RouterTokenEntry> {

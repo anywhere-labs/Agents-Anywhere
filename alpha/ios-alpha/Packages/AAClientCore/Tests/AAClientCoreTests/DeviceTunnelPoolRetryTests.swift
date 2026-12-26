@@ -151,6 +151,7 @@ private func makeMockPool(recorder: ScriptedTunnelRecorder) -> DeviceTunnelPool 
     let secrets = MemorySecretStore()
     let clock = FakeClockService(initialNowMs: 1_750_000_000_000)
     return DeviceTunnelPool(
+        ownerScope: Scope.root("test-tunnel-retry"),
         issuer: UnusedTunnelIssuer(),
         trust: TrustStore(store: secrets),
         identity: ClientIdentityStore(store: secrets),

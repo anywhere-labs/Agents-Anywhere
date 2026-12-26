@@ -105,6 +105,7 @@ class AapMutationRetryTest {
             trustStore = TrustStore(secure, "acct"),
             identityStore = ClientIdentityStore(secure),
             clock = FakeClockService(),
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("retry-pool-test"),
         )
         val openedCount = AtomicInteger(0)
         pool.tunnelOpenerForTest = { deviceId ->

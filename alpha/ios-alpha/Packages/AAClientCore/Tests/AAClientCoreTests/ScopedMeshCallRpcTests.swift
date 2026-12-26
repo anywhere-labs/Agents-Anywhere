@@ -627,6 +627,7 @@ struct ScopedMeshCallRpcTests {
         let openCounter = LockedCounter()
 
         let pool = DeviceTunnelPool(
+            ownerScope: Scope.root("test-scoped-meshcall-rpc"),
             issuer: UnusedTunnelIssuer(),
             trust: trust,
             identity: identity,

@@ -65,6 +65,7 @@ public actor AuthSession {
     private let identity: ClientIdentityStore
     private let httpService: any HttpService
     private let clock: any ClockService
+    private let ownerScope: Scope
     private let secretStoreService: (any SecretStoreService)?
     private let unauthorizedHandlerBox = AuthUnauthorizedHandlerBox()
 
@@ -89,6 +90,7 @@ public actor AuthSession {
     }
 
     public init(
+        ownerScope: Scope,
         store: any SecretStore,
         identity: ClientIdentityStore,
         httpService: any HttpService,
@@ -99,6 +101,7 @@ public actor AuthSession {
         self.identity = identity
         self.httpService = httpService
         self.clock = clock
+        self.ownerScope = ownerScope
         self.secretStoreService = secretStoreService
         if let saved = try? store.value(PersistedAccountSession.self, for: Self.persistedKey),
            let url = URL(string: saved.serverURL)
@@ -120,6 +123,7 @@ public actor AuthSession {
         let clock = try scope.require(PeripheralKeys.clock)
         let secretService = scope.get(PeripheralKeys.secretStore)
         return AuthSession(
+            ownerScope: scope,
             store: fallbackStore,
             identity: identity,
             httpService: http,
@@ -369,9 +373,12 @@ public actor AuthSession {
             throw ControlHTTPError.unauthorized("尚未登录")
         }
         let http = try ControlHTTPClient(baseURL: baseURL, httpService: httpService)
-        let task = Task<String, Error> {
-            let response = try await http.refresh(refreshToken: rt)
+        let scope = self.ownerScope
+        guard let task = try? ownerScope.launchThrowing({
+            let response = try await http.refresh(refreshToken: rt, scope: scope)
             return try await self.finishRefresh(response, serverURL: baseURL)
+        }) else {
+            throw CancellationError()
         }
         refreshInFlight = task
         defer { refreshInFlight = nil }
@@ -445,7 +452,7 @@ public actor AuthSession {
                !(asyncStore is LegacySecretStoreAdapter),
                let encoded = try? String(decoding: JSONEncoder().encode(persisted), as: UTF8.self)
             {
-                Task { try? await asyncStore.set(Self.persistedKey, value: encoded) }
+                ownerScope.scheduleCleanup { try? await asyncStore.set(Self.persistedKey, value: encoded) }
             }
         }
     }

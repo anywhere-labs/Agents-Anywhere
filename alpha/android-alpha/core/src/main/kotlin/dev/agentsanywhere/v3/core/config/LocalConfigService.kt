@@ -306,7 +306,16 @@ public class LocalConfigService(
                     if (pendingOps.isEmpty()) emptyList() else ArrayList(pendingOps).also { pendingOps.clear() }
                 }
                 if (batch.isEmpty()) break
+                val failedNamespaces = HashSet<String>()
                 for (op in batch) {
+                    if (op.key == SCHEMA_VERSION_KEY &&
+                        (op.namespace in failedNamespaces || DEVICE_NAMESPACE in failedNamespaces)
+                    ) {
+                        // Never commit a schema version bump to durable storage if an earlier write
+                        // in this namespace (or a device claim marker) failed in the same flush batch;
+                        // next cold boot will re-run the idempotent migration cleanly.
+                        continue
+                    }
                     try {
                         when (op) {
                             is PendingOp.Set -> storage.set(op.namespace, op.key, op.value)
@@ -315,6 +324,7 @@ public class LocalConfigService(
                     } catch (err: CancellationException) {
                         throw err
                     } catch (err: Throwable) {
+                        failedNamespaces.add(op.namespace)
                         onError?.invoke(err, "LocalConfigService.flush(${op.namespace}/${op.key})")
                     }
                 }

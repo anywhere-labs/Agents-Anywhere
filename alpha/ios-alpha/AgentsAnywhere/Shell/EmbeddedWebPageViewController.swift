@@ -1461,6 +1461,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         guard !payloads.isEmpty else { return }
         overlays.presentToast(message: "正在上传 \(payloads.count) 个文件…", tone: "info")
         let uploader = AttachmentTransferService(
+            ownerScope: model.accountScope,
             auth: model.auth,
             tunnels: model.tunnels,
             httpService: model.httpService,

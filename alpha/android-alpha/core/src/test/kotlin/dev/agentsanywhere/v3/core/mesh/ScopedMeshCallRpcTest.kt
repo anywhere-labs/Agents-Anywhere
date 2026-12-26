@@ -419,11 +419,13 @@ class ScopedMeshCallRpcTest {
             override suspend fun openTunnel(deviceId: String, e2eKey: String?): OpenTunnelResponse =
                 error("should not hit network issuer")
         }
+        val poolScope = Scope.root("pool-test", dispatcher = Dispatchers.Default)
         val pool = DeviceTunnelPool(
             issuer = issuer,
             trustStore = trustStore,
             identityStore = ClientIdentityStore(secure),
             clock = FakeClockService(),
+            ownerScope = poolScope,
         )
 
         // Part A: Single-flight handshake isolation — cancelling Caller #1 via its Scope must NOT break Caller #2.

@@ -186,7 +186,7 @@ struct LiveActivityPushToStartConcurrencyTests {
     @Test("Suspended PUT followed by toggle OFF serializes DELETE after PUT and leaves server UNREGISTERED")
     func suspendedPutThenToggleOffEndsUnregistered() async {
         let registrar = MockGatedPushToStartRegistrar()
-        let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+        let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
         _ = await coordinator.updateToken("AABBCC11")
 
         await registrar.armPutGate()
@@ -220,7 +220,7 @@ struct LiveActivityPushToStartConcurrencyTests {
     @Test("Suspended PUT followed by handleSignOut waits for PUT then DELETE before returning")
     func suspendedPutThenSignOutEndsUnregisteredAndSerializesBeforeReturn() async {
         let registrar = MockGatedPushToStartRegistrar()
-        let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+        let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
         _ = await coordinator.updateToken("AABBCC11")
 
         await registrar.armPutGate()
@@ -261,7 +261,7 @@ struct LiveActivityPushToStartConcurrencyTests {
     @Test("Suspended PUT followed by sync(isSignedIn: false) revokes remote token cleanly")
     func suspendedPutThenSignedOutSyncRevokesRemote() async {
         let registrar = MockGatedPushToStartRegistrar()
-        let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+        let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
         _ = await coordinator.updateToken("AABBCC11")
 
         await registrar.armPutGate()
@@ -287,7 +287,7 @@ struct LiveActivityPushToStartConcurrencyTests {
         // Variant A: starting from REGISTERED, rapid OFF -> ON -> OFF while DELETE is suspended.
         do {
             let registrar = MockGatedPushToStartRegistrar()
-            let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+            let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
             _ = await coordinator.updateToken("AABBCC11")
             _ = await coordinator.sync(input: makeInput(pushToStartEnabled: true))
             #expect(await registrar.serverRegisteredPayload != nil)
@@ -318,7 +318,7 @@ struct LiveActivityPushToStartConcurrencyTests {
         // Variant B: starting from UNREGISTERED, rapid ON -> OFF -> ON -> OFF while initial PUT is suspended.
         do {
             let registrar = MockGatedPushToStartRegistrar()
-            let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+            let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
             _ = await coordinator.updateToken("DDEEFF22")
 
             await registrar.armPutGate()
@@ -349,7 +349,7 @@ struct LiveActivityPushToStartConcurrencyTests {
         // Variant C: starting from REGISTERED, OFF -> ON while DELETE is suspended ends REGISTERED.
         do {
             let registrar = MockGatedPushToStartRegistrar()
-            let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+            let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
             _ = await coordinator.updateToken("11223344")
             _ = await coordinator.sync(input: makeInput(pushToStartEnabled: true))
 
@@ -375,7 +375,7 @@ struct LiveActivityPushToStartConcurrencyTests {
     @Test("Out-of-order sequence after sign-out is ignored and account switch re-registers new account")
     func sequenceOrderingAndAccountSwitch() async {
         let registrar = MockGatedPushToStartRegistrar()
-        let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+        let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
         _ = await coordinator.updateToken("AABBCC11")
 
         // Account A registers at seq 1, then signs out at seq 2.
@@ -406,7 +406,7 @@ struct LiveActivityPushToStartConcurrencyTests {
     @Test("Ambiguous PUT timeout followed by OFF or caller task cancellation still issues follow-up DELETE")
     func ambiguousPutErrorAndCallerCancellationStillRevoke() async {
         let registrar = MockGatedPushToStartRegistrar()
-        let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+        let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start"), registrar: registrar)
         _ = await coordinator.updateToken("CAFEBABE")
 
         await registrar.armPutGate()

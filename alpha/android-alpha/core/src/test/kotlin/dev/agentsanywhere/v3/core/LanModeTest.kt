@@ -745,6 +745,7 @@ class LanModeTest {
             trustStore = TrustStore(secure),
             identityStore = ClientIdentityStore(secure),
             clock = FakeClockService(),
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("lan-hop-test"),
             lanRouteResolver = chainedResolver,
         )
         assertFailsWith<PermissionDeniedException> {
@@ -917,6 +918,7 @@ class LanModeTest {
             trustStore = TrustStore(secure),
             identityStore = ClientIdentityStore(secure),
             clock = FakeClockService(),
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("lan-relay-test"),
             lanRouteResolver = resolver,
         )
 

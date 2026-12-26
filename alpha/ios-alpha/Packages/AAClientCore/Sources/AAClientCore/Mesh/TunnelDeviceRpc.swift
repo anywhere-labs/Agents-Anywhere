@@ -126,7 +126,7 @@ public final class TunnelDeviceRPC: MeshCallRPC, @unchecked Sendable {
     }
 
     private func acquireTunnel() async throws -> DeviceTunnelPool.PooledTunnel {
-        try await awaitWithCallerCancellation { [pool, deviceID] in
+        try await awaitWithCallerCancellation(on: pool.connectScope) { [pool, deviceID] in
             try await pool.tunnel(for: deviceID)
         }
     }
@@ -222,20 +222,33 @@ private final class OneShotGate<Value: Sendable>: @unchecked Sendable {
 }
 
 private func awaitWithCallerCancellation<T: Sendable>(
+    on scope: Scope,
     _ operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
+    if scope.isDisposed {
+        throw CancellationError()
+    }
     try Task.checkCancellation()
     let gate = OneShotGate<T>()
+    let detachAbort = scope.onAbort {
+        gate.finish(.failure(CancellationError()))
+    }
+    defer {
+        detachAbort()
+    }
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
             gate.install(continuation)
-            Task {
+            let launched = try? scope.launch {
                 do {
                     let value = try await operation()
                     gate.finish(.success(value))
                 } catch {
                     gate.finish(.failure(error))
                 }
+            }
+            if launched == nil {
+                gate.finish(.failure(CancellationError()))
             }
         }
     } onCancel: {

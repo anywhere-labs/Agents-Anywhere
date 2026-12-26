@@ -253,6 +253,7 @@ struct AppUpdateTests {
         // Beta build defaults allowPrerelease = true and finds beta.8.
         let betaPrefs = InMemoryUpdatePreferencesStore()
         let betaChecker = AppUpdateChecker(
+            ownerScope: Scope.root("test-update-beta"),
             currentVersion: "3.0.0-beta.7",
             preferences: betaPrefs,
             clock: FakeClockService(),
@@ -274,6 +275,7 @@ struct AppUpdateTests {
         // Stable build defaults allowPrerelease = false and ignores beta.8 until opted in.
         let stablePrefs = InMemoryUpdatePreferencesStore()
         let stableChecker = AppUpdateChecker(
+            ownerScope: Scope.root("test-update-stable"),
             currentVersion: "2.2.0",
             preferences: stablePrefs,
             clock: FakeClockService(),
@@ -293,6 +295,7 @@ struct AppUpdateTests {
         let feedBox = MutableFeedBox(atomXML(tags: ["v3.0.0-beta.8"]))
 
         let checker = AppUpdateChecker(
+            ownerScope: Scope.root("test-update-ignore"),
             currentVersion: "3.0.0-beta.7",
             preferences: prefs,
             clock: FakeClockService(),
@@ -339,6 +342,7 @@ struct AppUpdateTests {
         let feedData = atomXML(tags: ["v3.0.0-beta.8"])
 
         let checker = AppUpdateChecker(
+            ownerScope: Scope.root("test-update-periodic"),
             currentVersion: "3.0.0-beta.7",
             preferences: prefs,
             periodicInterval: 4 * 3600,
@@ -443,6 +447,7 @@ struct AppUpdateTests {
             let initialFeed = atomXML(tags: ["v3.0.0-beta.12", "v2.2.0"])
 
             let checker = AppUpdateChecker(
+                ownerScope: Scope.root("test-update-p2-12a"),
                 currentVersion: "3.0.0-beta.11",
                 preferences: prefs,
                 clock: FakeClockService(),
@@ -491,6 +496,7 @@ struct AppUpdateTests {
             let feed = atomXML(tags: ["v3.0.0-beta.12", "v2.3.0"])
 
             let checker = AppUpdateChecker(
+                ownerScope: Scope.root("test-update-p2-12b"),
                 currentVersion: "2.2.0",
                 preferences: prefs,
                 clock: FakeClockService(),
@@ -528,6 +534,7 @@ struct AppUpdateTests {
         let feed = atomXML(tags: ["v3.0.0-beta.12"])
 
         let checker = AppUpdateChecker(
+            ownerScope: Scope.root("test-update-p2-12-ignore"),
             currentVersion: "3.0.0-beta.11",
             preferences: prefs,
             clock: FakeClockService(),
@@ -574,6 +581,7 @@ struct AppUpdateTests {
             let callIndex = AtomicCounter()
             let feed = atomXML(tags: ["v3.0.0-beta.12"])
             let checker = AppUpdateChecker(
+                ownerScope: Scope.root("test-update-p2-12-manual"),
                 currentVersion: "3.0.0-beta.11",
                 preferences: prefs,
                 clock: FakeClockService(),
@@ -604,6 +612,7 @@ struct AppUpdateTests {
             let callIndex = AtomicCounter()
             let feed = atomXML(tags: ["v3.0.0-beta.12"])
             let checker = AppUpdateChecker(
+                ownerScope: Scope.root("test-update-p2-12-manual"),
                 currentVersion: "3.0.0-beta.11",
                 preferences: prefs,
                 clock: FakeClockService(),

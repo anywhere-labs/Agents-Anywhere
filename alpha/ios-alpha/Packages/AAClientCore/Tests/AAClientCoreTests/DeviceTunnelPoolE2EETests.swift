@@ -98,6 +98,7 @@ struct DeviceTunnelPoolE2EETests {
             )
         )
         let pool = DeviceTunnelPool(
+            ownerScope: Scope.root("test-e2ee-anti-downgrade"),
             issuer: issuer,
             trust: trust,
             identity: identity,
@@ -141,6 +142,7 @@ struct DeviceTunnelPoolE2EETests {
             )
         )
         let pool = DeviceTunnelPool(
+            ownerScope: Scope.root("test-e2ee-anti-downgrade"),
             issuer: issuer,
             trust: trust,
             identity: identity,

@@ -196,6 +196,7 @@ struct AppChannelConfigTests {
 
         // Running 3.0.0-alpha.2 -> must select 3.0.0-alpha.4, NOT 3.0.0-beta.12 or 3.0.0.
         let alphaBehind = AppUpdateChecker(
+            ownerScope: Scope.root("test-channel-alpha-behind"),
             currentVersion: "3.0.0-alpha.2",
             preferences: InMemoryAlphaUpdatePreferencesStore(),
             alphaOnly: true,
@@ -208,6 +209,7 @@ struct AppChannelConfigTests {
 
         // Running 3.0.0-alpha.4 -> must report upToDate even though 3.0.0-beta.12 and 3.0.0 exist.
         let alphaLatest = AppUpdateChecker(
+            ownerScope: Scope.root("test-channel-alpha-latest"),
             currentVersion: "3.0.0-alpha.4",
             preferences: InMemoryAlphaUpdatePreferencesStore(),
             alphaOnly: true,
@@ -220,6 +222,7 @@ struct AppChannelConfigTests {
 
         // Non-alpha build (Release/Beta) continues to pick highest eligible release (v3.0.0).
         let betaBuild = AppUpdateChecker(
+            ownerScope: Scope.root("test-channel-beta"),
             currentVersion: "3.0.0-beta.11",
             preferences: InMemoryAlphaUpdatePreferencesStore(),
             alphaOnly: false,

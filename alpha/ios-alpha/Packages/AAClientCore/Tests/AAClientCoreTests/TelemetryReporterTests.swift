@@ -224,6 +224,7 @@ struct TelemetryReporterTests {
         let store = LocalConfigTelemetryPreferencesStore(config: config)
 
         let reporter = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control///" },
             transport: transport,
@@ -339,6 +340,7 @@ struct TelemetryReporterTests {
         let transport = MockTelemetryTransport(statusCode: 200)
         let store = LocalConfigTelemetryPreferencesStore(config: config)
         let reporter = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
@@ -359,6 +361,7 @@ struct TelemetryReporterTests {
         // 2. Environment opt-out blocks even when user preference is enabled.
         store.setEnabled(true)
         let envBlocked = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry-env"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
@@ -372,6 +375,7 @@ struct TelemetryReporterTests {
 
         // 3. Unconfigured / LAN-only mode (nil serverURL) never dials out.
         let offlineOnly = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry-offline"),
             preferences: store,
             getServerURL: { nil },
             transport: transport,
@@ -391,6 +395,7 @@ struct TelemetryReporterTests {
             MockTelemetryTransport(errorToThrow: URLError(.notConnectedToInternet)),
         ] {
             let r = TelemetryReporter(
+                ownerScope: Scope.root("test-telemetry-fail"),
                 preferences: store,
                 getServerURL: { "https://control.example.com/api/control" },
                 transport: transportCase,
@@ -412,6 +417,7 @@ struct TelemetryReporterTests {
         let transport = MockTelemetryTransport(statusCode: 200)
         let store = LocalConfigTelemetryPreferencesStore(config: config)
         let reporter = TelemetryReporter(
+            ownerScope: Scope.root("test-telemetry"),
             preferences: store,
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,

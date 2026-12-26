@@ -6,6 +6,7 @@ import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.cache.CacheStore
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -268,6 +269,8 @@ class SubscriptionUsageStore(
                         }
                         bumpVersionLocked()
                     }
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (_: Throwable) {
                     if (!isCurrent()) return
                     synchronized(lock) {
@@ -319,6 +322,8 @@ class SubscriptionUsageStore(
                 )
                 bumpVersionLocked()
             }
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: Throwable) {
             if (!isCurrent()) return
             synchronized(lock) {

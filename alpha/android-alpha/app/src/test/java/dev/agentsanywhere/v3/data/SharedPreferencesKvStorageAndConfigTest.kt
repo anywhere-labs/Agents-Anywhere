@@ -36,11 +36,14 @@ class SharedPreferencesKvStorageAndConfigTest {
 
     private class FakeSharedPreferences(
         initial: Map<String, Any?> = emptyMap(),
+        sharedBacking: ConcurrentHashMap<String, Any>? = null,
     ) : SharedPreferences {
-        private val store = ConcurrentHashMap<String, Any>()
+        private val store = sharedBacking ?: ConcurrentHashMap<String, Any>()
 
         init {
-            for ((k, v) in initial) if (v != null) store[k] = v
+            if (sharedBacking == null) {
+                for ((k, v) in initial) if (v != null) store[k] = v
+            }
         }
 
         override fun getAll(): MutableMap<String, *> = HashMap(store)
@@ -293,5 +296,55 @@ class SharedPreferencesKvStorageAndConfigTest {
         assertEquals("", drafts2.load("conv:dev1:ses1"))
 
         scope2.dispose()
+    }
+
+    @Test
+    fun multiProcessColdStartNotificationPrefsParityWithMainProcessCanonicalWrites() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sharedDiskMap = ConcurrentHashMap<String, Any>()
+
+        // Process 1 (Main App): writes all 9 notification preferences via LocalConfigService.
+        val mainPrefs = FakeSharedPreferences(sharedBacking = sharedDiskMap)
+        val mainScope = Scope.root("main-process", dispatcher = dispatcher)
+        val mainConfig = LocalConfigService(
+            storage = SharedPreferencesKvStorage(mainPrefs, ioDispatcher = dispatcher),
+            appScope = mainScope,
+            migrations = AndroidConfigMigrations.all(),
+            ioDispatcher = dispatcher,
+        ).also { it.hydrate() }
+
+        val acctScopeKey = "https://cloud.example::u-cold"
+        val acctScope = mainScope.fork("account:u-cold", dispatcher = dispatcher)
+        val acctConfig = mainConfig.bindAccountScope(acctScopeKey, acctScope)
+
+        val expected = NotificationPreferences(
+            pushEnabled = false,
+            notifyOnApproval = false,
+            notifyOnQuestion = true,
+            questionSoundEnabled = false,
+            notifyOnComplete = false,
+            notifyOnError = true,
+            notifySound = false,
+            onlyWhenBackground = true,
+            notifySharedActivity = true,
+        )
+        NotificationPrefsStore.save(acctConfig, expected)
+        mainConfig.flush()
+
+        // Process 2 (Independent cold receiver e.g. AAJPushMessageReceiver): opens a brand-new
+        // SharedPreferences view over the same backing map without creating any Scope.root.
+        val coldReceiverPrefs = FakeSharedPreferences(sharedBacking = sharedDiskMap)
+        val coldLoadedForAccount = NotificationPrefsStore.load(coldReceiverPrefs, accountScope = acctScopeKey)
+        assertEquals(expected, coldLoadedForAccount)
+
+        // Different account sees device prefs intact and account-scoped shared_activity defaulted to false.
+        val coldLoadedOtherAccount = NotificationPrefsStore.load(coldReceiverPrefs, accountScope = "https://cloud.example::u-other")
+        assertEquals(expected.copy(notifySharedActivity = false), coldLoadedOtherAccount)
+
+        // Latest fallback without explicit accountScope still mirrors the last written shared_activity flag.
+        val coldLoadedLatest = NotificationPrefsStore.load(coldReceiverPrefs)
+        assertEquals(expected, coldLoadedLatest)
+
+        mainScope.dispose()
     }
 }

@@ -6,16 +6,14 @@ import dev.agentsanywhere.v3.core.asObj
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.Base64Url
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.HttpRequest
 import dev.agentsanywhere.v3.core.services.HttpService
 import dev.agentsanywhere.v3.core.str
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
@@ -106,8 +104,8 @@ class AttachmentTransferService(
     private val tunnels: DeviceTunnelPool?,
     private val httpService: HttpService,
     private val clock: ClockService,
+    private val ownerScope: Scope,
     private val inlineMaxBytes: Int = DEFAULT_INLINE_MAX_BYTES,
-    private val progressScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val progressIntervalMs: Long = ThrottledDriveProgressReporter.DEFAULT_INTERVAL_MS,
     private val chunkSizeBytes: Int = HttpService.DEFAULT_UPLOAD_CHUNK_SIZE_BYTES,
     private val onProgressError: (Throwable) -> Unit = {},
@@ -117,6 +115,7 @@ class AttachmentTransferService(
         tunnels: DeviceTunnelPool,
         httpService: HttpService,
         clock: ClockService,
+        ownerScope: Scope = tunnels.ownerScope,
         inlineMaxBytes: Int = DEFAULT_INLINE_MAX_BYTES,
         onProgressError: (Throwable) -> Unit = {},
     ) : this(
@@ -126,6 +125,7 @@ class AttachmentTransferService(
         tunnels = tunnels,
         httpService = httpService,
         clock = clock,
+        ownerScope = ownerScope,
         inlineMaxBytes = inlineMaxBytes,
         onProgressError = onProgressError,
     )
@@ -327,7 +327,7 @@ class AttachmentTransferService(
     private fun newProgressReporter(fileId: String, totalBytes: Long): ThrottledDriveProgressReporter =
         ThrottledDriveProgressReporter(
             totalBytes = totalBytes,
-            scope = progressScope,
+            scope = ownerScope.coroutineScope,
             clock = clock,
             intervalMs = progressIntervalMs,
             onError = onProgressError,
@@ -389,6 +389,7 @@ class AttachmentTransferService(
             ),
             chunkSizeBytes = chunkSizeBytes,
             onBytesSent = { sent, _ -> onBytesWritten(sent) },
+            scope = ownerScope,
         )
         if (!resp.isSuccessful) {
             throw ControlHttpException(

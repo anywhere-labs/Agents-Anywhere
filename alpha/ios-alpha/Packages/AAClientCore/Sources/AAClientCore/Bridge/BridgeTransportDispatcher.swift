@@ -147,7 +147,7 @@ public final class BridgeTransportDispatcher: BridgeTransportDomain, @unchecked 
                     payload: payload
                 )
                 return AsyncThrowingStream { continuation in
-                    let pump = Task {
+                    let pump = try? bridgeScope.launch {
                         do {
                             for try await item in stream {
                                 if Task.isCancelled { break }
@@ -158,8 +158,12 @@ public final class BridgeTransportDispatcher: BridgeTransportDomain, @unchecked 
                             continuation.finish(throwing: error)
                         }
                     }
+                    if pump == nil {
+                        continuation.finish(throwing: CancellationError())
+                        return
+                    }
                     continuation.onTermination = { _ in
-                        pump.cancel()
+                        pump?.cancel()
                     }
                 }
             },

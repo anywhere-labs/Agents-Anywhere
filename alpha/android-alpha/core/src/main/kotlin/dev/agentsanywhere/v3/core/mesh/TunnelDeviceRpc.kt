@@ -14,14 +14,13 @@
  */
 package dev.agentsanywhere.v3.core.mesh
 
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.PairingException
 import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.DuplexCall
 import io.github.t4wefan.meshcall.MeshCallRpc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonElement
@@ -30,8 +29,10 @@ public class TunnelDeviceRpc(
     private val pool: DeviceTunnelPool,
     public val deviceId: String,
     private val defaultOptions: CallOptions = CallOptions.DEFAULT,
-    override val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val ownerScope: Scope = pool.connectScope,
 ) : MeshCallRpc {
+    override val scope: CoroutineScope
+        get() = ownerScope.coroutineScope
 
     override suspend fun unary(
         service: String,
@@ -124,7 +125,7 @@ public class TunnelDeviceRpc(
             pool = pool,
             deviceId = deviceId,
             defaultOptions = defaultOptions.merge(options),
-            scope = scope,
+            ownerScope = ownerScope,
         )
 
     private fun resolveOptions(callOptions: CallOptions): CallOptions {

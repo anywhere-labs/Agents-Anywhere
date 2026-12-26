@@ -202,6 +202,7 @@ class TelemetryReporterTest {
             anonIdProvider = { anonIds.getOrRotate(it) },
             httpService = mockHttp,
             clock = fakeClock,
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("telemetry-test"),
             channelProvider = { resolveTelemetryChannel(AppChannelConfig.current.channel, "3.0.0") },
             platform = "android",
             appVersionProvider = { "3.0.0" },
@@ -314,6 +315,7 @@ class TelemetryReporterTest {
             anonIdProvider = { anonIds.getOrRotate(it) },
             httpService = mockHttp,
             clock = fakeClock,
+            ownerScope = dev.agentsanywhere.v3.core.scope.Scope.root("telemetry-channel-test"),
             channelProvider = { resolveTelemetryChannel(AppChannelConfig.current.channel, "3.0.0-beta.11") },
             appVersionProvider = { "3.0.0-beta.11" },
             osVersionProvider = { "Android 16" },
@@ -343,6 +345,7 @@ class TelemetryReporterTest {
         val anonIds = RotatingAnonIdProvider(store)
         val fakeClock = FakeClockService(initialNowMs = Instant.parse("2026-12-19T12:00:00Z").toEpochMilli())
 
+        val telemetryScope = dev.agentsanywhere.v3.core.scope.Scope.root("telemetry-optout-test")
         // 1. User opt-out sends ZERO requests
         var enabled = false
         val optedOut = TelemetryReporter(
@@ -351,6 +354,7 @@ class TelemetryReporterTest {
             anonIdProvider = { anonIds.getOrRotate(it) },
             httpService = mockHttp,
             clock = fakeClock,
+            ownerScope = telemetryScope,
             envProvider = { emptyMap() },
             flushIntervalMs = 0L,
         )
@@ -366,6 +370,7 @@ class TelemetryReporterTest {
             anonIdProvider = { anonIds.getOrRotate(it) },
             httpService = mockHttp,
             clock = fakeClock,
+            ownerScope = telemetryScope,
             envProvider = { mapOf("DO_NOT_TRACK" to "1") },
             flushIntervalMs = 0L,
         )
@@ -382,6 +387,7 @@ class TelemetryReporterTest {
             anonIdProvider = { anonIds.getOrRotate(it) },
             httpService = mockHttp,
             clock = fakeClock,
+            ownerScope = telemetryScope,
             envProvider = { emptyMap() },
             flushIntervalMs = 0L,
         )
@@ -408,6 +414,7 @@ class TelemetryReporterTest {
             anonIdProvider = { "a".repeat(32) },
             httpService = offlineHttp,
             clock = fakeClock,
+            ownerScope = telemetryScope,
             envProvider = { emptyMap() },
             flushIntervalMs = 0L,
         )

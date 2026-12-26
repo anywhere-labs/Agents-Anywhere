@@ -492,26 +492,8 @@ public final class MockHttpService: HttpService, @unchecked Sendable {
         guard let scope else {
             return try await handler(req)
         }
-        let task = Task<HttpResponse, Error> {
+        return try await scope.runCancellable {
             try await handler(req)
-        }
-        let detachAbort = scope.onAbort {
-            task.cancel()
-        }
-        defer {
-            detachAbort()
-        }
-        do {
-            return try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        } catch {
-            if scope.isDisposed || Task.isCancelled {
-                throw CancellationError()
-            }
-            throw error
         }
     }
 
