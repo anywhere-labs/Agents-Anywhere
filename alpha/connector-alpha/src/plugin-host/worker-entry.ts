@@ -313,6 +313,7 @@ async function main(): Promise<void> {
     enablePlugin: (pluginId) => pluginLoader.enablePlugin(pluginId),
     disablePlugin: (pluginId) => pluginLoader.disablePlugin(pluginId),
     reloadPlugin: (pluginId) => pluginLoader.reloadPlugin(pluginId),
+    rescanPlugins: (opts) => pluginLoader.rescanUserPlugins(opts),
     probeAgent: (agentId, ctx) =>
       runWithAapErrors(() =>
         agentPlatform.probeAgent(agentId, {

@@ -1695,7 +1695,10 @@ export class DeviceService {
     }
     const probe = (async () => {
       try {
-        return await getOrchesSetupStatus(this.getOrchesInstallerOptionsFn?.());
+        return await getOrchesSetupStatus({
+          dataDir: this.dataDir,
+          ...(this.getOrchesInstallerOptionsFn?.() ?? {}),
+        });
       } catch (err) {
         throw toDeviceMeshCallError(err);
       }
@@ -1758,7 +1761,13 @@ export class DeviceService {
     this.assertOwnerWriteAllowed(ctx, "install_orches_skills");
     return this.runSerializedOrchesSetup(async () => {
       try {
-        return await installOrchesSkillsOnHost(this.getOrchesInstallerOptionsFn?.(), targets);
+        return await installOrchesSkillsOnHost(
+          {
+            dataDir: this.dataDir,
+            ...(this.getOrchesInstallerOptionsFn?.() ?? {}),
+          },
+          targets,
+        );
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("Unknown skill target")) {
           throw new MeshCallError("invalid_argument", err.message, {

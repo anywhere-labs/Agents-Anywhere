@@ -210,6 +210,10 @@ export interface PluginRuntimeHandlers {
   readonly enablePlugin: (pluginId: string) => Promise<PluginSummary>;
   readonly disablePlugin: (pluginId: string) => Promise<PluginSummary>;
   readonly reloadPlugin: (pluginId: string) => Promise<PluginSummary>;
+  readonly rescanPlugins?: (opts?: {
+    readonly reloadPluginId?: string;
+    readonly removePluginId?: string;
+  }) => Promise<readonly PluginSummary[]>;
   readonly probeAgent: (agentId: string, ctx: AgentProbeContext) => Promise<AgentProbeResult>;
   readonly resolveStartupTimeout?: (
     agentId: string,
@@ -402,6 +406,29 @@ export class PluginRuntimeService {
   })
   async reload_plugin(plugin_id: string, _ctx: RpcContext): Promise<PluginSummary> {
     return this._handlers.reloadPlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Rescan user plugin directories, mounting newly installed plugins and unloading removed ones.",
+    idempotent: true,
+    input: {
+      reload_plugin_id: z.string().min(1).optional(),
+      remove_plugin_id: z.string().min(1).optional(),
+    },
+    output: PluginRuntimeListOutputSchema,
+  })
+  async rescan_plugins(
+    reload_plugin_id: string | undefined,
+    remove_plugin_id: string | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ plugins: PluginSummary[] }> {
+    const plugins = this._handlers.rescanPlugins
+      ? await this._handlers.rescanPlugins({
+          ...(reload_plugin_id ? { reloadPluginId: reload_plugin_id } : {}),
+          ...(remove_plugin_id ? { removePluginId: remove_plugin_id } : {}),
+        })
+      : this._handlers.listPlugins();
+    return { plugins: [...plugins] };
   }
 
   @query({

@@ -180,7 +180,7 @@ export const COLLABORATOR_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<strin
       "watch",
     ]),
   ],
-  ["aa.v3.Agents", new Set(["list", "watch", "refresh_sessions"])],
+  ["aa.v3.Agents", new Set(["list", "watch", "refresh_sessions", "get_agent_icons"])],
   ["aa.v3.Terminals", new Set(["*"])],
   ["aa.v3.Previews", new Set(["list", "list_ports", "open", "update", "close", "watch"])],
 ]);

@@ -40,6 +40,7 @@ import type {
   DeviceProviderBindings,
   ModelProvider,
   NewAgent,
+  PluginHostStatus,
   ProviderInput,
   ProviderList,
   SubscriptionUsage,
@@ -50,11 +51,14 @@ import type {
 export async function listAgents(
   host: TunnelRpcHost,
   device: TunnelDeviceRef
-): Promise<{ agents: AgentEntry[] }> {
+): Promise<{ agents: AgentEntry[]; plugin_host?: PluginHostStatus }> {
   return host.withRefresh(device, async (mesh) => {
     const client = new AgentsClient(mesh, device.id)
     const res = await client.list()
-    return { agents: res.agents.map((a) => mapGeneratedAgentToEntry(a)) }
+    return {
+      agents: res.agents.map((a) => mapGeneratedAgentToEntry(a)),
+      ...(res.plugin_host ? { plugin_host: res.plugin_host } : {}),
+    }
   })
 }
 
@@ -77,10 +81,13 @@ export async function* watchAgents(
 export async function refreshAgents(
   host: TunnelRpcHost,
   device: TunnelDeviceRef
-): Promise<{ agents: AgentEntry[] }> {
+): Promise<{ agents: AgentEntry[]; plugin_host?: PluginHostStatus }> {
   return host.withRefresh(device, async (mesh) => {
     const res = await new AgentsClient(mesh, device.id).refresh_scan({ timeoutMs: 30_000 })
-    return { agents: res.agents.map((a) => mapGeneratedAgentToEntry(a)) }
+    return {
+      agents: res.agents.map((a) => mapGeneratedAgentToEntry(a)),
+      ...(res.plugin_host ? { plugin_host: res.plugin_host } : {}),
+    }
   })
 }
 

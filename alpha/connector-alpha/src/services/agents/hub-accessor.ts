@@ -102,6 +102,15 @@ export class AgentServiceHubAccessor {
     return this.ownFallbackBridge;
   }
 
+  /** Read Plugin Host snapshot without lazily booting an in-process Cordis bridge in stub-hub unit tests. */
+  peekHostSnapshot() {
+    if (this.externalBridge) return this.externalBridge.getHostSnapshot();
+    const peekFn = (this.hub as { peekPluginHostSnapshot?: () => ReturnType<PluginRuntimeBridge["getHostSnapshot"]> | null })
+      .peekPluginHostSnapshot;
+    if (typeof peekFn === "function") return peekFn.call(this.hub);
+    return this.ownFallbackBridge?.getHostSnapshot() ?? null;
+  }
+
   manifestOf(agentId: string): AgentPluginManifest | undefined {
     const fn = (this.hub as { manifestOf?: (id: string) => AgentPluginManifest | undefined }).manifestOf;
     if (typeof fn === "function") return fn.call(this.hub, agentId);

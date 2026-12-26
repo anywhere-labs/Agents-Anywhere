@@ -62,7 +62,7 @@ interface LoadedPluginRecord {
   reloadCounter: number;
 }
 
-function resolveContainedFile(pluginDir: string, relativeFile: string, label: string): string {
+export function resolveContainedFile(pluginDir: string, relativeFile: string, label: string): string {
   const root = path.resolve(pluginDir);
   const resolved = path.resolve(root, relativeFile);
   if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
@@ -79,7 +79,7 @@ function resolveContainedFile(pluginDir: string, relativeFile: string, label: st
   return realTarget;
 }
 
-function parsePluginManifest(pluginDir: string): PluginPackageManifest | null {
+export function parsePluginManifest(pluginDir: string): PluginPackageManifest | null {
   const standalonePath = path.join(pluginDir, "aa-plugin.json");
   const pkgPath = path.join(pluginDir, "package.json");
 
@@ -353,8 +353,181 @@ export class PluginLoaderService extends Service {
     rec.fiber = null;
     rec.reloadCounter += 1;
     rec.enabled = true;
+    this._disabledSet.delete(id);
+
+    if (rec.discovered.dir) {
+      try {
+        const refreshedManifest = parsePluginManifest(rec.discovered.dir);
+        if (!refreshedManifest) {
+          throw new Error(`Missing plugin manifest in ${rec.discovered.dir}`);
+        }
+        const entryPath = resolveContainedFile(rec.discovered.dir, refreshedManifest.entry, "entry");
+        const iconPath = refreshedManifest.icon
+          ? resolveContainedFile(rec.discovered.dir, refreshedManifest.icon, "icon")
+          : null;
+        const nextRec: LoadedPluginRecord = {
+          discovered: {
+            ...rec.discovered,
+            manifest: refreshedManifest,
+            entryPath,
+            iconPath,
+          },
+          enabled: true,
+          status: "disabled",
+          error: null,
+          fiber: null,
+          reloadCounter: rec.reloadCounter,
+        };
+        this._records.set(id, nextRec);
+        await this._mountRecord(nextRec);
+        return this._toSummary(nextRec);
+      } catch (err) {
+        rec.status = "error";
+        rec.error = err instanceof Error ? err.message : String(err);
+        return this._toSummary(rec);
+      }
+    }
+
     await this._mountRecord(rec);
     return this._toSummary(rec);
+  }
+
+  async rescanUserPlugins(options?: {
+    readonly reloadPluginId?: string;
+    readonly removePluginId?: string;
+  }): Promise<PluginSummary[]> {
+    const removeId = options?.removePluginId?.trim().toLowerCase();
+    if (removeId) {
+      const existing = this._records.get(removeId);
+      if (existing && existing.discovered.source === "user") {
+        await this.ctx.agentPlatform.stopAgentsForPlugin(removeId).catch(() => undefined);
+        await existing.fiber?.dispose().catch(() => undefined);
+        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+        this._records.delete(removeId);
+        this._disabledSet.delete(removeId);
+      }
+    }
+
+    const discovered = new Map<string, DiscoveredPlugin>();
+    const scanErrors = new Map<string, LoadedPluginRecord>();
+
+    for (const rootDir of this._config.userDirs ?? []) {
+      if (!rootDir || !existsSync(rootDir)) continue;
+      let entries: string[];
+      try {
+        entries = readdirSync(rootDir).sort();
+      } catch {
+        continue;
+      }
+      for (const name of entries) {
+        if (name.startsWith(".")) continue;
+        const candidateDir = path.join(rootDir, name);
+        let st;
+        try {
+          st = statSync(candidateDir);
+        } catch {
+          continue;
+        }
+        if (!st.isDirectory()) continue;
+
+        try {
+          const manifest = parsePluginManifest(candidateDir);
+          if (!manifest) continue;
+          const entryPath = resolveContainedFile(candidateDir, manifest.entry, "entry");
+          const iconPath = manifest.icon
+            ? resolveContainedFile(candidateDir, manifest.icon, "icon")
+            : null;
+          discovered.set(manifest.id, {
+            manifest,
+            dir: candidateDir,
+            entryPath,
+            iconPath,
+            source: "user",
+          });
+        } catch (err) {
+          const id = name.toLowerCase().replace(/[^a-z0-9._-]/g, "-") || "invalid-plugin";
+          scanErrors.set(id, {
+            discovered: {
+              manifest: {
+                id,
+                name,
+                version: "0.0.0",
+                apiVersion: PLUGIN_SDK_API_VERSION,
+                entry: "",
+              },
+              dir: candidateDir,
+              entryPath: "",
+              iconPath: null,
+              source: "user",
+            },
+            enabled: false,
+            status: "error",
+            error: err instanceof Error ? err.message : String(err),
+            fiber: null,
+            reloadCounter: 0,
+          });
+        }
+      }
+    }
+
+    // Dispose and remove any user plugins that disappeared from disk.
+    for (const [id, rec] of [...this._records.entries()]) {
+      if (rec.discovered.source !== "user") continue;
+      if (!discovered.has(id) && !scanErrors.has(id)) {
+        await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
+        await rec.fiber?.dispose().catch(() => undefined);
+        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+        this._records.delete(id);
+      }
+    }
+
+    // Record scan errors (unless a built-in plugin owns that ID).
+    for (const [id, errRec] of scanErrors.entries()) {
+      const existing = this._records.get(id);
+      if (existing && existing.discovered.source === "builtin") continue;
+      if (existing?.fiber) {
+        await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
+        await existing.fiber.dispose().catch(() => undefined);
+        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+      }
+      this._records.set(id, errRec);
+    }
+
+    const reloadId = options?.reloadPluginId?.trim().toLowerCase();
+    for (const [id, item] of discovered.entries()) {
+      const existing = this._records.get(id);
+      if (existing && existing.discovered.source === "builtin" && !this._config.allowBuiltinOverride) {
+        continue;
+      }
+      const blockedBySafeMode = this._config.safeMode === true;
+      const explicitlyDisabled = this._disabledSet.has(id);
+
+      if (existing && existing.discovered.source === "user" && id !== reloadId) {
+        continue;
+      }
+
+      const nextCounter = existing ? existing.reloadCounter + 1 : 0;
+      if (existing) {
+        await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
+        await existing.fiber?.dispose().catch(() => undefined);
+        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+      }
+
+      const rec: LoadedPluginRecord = {
+        discovered: item,
+        enabled: !blockedBySafeMode && !explicitlyDisabled,
+        status: "disabled",
+        error: blockedBySafeMode ? "Skipped in Safe Mode" : null,
+        fiber: null,
+        reloadCounter: nextCounter,
+      };
+      this._records.set(id, rec);
+      if (rec.enabled) {
+        await this._mountRecord(rec);
+      }
+    }
+
+    return this.listPlugins();
   }
 
   private async _mountRecord(rec: LoadedPluginRecord): Promise<void> {

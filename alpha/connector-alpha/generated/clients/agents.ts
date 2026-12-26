@@ -37,6 +37,8 @@ export interface AgentsListResponseAgentInfo {
   auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
+  icon_hash?: string;
+  capabilities?: AgentCapabilitiesSummary;
 }
 
 export interface AgentInstallMethod {
@@ -59,8 +61,22 @@ export interface AgentInstallJob {
   output?: string;
 }
 
+export interface AgentCapabilitiesSummary {
+  supports_config?: boolean;
+  supports_settings?: boolean;
+  supports_actions?: boolean;
+  supports_usage?: boolean;
+}
+
+export interface PluginHostStatus {
+  state: string;
+  safe_mode: boolean;
+  last_error: string | null;
+}
+
 export interface AgentsListResponse {
   agents: Array<AgentsListResponseAgentInfo>;
+  plugin_host?: PluginHostStatus;
 }
 
 export const AgentsListResponseSchema: JsonSchema = {
@@ -71,6 +87,9 @@ export const AgentsListResponseSchema: JsonSchema = {
       "items": {
         "$ref": "#/$defs/AgentInfo"
       }
+    },
+    "plugin_host": {
+      "$ref": "#/$defs/PluginHostStatus"
     }
   },
   "required": [
@@ -249,6 +268,12 @@ export const AgentsListResponseSchema: JsonSchema = {
         },
         "cc_switch_supported": {
           "type": "boolean"
+        },
+        "icon_hash": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/AgentCapabilitiesSummary"
         }
       },
       "required": [
@@ -392,6 +417,45 @@ export const AgentsListResponseSchema: JsonSchema = {
         "method",
         "state",
         "started_at"
+      ]
+    },
+    "AgentCapabilitiesSummary": {
+      "type": "object",
+      "properties": {
+        "supports_config": {
+          "type": "boolean"
+        },
+        "supports_settings": {
+          "type": "boolean"
+        },
+        "supports_actions": {
+          "type": "boolean"
+        },
+        "supports_usage": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PluginHostStatus": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "safe_mode": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "safe_mode",
+        "last_error"
       ]
     }
   }
@@ -602,6 +666,12 @@ export const AgentsEventSchema: JsonSchema = {
         },
         "cc_switch_supported": {
           "type": "boolean"
+        },
+        "icon_hash": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/AgentCapabilitiesSummary"
         }
       },
       "required": [
@@ -746,6 +816,23 @@ export const AgentsEventSchema: JsonSchema = {
         "state",
         "started_at"
       ]
+    },
+    "AgentCapabilitiesSummary": {
+      "type": "object",
+      "properties": {
+        "supports_config": {
+          "type": "boolean"
+        },
+        "supports_settings": {
+          "type": "boolean"
+        },
+        "supports_actions": {
+          "type": "boolean"
+        },
+        "supports_usage": {
+          "type": "boolean"
+        }
+      }
     }
   }
 };
@@ -797,6 +884,52 @@ export interface ProxySettings {
   no_proxy: string | null;
 }
 
+export interface PluginSettingField {
+  key: string;
+  type: "boolean" | "select" | "text" | "secret";
+  label: LocalizedString;
+  description?: LocalizedString;
+  defaultValue?: string | boolean | null;
+  options?: Array<PluginSettingOption>;
+  confirmPrompt?: LocalizedString;
+  restartRequired?: boolean;
+  platforms?: Array<"macos" | "linux" | "windows">;
+}
+
+export interface LocalizedString2 {
+  default: string;
+  i18n?: Record<string, string>;
+}
+
+export type LocalizedString = string | LocalizedString2;
+
+export interface PluginSettingOption {
+  value: string;
+  label: LocalizedString;
+}
+
+export interface PluginActionDescriptor {
+  id: string;
+  label: LocalizedString;
+  description?: LocalizedString;
+  destructive?: boolean;
+  confirmPrompt?: LocalizedString;
+  platforms?: Array<"macos" | "linux" | "windows">;
+}
+
+export interface PluginAddonStatus {
+  summary?: LocalizedString;
+  rows: Array<PluginStatusRow>;
+  actions?: Array<PluginActionDescriptor>;
+}
+
+export interface PluginStatusRow {
+  key: string;
+  label: LocalizedString;
+  value: LocalizedString;
+  tone?: "neutral" | "ok" | "warn" | "error";
+}
+
 export interface AgentSettings {
   agent_id: string;
   kind: "builtin" | "custom";
@@ -815,6 +948,11 @@ export interface AgentSettings {
   codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   proxy?: ProxySettings;
+  settings_schema?: Array<PluginSettingField>;
+  settings_values?: Record<string, unknown>;
+  configured_secret_keys?: Array<string>;
+  actions?: Array<PluginActionDescriptor>;
+  addon_status?: PluginAddonStatus | null;
   updated_at: string | null;
 }
 
@@ -920,6 +1058,41 @@ export const AgentSettingsSchema: JsonSchema = {
     "proxy": {
       "$ref": "#/$defs/ProxySettings"
     },
+    "settings_schema": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PluginSettingField"
+      }
+    },
+    "settings_values": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    },
+    "configured_secret_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PluginActionDescriptor"
+      }
+    },
+    "addon_status": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PluginAddonStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "updated_at": {
       "type": [
         "string",
@@ -973,6 +1146,192 @@ export const AgentSettingsSchema: JsonSchema = {
         "url",
         "no_proxy"
       ]
+    },
+    "PluginSettingField": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "boolean",
+            "select",
+            "text",
+            "secret"
+          ]
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "defaultValue": {
+          "type": [
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginSettingOption"
+          }
+        },
+        "confirmPrompt": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "restartRequired": {
+          "type": "boolean"
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux",
+              "windows"
+            ]
+          }
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "label"
+      ]
+    },
+    "LocalizedString": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "default": {
+              "type": "string"
+            },
+            "i18n": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "default"
+          ]
+        }
+      ]
+    },
+    "PluginSettingOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ]
+    },
+    "PluginActionDescriptor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "confirmPrompt": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux",
+              "windows"
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "PluginAddonStatus": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginStatusRow"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginActionDescriptor"
+          }
+        }
+      },
+      "required": [
+        "rows"
+      ]
+    },
+    "PluginStatusRow": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "value": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "ok",
+            "warn",
+            "error"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "value"
+      ]
     }
   }
 };
@@ -998,6 +1357,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   validate_command?: boolean;
   agy_transport?: "acp" | "native" | null;
   codex_desktop_bridge?: boolean | null;
+  settings?: Record<string, unknown>;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -1018,6 +1378,11 @@ export interface AgentSettingsResultAgentSettings {
   codex_desktop_bridge?: boolean;
   auto_title?: boolean;
   proxy?: ProxySettings;
+  settings_schema?: Array<PluginSettingField>;
+  settings_values?: Record<string, unknown>;
+  configured_secret_keys?: Array<string>;
+  actions?: Array<PluginActionDescriptor>;
+  addon_status?: PluginAddonStatus | null;
   updated_at: string | null;
 }
 
@@ -1148,6 +1513,41 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "proxy": {
           "$ref": "#/$defs/ProxySettings"
         },
+        "settings_schema": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginSettingField"
+          }
+        },
+        "settings_values": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {}
+        },
+        "configured_secret_keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginActionDescriptor"
+          }
+        },
+        "addon_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginAddonStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "updated_at": {
           "type": [
             "string",
@@ -1201,6 +1601,192 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "url",
         "no_proxy"
       ]
+    },
+    "PluginSettingField": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "boolean",
+            "select",
+            "text",
+            "secret"
+          ]
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "defaultValue": {
+          "type": [
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginSettingOption"
+          }
+        },
+        "confirmPrompt": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "restartRequired": {
+          "type": "boolean"
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux",
+              "windows"
+            ]
+          }
+        }
+      },
+      "required": [
+        "key",
+        "type",
+        "label"
+      ]
+    },
+    "LocalizedString": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "default": {
+              "type": "string"
+            },
+            "i18n": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "default"
+          ]
+        }
+      ]
+    },
+    "PluginSettingOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ]
+    },
+    "PluginActionDescriptor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "confirmPrompt": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux",
+              "windows"
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "PluginAddonStatus": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginStatusRow"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginActionDescriptor"
+          }
+        }
+      },
+      "required": [
+        "rows"
+      ]
+    },
+    "PluginStatusRow": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "value": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "ok",
+            "warn",
+            "error"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "value"
+      ]
     }
   }
 };
@@ -1248,6 +1834,8 @@ export interface AgentInfo {
   auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
+  icon_hash?: string;
+  capabilities?: AgentCapabilitiesSummary;
 }
 
 export const AgentInfoSchema: JsonSchema = {
@@ -1422,6 +2010,12 @@ export const AgentInfoSchema: JsonSchema = {
     },
     "cc_switch_supported": {
       "type": "boolean"
+    },
+    "icon_hash": {
+      "type": "string"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/AgentCapabilitiesSummary"
     }
   },
   "required": [
@@ -1566,6 +2160,23 @@ export const AgentInfoSchema: JsonSchema = {
         "state",
         "started_at"
       ]
+    },
+    "AgentCapabilitiesSummary": {
+      "type": "object",
+      "properties": {
+        "supports_config": {
+          "type": "boolean"
+        },
+        "supports_settings": {
+          "type": "boolean"
+        },
+        "supports_actions": {
+          "type": "boolean"
+        },
+        "supports_usage": {
+          "type": "boolean"
+        }
+      }
     }
   }
 };
@@ -5439,6 +6050,519 @@ export const RestoreCodexDesktopConfigResultSchema: JsonSchema = {
   }
 };
 
+export interface AgentsServiceGetAgentIconsRequest {
+  agent_ids: Array<string>;
+}
+
+export interface AgentIconEntry {
+  icon_hash: string;
+  mark: AgentMark;
+}
+
+export interface AgentMarkShapesItem {
+  d: string;
+  evenOdd?: true;
+  stroke?: number;
+  opacity?: number;
+}
+
+export interface AgentMark {
+  viewBox: string;
+  shapes: Array<string | AgentMarkShapesItem>;
+}
+
+export interface GetAgentIconsResponse {
+  icons: Record<string, AgentIconEntry>;
+}
+
+export const GetAgentIconsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "icons": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/AgentIconEntry"
+      }
+    }
+  },
+  "required": [
+    "icons"
+  ],
+  "$defs": {
+    "AgentIconEntry": {
+      "type": "object",
+      "properties": {
+        "icon_hash": {
+          "type": "string"
+        },
+        "mark": {
+          "$ref": "#/$defs/AgentMark"
+        }
+      },
+      "required": [
+        "icon_hash",
+        "mark"
+      ]
+    },
+    "AgentMark": {
+      "type": "object",
+      "properties": {
+        "viewBox": {
+          "type": "string"
+        },
+        "shapes": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "d": {
+                    "type": "string"
+                  },
+                  "evenOdd": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "stroke": {
+                    "type": "number"
+                  },
+                  "opacity": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "d"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "viewBox",
+        "shapes"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceInvokeAgentActionRequest {
+  agent_id: string;
+  action_id: string;
+  input?: Record<string, unknown>;
+}
+
+export interface PluginActionResult {
+  ok: boolean;
+  message?: LocalizedString;
+  status?: PluginAddonStatus;
+  restart_required?: boolean;
+  data?: Record<string, unknown>;
+}
+
+export const PluginActionResultSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "message": {
+      "$ref": "#/$defs/LocalizedString"
+    },
+    "status": {
+      "$ref": "#/$defs/PluginAddonStatus"
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "data": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "$defs": {
+    "LocalizedString": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "default": {
+              "type": "string"
+            },
+            "i18n": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "default"
+          ]
+        }
+      ]
+    },
+    "PluginAddonStatus": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginStatusRow"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PluginActionDescriptor"
+          }
+        }
+      },
+      "required": [
+        "rows"
+      ]
+    },
+    "PluginStatusRow": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "value": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "tone": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "ok",
+            "warn",
+            "error"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "value"
+      ]
+    },
+    "PluginActionDescriptor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "confirmPrompt": {
+          "$ref": "#/$defs/LocalizedString"
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux",
+              "windows"
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceListPluginsRequest {
+}
+
+export interface AgentPluginSummary {
+  id: string;
+  name: string;
+  version: string;
+  source: "builtin" | "user";
+  enabled: boolean;
+  status: "loaded" | "disabled" | "error";
+  error?: string | null;
+}
+
+export interface ListPluginsResponse {
+  plugins: Array<AgentPluginSummary>;
+  plugin_host: PluginHostStatus;
+}
+
+export const ListPluginsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "plugins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentPluginSummary"
+      }
+    },
+    "plugin_host": {
+      "$ref": "#/$defs/PluginHostStatus"
+    }
+  },
+  "required": [
+    "plugins",
+    "plugin_host"
+  ],
+  "$defs": {
+    "AgentPluginSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "user"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "loaded",
+            "disabled",
+            "error"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "source",
+        "enabled",
+        "status"
+      ]
+    },
+    "PluginHostStatus": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "safe_mode": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "safe_mode",
+        "last_error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceInstallPluginRequest {
+  source_path?: string;
+  archive_base64?: string;
+  filename?: string;
+  overwrite?: boolean;
+}
+
+export interface PluginMutationResponse {
+  plugin: AgentPluginSummary;
+}
+
+export const PluginMutationResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "plugin": {
+      "$ref": "#/$defs/AgentPluginSummary"
+    }
+  },
+  "required": [
+    "plugin"
+  ],
+  "$defs": {
+    "AgentPluginSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "user"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "loaded",
+            "disabled",
+            "error"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "version",
+        "source",
+        "enabled",
+        "status"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceUninstallPluginRequest {
+  plugin_id: string;
+}
+
+export interface UninstallPluginResponse {
+  removed: boolean;
+}
+
+export const UninstallPluginResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "removed"
+  ]
+};
+
+export interface AgentsServiceEnablePluginRequest {
+  plugin_id: string;
+}
+
+export interface AgentsServiceDisablePluginRequest {
+  plugin_id: string;
+}
+
+export interface AgentsServiceReloadPluginRequest {
+  plugin_id: string;
+}
+
+export interface AgentsServiceExitSafeModeRequest {
+}
+
+export interface ExitSafeModeResponse {
+  plugin_host: PluginHostStatus;
+}
+
+export const ExitSafeModeResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "plugin_host": {
+      "$ref": "#/$defs/PluginHostStatus"
+    }
+  },
+  "required": [
+    "plugin_host"
+  ],
+  "$defs": {
+    "PluginHostStatus": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "safe_mode": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "safe_mode",
+        "last_error"
+      ]
+    }
+  }
+};
+
 /**
  * Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.
  */
@@ -5513,7 +6637,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.
+   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, declarative plugin settings (write-only secrets omitted), actions, and addon status.
    */
   public get_settings(
     agent_id: string,
@@ -5530,7 +6654,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings including declarative plugin settings (secret fields are write-only; null clears). Launch-affecting changes mark restart_required or restart when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -5547,6 +6671,7 @@ export class AgentsClient {
     validate_command?: boolean,
     agy_transport?: "acp" | "native" | null,
     codex_desktop_bridge?: boolean | null,
+    settings?: Record<string, unknown>,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -5567,6 +6692,7 @@ export class AgentsClient {
         validate_command: validate_command,
         agy_transport: agy_transport,
         codex_desktop_bridge: codex_desktop_bridge,
+        settings: settings,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -6188,6 +7314,163 @@ export class AgentsClient {
       "restore_codex_desktop_config",
       {},
       { idempotent: true, ...options, instance: this.#instance, responseSchema: RestoreCodexDesktopConfigResultSchema },
+    );
+  }
+
+  /**
+   * Fetch compiled monochrome vector icons (AgentMark JSON) for up to 64 agents on demand.
+   */
+  public get_agent_icons(
+    agent_ids: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<GetAgentIconsResponse> {
+    return this.rpc.unary<AgentsServiceGetAgentIconsRequest, GetAgentIconsResponse>(
+      "aa.v3.Agents",
+      "get_agent_icons",
+      {
+        agent_ids: agent_ids,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: GetAgentIconsResponseSchema },
+    );
+  }
+
+  /**
+   * Invoke a declared plugin maintenance or integration action for an agent (owner-only).
+   */
+  public invoke_agent_action(
+    agent_id: string,
+    action_id: string,
+    input?: Record<string, unknown>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<PluginActionResult> {
+    return this.rpc.unary<AgentsServiceInvokeAgentActionRequest, PluginActionResult>(
+      "aa.v3.Agents",
+      "invoke_agent_action",
+      {
+        agent_id: agent_id,
+        action_id: action_id,
+        input: input,
+      },
+      { ...options, instance: this.#instance, responseSchema: PluginActionResultSchema },
+    );
+  }
+
+  /**
+   * List all built-in and third-party Agent plugins together with Plugin Host health and Safe Mode state (owner-only).
+   */
+  public list_plugins(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ListPluginsResponse> {
+    return this.rpc.unary<AgentsServiceListPluginsRequest, ListPluginsResponse>(
+      "aa.v3.Agents",
+      "list_plugins",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ListPluginsResponseSchema },
+    );
+  }
+
+  /**
+   * Install a validated third-party Agent plugin from a local directory/archive path or base64 .tgz upload (owner-only).
+   */
+  public install_plugin(
+    source_path?: string,
+    archive_base64?: string,
+    filename?: string,
+    overwrite?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<PluginMutationResponse> {
+    return this.rpc.unary<AgentsServiceInstallPluginRequest, PluginMutationResponse>(
+      "aa.v3.Agents",
+      "install_plugin",
+      {
+        source_path: source_path,
+        archive_base64: archive_base64,
+        filename: filename,
+        overwrite: overwrite,
+      },
+      { ...options, instance: this.#instance, responseSchema: PluginMutationResponseSchema },
+    );
+  }
+
+  /**
+   * Uninstall a third-party Agent plugin and stop its agents (refuses built-in plugins; owner-only).
+   */
+  public uninstall_plugin(
+    plugin_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<UninstallPluginResponse> {
+    return this.rpc.unary<AgentsServiceUninstallPluginRequest, UninstallPluginResponse>(
+      "aa.v3.Agents",
+      "uninstall_plugin",
+      {
+        plugin_id: plugin_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: UninstallPluginResponseSchema },
+    );
+  }
+
+  /**
+   * Enable a plugin and persist its enabled state across Plugin Host restarts (owner-only).
+   */
+  public enable_plugin(
+    plugin_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<PluginMutationResponse> {
+    return this.rpc.unary<AgentsServiceEnablePluginRequest, PluginMutationResponse>(
+      "aa.v3.Agents",
+      "enable_plugin",
+      {
+        plugin_id: plugin_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: PluginMutationResponseSchema },
+    );
+  }
+
+  /**
+   * Disable a plugin, stop its agents, and persist its disabled state across Plugin Host restarts (owner-only).
+   */
+  public disable_plugin(
+    plugin_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<PluginMutationResponse> {
+    return this.rpc.unary<AgentsServiceDisablePluginRequest, PluginMutationResponse>(
+      "aa.v3.Agents",
+      "disable_plugin",
+      {
+        plugin_id: plugin_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: PluginMutationResponseSchema },
+    );
+  }
+
+  /**
+   * Hot-reload a plugin and refresh the dynamic Agent catalog (owner-only).
+   */
+  public reload_plugin(
+    plugin_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<PluginMutationResponse> {
+    return this.rpc.unary<AgentsServiceReloadPluginRequest, PluginMutationResponse>(
+      "aa.v3.Agents",
+      "reload_plugin",
+      {
+        plugin_id: plugin_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: PluginMutationResponseSchema },
+    );
+  }
+
+  /**
+   * Reset Plugin Host crash counters, exit Safe Mode, and reload user plugins (owner-only).
+   */
+  public exit_safe_mode(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ExitSafeModeResponse> {
+    return this.rpc.unary<AgentsServiceExitSafeModeRequest, ExitSafeModeResponse>(
+      "aa.v3.Agents",
+      "exit_safe_mode",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ExitSafeModeResponseSchema },
     );
   }
 }

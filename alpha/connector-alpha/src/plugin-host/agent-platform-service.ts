@@ -287,6 +287,9 @@ export class AgentPlatformService extends Service {
             (definition.configDriver ? definition.configDriver.supportedFormats.length > 0 : false)),
         supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(definition.mcpDriver),
         supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(definition.usage),
+        supportsActions:
+          rawManifest.capabilities?.supportsActions ??
+          Boolean(definition.actions || (rawManifest.actions?.length ?? 0) > 0),
         ...(definition.configDriver
           ? {
               supportedApiFormats: definition.configDriver.supportedFormats,

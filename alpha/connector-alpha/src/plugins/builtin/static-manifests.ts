@@ -6,7 +6,7 @@
  * `cordis`, `@anywhere-labs/aap-adapter-*`, or any `*-plugin.ts` runtime into lightweight bundles.
  */
 
-import type { AgentPluginManifest } from "../../plugin-sdk/index.js";
+import { validateAgentMark, type AgentPluginManifest } from "../../plugin-sdk/index.js";
 import { getAgentConfigDriver } from "../../runtime/agent-config/index.js";
 import {
   AGENT_CATALOG,
@@ -58,6 +58,7 @@ export function manifestFromCatalogAgent(entry: CatalogAgent): AgentPluginManife
   const ccCaps = ccApp ? providerCapabilitiesForApp(ccApp) : undefined;
   const skillTargets = STATIC_SKILL_TARGETS[entry.id];
   const mark = BUILTIN_AGENT_MARKS[entry.id];
+  const compiledMark = mark ? validateAgentMark(mark) : null;
 
   return {
     id: entry.id,
@@ -65,7 +66,7 @@ export function manifestFromCatalogAgent(entry: CatalogAgent): AgentPluginManife
     website: entry.website,
     protocol: entry.protocol,
     platforms: [...platforms],
-    ...(mark ? { icon: mark } : {}),
+    ...(compiledMark ? { icon: compiledMark.mark, iconHash: compiledMark.hash } : {}),
     programs: entry.programs,
     ...(entry.serverPrograms ? { serverPrograms: entry.serverPrograms } : {}),
     ...(entry.folders ? { folders: entry.folders } : {}),

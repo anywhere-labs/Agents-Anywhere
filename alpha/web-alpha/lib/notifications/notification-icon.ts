@@ -1,5 +1,6 @@
-import { AGENT_MARKS, type AgentMark } from "@/components/workbench/agent-marks"
+import type { AgentMark } from "@/components/workbench/agent-marks"
 import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
+import { resolveAgentMark } from "@/lib/workbench/agent-icon-store"
 
 /**
  * Exact hex values matching `--series-1..8` in `app/globals.css` (dark-surface high-contrast values)
@@ -38,20 +39,7 @@ const dataUrlCache = new Map<string, string>()
 
 export function resolveAgentMarkForNotification(agent?: string | null): AgentMark | undefined {
   if (!agent) return undefined
-  const id = agent.trim().toLowerCase()
-  if (!id) return undefined
-  if (Object.hasOwn(AGENT_MARKS, id)) return AGENT_MARKS[id]
-  if (id.startsWith("claude")) return AGENT_MARKS.claude
-  if (id.startsWith("codebuddy") || id === "cbc") return AGENT_MARKS.codebuddy
-  if (id.startsWith("codex")) return AGENT_MARKS.codex
-  if (id.startsWith("antigravity") || id === "agy") return AGENT_MARKS.antigravity
-  if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return AGENT_MARKS.dsh
-  if (id.startsWith("minimax") || id === "mcode") return AGENT_MARKS.minimax
-  if (id.startsWith("omp") || id === "oh-my-pi" || id === "ohmypi") return AGENT_MARKS.omp
-  if (id.startsWith("qoder")) return AGENT_MARKS.qoder
-  if (id.startsWith("workbuddy") || id === "wb") return AGENT_MARKS.workbuddy
-  if (id.startsWith("pi-")) return AGENT_MARKS.pi
-  return undefined
+  return resolveAgentMark(agent)
 }
 
 export function resolveNotificationDeviceColorHex(

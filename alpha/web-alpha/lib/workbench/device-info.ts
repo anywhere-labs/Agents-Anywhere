@@ -31,6 +31,7 @@ import type {
   DriveQuotaView,
 } from "@/lib/types/v3"
 import { isInstalled } from "@/lib/workbench/agents"
+import { agentIconStore } from "@/lib/workbench/agent-icon-store"
 import type { TemporarySessionContext } from "@/lib/workbench/tree"
 
 export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
@@ -297,9 +298,24 @@ class DeviceInfoCache {
   syncAgentInfos(
     manager: DeviceTunnelManager,
     deviceId: string,
-    infos: readonly AgentsListResponseAgentInfo[]
+    infos: readonly AgentsListResponseAgentInfo[],
+    deviceRef?: TunnelDevice | null
   ) {
     const current = this.get(manager, deviceId)
+    const tunnelRef: TunnelDevice = deviceRef ?? {
+      id: deviceId,
+      mode_hint: current.status?.mode ?? current.settings?.mode ?? "normal",
+      presence: "online",
+    }
+    agentIconStore.registerAgents(
+      deviceId,
+      infos.map((a) => ({
+        id: a.agent_id,
+        name: a.name,
+        ...(a.icon_hash ? { iconHash: a.icon_hash } : {}),
+      })),
+      async (ids) => (await manager.getAgentIcons(tunnelRef, ids)).icons
+    )
     if (!current.status) return
     const nextRuntimes = infos
       .filter((a) => a.installed && a.enabled)
@@ -337,8 +353,27 @@ class DeviceInfoCache {
   }
 
   /** Keep cached `status.runtimes` and `status.agent_scratch_dirs` synchronized with authoritative `aa.v3.Agents` entries. */
-  syncAgentEntries(manager: DeviceTunnelManager, deviceId: string, entries: readonly AgentEntry[]) {
+  syncAgentEntries(
+    manager: DeviceTunnelManager,
+    deviceId: string,
+    entries: readonly AgentEntry[],
+    deviceRef?: TunnelDevice | null
+  ) {
     const current = this.get(manager, deviceId)
+    const tunnelRef: TunnelDevice = deviceRef ?? {
+      id: deviceId,
+      mode_hint: current.status?.mode ?? current.settings?.mode ?? "normal",
+      presence: "online",
+    }
+    agentIconStore.registerAgents(
+      deviceId,
+      entries.map((e) => ({
+        id: e.id,
+        name: e.name,
+        ...(e.icon_hash ? { iconHash: e.icon_hash } : {}),
+      })),
+      async (ids) => (await manager.getAgentIcons(tunnelRef, ids)).icons
+    )
     if (!current.status) return
     const nextRuntimes = entries
       .filter((e) => isInstalled(e) && e.enabled)

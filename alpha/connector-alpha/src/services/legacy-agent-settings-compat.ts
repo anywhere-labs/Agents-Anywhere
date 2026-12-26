@@ -58,7 +58,11 @@ export function buildEffectivePluginSettings(
   return out;
 }
 
-export function mergeLegacySettingsPatch(existing: AgentConfigRecord | null, patch: LegacyAgentSettingsPatch) {
+export function mergeLegacySettingsPatch(
+  existing: AgentConfigRecord | null,
+  patch: LegacyAgentSettingsPatch,
+  genericSettings?: Readonly<Record<string, unknown>>,
+) {
   const nextSettings: Record<string, unknown> = { ...(existing?.settings ?? {}) };
   const runtimeSettingsDelta: Record<string, unknown> = {};
   const setOrDelete = (key: string, value: unknown) => {
@@ -71,14 +75,24 @@ export function mergeLegacySettingsPatch(existing: AgentConfigRecord | null, pat
   setOrDelete("agy_transport", patch.agy_transport);
   setOrDelete("codex_desktop_bridge", patch.codex_desktop_bridge);
   setOrDelete("auto_title", patch.auto_title);
+  const g = genericSettings ?? {};
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(g, k);
+  const agyAppDataDir = patch.agy_app_data_dir !== undefined ? patch.agy_app_data_dir
+    : has("agy_app_data_dir") ? (g.agy_app_data_dir === "antigravity" || g.agy_app_data_dir === "antigravity-cli" ? g.agy_app_data_dir : null) : undefined;
+  const agyTransport = patch.agy_transport !== undefined ? patch.agy_transport
+    : has("agy_transport") ? (g.agy_transport === "acp" || g.agy_transport === "native" ? g.agy_transport : null) : undefined;
+  const codexDesktopBridge = patch.codex_desktop_bridge !== undefined ? patch.codex_desktop_bridge
+    : has("codex_desktop_bridge") ? (typeof g.codex_desktop_bridge === "boolean" ? g.codex_desktop_bridge : null) : undefined;
+  const autoTitle = patch.auto_title !== undefined ? patch.auto_title
+    : has("auto_title") ? (typeof g.auto_title === "boolean" ? g.auto_title : null) : undefined;
   const settingsPatch: Partial<Omit<AgentConfigRecord, "agentId" | "updatedAt">> = {
-    ...(patch.agy_app_data_dir !== undefined ? { agyAppDataDir: patch.agy_app_data_dir } : {}),
-    ...(patch.agy_transport !== undefined ? { agyTransport: patch.agy_transport } : {}),
-    ...(patch.codex_desktop_bridge !== undefined ? { codexDesktopBridge: patch.codex_desktop_bridge } : {}),
-    ...(patch.auto_title !== undefined ? { autoTitle: patch.auto_title } : {}),
+    ...(agyAppDataDir !== undefined ? { agyAppDataDir } : {}),
+    ...(agyTransport !== undefined ? { agyTransport } : {}),
+    ...(codexDesktopBridge !== undefined ? { codexDesktopBridge } : {}),
+    ...(autoTitle !== undefined ? { autoTitle } : {}),
     ...(Object.keys(runtimeSettingsDelta).length > 0 ? { settings: nextSettings } : {}),
   };
-  return { settingsPatch, runtimeSettingsDelta };
+  return { settingsPatch, runtimeSettingsDelta, nextSettings };
 }
 
 export function projectLegacyWireSettings(
@@ -89,10 +103,8 @@ export function projectLegacyWireSettings(
     agentId === "antigravity" ? (s.agy_app_data_dir === "antigravity" ? "antigravity" : "antigravity-cli") : null;
   const agyTransport = agentId === "antigravity" ? resolveTransportFromEnv(env, s.agy_transport) : undefined;
   const codexDesktopBridge = agentId === "codex" ? s.codex_desktop_bridge === true : undefined;
-  const autoTitle =
-    manifest?.defaultAutoTitle !== undefined
-      ? (typeof s.auto_title === "boolean" ? s.auto_title : manifest.defaultAutoTitle)
-      : undefined;
+  const autoTitle = manifest?.defaultAutoTitle !== undefined
+    ? (typeof s.auto_title === "boolean" ? s.auto_title : manifest.defaultAutoTitle) : undefined;
   return {
     agy_app_data_dir: agyAppDataDir,
     ...(agyTransport !== undefined ? { agy_transport: agyTransport } : {}),
@@ -101,21 +113,16 @@ export function projectLegacyWireSettings(
   };
 }
 
-export function projectLegacyLaunchSpecFields(agentId: string, settings: Record<string, unknown>): {
-  agyAppDataDir?: AgyAppDataDir;
-  agyTransport?: AgyTransport;
-  codexDesktopBridge?: boolean;
-} {
-  const dir = agentId === "antigravity" && (settings.agy_app_data_dir === "antigravity" || settings.agy_app_data_dir === "antigravity-cli") ? settings.agy_app_data_dir : undefined;
-  const tr = agentId === "antigravity" && (settings.agy_transport === "acp" || settings.agy_transport === "native") ? settings.agy_transport : undefined;
+export function projectLegacyLaunchSpecFields(
+  agentId: string, settings: Record<string, unknown>,
+): { agyAppDataDir?: AgyAppDataDir; agyTransport?: AgyTransport; codexDesktopBridge?: boolean } {
+  const dir: AgyAppDataDir | undefined = agentId === "antigravity" && (settings.agy_app_data_dir === "antigravity" || settings.agy_app_data_dir === "antigravity-cli") ? settings.agy_app_data_dir : undefined;
+  const tr: AgyTransport | undefined = agentId === "antigravity" && (settings.agy_transport === "acp" || settings.agy_transport === "native") ? settings.agy_transport : undefined;
   const bridge = agentId === "codex" && settings.codex_desktop_bridge === true ? true : undefined;
   return { ...(dir ? { agyAppDataDir: dir } : {}), ...(tr ? { agyTransport: tr } : {}), ...(bridge ? { codexDesktopBridge: true } : {}) };
 }
 
-export function applyLegacyLiveSettingsToProcess(
-  processHandle: { setCreateAppDataDir(dir: string): boolean },
-  settingsDelta: Record<string, unknown>,
-): void {
+export function applyLegacyLiveSettingsToProcess(processHandle: { setCreateAppDataDir(dir: string): boolean }, settingsDelta: Record<string, unknown>): void {
   if (!Object.prototype.hasOwnProperty.call(settingsDelta, "agy_app_data_dir")) return;
   processHandle.setCreateAppDataDir(settingsDelta.agy_app_data_dir === "antigravity" ? "antigravity" : "antigravity-cli");
 }
@@ -129,9 +136,7 @@ export interface LegacyIntegrationDispatchCtx {
 export async function forwardLegacyDesktopStatus(ctx: LegacyIntegrationDispatchCtx, agentId: string) {
   if (agentId !== "antigravity" && agentId !== "codex") return { agent_id: agentId, antigravity: null, codex: null };
   const addon = await ctx.bridge.getAddonStatus(agentId, { env: ctx.getEnv(agentId), settings: ctx.getSettings(agentId) });
-  return agentId === "antigravity"
-    ? { agent_id: agentId, antigravity: addon?.raw ?? null, codex: null }
-    : { agent_id: agentId, antigravity: null, codex: addon?.raw ?? null };
+  return agentId === "antigravity" ? { agent_id: agentId, antigravity: addon?.raw ?? null, codex: null } : { agent_id: agentId, antigravity: null, codex: addon?.raw ?? null };
 }
 export async function forwardLegacyDesktopAction<T>(
   ctx: LegacyIntegrationDispatchCtx,

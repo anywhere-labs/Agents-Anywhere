@@ -11,7 +11,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { mapGeneratedAgentToEntry, mapGeneratedInstallJob, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
-import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
+import type { AgentEntry, DeviceRecord, PluginHostStatus } from "@/lib/types/v3"
 import { isInstalling, installNews, type InstallNews } from "@/lib/workbench/agents"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
@@ -25,6 +25,7 @@ interface CachedDeviceAgents {
   deviceId: string
   managed: boolean
   entries: AgentEntry[]
+  pluginHost?: PluginHostStatus | null
 }
 
 /**
@@ -97,6 +98,8 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
         }
       : { cc_switch: undefined }),
     usage: info.usage_supported || undefined,
+    ...(info.icon_hash ? { icon_hash: info.icon_hash } : {}),
+    ...(info.capabilities ? { capabilities: { ...info.capabilities } } : {}),
   }
 }
 
@@ -107,6 +110,8 @@ export interface DeviceAgentsState {
   managed: boolean
   /** Error message when listing agents failed (e.g. tunnel open deadline exceeded). */
   error: string | null
+  /** Plugin Host status & Safe Mode flag (owner-only; `null` for collaborators or older Connectors). */
+  pluginHost: PluginHostStatus | null
   entryOf: (id: string) => AgentEntry | null
   load: () => Promise<void>
   /** Have the device look for installed agents again, wherever they were put. */
@@ -161,12 +166,12 @@ export function useDeviceAgents({
     try {
       const res = await tunnelManager.listAgents(device)
       setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
-      setList({ deviceId: device.id, managed: true, entries: res.agents })
+      setList({ deviceId: device.id, managed: true, entries: res.agents, pluginHost: res.plugin_host ?? null })
     } catch (err) {
       const info = inspectRpcError(err)
       if (info.code === "method_not_found") {
         setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
-        setList({ deviceId: device.id, managed: false, entries: [] })
+        setList({ deviceId: device.id, managed: false, entries: [], pluginHost: null })
       } else {
         setErrorState({ deviceId: device.id, message: info.message })
       }
@@ -178,7 +183,7 @@ export function useDeviceAgents({
     try {
       const res = await tunnelManager.refreshAgents(device)
       setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
-      setList({ deviceId: device.id, managed: true, entries: res.agents })
+      setList({ deviceId: device.id, managed: true, entries: res.agents, pluginHost: res.plugin_host ?? null })
     } catch {
       // An older Connector just lists its agents.
       await load()
@@ -248,7 +253,7 @@ export function useDeviceAgents({
         .then((res) => {
           if (!alive) return
           setErrorState((prev) => (prev?.deviceId === device.id ? null : prev))
-          setList({ deviceId: device.id, managed: true, entries: res.agents })
+          setList({ deviceId: device.id, managed: true, entries: res.agents, pluginHost: res.plugin_host ?? null })
         })
         .catch((err) => {
           if (!alive) return
@@ -279,8 +284,8 @@ export function useDeviceAgents({
   // Keep `deviceInfoCache.status.runtimes` in sync with authoritative agent entries without firing a racy pre-RPC reload.
   useEffect(() => {
     if (!current?.managed || !tunnelManager) return
-    deviceInfoCache.syncAgentEntries(tunnelManager, deviceId, current.entries)
-  }, [current, deviceId, tunnelManager])
+    deviceInfoCache.syncAgentEntries(tunnelManager, deviceId, current.entries, device)
+  }, [current, device, deviceId, tunnelManager])
 
   const put = useCallback(
     (entry: AgentEntry) =>
@@ -306,6 +311,7 @@ export function useDeviceAgents({
       entries: current?.entries ?? null,
       managed: current?.managed ?? true,
       error: currentError,
+      pluginHost: current?.pluginHost ?? null,
       entryOf: (id: string) => current?.entries.find((e) => e.id === id) ?? null,
       load,
       search,

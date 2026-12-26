@@ -34,6 +34,7 @@ import { Switch } from "@/components/ui/switch"
 import { AgentDesktopIntegrationCard } from "@/components/workbench/agent-desktop-integration-card"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentModels } from "@/components/workbench/agent-models"
+import { AgentPluginFacetsPanel, normalizeDevicePlatform } from "@/components/workbench/agent-plugin-facets-panel"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { AgentUpdateGuidance } from "@/components/workbench/agent-update-guidance"
 import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench/env-editor"
@@ -572,7 +573,16 @@ function AgentSettingsBody({
   }
 
   const signInMethods = entry?.sign_in ?? []
-  const supportsModelGateway = isNativeConfigurableAgent(agent.id) || Boolean(entry?.cc_switch)
+  const supportsModelGateway =
+    Boolean(entry?.capabilities?.supports_config) ||
+    isNativeConfigurableAgent(agent.id) ||
+    Boolean(entry?.cc_switch)
+  const hasDeclarativeSettings = Boolean(loadedSettings?.settings_schema && loadedSettings.settings_schema.length > 0)
+  const hasDeclarativeAddon =
+    loadedSettings?.addon_status !== undefined || Boolean(loadedSettings?.actions && loadedSettings.actions.length > 0)
+  const hasDeclarativeFacets = hasDeclarativeSettings || hasDeclarativeAddon
+  const schemaHasAutoTitle = Boolean(loadedSettings?.settings_schema?.some((f) => f.key === "auto_title"))
+  const devicePlatform = normalizeDevicePlatform(deviceInfoCache.get(tunnelManager, device?.id).status?.platform)
   const canSignIn = signInMethods.length > 0 || Boolean(authStatus?.can_sign_in) || supportsModelGateway
   const canSignOut = Boolean(authStatus?.can_sign_out && authStatus.status === "authenticated")
   const authHint =
@@ -695,7 +705,7 @@ function AgentSettingsBody({
                         aria-label={t("agent.enabled")}
                       />
                     </Row>
-                    {typeof autoTitle === "boolean" && (
+                    {typeof autoTitle === "boolean" && !schemaHasAutoTitle && (
                       <Row label={t("agent.autoTitle")} hint={t("agent.autoTitleHint")}>
                         <Switch
                           checked={autoTitle}
@@ -957,7 +967,34 @@ function AgentSettingsBody({
                   )}
                 </Group>
               )}
-              {managed && entry && (agent.id === "antigravity" || agent.id === "codex") && (
+              {managed && entry && hasDeclarativeFacets && (
+                <AgentPluginFacetsPanel
+                  agentId={agent.id}
+                  device={device}
+                  tunnelManager={tunnelManager}
+                  online={online}
+                  platform={devicePlatform}
+                  settingsSchema={loadedSettings?.settings_schema}
+                  settingsValues={loadedSettings?.settings_values}
+                  configuredSecretKeys={loadedSettings?.configured_secret_keys}
+                  actions={loadedSettings?.actions}
+                  addonStatus={loadedSettings?.addon_status}
+                  onSaveSettings={async (patch) => {
+                    const res = await update({ settings: patch })
+                    if (!res) return null
+                    return { restartRequired: Boolean(res.entry.restart_required) }
+                  }}
+                  onRefreshStatus={async () => {
+                    if (!tunnelManager || !device) return
+                    const fresh = await tunnelManager.getAgentSettings(device, agent.id).catch(() => null)
+                    if (fresh) setLoadedSettings(fresh)
+                  }}
+                  onAddonStatusChange={(nextStatus) =>
+                    setLoadedSettings((prev) => (prev ? { ...prev, addon_status: nextStatus } : prev))
+                  }
+                />
+              )}
+              {managed && entry && !hasDeclarativeFacets && !loadingSettings && (agent.id === "antigravity" || agent.id === "codex") && (
                 <AgentDesktopIntegrationCard
                   agentId={agent.id}
                   tunnelManager={tunnelManager}
@@ -967,7 +1004,7 @@ function AgentSettingsBody({
                   onUpdate={update}
                 />
               )}
-              {managed && entry && agent.id === "antigravity" && (
+              {managed && entry && !hasDeclarativeFacets && !loadingSettings && agent.id === "antigravity" && (
                 <Group
                   title={t("agent.agyStorageDir")}
                   description={t("agent.agyStorageDirDesc")}

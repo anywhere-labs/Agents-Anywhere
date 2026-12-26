@@ -82,6 +82,7 @@ export class ConnectorRpcServicesService extends Service {
       hub,
       stateDb,
       cacheDb,
+      dataDir: config.dataDir,
       pluginBridge: hub.pluginBridge,
       agentConfig: ctx.agentConfig.engine,
       resolveCaller,
@@ -139,7 +140,7 @@ export class ConnectorRpcServicesService extends Service {
       onDriveUploadProgress: (event) => ctx.hostLifecycle.reportDriveUploadProgress(event),
       lanPeers: ctx.pairing.lanPeers,
       getLanEndpoints: () => ctx.hostLifecycle.advertisedLanEndpoints(),
-      getOrchesInstallerOptions: () => ({ channel: config.channel }),
+      getOrchesInstallerOptions: () => ({ channel: config.channel, dataDir: config.dataDir }),
       ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
     });
     this.deviceService = device;

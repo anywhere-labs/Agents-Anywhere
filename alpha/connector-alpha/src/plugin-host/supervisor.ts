@@ -73,6 +73,7 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 6_000;
 export const PLUGIN_KV_MAX_KEYS = 64;
 export const PLUGIN_KV_MAX_TOTAL_BYTES = 256 * 1024;
+export const DISABLED_PLUGINS_KV_KEY = "disabled_plugin_ids";
 
 function resolveDefaultWorkerEntryScript(): string {
   const envOverride = process.env.AA_PLUGIN_HOST_ENTRY?.trim();
@@ -167,6 +168,8 @@ export class PluginHostSupervisor {
   private _coreServing: RunningServer | null = null;
   private readonly _client: PluginRuntimeClient;
   private readonly _fallbackKv = new Map<string, string>();
+  private readonly _disabledPluginIds = new Set<string>();
+  private readonly _userPluginDirs: readonly string[];
   private readonly _onAgentExitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
   private _child: ChildProcess | null = null;
   private _restartTimer: NodeJS.Timeout | null = null;
@@ -190,7 +193,38 @@ export class PluginHostSupervisor {
     this._startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     this._shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this._safeMode = options.initialSafeMode === true;
+    this._userPluginDirs = options.userPluginDirs ?? [path.join(options.dataDir, "plugins")];
+    for (const id of options.disabledPluginIds ?? []) {
+      const normalized = id.trim().toLowerCase();
+      if (normalized) this._disabledPluginIds.add(normalized);
+    }
+    const persistedDisabled = options.stateDb?.getKv<unknown>(DISABLED_PLUGINS_KV_KEY);
+    if (Array.isArray(persistedDisabled)) {
+      for (const id of persistedDisabled) {
+        if (typeof id === "string" && id.trim()) {
+          this._disabledPluginIds.add(id.trim().toLowerCase());
+        }
+      }
+    }
     this._client = new PluginRuntimeClient(() => this._requireCoreMesh(), options.instanceId);
+  }
+
+  getDisabledPluginIds(): string[] {
+    return [...this._disabledPluginIds].sort();
+  }
+
+  setPluginDisabled(pluginId: string, disabled: boolean): void {
+    const id = pluginId.trim().toLowerCase();
+    if (!id) return;
+    if (disabled) this._disabledPluginIds.add(id);
+    else this._disabledPluginIds.delete(id);
+    if (this._options.stateDb) {
+      this._options.stateDb.setKv(DISABLED_PLUGINS_KV_KEY, this.getDisabledPluginIds());
+    }
+  }
+
+  async exitSafeMode(): Promise<PluginHostSnapshot> {
+    return this.restart({ safeMode: false });
   }
 
   get client(): PluginRuntimeClient {
@@ -425,8 +459,8 @@ export class PluginHostSupervisor {
       data_dir: this._options.dataDir,
       load_default_builtins: this._options.loadDefaultBuiltins ?? false,
       ...(this._options.builtinPluginDirs ? { builtin_plugin_dirs: this._options.builtinPluginDirs } : {}),
-      ...(this._options.userPluginDirs ? { user_plugin_dirs: this._options.userPluginDirs } : {}),
-      ...(this._options.disabledPluginIds ? { disabled_plugin_ids: this._options.disabledPluginIds } : {}),
+      user_plugin_dirs: this._userPluginDirs,
+      disabled_plugin_ids: this.getDisabledPluginIds(),
       ...(this._options.allowBuiltinOverride !== undefined
         ? { allow_builtin_override: this._options.allowBuiltinOverride }
         : {}),

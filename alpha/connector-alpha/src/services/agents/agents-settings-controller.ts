@@ -9,6 +9,7 @@
 
 import { MeshCallError, type z } from "meshcall";
 
+import { isCollaboratorCaller, type CallerIdentity } from "../../common/caller.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import {
   DEFAULT_PROXY_CONFIG,
@@ -18,6 +19,13 @@ import {
 } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import type { ProxySettingsInputSchema } from "../../common/proxy-schemas.js";
+import {
+  validateAgentMark,
+  type LocalizedString,
+  type PluginActionDescriptor,
+  type PluginAddonStatus,
+  type PluginSettingField,
+} from "../../plugin-sdk/index.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import type { AgyAppDataDir, AgyTransport, StateDb } from "../../storage/state-db.js";
 import type { AgentConfigEngine } from "../../runtime/agent-config/index.js";
@@ -39,6 +47,119 @@ import type { AgentsInstallJobsController } from "./agents-install-jobs.js";
 import type { AgentsProviderController } from "./agents-provider-controller.js";
 import type { AgentServiceHubAccessor } from "./hub-accessor.js";
 import { invalid, toMeshError } from "./schemas.js";
+
+const MAX_SETTING_STRING_LENGTH = 4096;
+
+function toWireLocalized(value: LocalizedString): string | { default: string; i18n?: Record<string, string> } {
+  if (typeof value === "string") return value;
+  return {
+    default: value.default,
+    ...(value.i18n ? { i18n: { ...value.i18n } } : {}),
+  };
+}
+
+function toWireAction(action: PluginActionDescriptor) {
+  return {
+    id: action.id,
+    label: toWireLocalized(action.label),
+    ...(action.description !== undefined ? { description: toWireLocalized(action.description) } : {}),
+    ...(action.destructive !== undefined ? { destructive: action.destructive } : {}),
+    ...(action.confirmPrompt !== undefined ? { confirmPrompt: toWireLocalized(action.confirmPrompt) } : {}),
+    ...(action.platforms ? { platforms: [...action.platforms] } : {}),
+  };
+}
+
+function toWireSettingField(field: PluginSettingField) {
+  return {
+    key: field.key,
+    type: field.type,
+    label: toWireLocalized(field.label),
+    ...(field.description !== undefined ? { description: toWireLocalized(field.description) } : {}),
+    ...(field.defaultValue !== undefined ? { defaultValue: field.defaultValue } : {}),
+    ...(field.options
+      ? { options: field.options.map((o) => ({ value: o.value, label: toWireLocalized(o.label) })) }
+      : {}),
+    ...(field.confirmPrompt !== undefined ? { confirmPrompt: toWireLocalized(field.confirmPrompt) } : {}),
+    ...(field.restartRequired !== undefined ? { restartRequired: field.restartRequired } : {}),
+    ...(field.platforms ? { platforms: [...field.platforms] } : {}),
+  };
+}
+
+function toWireAddonStatus(addon: PluginAddonStatus | null | undefined) {
+  if (!addon) return null;
+  return {
+    ...(addon.summary !== undefined ? { summary: toWireLocalized(addon.summary) } : {}),
+    rows: addon.rows.map((row) => ({
+      key: row.key,
+      label: toWireLocalized(row.label),
+      value: toWireLocalized(row.value),
+      ...(row.tone !== undefined ? { tone: row.tone } : {}),
+    })),
+    ...(addon.actions ? { actions: addon.actions.map(toWireAction) } : {}),
+  };
+}
+
+function validateGenericSettingsPatch(
+  agentId: string,
+  schema: readonly PluginSettingField[] | undefined,
+  rawSettings: Record<string, unknown>,
+): Record<string, unknown> {
+  const entries = Object.entries(rawSettings);
+  if (entries.length === 0) return {};
+  const schemaByKey = new Map((schema ?? []).map((f) => [f.key, f]));
+  const validated: Record<string, unknown> = {};
+
+  for (const [key, rawValue] of entries) {
+    const field = schemaByKey.get(key);
+    if (!field) {
+      throw invalid(`Setting "${key}" is not declared by ${agentId}`, "unknown_setting_key");
+    }
+    if (rawValue === undefined) continue;
+    if (rawValue === null) {
+      validated[key] = null;
+      continue;
+    }
+    switch (field.type) {
+      case "boolean":
+        if (typeof rawValue !== "boolean") {
+          throw invalid(`Setting "${key}" must be a boolean`, "invalid_setting_value");
+        }
+        validated[key] = rawValue;
+        break;
+      case "select":
+        if (typeof rawValue !== "string" || rawValue.length > MAX_SETTING_STRING_LENGTH) {
+          throw invalid(`Setting "${key}" must be a valid option string`, "invalid_setting_value");
+        }
+        if (!(field.options ?? []).some((opt) => opt.value === rawValue)) {
+          throw invalid(`Setting "${key}" must be one of the declared options`, "invalid_setting_value");
+        }
+        validated[key] = rawValue;
+        break;
+      case "text":
+        if (typeof rawValue !== "string" || rawValue.length > MAX_SETTING_STRING_LENGTH) {
+          throw invalid(
+            `Setting "${key}" must be a string of at most ${MAX_SETTING_STRING_LENGTH} characters`,
+            "invalid_setting_value",
+          );
+        }
+        validated[key] = rawValue;
+        break;
+      case "secret":
+        if (typeof rawValue !== "string" || rawValue.length > MAX_SETTING_STRING_LENGTH) {
+          throw invalid(
+            `Secret setting "${key}" must be a string of at most ${MAX_SETTING_STRING_LENGTH} characters or null`,
+            "invalid_setting_value",
+          );
+        }
+        // Empty string preserves existing secret rather than silently clearing or storing "".
+        if (rawValue.length > 0) {
+          validated[key] = rawValue;
+        }
+        break;
+    }
+  }
+  return validated;
+}
 
 function isAbsoluteOrHomeProgramPath(raw: string): boolean {
   if (raw.startsWith("/")) return true;
@@ -136,6 +257,24 @@ export class AgentsSettingsController {
       ? { agy_app_data_dir: null }
       : projectLegacyWireSettings(agentId, manifest, config, this.hubAccess.effectiveAgentEnv(agentId));
 
+    let iconHash = manifest?.iconHash;
+    if (!iconHash && manifest?.icon) {
+      try {
+        iconHash = validateAgentMark(manifest.icon).hash;
+      } catch {
+        iconHash = undefined;
+      }
+    }
+    const supportsConfig = Boolean(
+      manifest?.capabilities?.supportsModelConfig ||
+      this.providers.providerCapabilitiesFor(agentId) !== null,
+    );
+    const supportsSettings = Boolean((manifest?.settingsSchema?.length ?? 0) > 0);
+    const supportsActions = Boolean(
+      manifest?.capabilities?.supportsActions || (manifest?.actions?.length ?? 0) > 0,
+    );
+    const supportsUsage = this.hubAccess.supportsUsage(agentId);
+
     return {
       ...runtime,
       provider_id: currentProviderId,
@@ -152,12 +291,19 @@ export class AgentsSettingsController {
       scratch_dirs: this.hubAccess.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hubAccess.defaultScratchDirs(agentId),
       ...legacyWire,
-      usage_supported: this.hubAccess.supportsUsage(agentId),
+      usage_supported: supportsUsage,
       cc_switch_supported: this.providers.providerCapabilitiesFor(agentId) !== null,
+      ...(iconHash ? { icon_hash: iconHash } : {}),
+      capabilities: {
+        supports_config: supportsConfig,
+        supports_settings: supportsSettings,
+        supports_actions: supportsActions,
+        supports_usage: supportsUsage,
+      },
     };
   }
 
-  settingsOf(agentId: string) {
+  async settingsOf(agentId: string, opts: { includeAddonStatus?: boolean } = {}) {
     const custom = this.customAgent(agentId);
     if (custom) {
       return {
@@ -187,6 +333,42 @@ export class AgentsSettingsController {
       config,
       this.hubAccess.effectiveAgentEnv(agentId),
     );
+    const effectiveSettings = this.hubAccess.effectivePluginSettings(agentId);
+    const schema = manifest?.settingsSchema ?? [];
+    const settingsValues: Record<string, unknown> = {};
+    const configuredSecretKeys: string[] = [];
+    for (const field of schema) {
+      const val = effectiveSettings[field.key];
+      if (field.type === "secret") {
+        // Strict write-only redline: never return secret values.
+        if (typeof val === "string" && val.length > 0) {
+          configuredSecretKeys.push(field.key);
+        }
+        continue;
+      }
+      if (val !== undefined) {
+        settingsValues[field.key] = val;
+      } else if (field.defaultValue !== undefined) {
+        settingsValues[field.key] = field.defaultValue;
+      }
+    }
+    configuredSecretKeys.sort();
+
+    const actions = manifest?.actions && manifest.actions.length > 0 ? manifest.actions.map(toWireAction) : undefined;
+    const hasAddonActions = Boolean(manifest?.capabilities?.supportsActions || actions);
+    let addonStatus: ReturnType<typeof toWireAddonStatus> | undefined = undefined;
+    if (opts.includeAddonStatus !== false && hasAddonActions && this.hubAccess.peekHostSnapshot() !== null) {
+      try {
+        const env = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
+        const rawAddon = await this.hubAccess
+          .getBridge()
+          .getAddonStatus(agentId, { env, settings: effectiveSettings });
+        addonStatus = toWireAddonStatus(rawAddon);
+      } catch {
+        addonStatus = null;
+      }
+    }
+
     return {
       agent_id: agentId,
       kind: "builtin" as const,
@@ -202,11 +384,20 @@ export class AgentsSettingsController {
       default_scratch_dirs: this.hubAccess.defaultScratchDirs(agentId),
       ...legacyWire,
       proxy: proxyConfigToWire(this.hubAccess.effectiveProxy(agentId)),
+      ...(schema.length > 0
+        ? {
+            settings_schema: schema.map(toWireSettingField),
+            settings_values: settingsValues,
+            configured_secret_keys: configuredSecretKeys,
+          }
+        : {}),
+      ...(actions ? { actions } : {}),
+      ...(addonStatus !== undefined ? { addon_status: addonStatus } : {}),
       updated_at: config?.updatedAt ?? null,
     };
   }
 
-  async list(force: boolean) {
+  async list(force: boolean, caller?: CallerIdentity) {
     const scan = await this.hub.scan(force);
     const ids = this.hubAccess.knownAgentIds();
     const ccApps = [
@@ -224,7 +415,20 @@ export class AgentsSettingsController {
         // Keep runtime values if CC Switch DB is temporarily unreadable.
       }
     }
-    return { agents: ids.map((id) => this.infoOf(id, scan, ccProviderIds)) };
+    const includePluginHost = !isCollaboratorCaller(caller);
+    const hostSnap = includePluginHost ? this.hubAccess.peekHostSnapshot() : null;
+    return {
+      agents: ids.map((id) => this.infoOf(id, scan, ccProviderIds)),
+      ...(hostSnap
+        ? {
+            plugin_host: {
+              state: hostSnap.state,
+              safe_mode: hostSnap.safeMode,
+              last_error: hostSnap.lastError,
+            },
+          }
+        : {}),
+    };
   }
 
   async updateSettings(input: {
@@ -242,6 +446,7 @@ export class AgentsSettingsController {
     validate_command?: boolean | undefined;
     agy_transport?: AgyTransport | null | undefined;
     codex_desktop_bridge?: boolean | null | undefined;
+    settings?: Record<string, unknown> | undefined;
   }) {
     const {
       agent_id,
@@ -258,10 +463,14 @@ export class AgentsSettingsController {
       validate_command,
       agy_transport,
       codex_desktop_bridge,
+      settings,
     } = input;
 
     const custom = this.customAgent(agent_id);
     const manifest = this.hubAccess.manifestOf(agent_id);
+    const validatedGenericSettings = settings
+      ? validateGenericSettingsPatch(agent_id, custom ? undefined : manifest?.settingsSchema, settings)
+      : {};
 
     let normalizedCommand: string | null | undefined = command;
     if (validate_command === true && typeof command === "string") {
@@ -352,13 +561,24 @@ export class AgentsSettingsController {
         }
       } else {
         const existing = this.stateDb.getAgentConfig(agent_id);
-        const mergedLegacy = mergeLegacySettingsPatch(existing, {
-          agy_app_data_dir,
-          agy_transport,
-          codex_desktop_bridge,
-          auto_title,
-        });
-        runtimeSettingsDelta = mergedLegacy.runtimeSettingsDelta;
+        const mergedLegacy = mergeLegacySettingsPatch(
+          existing,
+          {
+            agy_app_data_dir,
+            agy_transport,
+            codex_desktop_bridge,
+            auto_title,
+          },
+          validatedGenericSettings,
+        );
+        const nextSettings: Record<string, unknown> = { ...mergedLegacy.nextSettings };
+        runtimeSettingsDelta = { ...mergedLegacy.runtimeSettingsDelta };
+        for (const [k, v] of Object.entries(validatedGenericSettings)) {
+          if (v === null) delete nextSettings[k];
+          else nextSettings[k] = v;
+          runtimeSettingsDelta[k] = v;
+        }
+        const hasAnySettingsChange = Object.keys(runtimeSettingsDelta).length > 0;
         this.stateDb.upsertAgentConfig(agent_id, {
           ...(normalizedCommand !== undefined ? { command: normalizedCommand } : {}),
           ...(args !== undefined ? { args } : {}),
@@ -366,6 +586,7 @@ export class AgentsSettingsController {
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
           ...mergedLegacy.settingsPatch,
+          ...(hasAnySettingsChange ? { settings: nextSettings } : {}),
         });
       }
 
@@ -408,7 +629,7 @@ export class AgentsSettingsController {
       if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
-      return { settings: this.settingsOf(agent_id), ...outcome };
+      return { settings: await this.settingsOf(agent_id, { includeAddonStatus: true }), ...outcome };
     } catch (err) {
       throw toMeshError(err);
     }

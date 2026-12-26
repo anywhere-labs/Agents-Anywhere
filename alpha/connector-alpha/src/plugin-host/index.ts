@@ -4,6 +4,7 @@ export * from "./agent-platform-service.js";
 export * from "./bridge.js";
 export * from "./client.js";
 export * from "./module-hook.js";
+export * from "./plugin-installer.js";
 export * from "./plugin-loader.js";
 export * from "./protocol.js";
 export * from "./schemas.js";

@@ -1,36 +1,36 @@
 "use client"
 
-// Each agent's own mark (`agent-marks.ts`), in one colour (currentColor) so it sits with the other icons; an agent
-// without one (added by hand) gets its initial in a rounded square.
+// Each agent's monochrome vector mark (`agent-icon-store.ts` dynamic cache + `agent-marks.ts` built-ins),
+// rendered in `currentColor` so it adapts to dark/light themes; an unknown agent falls back to its initial
+// in a rounded square.
+import { useEffect, useSyncExternalStore } from "react"
 import type * as React from "react"
 
-import { AGENT_MARKS, type AgentMark } from "@/components/workbench/agent-marks"
 import { cn } from "@/lib/utils"
+import { agentIconStore, resolveAgentMark } from "@/lib/workbench/agent-icon-store"
 
-function markFor(agent: string): AgentMark | undefined {
-  const id = agent.toLowerCase()
-  if (Object.hasOwn(AGENT_MARKS, id)) return AGENT_MARKS[id]
-  // Other ways the same agents are named in a Connector's own list.
-  if (id.startsWith("claude")) return AGENT_MARKS.claude
-  if (id.startsWith("codebuddy") || id === "cbc") return AGENT_MARKS.codebuddy
-  if (id.startsWith("codex")) return AGENT_MARKS.codex
-  if (id.startsWith("antigravity") || id === "agy") return AGENT_MARKS.antigravity
-  if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return AGENT_MARKS.dsh
-  if (id.startsWith("minimax") || id === "mcode") return AGENT_MARKS.minimax
-  if (id.startsWith("omp") || id === "oh-my-pi" || id === "ohmypi") return AGENT_MARKS.omp
-  if (id.startsWith("qoder")) return AGENT_MARKS.qoder
-  if (id.startsWith("workbuddy") || id === "wb") return AGENT_MARKS.workbuddy
-  if (id.startsWith("pi-")) return AGENT_MARKS.pi
-  return undefined
-}
+const getServerIconSnapshot = () => 0
 
 export function AgentIcon({
   agent,
   name,
+  iconHash,
+  deviceId,
   className,
   ...props
-}: { agent: string; name?: string } & Omit<React.SVGProps<SVGSVGElement>, "name">) {
-  const mark = markFor(agent)
+}: {
+  agent: string
+  name?: string
+  iconHash?: string
+  deviceId?: string
+} & Omit<React.SVGProps<SVGSVGElement>, "name">) {
+  // Subscribe to dynamic icon arrivals with a constant `0` server snapshot (0 SSR hydration warnings).
+  useSyncExternalStore(agentIconStore.subscribe, agentIconStore.getSnapshot, getServerIconSnapshot)
+  useEffect(() => {
+    void agentIconStore.hydrateFromIdb()
+  }, [])
+
+  const mark = resolveAgentMark(agent, iconHash, deviceId)
   if (mark) {
     return (
       <svg
@@ -51,7 +51,13 @@ export function AgentIcon({
               fillRule={shape.evenOdd ? "evenodd" : undefined}
               opacity={shape.opacity}
               {...(shape.stroke
-                ? { fill: "none", stroke: "currentColor", strokeWidth: shape.stroke, strokeLinecap: "round" as const, strokeLinejoin: "round" as const }
+                ? {
+                    fill: "none",
+                    stroke: "currentColor",
+                    strokeWidth: shape.stroke,
+                    strokeLinecap: "round" as const,
+                    strokeLinejoin: "round" as const,
+                  }
                 : {})}
             />
           )

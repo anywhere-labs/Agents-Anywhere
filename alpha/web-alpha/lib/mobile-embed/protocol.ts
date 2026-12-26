@@ -81,7 +81,7 @@ export interface BridgeTheme {
 
 export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "orches" | "panel" | "providers"
 
-export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption" | "sharing" | "hidden"
+export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption" | "sharing" | "plugins" | "hidden"
 
 export interface BridgeRoute {
   kind: BridgeRouteKind

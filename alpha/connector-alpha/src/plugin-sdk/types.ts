@@ -112,6 +112,7 @@ export interface AgentPluginCapabilities {
   readonly supportsModelConfig?: boolean;
   readonly supportsMcp?: boolean;
   readonly supportsUsage?: boolean;
+  readonly supportsActions?: boolean;
   readonly supportedApiFormats?: readonly ProviderApiFormat[];
   readonly defaultApiFormat?: ProviderApiFormat | null;
   readonly supportsMultiModel?: boolean;

@@ -64,7 +64,8 @@
     "aa.v3.Agents": [
       "list",
       "watch",
-      "refresh_sessions"
+      "refresh_sessions",
+      "get_agent_icons"
     ],
     "aa.v3.Terminals": [
       "*"
@@ -110,7 +111,15 @@
       "update",
       "set_config",
       "sign_out",
-      "subscription_usage"
+      "subscription_usage",
+      "invoke_agent_action",
+      "list_plugins",
+      "install_plugin",
+      "uninstall_plugin",
+      "enable_plugin",
+      "disable_plugin",
+      "reload_plugin",
+      "exit_safe_mode"
     ]
   }
 }

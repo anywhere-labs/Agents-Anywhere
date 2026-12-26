@@ -5,7 +5,7 @@
 // it is opened (or nothing is installed yet): each opens its install dialog, and one being installed stays in sight.
 // "+" adds an agent of one's own.
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowRightIcon, ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
+import { AlertTriangleIcon, ArrowRightIcon, ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -64,6 +64,7 @@ export function DeviceAgents({
   hideSectionHeader = false,
   onRefresh,
   onOpenTerminal,
+  onOpenPlugins,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
@@ -85,6 +86,7 @@ export function DeviceAgents({
   hideSectionHeader?: boolean
   onRefresh: () => void
   onOpenTerminal?: () => void
+  onOpenPlugins?: () => void
 }) {
   const { t } = useI18n()
   const [unfolded, setUnfolded] = useState<boolean | null>(defaultUnfolded ? true : null)
@@ -93,6 +95,7 @@ export function DeviceAgents({
   const [installId, setInstallId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [restarting, setRestarting] = useState<string | null>(null)
+  const [exitingSafeMode, setExitingSafeMode] = useState(false)
   const [authByAgentId, setAuthByAgentId] = useState<Record<string, AgentAuthStatus>>({})
   const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
   const authProbedKeyRef = useRef<string>("")
@@ -238,8 +241,61 @@ export function DeviceAgents({
     }
   }
 
+  const handleExitSafeMode = async () => {
+    if (!tunnelManager || !device) return
+    setExitingSafeMode(true)
+    try {
+      await tunnelManager.exitSafeMode(device)
+      toast.success(t("plugins.safeModeExited"))
+      await state.load()
+      onRefresh()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExitingSafeMode(false)
+    }
+  }
+
   return (
     <section>
+      {state.pluginHost?.safe_mode && !readOnly && (
+        <div
+          role="alert"
+          data-slot="plugin-safe-mode-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-warning/10 px-4 py-3 text-sm"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-medium text-foreground">{t("plugins.safeModeBannerTitle")}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("plugins.safeModeBannerDesc")}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {onOpenPlugins && (
+              <Button type="button" size="sm" variant="ghost" onClick={onOpenPlugins}>
+                {t("plugins.managePlugins")}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!online || exitingSafeMode}
+              onClick={() => void handleExitSafeMode()}
+            >
+              {exitingSafeMode ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <RotateCwIcon className="size-3.5" />
+              )}
+              {exitingSafeMode ? t("plugins.exitingSafeMode") : t("plugins.exitSafeModeShort")}
+            </Button>
+          </div>
+        </div>
+      )}
       {!hideSectionHeader && (
         <SectionLabel
           action={

@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
+  BlocksIcon,
   ChevronRightIcon,
   EyeIcon,
   EyeOffIcon,
@@ -45,6 +46,7 @@ import {
   RemoteHostLanSettings,
 } from "@/components/workbench/device-lan-settings"
 import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
+import { DevicePluginsSection } from "@/components/workbench/device-plugins-section"
 import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
 import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
@@ -102,7 +104,7 @@ type TunnelDevice = Pick<
   | "lan_relay_host_id"
   | "lan_relay_host_name"
 >
-export type DeviceSection = "general" | "lan" | "encryption" | "permissions" | "sharing" | "hidden"
+export type DeviceSection = "general" | "lan" | "encryption" | "permissions" | "sharing" | "plugins" | "hidden"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
@@ -140,6 +142,7 @@ export function DeviceSettingsDialog({
   onDelete,
   onLeftShare,
   onOpenHostLanSettings,
+  onPluginsChanged,
   inline = false,
   hideInlineHeader = false,
 }: {
@@ -164,6 +167,7 @@ export function DeviceSettingsDialog({
   onDelete?: () => void
   onLeftShare?: () => void
   onOpenHostLanSettings?: (hostDeviceId: string) => void
+  onPluginsChanged?: () => void
   inline?: boolean
   hideInlineHeader?: boolean
 }) {
@@ -359,6 +363,7 @@ export function DeviceSettingsDialog({
   const showPermissionsTab = !isShared && !isLan && (!encrypted || Boolean(isLocal && bridge))
   const showEncryptionTab = !isLan && (!isShared || encrypted)
   const showSharingTab = !isShared && !isLan && Boolean(accountId)
+  const showPluginsTab = !isShared && Boolean(tunnelManager)
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
@@ -379,6 +384,9 @@ export function DeviceSettingsDialog({
       : []),
     ...(showSharingTab
       ? [{ id: "sharing" as const, label: t("device.navSharing"), Icon: UsersIcon }]
+      : []),
+    ...(showPluginsTab
+      ? [{ id: "plugins" as const, label: t("plugins.tab"), Icon: BlocksIcon }]
       : []),
     { id: "hidden", label: t("device.navHidden"), Icon: EyeOffIcon },
   ]
@@ -1447,6 +1455,15 @@ export function DeviceSettingsDialog({
               encrypted={encrypted}
               onRevokedMember={() => void loadPaired()}
               onNavigateHelp={() => onOpenChange(false)}
+            />
+          )}
+
+          {shown === "plugins" && !isShared && (
+            <DevicePluginsSection
+              tunnelManager={tunnelManager}
+              device={device}
+              online={online}
+              onPluginsChanged={onPluginsChanged}
             />
           )}
 

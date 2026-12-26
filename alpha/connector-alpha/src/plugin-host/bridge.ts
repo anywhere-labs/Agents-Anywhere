@@ -9,6 +9,8 @@
  *   in an in-memory Cordis `Context` and implements the identical contract.
  */
 
+import path from "node:path";
+
 import { Context } from "cordis";
 import { AapError, type AapHandler } from "@anywhere-labs/aap";
 
@@ -128,6 +130,14 @@ export interface PluginRuntimeBridge {
   readonly ready: Promise<void>;
   listCatalog(): Promise<readonly AgentPluginManifest[]>;
   listPlugins(): Promise<readonly PluginSummary[]>;
+  enablePlugin(pluginId: string): Promise<PluginSummary>;
+  disablePlugin(pluginId: string): Promise<PluginSummary>;
+  reloadPlugin(pluginId: string): Promise<PluginSummary>;
+  rescanPlugins(opts?: {
+    readonly reloadPluginId?: string;
+    readonly removePluginId?: string;
+  }): Promise<readonly PluginSummary[]>;
+  exitSafeMode(): Promise<PluginHostSnapshot>;
   probeAgent(agentId: string, ctx: AgentProbeContext): Promise<AgentProbeResult>;
   resolveStartupTimeout(
     agentId: string,
@@ -201,6 +211,8 @@ export interface WorkerPluginBridgeOptions {
   readonly getSnapshot: () => PluginHostSnapshot;
   readonly onAgentExit: (listener: (event: PluginAgentExitedEvent) => void) => () => void;
   readonly onHostStateChange: (listener: (snapshot: PluginHostSnapshot) => void) => () => void;
+  readonly onSetPluginDisabled?: (pluginId: string, disabled: boolean) => void;
+  readonly onExitSafeMode?: () => Promise<PluginHostSnapshot>;
 }
 
 /** Production bridge delegating all operations to the isolated Plugin Host subprocess over MeshCall. */
@@ -211,6 +223,30 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     ready: Promise.resolve(),
     listCatalog: () => client().listCatalog(),
     listPlugins: () => client().listPlugins(),
+    async enablePlugin(pluginId) {
+      const summary = await client().enablePlugin(pluginId);
+      options.onSetPluginDisabled?.(pluginId, false);
+      return summary;
+    },
+    async disablePlugin(pluginId) {
+      const summary = await client().disablePlugin(pluginId);
+      options.onSetPluginDisabled?.(pluginId, true);
+      return summary;
+    },
+    reloadPlugin: (pluginId) => client().reloadPlugin(pluginId),
+    async rescanPlugins(opts) {
+      const list = await client().rescanPlugins(opts);
+      if (opts?.removePluginId) {
+        options.onSetPluginDisabled?.(opts.removePluginId, false);
+      }
+      return list;
+    },
+    async exitSafeMode() {
+      if (options.onExitSafeMode) {
+        return options.onExitSafeMode();
+      }
+      return options.getSnapshot();
+    },
     probeAgent: (agentId, ctx) => client().probeAgent(agentId, ctx),
     resolveStartupTimeout: (agentId, defaultMs, opts) =>
       client().resolveStartupTimeout(agentId, defaultMs, opts),
@@ -252,6 +288,7 @@ export interface InProcessPluginBridgeOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly builtinModules?: readonly BuiltinPluginPackage[];
   readonly loadDefaultBuiltins?: boolean;
+  readonly userPluginDirs?: readonly string[];
   readonly disabledPluginIds?: readonly string[];
 }
 
@@ -354,6 +391,7 @@ export function createInProcessPluginBridge(
       (options.loadDefaultBuiltins !== false ? createDefaultBuiltinPlugins() : []);
     const pl = await rootCtx.use(PluginLoaderService, {
       builtinModules: modules,
+      userDirs: options.userPluginDirs ?? [path.join(options.dataDir, "plugins")],
       safeMode: false,
       ...(options.disabledPluginIds ? { disabledPluginIds: options.disabledPluginIds } : {}),
     });
@@ -384,6 +422,25 @@ export function createInProcessPluginBridge(
     async listPlugins() {
       const { pl } = await ensureReady();
       return pl.listPlugins();
+    },
+    async enablePlugin(pluginId) {
+      const { pl } = await ensureReady();
+      return pl.enablePlugin(pluginId);
+    },
+    async disablePlugin(pluginId) {
+      const { pl } = await ensureReady();
+      return pl.disablePlugin(pluginId);
+    },
+    async reloadPlugin(pluginId) {
+      const { pl } = await ensureReady();
+      return pl.reloadPlugin(pluginId);
+    },
+    async rescanPlugins(opts) {
+      const { pl } = await ensureReady();
+      return pl.rescanUserPlugins(opts);
+    },
+    async exitSafeMode() {
+      return snapshot();
     },
     async probeAgent(agentId, ctx) {
       const { ap } = await ensureReady();

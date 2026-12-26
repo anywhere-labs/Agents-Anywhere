@@ -134,6 +134,159 @@ export const RestoreCodexDesktopConfigResultSchema = z
   })
   .meta({ id: "RestoreCodexDesktopConfigResult" });
 
+export const LocalizedStringSchema = z
+  .union([
+    z.string(),
+    z.object({
+      default: z.string(),
+      i18n: z.record(z.string(), z.string()).optional(),
+    }),
+  ])
+  .meta({ id: "LocalizedString" });
+
+export const AgentMarkShapeSchema = z.union([
+  z.string(),
+  z.object({
+    d: z.string(),
+    evenOdd: z.literal(true).optional(),
+    stroke: z.number().optional(),
+    opacity: z.number().optional(),
+  }),
+]);
+
+export const AgentMarkSchema = z
+  .object({
+    viewBox: z.string(),
+    shapes: z.array(AgentMarkShapeSchema),
+  })
+  .meta({ id: "AgentMark" });
+
+export const AgentCapabilitiesSummarySchema = z
+  .object({
+    supports_config: z.boolean().optional(),
+    supports_settings: z.boolean().optional(),
+    supports_actions: z.boolean().optional(),
+    supports_usage: z.boolean().optional(),
+  })
+  .meta({ id: "AgentCapabilitiesSummary" });
+
+export const PluginHostStatusSchema = z
+  .object({
+    state: z.string(),
+    safe_mode: z.boolean(),
+    last_error: z.string().nullable(),
+  })
+  .meta({ id: "PluginHostStatus" });
+
+export const PluginSettingOptionSchema = z
+  .object({
+    value: z.string(),
+    label: LocalizedStringSchema,
+  })
+  .meta({ id: "PluginSettingOption" });
+
+export const PluginSettingFieldSchema = z
+  .object({
+    key: z.string(),
+    type: z.enum(["boolean", "select", "text", "secret"]),
+    label: LocalizedStringSchema,
+    description: LocalizedStringSchema.optional(),
+    defaultValue: z.union([z.string(), z.boolean()]).nullable().optional(),
+    options: z.array(PluginSettingOptionSchema).optional(),
+    confirmPrompt: LocalizedStringSchema.optional(),
+    restartRequired: z.boolean().optional(),
+    platforms: z.array(z.enum(["macos", "linux", "windows"])).optional(),
+  })
+  .meta({ id: "PluginSettingField" });
+
+export const PluginActionDescriptorSchema = z
+  .object({
+    id: z.string(),
+    label: LocalizedStringSchema,
+    description: LocalizedStringSchema.optional(),
+    destructive: z.boolean().optional(),
+    confirmPrompt: LocalizedStringSchema.optional(),
+    platforms: z.array(z.enum(["macos", "linux", "windows"])).optional(),
+  })
+  .meta({ id: "PluginActionDescriptor" });
+
+export const PluginStatusRowSchema = z
+  .object({
+    key: z.string(),
+    label: LocalizedStringSchema,
+    value: LocalizedStringSchema,
+    tone: z.enum(["neutral", "ok", "warn", "error"]).optional(),
+  })
+  .meta({ id: "PluginStatusRow" });
+
+export const PluginAddonStatusSchema = z
+  .object({
+    summary: LocalizedStringSchema.optional(),
+    rows: z.array(PluginStatusRowSchema),
+    actions: z.array(PluginActionDescriptorSchema).optional(),
+  })
+  .meta({ id: "PluginAddonStatus" });
+
+export const PluginActionResultSchema = z
+  .object({
+    ok: z.boolean(),
+    message: LocalizedStringSchema.optional(),
+    status: PluginAddonStatusSchema.optional(),
+    restart_required: z.boolean().optional(),
+    data: z.record(z.string(), z.unknown()).optional(),
+  })
+  .meta({ id: "PluginActionResult" });
+
+export const AgentIconEntrySchema = z
+  .object({
+    icon_hash: z.string(),
+    mark: AgentMarkSchema,
+  })
+  .meta({ id: "AgentIconEntry" });
+
+export const GetAgentIconsResponseSchema = z
+  .object({
+    icons: z.record(z.string(), AgentIconEntrySchema),
+  })
+  .meta({ id: "GetAgentIconsResponse" });
+
+export const AgentPluginSummarySchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    version: z.string(),
+    source: z.enum(["builtin", "user"]),
+    enabled: z.boolean(),
+    status: z.enum(["loaded", "disabled", "error"]),
+    error: z.string().nullable().optional(),
+  })
+  .meta({ id: "AgentPluginSummary" });
+
+export const ListPluginsResponseSchema = z
+  .object({
+    plugins: z.array(AgentPluginSummarySchema),
+    plugin_host: PluginHostStatusSchema,
+  })
+  .meta({ id: "ListPluginsResponse" });
+
+export const PluginMutationResponseSchema = z
+  .object({
+    plugin: AgentPluginSummarySchema,
+  })
+  .meta({ id: "PluginMutationResponse" });
+
+export const UninstallPluginResponseSchema = z
+  .object({
+    removed: z.boolean(),
+  })
+  .meta({ id: "UninstallPluginResponse" });
+
+export const ExitSafeModeResponseSchema = z
+  .object({
+    plugin_host: PluginHostStatusSchema,
+  })
+  .meta({ id: "ExitSafeModeResponse" });
+
 export const AgentSettingsSchema = z
   .object({
     agent_id: z.string(),
@@ -153,6 +306,11 @@ export const AgentSettingsSchema = z
     codex_desktop_bridge: z.boolean().optional(),
     auto_title: z.boolean().optional(),
     proxy: ProxySettingsSchema.optional(),
+    settings_schema: z.array(PluginSettingFieldSchema).optional(),
+    settings_values: z.record(z.string(), z.unknown()).optional(),
+    configured_secret_keys: z.array(z.string()).optional(),
+    actions: z.array(PluginActionDescriptorSchema).optional(),
+    addon_status: PluginAddonStatusSchema.nullable().optional(),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -229,11 +387,16 @@ export const AgentInfoSchema = z
     auto_title: z.boolean().optional(),
     usage_supported: z.boolean(),
     cc_switch_supported: z.boolean(),
+    icon_hash: z.string().optional(),
+    capabilities: AgentCapabilitiesSummarySchema.optional(),
   })
   .meta({ id: "AgentInfo" });
 
 export const AgentsListResponseSchema = z
-  .object({ agents: z.array(AgentInfoSchema) })
+  .object({
+    agents: z.array(AgentInfoSchema),
+    plugin_host: PluginHostStatusSchema.optional(),
+  })
   .meta({ id: "AgentsListResponse" });
 
 export const AgentsEventSchema = z
@@ -674,6 +837,8 @@ export interface AgentsServiceOptions {
   hub: MultiAgentAapHub;
   stateDb: StateDb;
   cacheDb: CacheDb;
+  /** Connector data directory where `<dataDir>/plugins/` resides (defaults to `path.dirname(stateDb.dbPath)`). */
+  dataDir?: string;
   /** Optional legacy catalog argument retained for unit test compatibility; production reads from `PluginRuntimeBridge`. */
   catalog?: readonly CatalogAgent[];
   /** Unified Plugin Host bridge (defaults to `hub.pluginBridge`). */

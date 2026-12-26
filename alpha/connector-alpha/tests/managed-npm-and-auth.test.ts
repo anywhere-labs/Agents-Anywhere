@@ -792,6 +792,7 @@ test("AgentsService.update_settings validate_command validates custom paths, ref
         true,
         undefined,
         undefined,
+        undefined,
         fakeCtx(),
       ),
     (err: unknown) =>
@@ -816,6 +817,7 @@ test("AgentsService.update_settings validate_command validates custom paths, ref
         true,
         undefined,
         undefined,
+        undefined,
         fakeCtx(),
       ),
     (err: unknown) =>
@@ -838,6 +840,7 @@ test("AgentsService.update_settings validate_command validates custom paths, ref
     true,
     undefined,
     undefined,
+    undefined,
     fakeCtx(),
   );
   assert.equal(updated.settings.command, customCodex);
@@ -852,6 +855,7 @@ test("AgentsService.update_settings validate_command validates custom paths, ref
     "claude",
     undefined,
     "/opt/synthetic/claude",
+    undefined,
     undefined,
     undefined,
     undefined,
