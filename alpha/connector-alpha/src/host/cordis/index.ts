@@ -4,6 +4,8 @@ export * from "./infra-plugin.js";
 export * from "./telemetry-plugin.js";
 export * from "./local-mcp-plugin.js";
 export * from "./local-mcp-coordinator-plugin.js";
+export * from "./local-router-plugin.js";
+export * from "./plugin-host-plugin.js";
 export * from "./local-mesh-plugin.js";
 export * from "./lan-runtime-plugin.js";
 export * from "./lan-coordinator-plugin.js";

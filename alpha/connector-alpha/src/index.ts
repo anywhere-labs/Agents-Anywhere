@@ -24,6 +24,7 @@ export * from "./storage/log-store.js";
 export * from "./storage/state-db.js";
 export * from "./host/cloud-client.js";
 export * from "./host/local-router-host.js";
+export * from "./plugin-host/index.js";
 export * from "./services/device-admin-service.js";
 export * from "./services/local-admin-service.js";
 export * from "./runtime/agents/agent-catalog.js";

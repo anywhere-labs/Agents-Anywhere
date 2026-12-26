@@ -154,6 +154,33 @@ await esbuild({
   ],
 });
 
+// Bundle the isolated Agent Plugin Host worker right next to `cli-bundle.mjs` so
+// `PluginHostSupervisor` resolves `./plugin-host-worker.mjs` inside packaged Desktop builds.
+const pluginHostEntrySrc = path.join(src, "dist", "src", "plugin-host", "worker-entry.js");
+if (existsSync(pluginHostEntrySrc)) {
+  await esbuild({
+    entryPoints: [pluginHostEntrySrc],
+    outfile: path.join(target, "dist", "src", "plugin-host-worker.mjs"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    nodePaths: [path.join(src, "node_modules")],
+    legalComments: "none",
+    logLevel: "warning",
+    banner: {
+      js: 'import { createRequire as __aaBundleCreateRequire } from "node:module";\nconst require = __aaBundleCreateRequire(import.meta.url);',
+    },
+    external: [
+      "@lydell/node-pty",
+      "@lydell/node-pty-*",
+      "@anthropic-ai/claude-agent-sdk",
+      "@anthropic-ai/claude-agent-sdk-*",
+      "meshcall-router-*",
+    ],
+  });
+}
+
 // Copy Antigravity native Sidecar plugin runtime scripts next to `cli-bundle.mjs` so
 // `installAgySidecar()`'s `new URL("sidecar.js", import.meta.url)` works inside packaged Electron bundles.
 const agyPkgDir = resolvePackageDir("@anywhere-labs/aap-adapter-agy", src);

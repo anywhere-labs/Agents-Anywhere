@@ -137,8 +137,10 @@ import {
   LanCoordinatorService,
   LocalMcpCoordinatorService,
   LocalMeshService,
+  LocalRouterService,
   PairingAndLanPeersService,
   PENDING_LOGIN_KV_KEY,
+  PluginHostService,
   PresencePlugin,
   PreviewRuntimeService,
   PushDispatcherPlugin,
@@ -150,6 +152,7 @@ import {
   type PersistedDeviceCodePendingLogin,
   type PersistedHandoffPendingLogin,
   type PersistedPendingLogin,
+  type PluginHostServiceConfig,
 } from "./cordis/index.js";
 import type { LocalRouterHost } from "./local-router-host.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
@@ -209,6 +212,8 @@ export interface ConnectorHostOptions {
   };
   /** Optional overrides for the built-in anonymized telemetry reporter (primarily for tests). */
   telemetryOptions?: Partial<TelemetryReporterOptions>;
+  /** Optional configuration for the isolated Agent Plugin Host subprocess. */
+  pluginHostOptions?: Omit<PluginHostServiceConfig, "dataDir" | "instanceNonce">;
 }
 
 export interface ConnectorReadyPayload {
@@ -243,19 +248,14 @@ export async function probeLocalAdminOverMesh(
       return null;
     }
     mesh = connected;
-    const status = await connected.unary<Record<string, never>, LocalAdminStatus>(
-      "aa.v3.LocalAdmin",
-      "status",
-      {},
-      { timeoutMs },
-    );
+    const s = await connected.unary<Record<string, never>, LocalAdminStatus>("aa.v3.LocalAdmin", "status", {}, { timeoutMs });
     return {
-      pid: status.pid,
-      instance_nonce: status.instance_nonce,
-      mode: status.host_mode,
-      connector_version: status.connector_version,
-      router_url: status.router_url,
-      data_dir: status.data_dir,
+      pid: s.pid,
+      instance_nonce: s.instance_nonce,
+      mode: s.host_mode,
+      connector_version: s.connector_version,
+      router_url: s.router_url,
+      data_dir: s.data_dir,
     };
   })();
   let timer: NodeJS.Timeout | undefined;
@@ -306,6 +306,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #accountService: AccountService | null = null;
   #pairingService: PairingAndLanPeersService | null = null;
   #remoteUpdateService: HostRemoteUpdateService | null = null;
+  #localRouterService: LocalRouterService | null = null;
+  #pluginHostService: PluginHostService | null = null;
   #localMeshService: LocalMeshService | null = null;
   #localMcpCoordinator: LocalMcpCoordinatorService | null = null;
   #lanCoordinator: LanCoordinatorService | null = null;
@@ -353,8 +355,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     return this.#telemetryService?.reporter ?? null;
   }
   get localRouter(): LocalRouterHost {
-    if (!this.#localMeshService) throw new Error("ConnectorHost is not started");
-    return this.#localMeshService.router;
+    if (!this.#localRouterService) throw new Error("ConnectorHost is not started");
+    return this.#localRouterService.router;
+  }
+  get pluginHost(): PluginHostService | null {
+    return this.#pluginHostService;
   }
   get ready(): ConnectorReadyPayload {
     if (!this.#readyPayload) throw new Error("ConnectorHost is not started");
@@ -517,6 +522,24 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           },
         });
 
+        this.#localRouterService = await this.#ctx.use(LocalRouterService, {
+          routerOptions: {
+            dataDir: this.dataDir,
+            ...(this.options.host ? { host: this.options.host } : {}),
+            ...(this.options.port !== undefined ? { port: this.options.port } : {}),
+            ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
+            httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
+          },
+        });
+        checkNotStopped();
+
+        this.#pluginHostService = await this.#ctx.use(PluginHostService, {
+          dataDir: this.dataDir,
+          instanceNonce: this.instanceNonce,
+          ...(this.options.pluginHostOptions ?? {}),
+        });
+        checkNotStopped();
+
         this.#hubService = await this.#ctx.use(AgentHubService, {
           dataDir: this.dataDir,
           ...(this.telemetry ? { telemetry: this.telemetry } : {}),
@@ -544,13 +567,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
 
         this.#localMeshService = await this.#ctx.use(LocalMeshService, {
-          routerOptions: {
-            dataDir: this.dataDir,
-            ...(this.options.host ? { host: this.options.host } : {}),
-            ...(this.options.port !== undefined ? { port: this.options.port } : {}),
-            ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
-            httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
-          },
           instanceNonce: this.instanceNonce,
           initialBusinessInstanceId: this.#activeInstanceId(),
         });
@@ -732,6 +748,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#lanCoordinator = null;
     this.#localMcpCoordinator = null;
     this.#localMeshService = null;
+    this.#pluginHostService = null;
+    this.#localRouterService = null;
     this.#remoteUpdateService = null;
     this.#pairingService = null;
     this.#accountService = null;

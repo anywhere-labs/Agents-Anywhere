@@ -1,0 +1,539 @@
+/**
+ * `PluginHostSupervisor`: supervises the isolated Agent Plugin Host subprocess,
+ * mounts `aa.plugin.v1.Host` on Connector Core's `LocalRouterHost`, handles
+ * exponential-backoff crash recovery, and automatically degrades to Safe Mode
+ * on repeated crashes without disrupting Core's Mesh/Terminal/Device services.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { Mesh, Router, type RunningServer } from "meshcall";
+
+import {
+  PLUGIN_RUNTIME_SERVICE,
+  type LocalRouterHost,
+} from "../host/local-router-host.js";
+import type { LogStore } from "../storage/log-store.js";
+import {
+  PluginHostControlService,
+  type PluginHostBootstrapMessage,
+  type PluginHostReadyMessage,
+  type PluginLogLevel,
+  type PluginRuntimeHealthOutput,
+  type PluginSummary,
+} from "./protocol.js";
+
+export type PluginHostLifecycleState =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "restarting"
+  | "failed";
+
+export interface PluginHostSnapshot {
+  readonly state: PluginHostLifecycleState;
+  readonly pid: number | null;
+  readonly instanceId: string;
+  readonly safeMode: boolean;
+  readonly restartCount: number;
+  readonly lastError: string | null;
+}
+
+export interface PluginHostSupervisorOptions {
+  readonly router: LocalRouterHost;
+  readonly dataDir: string;
+  readonly instanceId: string;
+  readonly coreHostInstanceId?: string;
+  readonly logStore?: LogStore;
+  readonly initialSafeMode?: boolean;
+  readonly backoffScheduleMs?: readonly number[];
+  readonly maxCrashesInWindow?: number;
+  readonly crashWindowMs?: number;
+  readonly startupTimeoutMs?: number;
+  readonly shutdownTimeoutMs?: number;
+  readonly entryScript?: string;
+  readonly onStateChange?: (snapshot: PluginHostSnapshot) => void;
+}
+
+const DEFAULT_BACKOFF_SCHEDULE_MS = [500, 2_000, 5_000, 15_000] as const;
+const DEFAULT_MAX_CRASHES_IN_WINDOW = 5;
+const DEFAULT_CRASH_WINDOW_MS = 60_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 2_000;
+
+function resolveDefaultWorkerEntryScript(): string {
+  const envOverride = process.env.AA_PLUGIN_HOST_ENTRY?.trim();
+  if (envOverride) return envOverride;
+  const candidates = [
+    fileURLToPath(new URL("./worker-entry.js", import.meta.url)),
+    fileURLToPath(new URL("./plugin-host-worker.mjs", import.meta.url)),
+    fileURLToPath(new URL("./plugin-host/worker-entry.js", import.meta.url)),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return candidates[0]!;
+}
+
+/**
+ * Minimal clean environment passed to the isolated Plugin Host subprocess:
+ * intentionally omits cloud tokens, API keys, and arbitrary host secrets.
+ */
+function buildWorkerEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  const allowKeys = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+  ] as const;
+  for (const key of allowKeys) {
+    const val = process.env[key];
+    if (val !== undefined) env[key] = val;
+  }
+  if (process.versions.electron) {
+    env.ELECTRON_RUN_AS_NODE = "1";
+  }
+  return env;
+}
+
+export class PluginHostSupervisor {
+  private readonly _options: PluginHostSupervisorOptions;
+  private readonly _entryScript: string;
+  private readonly _backoffMs: readonly number[];
+  private readonly _maxCrashesInWindow: number;
+  private readonly _crashWindowMs: number;
+  private readonly _startupTimeoutMs: number;
+  private readonly _shutdownTimeoutMs: number;
+
+  private _coreMesh: Mesh | null = null;
+  private _coreServing: RunningServer | null = null;
+  private _child: ChildProcess | null = null;
+  private _restartTimer: NodeJS.Timeout | null = null;
+
+  private _state: PluginHostLifecycleState = "stopped";
+  private _safeMode: boolean;
+  private _restartCount = 0;
+  private _consecutiveCrashes = 0;
+  private _crashTimestamps: number[] = [];
+  private _lastError: string | null = null;
+  private _stopping = false;
+  private _started = false;
+  private _generation = 0;
+
+  constructor(options: PluginHostSupervisorOptions) {
+    this._options = options;
+    this._entryScript = options.entryScript ?? resolveDefaultWorkerEntryScript();
+    this._backoffMs = options.backoffScheduleMs ?? DEFAULT_BACKOFF_SCHEDULE_MS;
+    this._maxCrashesInWindow = options.maxCrashesInWindow ?? DEFAULT_MAX_CRASHES_IN_WINDOW;
+    this._crashWindowMs = options.crashWindowMs ?? DEFAULT_CRASH_WINDOW_MS;
+    this._startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
+    this._shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
+    this._safeMode = options.initialSafeMode === true;
+  }
+
+  get instanceId(): string {
+    return this._options.instanceId;
+  }
+
+  get pid(): number | null {
+    return this._child?.pid ?? null;
+  }
+
+  get safeMode(): boolean {
+    return this._safeMode;
+  }
+
+  get isRunning(): boolean {
+    return this._state === "running" && this._child !== null && this._child.exitCode === null;
+  }
+
+  get snapshot(): PluginHostSnapshot {
+    return {
+      state: this._state,
+      pid: this.pid,
+      instanceId: this._options.instanceId,
+      safeMode: this._safeMode,
+      restartCount: this._restartCount,
+      lastError: this._lastError,
+    };
+  }
+
+  async start(): Promise<PluginHostSnapshot> {
+    if (this._started && this.isRunning) {
+      return this.snapshot;
+    }
+    this._stopping = false;
+    this._started = true;
+    await this._ensureCoreHostMounted();
+    await this._spawnAndWaitReady();
+    return this.snapshot;
+  }
+
+  async restart(opts?: { safeMode?: boolean }): Promise<PluginHostSnapshot> {
+    if (this._stopping) {
+      throw new Error("PluginHostSupervisor is stopping");
+    }
+    this._clearRestartTimer();
+    if (opts?.safeMode !== undefined) {
+      this._safeMode = opts.safeMode;
+    }
+    this._generation += 1;
+    await this._terminateChild();
+    await this._ensureCoreHostMounted();
+    this._crashTimestamps = [];
+    this._consecutiveCrashes = 0;
+    await this._spawnAndWaitReady();
+    return this.snapshot;
+  }
+
+  async health(timeoutMs = 5_000): Promise<PluginRuntimeHealthOutput> {
+    const mesh = this._requireCoreMesh();
+    return mesh.unary<Record<string, never>, PluginRuntimeHealthOutput>(
+      PLUGIN_RUNTIME_SERVICE,
+      "health",
+      {},
+      { instance: this._options.instanceId, timeoutMs },
+    );
+  }
+
+  async listPlugins(timeoutMs = 5_000): Promise<PluginSummary[]> {
+    const mesh = this._requireCoreMesh();
+    const res = await mesh.unary<Record<string, never>, { plugins: PluginSummary[] }>(
+      PLUGIN_RUNTIME_SERVICE,
+      "list_plugins",
+      {},
+      { instance: this._options.instanceId, timeoutMs },
+    );
+    return res.plugins;
+  }
+
+  async stop(): Promise<void> {
+    this._stopping = true;
+    this._started = false;
+    this._generation += 1;
+    this._clearRestartTimer();
+    await this._terminateChild();
+    const serving = this._coreServing;
+    const mesh = this._coreMesh;
+    this._coreServing = null;
+    this._coreMesh = null;
+    await serving?.close({ drain: false }).catch(() => undefined);
+    await mesh?.close().catch(() => undefined);
+    this._setState("stopped", null);
+  }
+
+  private async _ensureCoreHostMounted(): Promise<void> {
+    if (this._coreMesh && this._coreServing) return;
+    const coreInstanceId =
+      this._options.coreHostInstanceId ?? `plugin-core-${this._options.instanceId}`;
+    const mesh = new Mesh(new Router(this._options.router.url), {
+      credentials: this._options.router.localServerCredentials(),
+    });
+    const hostService = new PluginHostControlService({
+      isSafeMode: () => this._safeMode,
+      onEmitLog: (pluginId, level, message, fields) => {
+        this._recordLog(level, `[plugin:${pluginId}] ${message}`, fields);
+      },
+    });
+    mesh.mount(hostService, {
+      instanceId: coreInstanceId,
+      accessLog: false,
+      strict: true,
+    });
+    try {
+      const serving = await mesh.startServing({
+        instanceId: coreInstanceId,
+        accessLog: false,
+        strict: true,
+      });
+      this._coreMesh = mesh;
+      this._coreServing = serving;
+    } catch (err) {
+      await mesh.close().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async _spawnAndWaitReady(): Promise<void> {
+    const gen = ++this._generation;
+    this._setState(this._restartCount > 0 ? "restarting" : "starting", this._lastError);
+
+    const auth = this._options.router.pluginHostBootstrapAuth();
+    const bootstrap: PluginHostBootstrapMessage = {
+      v: 1,
+      router_url: this._options.router.url,
+      username: auth.username,
+      password: auth.password,
+      instance_id: this._options.instanceId,
+      safe_mode: this._safeMode,
+      data_dir: this._options.dataDir,
+    };
+
+    const child = spawn(process.execPath, [this._entryScript], {
+      cwd: this._options.dataDir,
+      env: buildWorkerEnv(),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this._child = child;
+
+    let stderrTail = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-2048);
+    });
+
+    const readyPromise = new Promise<PluginHostReadyMessage>((resolve, reject) => {
+      let stdoutBuf = "";
+      let settled = false;
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        child.stdout?.off("data", onStdout);
+        child.off("exit", onEarlyExit);
+        child.off("error", onSpawnError);
+      };
+
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const timer = setTimeout(() => {
+        fail(
+          new Error(
+            `Plugin Host did not become ready within ${this._startupTimeoutMs}ms${stderrTail ? `: ${stderrTail.trim()}` : ""}`,
+          ),
+        );
+      }, this._startupTimeoutMs);
+      timer.unref?.();
+
+      const onStdout = (chunk: Buffer | string) => {
+        stdoutBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        let nl = stdoutBuf.indexOf("\n");
+        while (nl !== -1) {
+          const line = stdoutBuf.slice(0, nl).trim();
+          stdoutBuf = stdoutBuf.slice(nl + 1);
+          nl = stdoutBuf.indexOf("\n");
+          if (!line) continue;
+          try {
+            const parsed = JSON.parse(line) as Partial<PluginHostReadyMessage>;
+            if (parsed.v === 1 && parsed.event === "ready" && typeof parsed.pid === "number") {
+              settled = true;
+              cleanup();
+              resolve(parsed as PluginHostReadyMessage);
+              return;
+            }
+          } catch {
+            // Ignore non-JSON diagnostic lines on stdout during startup.
+          }
+        }
+      };
+
+      const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        const detail = stderrTail.trim();
+        fail(
+          new Error(
+            `Plugin Host exited during startup (code=${code}, signal=${signal})${detail ? `: ${detail}` : ""}`,
+          ),
+        );
+      };
+
+      const onSpawnError = (err: Error) => {
+        fail(err);
+      };
+
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", onStdout);
+      child.once("exit", onEarlyExit);
+      child.once("error", onSpawnError);
+    });
+
+    // Deliver credentials strictly over stdin without closing the stream (stdin EOF acts as parent-death guard).
+    child.stdin?.write(`${JSON.stringify(bootstrap)}\n`);
+
+    try {
+      await readyPromise;
+    } catch (err) {
+      if (this._child === child) {
+        this._child = null;
+      }
+      await this._killProcess(child);
+      if (gen === this._generation && !this._stopping) {
+        this._lastError = err instanceof Error ? err.message : String(err);
+      }
+      throw err;
+    }
+
+    if (gen !== this._generation || this._stopping) {
+      await this._killProcess(child);
+      return;
+    }
+
+    this._consecutiveCrashes = 0;
+    this._setState("running", null);
+
+    child.once("exit", (code, signal) => {
+      if (this._child === child) {
+        this._child = null;
+      }
+      if (this._stopping || gen !== this._generation) return;
+      const reason = `Plugin Host exited unexpectedly (code=${code}, signal=${signal})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ""}`;
+      this._handleCrash(reason);
+    });
+  }
+
+  private _handleCrash(reason: string): void {
+    const now = Date.now();
+    this._crashTimestamps = this._crashTimestamps.filter((ts) => now - ts <= this._crashWindowMs);
+    this._crashTimestamps.push(now);
+    this._consecutiveCrashes += 1;
+    this._restartCount += 1;
+    this._lastError = reason;
+
+    this._recordLog("warn", reason, {
+      safe_mode: this._safeMode,
+      crashes_in_window: this._crashTimestamps.length,
+      restart_count: this._restartCount,
+    });
+
+    if (this._crashTimestamps.length >= this._maxCrashesInWindow) {
+      if (!this._safeMode) {
+        this._safeMode = true;
+        this._crashTimestamps = [];
+        this._consecutiveCrashes = 1;
+        this._recordLog(
+          "warn",
+          "Plugin Host exceeded crash threshold; switching automatically to Safe Mode (user plugins disabled)",
+          { threshold: this._maxCrashesInWindow, window_ms: this._crashWindowMs },
+        );
+      } else {
+        this._recordLog(
+          "error",
+          "Plugin Host exceeded crash threshold even in Safe Mode; halting automatic restarts",
+          { threshold: this._maxCrashesInWindow, window_ms: this._crashWindowMs },
+        );
+        this._setState("failed", reason);
+        return;
+      }
+    }
+
+    const delayIdx = Math.min(this._consecutiveCrashes - 1, this._backoffMs.length - 1);
+    const delayMs = this._backoffMs[Math.max(0, delayIdx)] ?? 500;
+    this._setState("restarting", reason);
+
+    this._clearRestartTimer();
+    const scheduledGen = this._generation;
+    this._restartTimer = setTimeout(() => {
+      this._restartTimer = null;
+      if (this._stopping || scheduledGen !== this._generation) return;
+      if (!this._options.router.isRunning) {
+        this._setState("failed", "LocalRouterHost stopped while restarting Plugin Host");
+        return;
+      }
+      this._spawnAndWaitReady().catch((err) => {
+        if (this._stopping) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        this._handleCrash(msg);
+      });
+    }, delayMs);
+    this._restartTimer.unref?.();
+  }
+
+  private async _terminateChild(): Promise<void> {
+    const child = this._child;
+    this._child = null;
+    if (!child) return;
+    await this._killProcess(child);
+  }
+
+  private async _killProcess(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        child.off("exit", done);
+        child.off("close", done);
+        resolve();
+      };
+      child.once("exit", done);
+      child.once("close", done);
+      try {
+        child.stdin?.end();
+      } catch {
+        // ignore
+      }
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        done();
+        return;
+      }
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+        done();
+      }, this._shutdownTimeoutMs);
+      killTimer.unref?.();
+    });
+  }
+
+  private _clearRestartTimer(): void {
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = null;
+    }
+  }
+
+  private _setState(state: PluginHostLifecycleState, lastError: string | null): void {
+    this._state = state;
+    this._lastError = lastError;
+    try {
+      this._options.onStateChange?.(this.snapshot);
+    } catch {
+      // isolate listener errors
+    }
+  }
+
+  private _requireCoreMesh(): Mesh {
+    if (!this._coreMesh) {
+      throw new Error("PluginHostSupervisor is not started");
+    }
+    return this._coreMesh;
+  }
+
+  private _recordLog(
+    level: PluginLogLevel,
+    message: string,
+    fields?: Record<string, unknown>,
+  ): void {
+    if (!this._options.logStore) return;
+    this._options.logStore.log(level, "plugin-host", message, fields);
+  }
+}

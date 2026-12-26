@@ -1,6 +1,6 @@
 /**
- * `LocalMeshService`: Cordis v4 service owning `LocalRouterHost` plus the
- * two loopback MeshCall server registrations:
+ * `LocalMeshService`: Cordis v4 service mounting the two loopback MeshCall
+ * server registrations onto `LocalRouterService`:
  *  - `LocalAdminMesh` (`aa.v3.LocalAdmin`, fixed for the host's lifetime)
  *  - `LocalBusinessMesh` (the 7 business services, managed as a child Fiber
  *    that cleanly swaps whenever `activeInstanceId` changes between machineId
@@ -16,11 +16,11 @@ import type {
   LocalAdminLocalToken,
   LocalAdminLocalTunnel,
 } from "../../services/local-admin-service.js";
-import { LocalRouterHost, type LocalRouterHostOptions } from "../local-router-host.js";
+import type { LocalRouterHost } from "../local-router-host.js";
 import "./host-bus.js";
 import "./infra-plugin.js";
+import "./local-router-plugin.js";
 import "./rpc-services-plugin.js";
-import "./telemetry-plugin.js";
 
 interface LocalBusinessMountConfig {
   readonly router: LocalRouterHost;
@@ -60,18 +60,15 @@ const LocalBusinessMeshPlugin = {
 };
 
 export interface LocalMeshServiceConfig {
-  readonly routerOptions: LocalRouterHostOptions;
   readonly instanceNonce: string;
   readonly initialBusinessInstanceId: string;
 }
 
 export class LocalMeshService extends Service {
   static readonly name = "localMesh";
-  static readonly inject = ["security", "rpcServices", "hostBus"] as const;
+  static readonly inject = ["localRouter", "security", "rpcServices", "hostBus"] as const;
 
-  readonly router: LocalRouterHost;
-
-  private readonly config: LocalMeshServiceConfig;
+  private readonly _config: LocalMeshServiceConfig;
   private _adminMesh: Mesh | null = null;
   private _adminServing: RunningServer | null = null;
   private _businessFiber: Fiber | null = null;
@@ -79,8 +76,11 @@ export class LocalMeshService extends Service {
 
   constructor(ctx: Context, config: LocalMeshServiceConfig) {
     super(ctx, "localMesh");
-    this.config = config;
-    this.router = new LocalRouterHost(config.routerOptions);
+    this._config = config;
+  }
+
+  get router(): LocalRouterHost {
+    return this.ctx.localRouter.router;
   }
 
   get url(): string {
@@ -96,18 +96,10 @@ export class LocalMeshService extends Service {
   }
 
   async [Service.init](): Promise<Disposable<Promise<void>>> {
-    const startedAt = Date.now();
-    await this.router.start();
-    this.ctx.get("telemetry")?.reporter.recordConnectionResult({
-      connection: "local",
-      outcome: "ok",
-      latencyMs: Date.now() - startedAt,
-    });
-
     let adminMesh: Mesh | null = null;
     let adminServing: RunningServer | null = null;
     try {
-      const adminInstanceId = `local-admin-${this.config.instanceNonce}`;
+      const adminInstanceId = `local-admin-${this._config.instanceNonce}`;
       adminMesh = new Mesh(new Router(this.router.url), {
         credentials: this.router.localServerCredentials(),
       });
@@ -125,14 +117,13 @@ export class LocalMeshService extends Service {
       this._adminMesh = adminMesh;
       this._adminServing = adminServing;
 
-      await this._mountBusiness(this.config.initialBusinessInstanceId);
+      await this._mountBusiness(this._config.initialBusinessInstanceId);
     } catch (err) {
       await this._unmountBusiness().catch(() => undefined);
       await adminServing?.close({ drain: false }).catch(() => undefined);
       await adminMesh?.close().catch(() => undefined);
       this._adminServing = null;
       this._adminMesh = null;
-      await this.router.stop().catch(() => undefined);
       throw err;
     }
 
@@ -144,7 +135,6 @@ export class LocalMeshService extends Service {
       this._adminMesh = null;
       await srv?.close({ drain: false }).catch(() => undefined);
       await mesh?.close().catch(() => undefined);
-      await this.router.stop().catch(() => undefined);
     };
   }
 

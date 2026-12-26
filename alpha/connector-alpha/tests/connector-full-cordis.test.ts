@@ -147,6 +147,7 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
 
   // 1. Verify full Cordis service tree is mounted & injectable via a single consumer plugin
   let inspectedSummary: Record<string, boolean> | null = null;
+  let pluginWorkerPid: number | null = null;
   const inspectorFiber = host.cordis.use({
     name: "full-tree-inspector",
     inject: [
@@ -161,6 +162,8 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
       "account",
       "hostRemoteUpdate",
       "telemetry",
+      "localRouter",
+      "pluginHost",
       "hub",
       "pairing",
       "rpcServices",
@@ -169,7 +172,9 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
       "lanCoordinator",
       "remoteConnection",
     ] as const,
-    apply(ctx) {
+    async apply(ctx) {
+      const health = await ctx.pluginHost.health();
+      pluginWorkerPid = health.pid;
       inspectedSummary = {
         hasStateDb: Boolean(ctx.storage.stateDb),
         hasGate: Boolean(ctx.security.gate),
@@ -181,6 +186,8 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
         hasAccount: Boolean(ctx.account),
         hasRemoteUpdate: Boolean(ctx.hostRemoteUpdate),
         hasTelemetry: Boolean(ctx.telemetry.reporter),
+        hasLocalRouter: ctx.localRouter.isRunning,
+        hasPluginHostIsolated: health.ok && health.pid !== process.pid && !health.safe_mode,
         hasHub: Boolean(ctx.hub.hub),
         hasPairing: Boolean(ctx.pairing.lanPeers),
         hasRpcServices: ctx.rpcServices.businessServices.length === 7,
@@ -192,7 +199,8 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
     },
   });
   await inspectorFiber;
-  assert.ok(inspectedSummary, "inspector plugin should resolve all 18 injected Cordis services");
+  assert.ok(inspectedSummary, "inspector plugin should resolve all 20 injected Cordis services");
+  assert.ok(pluginWorkerPid && pluginWorkerPid !== process.pid, "Plugin Host must run in a separate OS PID");
   for (const [key, val] of Object.entries(inspectedSummary!)) {
     assert.equal(val, true, `expected ${key} to be true`);
   }
@@ -252,9 +260,10 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
   assert.deepEqual(host.cordis.get("agentSupervisor")?.listAgentIds(), ["stream-agent"]);
   offRuntime();
 
-  // 3. Full root teardown cascades across Hub watch Fibers, Agent Fibers, and all 18 Cordis services
+  // 3. Full root teardown cascades across Hub watch Fibers, Agent Fibers, isolated Plugin Host, and all 20 Cordis services
   await host.stop();
   await waitFor(() => watchSessionsAborted && watchAgentsAborted && handleClosed);
+  assert.throws(() => process.kill(pluginWorkerPid!, 0), /ESRCH/, "Plugin Host worker must exit on host.stop()");
 
   for (const serviceName of [
     "hostBus",
@@ -269,6 +278,8 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
     "account",
     "hostRemoteUpdate",
     "telemetry",
+    "localRouter",
+    "pluginHost",
     "hub",
     "pairing",
     "rpcServices",

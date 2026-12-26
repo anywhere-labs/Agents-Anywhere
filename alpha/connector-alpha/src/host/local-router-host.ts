@@ -30,8 +30,16 @@ import { BUSINESS_SERVICES, LOCAL_ADMIN_SERVICE } from "../security/device-gate.
 
 export const LOCAL_ROUTER_AUTH_FILE = "local-router-auth.json";
 export const LOCAL_ROUTER_USER = "local";
+export const PLUGIN_HOST_ROUTER_USER = "plugin_host";
+export const PLUGIN_RUNTIME_SERVICE = "aa.plugin.v1.Runtime";
+export const PLUGIN_HOST_SERVICE = "aa.plugin.v1.Host";
 export const LOCAL_ADMIN_PRINCIPAL = "local_admin";
 export const LOCAL_CLIENT_PRINCIPAL = "local_client";
+
+export interface PluginHostBootstrapAuth {
+  readonly username: string;
+  readonly password: string;
+}
 
 const REGISTRY_SERVICE = "meshcall.router.v1.Registry";
 const ROUTER_BUILTIN_CALL_PATTERNS = [
@@ -127,6 +135,7 @@ export class LocalRouterHost {
   #router: LocalRouter | undefined;
   #adminMesh: Mesh | undefined;
   #password = "";
+  #pluginHostPassword = "";
   #starting: Promise<LocalRouterDescriptor> | undefined;
 
   constructor(options: LocalRouterHostOptions) {
@@ -161,16 +170,28 @@ export class LocalRouterHost {
   async #doStart(): Promise<LocalRouterDescriptor> {
     ensureSecureDirSync(this.options.dataDir);
     this.#password = randomBytes(24).toString("base64url");
+    this.#pluginHostPassword = randomBytes(24).toString("base64url");
 
-    const services = [LOCAL_ADMIN_SERVICE, ...BUSINESS_SERVICES];
+    const localRegisterServices = [LOCAL_ADMIN_SERVICE, ...BUSINESS_SERVICES, PLUGIN_HOST_SERVICE];
     const authPayload = {
       users: [
         {
           username: LOCAL_ROUTER_USER,
           password_hash: hashRouterPassword(this.#password),
           roles: ["client", "server"],
-          register: services,
-          call: [...services.map((service) => `${service}/*`), ...ROUTER_BUILTIN_CALL_PATTERNS],
+          register: localRegisterServices,
+          call: [
+            ...localRegisterServices.map((service) => `${service}/*`),
+            `${PLUGIN_RUNTIME_SERVICE}/*`,
+            ...ROUTER_BUILTIN_CALL_PATTERNS,
+          ],
+        },
+        {
+          username: PLUGIN_HOST_ROUTER_USER,
+          password_hash: hashRouterPassword(this.#pluginHostPassword),
+          roles: ["client", "server"],
+          register: [PLUGIN_RUNTIME_SERVICE],
+          call: [`${PLUGIN_HOST_SERVICE}/*`],
         },
       ],
     };
@@ -207,6 +228,7 @@ export class LocalRouterHost {
       this.#router = undefined;
       this.#adminMesh = undefined;
       this.#password = "";
+      this.#pluginHostPassword = "";
       await router?.close().catch(() => undefined);
       try {
         unlinkSync(this.authFilePath);
@@ -222,6 +244,18 @@ export class LocalRouterHost {
   localServerCredentials(): RouterCredentials {
     if (this.#password === "") throw new Error("LocalRouterHost is not started");
     return RouterCredentials.basic(LOCAL_ROUTER_USER, this.#password);
+  }
+
+  /** Least-privilege credentials for the isolated Plugin Host subprocess (`aa.plugin.v1.*` only). */
+  pluginHostCredentials(): RouterCredentials {
+    const auth = this.pluginHostBootstrapAuth();
+    return RouterCredentials.basic(auth.username, auth.password);
+  }
+
+  /** In-memory bootstrap credentials delivered once over stdin to the isolated Plugin Host subprocess. */
+  pluginHostBootstrapAuth(): PluginHostBootstrapAuth {
+    if (this.#pluginHostPassword === "") throw new Error("LocalRouterHost is not started");
+    return { username: PLUGIN_HOST_ROUTER_USER, password: this.#pluginHostPassword };
   }
 
   /**
@@ -273,6 +307,7 @@ export class LocalRouterHost {
     this.#adminMesh = undefined;
     this.#router = undefined;
     this.#password = "";
+    this.#pluginHostPassword = "";
     if (mesh) await mesh.close().catch(() => undefined);
     if (router) await router.close().catch(() => undefined);
     try {

@@ -77,23 +77,32 @@ export class HostLifecycleService extends Service {
 
   internalListeningPorts(): number[] {
     const ports: number[] = [];
+    const localRouter = this.ctx.get("localRouter");
     const localMesh = this.ctx.get("localMesh");
     const localMcp = this.ctx.get("localMcpCoordinator");
     const lan = this.ctx.get("lanCoordinator");
-    for (const raw of [localMesh?.url, localMesh?.httpUrl, localMcp?.url]) {
+    for (const raw of [
+      localRouter?.isRunning ? localRouter.url : undefined,
+      localRouter?.isRunning ? localRouter.httpUrl : undefined,
+      localMesh?.url,
+      localMesh?.httpUrl,
+      localMcp?.url,
+    ]) {
       if (!raw) continue;
       try {
         const parsed = new URL(raw);
         if (parsed.port) {
           const n = Number.parseInt(parsed.port, 10);
-          if (Number.isInteger(n) && n >= 1 && n <= 65535) ports.push(n);
+          if (Number.isInteger(n) && n >= 1 && n <= 65535 && !ports.includes(n)) ports.push(n);
         }
       } catch {
         // ignore unparseable URLs
       }
     }
-    if (lan?.port) ports.push(lan.port);
-    if (lan?.internalRouterPort) ports.push(lan.internalRouterPort);
+    if (lan?.port && !ports.includes(lan.port)) ports.push(lan.port);
+    if (lan?.internalRouterPort && !ports.includes(lan.internalRouterPort)) {
+      ports.push(lan.internalRouterPort);
+    }
     return ports;
   }
 

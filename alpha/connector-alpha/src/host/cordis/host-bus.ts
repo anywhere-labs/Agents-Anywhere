@@ -11,6 +11,7 @@
 
 import { Context, EventEmitter, Service } from "cordis";
 
+import type { PluginHostSnapshot } from "../../plugin-host/supervisor.js";
 import type { SessionNotificationEvent } from "../../runtime/agents/multi-agent-aap-hub.js";
 import type { RouterTokenEntry } from "../cloud-client.js";
 
@@ -39,6 +40,7 @@ export interface ConnectorHostBusEvents {
   "remote:tokens_refreshed"(tokens: RouterTokenEntry[]): void;
   "remote:link_lost"(): void;
   "remote:link_restored"(): void;
+  "pluginHost:state_changed"(snapshot: PluginHostSnapshot): void;
 }
 
 export interface ConnectorHostBusService

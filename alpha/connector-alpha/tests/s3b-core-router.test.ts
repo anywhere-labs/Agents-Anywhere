@@ -49,26 +49,36 @@ test("LocalRouterHost: 0600 auth file, no anonymous user, admin / client tokens 
   // second start is a no-op returning the same endpoint
   assert.equal((await host.start()).url, descriptor.url);
 
-  // Auth file: 0600, pbkdf2 hash, single user "local", no anonymous user.
+  // Auth file: 0600, pbkdf2 hashes, exactly two users ("local" + least-privilege "plugin_host"), no anonymous user.
   const authPath = path.join(dataDir, "local-router-auth.json");
   assert.equal(statSync(authPath).mode & 0o777, 0o600);
   const auth = JSON.parse(readFileSync(authPath, "utf8")) as {
     users: Array<{ username: string; password_hash: string; roles: string[]; register: string[]; call: string[] }>;
   };
-  assert.equal(auth.users.length, 1);
-  const user = auth.users[0]!;
-  assert.equal(user.username, "local");
+  assert.equal(auth.users.length, 2);
+  const user = auth.users.find((u) => u.username === "local")!;
+  const pluginUser = auth.users.find((u) => u.username === "plugin_host")!;
+  assert.ok(user && pluginUser, "expected local and plugin_host users");
   assert.ok(!auth.users.some((u) => u.username === "anonymous"));
   assert.match(user.password_hash, /^pbkdf2-sha256\$600000\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+  assert.match(pluginUser.password_hash, /^pbkdf2-sha256\$600000\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
   assert.deepEqual([...user.roles].sort(), ["client", "server"]);
   assert.ok(user.register.includes("aa.v3.LocalAdmin"));
   assert.ok(user.register.includes("aap.v1.Sessions"));
+  assert.ok(user.register.includes("aa.plugin.v1.Host"));
   assert.ok(!user.register.includes("aa.v3.DeviceAdmin"));
+  assert.ok(user.call.includes("aa.plugin.v1.Runtime/*"));
   assert.ok(user.call.includes("meshcall.router.v1.TunnelService/*"));
   assert.ok(!user.call.includes("aa.v3.DeviceAdmin/*"));
-  // The plaintext password is never persisted.
+  assert.deepEqual([...pluginUser.register], ["aa.plugin.v1.Runtime"]);
+  assert.deepEqual([...pluginUser.call], ["aa.plugin.v1.Host/*"]);
+  // Neither plaintext password is ever persisted.
+  const rawAuth = readFileSync(authPath, "utf8");
   const creds = host.localServerCredentials();
-  assert.ok(!readFileSync(authPath, "utf8").includes(creds.password ?? "<none>"));
+  const pluginAuth = host.pluginHostBootstrapAuth();
+  assert.ok(!rawAuth.includes(creds.password ?? "<none>"));
+  assert.ok(!rawAuth.includes(pluginAuth.password));
+  assert.notEqual(creds.password, pluginAuth.password);
   assert.notEqual(hashRouterPassword("x"), hashRouterPassword("x"), "salted");
 
   // No usable anonymous access: the Router still reports a built-in "anonymous" identity,
