@@ -219,4 +219,97 @@ class AuthSessionPeripheralTest {
 
         appScope.dispose()
     }
+
+    @Test
+    fun `6 fetchDriveQuota listMcpGrants and revokeMcpGrant succeed and retry once after 401 token refresh`() = runBlocking {
+        val appScope = Scope.root("app")
+        val mockHttp = MockHttpService()
+        val secretStore = InMemorySecretStoreService()
+        val fakeClock = FakeClockService(initialNowMs = 1_700_000_000_000L)
+        mountPeripheralServices(appScope, mockHttp, secretStore, fakeClock)
+
+        // 1. Sign in -> acc-1
+        mockHttp.enqueueJson(200, tokenResponseJson("acc-1", "rt-1", expiresIn = 300L))
+        // 2. Normal fetchDriveQuota with acc-1
+        mockHttp.enqueueJson(
+            200,
+            """{"enabled":true,"used_bytes":1024,"quota_bytes":1048576,"max_file_bytes":65536,"default_ttl_seconds":3600,"file_count":2}""",
+        )
+        // 3. listMcpGrants hits 401 -> refreshes to acc-2 -> retries listMcpGrants and succeeds
+        mockHttp.enqueueJson(401, """{"code":"token_expired","detail":"access token expired"}""")
+        mockHttp.enqueueJson(200, tokenResponseJson("acc-2", "rt-2", expiresIn = 300L))
+        mockHttp.enqueueJson(
+            200,
+            """{"grants":[{"id":"grant-1","client_id":"mcp-cli","client_name":"Cursor","scopes":["devices:read"],"created_at":"2026-12-27T00:00:00Z"}]}""",
+        )
+        // 4. revokeMcpGrant hits 401 -> refreshes to acc-3 -> retries DELETE /mcp/grants/grant-1 and succeeds
+        mockHttp.enqueueJson(401, """{"code":"token_expired","detail":"access token expired"}""")
+        mockHttp.enqueueJson(200, tokenResponseJson("acc-3", "rt-3", expiresIn = 300L))
+        mockHttp.enqueueJson(200, """{"ok":true}""")
+
+        val session = AuthSession.fromScope(appScope)
+        session.signInLocal("https://control.example", "alice@example.com", "pw")
+
+        val quota = session.fetchDriveQuota()
+        assertTrue(quota.enabled)
+        assertEquals(1024L, quota.usedBytes)
+        assertEquals(1048576L, quota.quotaBytes)
+        assertEquals(2, quota.fileCount)
+
+        val grants = session.listMcpGrants()
+        assertEquals(1, grants.size)
+        assertEquals("grant-1", grants[0].id)
+        assertEquals("Cursor", grants[0].clientName)
+
+        session.revokeMcpGrant("grant-1")
+
+        // Verify exact bearer tokens on initial attempts vs retried attempts.
+        val recorded = mockHttp.recordedRequests
+        assertEquals(8, recorded.size)
+        assertEquals("Bearer acc-1", recorded[1].headers["Authorization"])
+        assertTrue(recorded[1].url.endsWith("/drive/quota"))
+        assertEquals("Bearer acc-1", recorded[2].headers["Authorization"])
+        assertTrue(recorded[2].url.endsWith("/mcp/grants"))
+        assertTrue(recorded[3].url.endsWith("/auth/refresh"))
+        assertEquals("Bearer acc-2", recorded[4].headers["Authorization"])
+        assertTrue(recorded[4].url.endsWith("/mcp/grants"))
+        assertEquals("DELETE", recorded[5].method)
+        assertEquals("Bearer acc-2", recorded[5].headers["Authorization"])
+        assertTrue(recorded[5].url.endsWith("/mcp/grants/grant-1"))
+        assertTrue(recorded[6].url.endsWith("/auth/refresh"))
+        assertEquals("DELETE", recorded[7].method)
+        assertEquals("Bearer acc-3", recorded[7].headers["Authorization"])
+        assertTrue(recorded[7].url.endsWith("/mcp/grants/grant-1"))
+
+        appScope.dispose()
+    }
+
+    @Test
+    fun `7 fetchDriveQuota retries once on 401 and propagates non-401 HTTP errors without refreshing`() = runBlocking {
+        val appScope = Scope.root("app")
+        val mockHttp = MockHttpService()
+        val secretStore = InMemorySecretStoreService()
+        val fakeClock = FakeClockService(initialNowMs = 1_700_000_000_000L)
+        mountPeripheralServices(appScope, mockHttp, secretStore, fakeClock)
+
+        mockHttp.enqueueJson(200, tokenResponseJson("acc-1", "rt-1", expiresIn = 300L))
+        mockHttp.enqueueJson(401, """{"code":"token_expired","detail":"expired"}""")
+        mockHttp.enqueueJson(200, tokenResponseJson("acc-2", "rt-2", expiresIn = 300L))
+        mockHttp.enqueueJson(200, """{"enabled":true,"used_bytes":512,"quota_bytes":2048}""")
+        mockHttp.enqueueJson(503, """{"code":"service_unavailable","detail":"maintenance"}""")
+
+        val session = AuthSession.fromScope(appScope)
+        session.signInLocal("https://control.example", "alice@example.com", "pw")
+
+        val quota = session.fetchDriveQuota()
+        assertEquals(512L, quota.usedBytes)
+        assertEquals(2048L, quota.quotaBytes)
+
+        val err = assertFailsWith<ControlHttpException> { session.listMcpGrants() }
+        assertEquals(503, err.statusCode)
+        // Only 1 refresh occurred (for the 401 on driveQuota); 503 did NOT trigger /auth/refresh.
+        assertEquals(1, mockHttp.recordedRequests.count { it.url.endsWith("/auth/refresh") })
+
+        appScope.dispose()
+    }
 }

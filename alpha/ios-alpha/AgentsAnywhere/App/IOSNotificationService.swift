@@ -13,11 +13,11 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, Li
     typealias PermissionProvider = @Sendable () async -> NotificationPermissionState
 
     private let eventDedup: SharedNotificationEventDedup
-    private let liveActivityCoordinator: LiveActivityCoordinator?
     private let permissionProvider: PermissionProvider?
     private let alertPoster: AlertPoster?
     private let tokenHub = PushTokenWatcherHub()
     private let lock = NSLock()
+    private var liveActivityCoordinator: LiveActivityCoordinator?
     private var liveActivitySyncHandler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)?
 
     init(
@@ -30,6 +30,12 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, Li
         self.liveActivityCoordinator = liveActivityCoordinator
         self.permissionProvider = permissionProvider
         self.alertPoster = alertPoster
+    }
+
+    func attachLiveActivityCoordinator(_ coordinator: LiveActivityCoordinator?) {
+        lock.withLock {
+            liveActivityCoordinator = coordinator
+        }
     }
 
     func bindLiveActivitySyncHandler(
@@ -54,6 +60,10 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, Li
     }
 
     func close() {
+        lock.withLock {
+            liveActivitySyncHandler = nil
+            liveActivityCoordinator = nil
+        }
         tokenHub.close()
     }
 
@@ -126,8 +136,8 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, Li
     }
 
     func syncLiveActivity(_ state: LiveActivitySyncState) async -> LiveActivitySyncResult {
-        let handler = lock.withLock { liveActivitySyncHandler }
-        guard let coordinator = liveActivityCoordinator else {
+        let (handler, coordinator) = lock.withLock { (liveActivitySyncHandler, liveActivityCoordinator) }
+        guard let coordinator else {
             return .unsupported
         }
         if !state.enabled {
@@ -152,7 +162,8 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, Li
         hasActiveTerminal: Bool
     ) async -> LiveActivitySyncResult {
         _ = (keepForegroundNotification, hasActiveTerminal)
-        guard let coordinator = liveActivityCoordinator else {
+        let coordinator = lock.withLock { liveActivityCoordinator }
+        guard let coordinator else {
             return .unsupported
         }
         await MainActor.run { coordinator.endAll() }

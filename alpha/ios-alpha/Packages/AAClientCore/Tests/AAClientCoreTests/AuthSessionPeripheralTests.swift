@@ -295,4 +295,79 @@ struct AuthSessionPeripheralTests {
 
         await appScope.dispose()
     }
+
+    @Test("6. Mobile QR login request, status poll, and exchange route through AuthSession with neutral deviceName")
+    func mobileQRLoginRoutesThroughAuthSession() async throws {
+        let appScope = Scope.root("app")
+        let mockHttp = MockHttpService()
+        let secretStore = InMemorySecretStoreService()
+        let fakeClock = FakeClockService(initialNowMs: 1_700_000_000_000)
+        try mountPeripheralServices(appScope, http: mockHttp, secretStore: secretStore, clock: fakeClock)
+
+        mockHttp.enqueueJSON(
+            status: 200,
+            json: """
+            {
+              "status": "pending",
+              "request_secret": "sec-qr-42",
+              "expires_at": "2026-12-27T02:00:00Z",
+              "server_time": "2026-12-27T01:55:00Z"
+            }
+            """
+        )
+        mockHttp.enqueueJSON(
+            status: 200,
+            json: """
+            {
+              "status": "approved",
+              "user_id": "user-1",
+              "device_name": "iPhone 17 Pro",
+              "client_platform": "ios",
+              "expires_at": "2026-12-27T02:00:00Z",
+              "requested_at": "2026-12-27T01:55:00Z",
+              "approved_at": "2026-12-27T01:55:10Z",
+              "server_time": "2026-12-27T01:55:11Z"
+            }
+            """
+        )
+        mockHttp.enqueueJSON(
+            status: 200,
+            json: tokenResponseJSON(accessToken: "acc-qr-1", refreshToken: "rt-qr-1")
+        )
+
+        let memSecrets = MemorySecretStore()
+        let identity = ClientIdentityStore(store: memSecrets)
+        let session = try AuthSession.fromScope(appScope, identity: identity, fallbackStore: memSecrets)
+        let payload = MobileLoginPayload(
+            serverURL: "https://control.example/",
+            webOrigin: "https://web.example",
+            userID: "user-1",
+            userLabel: "Alice",
+            loginToken: "qr-tok-99"
+        )
+
+        let secret = try await session.requestMobileQRLogin(payload: payload, deviceName: "iPhone 17 Pro")
+        #expect(secret == "sec-qr-42")
+
+        let status = try await session.pollMobileQRLoginStatus(payload: payload, requestSecret: secret)
+        #expect(status.status == "approved")
+        #expect(status.userID == "user-1")
+
+        let exchanged = try await session.exchangeMobileQRLogin(payload: payload, requestSecret: secret)
+        #expect(exchanged.serverURL == "https://control.example")
+        #expect(exchanged.tokens.accessToken == "acc-qr-1")
+        #expect(exchanged.tokens.refreshToken == "rt-qr-1")
+
+        let recorded = mockHttp.recordedRequests
+        #expect(recorded.count == 3)
+        #expect(recorded[0].url == "https://control.example/auth/mobile-login/request")
+        let reqBody = String(data: recorded[0].body ?? Data(), encoding: .utf8) ?? ""
+        #expect(reqBody.contains("iPhone 17 Pro"))
+        #expect(reqBody.contains("qr-tok-99"))
+        #expect(reqBody.contains(try await session.clientID()))
+        #expect(recorded[1].url == "https://control.example/auth/mobile-login/status")
+        #expect(recorded[2].url == "https://control.example/auth/mobile-login/exchange")
+
+        await appScope.dispose()
+    }
 }

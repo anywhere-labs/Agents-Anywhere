@@ -913,6 +913,9 @@ class ArchitectureRatchetTest {
         val forbiddenAssemblyReactiveStateRegex = Regex(
             """\b(?:mutableStateOf|mutableIntStateOf|mutableLongStateOf|mutableFloatStateOf|mutableDoubleStateOf|derivedStateOf)\b""",
         )
+        val forbiddenStoreHttpAuthRegex = Regex(
+            """\b(?:ControlHttpException\b|ControlHttpClient\s*\(|validAccessToken\s*\()|\.httpClient\s*\(""",
+        )
 
         val violations = mutableListOf<String>()
         var observedKernelPeripheralsMount = false
@@ -931,6 +934,7 @@ class ArchitectureRatchetTest {
         var observedAccountLifecycleWatch = false
         var observedNotificationPolicyWatch = false
         var observedSettingsConfigWatchGroup = false
+        var observedUiStoreFileCount = 0
 
         for (file in allProdFiles) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
@@ -971,6 +975,12 @@ class ArchitectureRatchetTest {
                 if (stripped.contains("AppKernel(")) observedAssemblyKernelConstruction = true
                 if (forbiddenAssemblyReactiveStateRegex.containsMatchIn(stripped)) {
                     violations += "$rel: forbidden Compose reactive state (`mutableStateOf`/`derivedStateOf`) in AppShellAssembly — keep reactive UI state in the 4 thin Stores"
+                }
+            }
+            if (rel.startsWith("app/src/main/java/dev/agentsanywhere/v3/stores/")) {
+                observedUiStoreFileCount += 1
+                if (forbiddenStoreHttpAuthRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden direct HTTP client / 401 retry logic in UI Store — sink authenticated REST calls into Core AuthSession"
                 }
             }
             if (rel == "app/src/main/java/dev/agentsanywhere/v3/stores/WorkspaceStore.kt") {
@@ -1039,6 +1049,10 @@ class ArchitectureRatchetTest {
                 observedNotificationPolicyWatch &&
                 observedSettingsConfigWatchGroup,
             "Gate 5 (Wave C-4b-2) must observe WorkspaceStore & SettingsStore subscribing to all 4 Core engines + localConfig.watchGroup (non-vacuous check)",
+        )
+        assertTrue(
+            observedUiStoreFileCount == requiredUiStores.size,
+            "Gate 5 must audit all ${requiredUiStores.size} UI Store files for zero direct HTTP/401 logic (non-vacuous check)",
         )
         assertTrue(
             violations.isEmpty(),

@@ -5,7 +5,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
 import dev.agentsanywhere.v3.core.auth.McpGrantItem
 import dev.agentsanywhere.v3.core.cache.LocalCache
@@ -255,35 +254,11 @@ class SettingsStore(
 
     // ── Cloud Drive Quota & MCP Grants ──
 
-    suspend fun fetchDriveQuota(): DriveQuotaResponse {
-        val client = kernel.auth.httpClient()
-        return try {
-            client.driveQuota(kernel.accountSession.validAccessToken(false))
-        } catch (err: ControlHttpException) {
-            if (!err.isUnauthorized) throw err
-            client.driveQuota(kernel.accountSession.validAccessToken(true))
-        }
-    }
+    suspend fun fetchDriveQuota(): DriveQuotaResponse = kernel.auth.fetchDriveQuota()
 
-    suspend fun listMcpGrants(): List<McpGrantItem> {
-        val client = kernel.auth.httpClient()
-        return try {
-            client.listMcpGrants(kernel.accountSession.validAccessToken(false))
-        } catch (err: ControlHttpException) {
-            if (!err.isUnauthorized) throw err
-            client.listMcpGrants(kernel.accountSession.validAccessToken(true))
-        }
-    }
+    suspend fun listMcpGrants(): List<McpGrantItem> = kernel.auth.listMcpGrants()
 
-    suspend fun revokeMcpGrant(grantId: String) {
-        val client = kernel.auth.httpClient()
-        try {
-            client.revokeMcpGrant(kernel.accountSession.validAccessToken(false), grantId)
-        } catch (err: ControlHttpException) {
-            if (!err.isUnauthorized) throw err
-            client.revokeMcpGrant(kernel.accountSession.validAccessToken(true), grantId)
-        }
-    }
+    suspend fun revokeMcpGrant(grantId: String) = kernel.auth.revokeMcpGrant(grantId)
 
     // ── Notification & Live Update Forwarders ──
 

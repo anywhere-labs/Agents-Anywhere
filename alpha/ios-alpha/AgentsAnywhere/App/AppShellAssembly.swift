@@ -43,12 +43,17 @@ final class AppShellAssembly {
         #else
         let apnsEnv = "production"
         #endif
+        let clock = SystemClockService()
+        let eventDedup = SharedNotificationEventDedup(clock: clock)
+        let defaultNotificationDriver: IOSNotificationService? = notificationService == nil
+            ? IOSNotificationService(eventDedup: eventDedup)
+            : nil
         let drivers = AppKernelDrivers(
             http: URLSessionHttpService(),
             lanHttp: URLSessionHttpService.directLan(),
             secretStore: LegacySecretStoreAdapter(store: secrets),
             legacySecrets: secrets,
-            clock: SystemClockService(),
+            clock: clock,
             kvStorage: kvStorage ?? UserDefaultsKvStorage(),
             appRuntime: appRuntime,
             appRuntimeFactory: { rootScope in
@@ -58,6 +63,8 @@ final class AppShellAssembly {
             },
             lanDiscovery: lanDiscovery ?? IOSLanDiscoveryService(),
             cacheStorage: activeCacheStorage,
+            notification: notificationService ?? defaultNotificationDriver,
+            eventDedup: eventDedup,
             configMigrations: IOSConfigMigrations.all(),
             pushFallbackRoute: .disabled,
             pushDeviceLabel: UIDevice.current.name,
@@ -66,18 +73,16 @@ final class AppShellAssembly {
             liveActivityPushToStartKey: IOSConfigKeys.liveActivityPushToStartEnabled,
             liveActivityExpandOnProgressKey: IOSConfigKeys.liveActivityExpandOnProgress
         )
-        nonisolated(unsafe) var createdLiveActivity: LiveActivityCoordinator?
-        let kernel = try! AppKernel(drivers: drivers) { rootScope, authSession, dedup in
-            MainActor.assumeIsolated {
-                let coordinator = LiveActivityCoordinator(auth: authSession, appScope: rootScope, eventDedup: dedup)
-                createdLiveActivity = coordinator
-                if let injected = notificationService { return injected }
-                let driver = IOSNotificationService(eventDedup: dedup, liveActivityCoordinator: coordinator)
-                _ = rootScope.effect { driver.close() }
-                return driver
-            }
+        let kernel = try! AppKernel(drivers: drivers)
+        let liveActivity = LiveActivityCoordinator(
+            auth: kernel.auth,
+            appScope: kernel.appScope,
+            eventDedup: kernel.eventDedup
+        )
+        if let iosDriver = defaultNotificationDriver {
+            iosDriver.attachLiveActivityCoordinator(liveActivity)
+            _ = kernel.appScope.effect { iosDriver.close() }
         }
-        let liveActivity = createdLiveActivity!
         let localConfig = kernel.localConfig
         let currentVersion = SettingsStore.currentAppVersion
         let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfig)

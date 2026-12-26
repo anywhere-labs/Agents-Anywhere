@@ -151,24 +151,14 @@ extension WorkspaceStore {
     // MARK: - Mobile QR Login Flow
 
     func requestMobileQRLogin(payload: MobileLoginPayload) async throws -> String {
-        let client = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: kernel.peripherals.http)
-        let cid = try await kernel.auth.clientID()
-        let resp = try await client.requestMobileLogin(
-            userID: payload.userID,
-            loginToken: payload.loginToken,
-            deviceName: UIDevice.current.name,
-            clientID: cid,
-            platform: "ios"
-        )
-        return resp.requestSecret
+        try await kernel.auth.requestMobileQRLogin(payload: payload, deviceName: UIDevice.current.name)
     }
 
     func pollMobileQRLoginStatus(
         payload: MobileLoginPayload,
         requestSecret: String
     ) async throws -> MobileLoginStatusResponse {
-        let client = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: kernel.peripherals.http)
-        return try await client.mobileLoginStatus(loginToken: payload.loginToken, requestSecret: requestSecret)
+        try await kernel.auth.pollMobileQRLoginStatus(payload: payload, requestSecret: requestSecret)
     }
 
     func exchangeMobileQRLogin(
@@ -176,15 +166,10 @@ extension WorkspaceStore {
         requestSecret: String,
         activateImmediately: Bool = false
     ) async throws {
-        let client = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: kernel.peripherals.http)
-        let tokens = try await client.exchangeMobileLogin(
-            userID: payload.userID,
-            loginToken: payload.loginToken,
-            requestSecret: requestSecret
-        )
+        let exchanged = try await kernel.auth.exchangeMobileQRLogin(payload: payload, requestSecret: requestSecret)
         try await completeTokenLogin(
-            serverURL: client.baseURL.absoluteString,
-            response: tokens,
+            serverURL: exchanged.serverURL,
+            response: exchanged.tokens,
             webOrigin: payload.webOrigin,
             activateImmediately: activateImmediately
         )

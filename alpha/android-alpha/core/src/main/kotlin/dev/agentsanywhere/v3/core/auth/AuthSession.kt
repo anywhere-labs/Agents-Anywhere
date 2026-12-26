@@ -332,6 +332,16 @@ class AuthSession(
         }
     }
 
+    suspend fun fetchDriveQuota(): DriveQuotaResponse =
+        withAuthenticatedClient { client, token -> client.driveQuota(token) }
+
+    suspend fun listMcpGrants(): List<McpGrantItem> =
+        withAuthenticatedClient { client, token -> client.listMcpGrants(token) }
+
+    suspend fun revokeMcpGrant(grantId: String) {
+        withAuthenticatedClient { client, token -> client.revokeMcpGrant(token, grantId) }
+    }
+
     suspend fun listDeviceShares(deviceId: String): DeviceSharesListResponse =
         withAuthenticatedClient { client, token -> client.listDeviceShares(token, deviceId) }
 

@@ -1147,6 +1147,12 @@ struct ArchitectureRatchetTests {
         let forbiddenAssemblyObservableRegex = try NSRegularExpression(
             pattern: #"@Observable\b"#
         )
+        let forbiddenAssemblyUnsafeConcurrencyRegex = try NSRegularExpression(
+            pattern: #"\b(?:nonisolated\s*\(\s*unsafe\s*\)|MainActor\.assumeIsolated\b)"#
+        )
+        let forbiddenStoreHttpAuthRegex = try NSRegularExpression(
+            pattern: #"\b(?:ControlHTTPClient\s*\(|validAccessToken\s*\(|ControlHTTPError\b)"#
+        )
 
         func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
             let ns = text as NSString
@@ -1170,6 +1176,8 @@ struct ArchitectureRatchetTests {
         var observedAccountLifecycleWatch = false
         var observedNotificationPolicyWatch = false
         var observedSettingsConfigWatchGroup = false
+        var observedAuditedStoreFileCount = 0
+        var observedAuditedAppMainThreadFiles = 0
 
         for (rel, url) in allProdFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
@@ -1208,6 +1216,21 @@ struct ArchitectureRatchetTests {
                 if matches(forbiddenAssemblyObservableRegex, in: stripped) {
                     violations.append(
                         "\(rel): forbidden `@Observable` on AppShellAssembly — assembly container must stay non-observable so views subscribe only to fine-grained Stores"
+                    )
+                }
+                if matches(forbiddenAssemblyUnsafeConcurrencyRegex, in: stripped) {
+                    violations.append(
+                        "\(rel): forbidden `nonisolated(unsafe)` / `MainActor.assumeIsolated` in AppShellAssembly — construct drivers directly on @MainActor"
+                    )
+                }
+            }
+            if rel.hasPrefix("Packages/AAClientCore/Sources/AAClientCore/Stores/")
+                || rel.hasPrefix("AgentsAnywhere/Stores/")
+            {
+                observedAuditedStoreFileCount += 1
+                if matches(forbiddenStoreHttpAuthRegex, in: stripped) {
+                    violations.append(
+                        "\(rel): forbidden direct ControlHTTPClient / validAccessToken / ControlHTTPError in UI Store — sink authenticated REST & auth flows into Core AuthSession"
                     )
                 }
             }
@@ -1249,14 +1272,15 @@ struct ArchitectureRatchetTests {
                     )
                 }
             }
-            if (rel.hasPrefix("AgentsAnywhere/App/")
-                || rel.hasPrefix("AgentsAnywhere/Stores/")
-                || rel.hasPrefix("Packages/AAClientCore/Sources/AAClientCore/Stores/"))
-                && matches(forbiddenMainThreadShortCircuitRegex, in: stripped)
+            if rel.hasPrefix("AgentsAnywhere/")
+                || rel.hasPrefix("Packages/AAClientCore/Sources/AAClientCore/Stores/")
             {
-                violations.append(
-                    "\(rel): forbidden `guard Thread.isMainThread` short-circuit callback — push state into thread-safe Core setters or hop asynchronously"
-                )
+                observedAuditedAppMainThreadFiles += 1
+                if matches(forbiddenMainThreadShortCircuitRegex, in: stripped) {
+                    violations.append(
+                        "\(rel): forbidden `guard Thread.isMainThread` short-circuit callback — push state into thread-safe Core setters or hop asynchronously"
+                    )
+                }
             }
         }
 
@@ -1297,6 +1321,14 @@ struct ArchitectureRatchetTests {
                 && observedNotificationPolicyWatch
                 && observedSettingsConfigWatchGroup,
             "Gate 5 (Wave C-4b-1) must observe WorkspaceStore & SettingsStore subscribing to all 4 Core engines + localConfig.watchGroup (non-vacuous check)"
+        )
+        #expect(
+            observedAuditedStoreFileCount >= (requiredCoreStores.count + requiredCoreStoreExtensions.count + requiredShellStores.count),
+            "Gate 5 must audit all Core & Shell UI Store files for zero direct HTTP/auth logic (non-vacuous check)"
+        )
+        #expect(
+            observedAuditedAppMainThreadFiles > 30,
+            "Gate 5 must audit all AgentsAnywhere/ & Core Stores files for zero `guard Thread.isMainThread` short-circuits (non-vacuous check)"
         )
         #expect(
             violations.isEmpty,

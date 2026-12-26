@@ -189,6 +189,49 @@ public actor AuthSession {
         return response.user
     }
 
+    // MARK: - Mobile QR Code Login
+
+    public func requestMobileQRLogin(
+        payload: MobileLoginPayload,
+        deviceName: String,
+        platform: String = "ios"
+    ) async throws -> String {
+        let http = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: httpService)
+        let cid = try identity.clientID()
+        let resp = try await http.requestMobileLogin(
+            userID: payload.userID,
+            loginToken: payload.loginToken,
+            deviceName: deviceName,
+            clientID: cid,
+            platform: platform
+        )
+        return resp.requestSecret
+    }
+
+    public func pollMobileQRLoginStatus(
+        payload: MobileLoginPayload,
+        requestSecret: String
+    ) async throws -> MobileLoginStatusResponse {
+        let http = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: httpService)
+        return try await http.mobileLoginStatus(
+            loginToken: payload.loginToken,
+            requestSecret: requestSecret
+        )
+    }
+
+    public func exchangeMobileQRLogin(
+        payload: MobileLoginPayload,
+        requestSecret: String
+    ) async throws -> (serverURL: String, tokens: AuthTokenResponse) {
+        let http = try ControlHTTPClient(serverURLString: payload.serverURL, httpService: httpService)
+        let tokens = try await http.exchangeMobileLogin(
+            userID: payload.userID,
+            loginToken: payload.loginToken,
+            requestSecret: requestSecret
+        )
+        return (serverURL: http.baseURL.absoluteString, tokens: tokens)
+    }
+
     public func refreshCurrentUser(force: Bool = true) async throws -> UserView {
         let http = try httpClient()
         let token = try await validAccessToken()
