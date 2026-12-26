@@ -46,10 +46,24 @@ export interface AgyNativeIntegrationStatus {
   detail: string | null;
 }
 
-function isElectronExecutablePath(candidate: string): boolean {
+const BUNDLED_STANDARD_NODE_PATH_RE = /(?:^|\/)connector\/bin\/node(?:-[a-z0-9._-]+)?(?:\.exe)?$/u;
+
+export function isBundledStandardNodePath(candidate: string): boolean {
   const norm = candidate.replace(/\\/g, "/").toLowerCase();
+  return BUNDLED_STANDARD_NODE_PATH_RE.test(norm);
+}
+
+export function isElectronExecutablePath(candidate: string): boolean {
+  const norm = candidate.replace(/\\/g, "/").toLowerCase();
+  // Desktop bundles a standalone standard Node runtime under `.../connector/bin/node-<platform>-<arch>[.exe]`.
+  // Even though it lives inside `Agents Anywhere[ Alpha].app/Contents/Resources/...`, it is NOT Electron.
+  if (BUNDLED_STANDARD_NODE_PATH_RE.test(norm)) {
+    return false;
+  }
   return (
     norm.includes("electron.app/") ||
+    norm.endsWith("/electron") ||
+    norm.endsWith("/electron.exe") ||
     norm.includes("/agents anywhere.app/") ||
     norm.includes("/agents anywhere alpha.app/") ||
     norm.endsWith("/agents anywhere.exe") ||
@@ -64,6 +78,7 @@ function isElectronExecutablePath(candidate: string): boolean {
 export function resolveStandaloneNodeExecutable(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  runtime: { execPath?: string; isElectron?: boolean } = {},
 ): string | null {
   const explicit = env.AA_NODE_BIN?.trim();
   if (explicit && existsSync(explicit) && !isElectronExecutablePath(explicit)) {
@@ -79,8 +94,14 @@ export function resolveStandaloneNodeExecutable(
   if (found && !isElectronExecutablePath(found)) {
     return found;
   }
-  if (!process.versions.electron && existsSync(process.execPath) && !isElectronExecutablePath(process.execPath)) {
-    return process.execPath;
+  const bundledNode = env.AA_BUNDLED_NODE_BIN?.trim();
+  if (bundledNode && existsSync(bundledNode) && !isElectronExecutablePath(bundledNode)) {
+    return path.resolve(bundledNode);
+  }
+  const isElectron = runtime.isElectron ?? Boolean(process.versions.electron);
+  const execPath = runtime.execPath ?? process.execPath;
+  if (!isElectron && existsSync(execPath) && !isElectronExecutablePath(execPath)) {
+    return execPath;
   }
   return null;
 }

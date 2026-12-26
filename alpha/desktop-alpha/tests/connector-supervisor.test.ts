@@ -659,3 +659,41 @@ test("ConnectorSupervisor.setTelemetry() updates local Connector preference and 
   assert.deepEqual(enabled, { telemetry_enabled: true, telemetry_env_disabled: false });
   assert.equal(supervisor.getState().status?.telemetry_enabled, true);
 });
+
+test("ConnectorSupervisor prefers bundledNodeBin and omits ELECTRON_RUN_AS_NODE when spawning managed Connector", { timeout: 30_000 }, async (t) => {
+  if (process.platform === "win32") return;
+  const dataDir = makeTempDir(t, "aa-dsk-bundled-node-spawn-");
+  const markerPath = path.join(dataDir, "observed-env.json");
+  const probeEntry = path.join(dataDir, "probe-connector.mjs");
+  writeFileSync(
+    probeEntry,
+    `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({
+  execPath: process.execPath,
+  electronRunAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null,
+}));
+process.stderr.write(JSON.stringify({ ok: false, error: { code: "probe_exit", message: "probe completed" } }) + "\\n");
+process.exit(1);
+`,
+    "utf8",
+  );
+
+  const supervisor = new ConnectorSupervisor({
+    entry: probeEntry,
+    execPath: "/nonexistent/electron-should-not-be-used",
+    bundledNodeBin: process.execPath,
+    dataDir,
+    env: () => ({ ...process.env, ELECTRON_RUN_AS_NODE: "1" }),
+    autoRestart: false,
+  });
+
+  const snap = await supervisor.start();
+  await supervisor.stopForQuit();
+
+  assert.equal(snap.ownership, "error");
+  const observed = JSON.parse(readFileSync(markerPath, "utf8")) as {
+    execPath: string;
+    electronRunAsNode: string | null;
+  };
+  assert.equal(observed.electronRunAsNode, null, "bundledNodeBin spawn must strip ELECTRON_RUN_AS_NODE");
+});

@@ -13,6 +13,7 @@ import {
   MODULE_MAP,
   MODULE_NAMES,
   PROTECTED_IDENTITY_FILES,
+  RETIRED_ALPHA_MODULES,
   bootstrapAlpha,
   checkIdentities,
   computeDiff,
@@ -310,7 +311,7 @@ function createFixtureRepo(t) {
   return dir;
 }
 
-test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rules respect Android app/src/release", () => {
+test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 active Alpha modules, track retired orches, and ignore rules respect Android app/src/release", () => {
   assert.deepEqual(MODULE_NAMES, [
     "connector",
     "server",
@@ -318,10 +319,10 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rul
     "desktop",
     "ios",
     "android",
-    "orches",
     "codex-bridge",
     "contracts",
   ]);
+  assert.deepEqual(RETIRED_ALPHA_MODULES, ["orches"]);
   assert.equal(MODULE_MAP.connector.stable, "connector-v3");
   assert.equal(MODULE_MAP.connector.alpha, "alpha/connector-alpha");
   assert.equal(MODULE_MAP["codex-bridge"].stable, "codex-bridge");
@@ -330,7 +331,6 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rul
   assert.ok(PROTECTED_IDENTITY_FILES.connector.includes("src/common/channel.ts"));
   assert.ok(PROTECTED_IDENTITY_FILES.ios.includes("Config/Channel.xcconfig"));
   assert.ok(PROTECTED_IDENTITY_FILES.android.includes("channel.properties"));
-  assert.ok(PROTECTED_IDENTITY_FILES.orches.includes("internal/config/channel.go"));
   assert.deepEqual(PROTECTED_IDENTITY_FILES["codex-bridge"], []);
 
   // Ignore rules precision check
@@ -426,7 +426,8 @@ test("bootstrap creates complete alpha mirror, applies all Alpha identity overla
     assert.ok(androidProps.includes(`${k}=${v}`), `missing ${k}=${v} in Android channel.properties`);
   }
 
-  assert.match(readFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go"), /const DefaultChannel = "alpha"/);
+  // Retired Go orches-cli-alpha must NOT be recreated on bootstrap while Stable orches-cli stays checked
+  assert.equal(fs.existsSync(path.join(dir, "alpha/orches-cli-alpha")), false);
 
   // Re-bootstrap without --force must refuse
   assert.throws(() => bootstrapAlpha({ repoRoot: dir }), /Pass --force/);
@@ -435,7 +436,8 @@ test("bootstrap creates complete alpha mirror, applies all Alpha identity overla
   const postCheck = checkIdentities({ repoRoot: dir });
   assert.equal(postCheck.ok, true, postCheck.errors.join("\n"));
   assert.equal(postCheck.alphaMaterialized, true);
-  assert.ok(postCheck.checkedAlpha.length >= 11);
+  assert.ok(postCheck.checkedAlpha.length >= 10);
+  assert.ok(postCheck.checkedStable.includes("orches-cli/internal/config/channel.go"));
 });
 
 test("status classifies unchanged, alpha-only, stable-only, both-modified and ignores protected identity files", (t) => {
@@ -829,13 +831,17 @@ test("CLI apply-identity restores reverted Alpha identities and status --json em
   bootstrapAlpha({ repoRoot: dir });
 
   // Revert an Alpha identity file -> check fails
-  writeFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go", 'package config\n\nconst DefaultChannel = "stable"\n');
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/common/channel.ts",
+    'export const DEFAULT_APP_CHANNEL = "stable";\n',
+  );
   assert.equal(runCliProc(dir, ["check"]).status, 1);
 
   // apply-identity restores it -> check passes
-  const applyRes = runCliProc(dir, ["apply-identity", "--module", "orches"]);
+  const applyRes = runCliProc(dir, ["apply-identity", "--module", "connector"]);
   assert.equal(applyRes.status, 0);
-  assert.match(readFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go"), /const DefaultChannel = "alpha"/);
+  assert.match(readFile(dir, "alpha/connector-alpha/src/common/channel.ts"), /DEFAULT_APP_CHANNEL = "alpha"/);
   assert.equal(runCliProc(dir, ["check"]).status, 0);
 
   // status --json returns structured counts
@@ -991,7 +997,6 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
     "alpha/desktop-alpha",
     "alpha/server-alpha",
     "alpha/android-alpha",
-    "alpha/orches-cli-alpha",
     "alpha/codex-bridge-alpha",
     "alpha/ios-alpha",
   ];
@@ -1002,7 +1007,7 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
     alphaMaterialized,
   );
   assert.equal(alphaOnlyBridge.codex_bridge_alpha, "true");
-  assert.equal(alphaOnlyBridge.orches_cli_alpha, "false");
+  assert.equal(alphaOnlyBridge.orches_cli_alpha, undefined);
   assert.equal(alphaOnlyBridge.connector_alpha, "false");
   assert.equal(alphaOnlyBridge.web_alpha, "false");
   assert.equal(alphaOnlyBridge.desktop_alpha, "false");
@@ -1042,4 +1047,67 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
   assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*working-directory:\s*alpha\/codex-bridge-alpha/);
   assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go vet \.\/\.\.\./);
   assert.match(alphaCiYml, /\n  codex-bridge-alpha:\n[\s\S]*go test -race/);
+});
+
+test("RETIRED_ALPHA_MODULES guard rejects resurrected retired dirs/manifest entries and desktop x64ArchFiles drift on promote", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // Selecting a retired module explicitly errors with clear retirement guidance
+  assert.throws(() => computeStatus({ repoRoot: dir, modules: ["orches"] }), /retired from alpha/i);
+
+  // Resurrecting a retired Alpha directory fails checkIdentities
+  writeFile(dir, "alpha/orches-cli-alpha/go.mod", "module retired\n");
+  const resurrected = checkIdentities({ repoRoot: dir });
+  assert.equal(resurrected.ok, false);
+  assert.ok(resurrected.errors.some((e) => e.includes("alpha/orches-cli-alpha") && e.includes("retired")));
+  fs.rmSync(path.join(dir, "alpha/orches-cli-alpha"), { recursive: true, force: true });
+
+  // Stale retired module entry in manifest fails checkIdentities
+  const rawManifest = readManifest(dir);
+  rawManifest.modules.orches = { stable: "orches-cli", alpha: "alpha/orches-cli-alpha", files: {} };
+  fs.writeFileSync(path.join(dir, MANIFEST_REL_PATH), `${JSON.stringify(rawManifest, null, 2)}\n`, "utf8");
+  const staleManifest = checkIdentities({ repoRoot: dir });
+  assert.equal(staleManifest.ok, false);
+  assert.ok(staleManifest.errors.some((e) => e.includes('retired Alpha module entry "orches"')));
+  delete rawManifest.modules.orches;
+  writeManifest(dir, rawManifest);
+
+  // Alpha desktop uses bundled standard Node and has node-darwin-* in alpha/desktop-alpha/package.json,
+  // while Stable desktop-v3/package.json still lacks node-darwin-* in x64ArchFiles.
+  const alphaDesktopPkg = JSON.parse(readFile(dir, "alpha/desktop-alpha/package.json"));
+  alphaDesktopPkg.build.mac = { x64ArchFiles: "Contents/Resources/connector/bin/node-darwin-*" };
+  writeFile(dir, "alpha/desktop-alpha/package.json", `${JSON.stringify(alphaDesktopPkg, null, 2)}\n`);
+  writeFile(
+    dir,
+    "alpha/desktop-alpha/scripts/bundle-connector.mjs",
+    "export const plan = resolveBundledNodePlan({ targets: [] }); // stages node-darwin-arm64\n",
+  );
+
+  // Before promote, Stable desktop-v3 has no bundled-node bundle-connector.mjs -> check passes
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+
+  // Promoting desktop emits an explicit protected-packaging-drift reminder for desktop-v3/package.json
+  const promoted = promoteAlpha({ repoRoot: dir, modules: ["desktop"] });
+  assert.ok(
+    promoted.skippedProtected.some(
+      (entry) => entry.reason === "protected-packaging-drift" && entry.message.includes("node-darwin-*"),
+    ),
+  );
+
+  // After promote copies bundle-connector.mjs into desktop-v3/ without updating protected desktop-v3/package.json,
+  // checkIdentities fails fast until desktop-v3/package.json build.mac.x64ArchFiles is updated.
+  const postPromoteCheck = checkIdentities({ repoRoot: dir });
+  assert.equal(postPromoteCheck.ok, false);
+  assert.ok(
+    postPromoteCheck.errors.some(
+      (e) => e.includes("desktop-v3/package.json") && e.includes("node-darwin-*"),
+    ),
+  );
+
+  // Updating desktop-v3/package.json x64ArchFiles clears the error cleanly
+  const stableDesktopPkg = JSON.parse(readFile(dir, "desktop-v3/package.json"));
+  stableDesktopPkg.build.mac = { x64ArchFiles: "Contents/Resources/connector/bin/node-darwin-*" };
+  writeFile(dir, "desktop-v3/package.json", `${JSON.stringify(stableDesktopPkg, null, 2)}\n`);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
 });

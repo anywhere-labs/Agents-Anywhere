@@ -23,10 +23,11 @@ const repoRoot = existsSync(path.join(parentDir, "skills", "agents-anywhere", "S
   : existsSync(path.join(path.dirname(parentDir), "skills", "agents-anywhere", "SKILL.md"))
     ? path.dirname(parentDir)
     : path.resolve(here, "..", "..");
-const orchesCliDir =
-  isAlphaLayout && existsSync(path.join(parentDir, "orches-cli-alpha"))
+const orchesCliDir = isAlphaLayout
+  ? existsSync(path.join(parentDir, "orches-cli-alpha"))
     ? path.join(parentDir, "orches-cli-alpha")
-    : path.join(repoRoot, "orches-cli");
+    : null
+  : path.join(repoRoot, "orches-cli");
 const webDir =
   isAlphaLayout && existsSync(path.join(parentDir, "web-alpha"))
     ? path.join(parentDir, "web-alpha")
@@ -111,14 +112,18 @@ const targets = [
     file: path.join(webDir, "lib", "orches", "skill-bundle.ts"),
     content: renderTsModule(false),
   },
-  {
-    file: path.join(orchesCliDir, "internal", "skill", "assets", "SKILL.md"),
-    content: skillMd,
-  },
-  {
-    file: path.join(orchesCliDir, "internal", "skill", "assets", "references", "tools.md"),
-    content: toolsMd,
-  },
+  ...(orchesCliDir
+    ? [
+        {
+          file: path.join(orchesCliDir, "internal", "skill", "assets", "SKILL.md"),
+          content: skillMd,
+        },
+        {
+          file: path.join(orchesCliDir, "internal", "skill", "assets", "references", "tools.md"),
+          content: toolsMd,
+        },
+      ]
+    : []),
 ];
 
 let drifted = false;

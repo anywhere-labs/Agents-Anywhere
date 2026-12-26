@@ -116,7 +116,6 @@ jobs:
             checkDir("alpha/connector-alpha", "Desktop Alpha");
             checkDir("alpha/web-alpha", "Desktop Alpha");
             checkDir("alpha/desktop-alpha", "Desktop Alpha");
-            checkDir("alpha/orches-cli-alpha", "Desktop Alpha");
             checkDir("alpha/codex-bridge-alpha", "Desktop Alpha");
           }
           if (runAndroid) {
@@ -411,7 +410,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Set up Go (for native Orches CLI Alpha binary)
+      - name: Set up Go (for Codex Bridge Alpha binary)
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -442,8 +441,8 @@ jobs:
         env:
           AA_DESKTOP_WEB_SRC: ${{ github.workspace }}/alpha/web-alpha
           AA_DESKTOP_CONNECTOR_SRC: ${{ github.workspace }}/alpha/connector-alpha
-          AA_ORCHES_SRC: ${{ github.workspace }}/alpha/orches-cli-alpha
           AA_CODEX_BRIDGE_SRC: ${{ github.workspace }}/alpha/codex-bridge-alpha
+          AA_BUNDLED_NODE_DOWNLOAD: "1"
           WIN_CERT_P12_BASE64: ${{ secrets.WIN_CERT_P12_BASE64 }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
@@ -456,8 +455,8 @@ jobs:
         env:
           AA_DESKTOP_WEB_SRC: ${{ github.workspace }}/alpha/web-alpha
           AA_DESKTOP_CONNECTOR_SRC: ${{ github.workspace }}/alpha/connector-alpha
-          AA_ORCHES_SRC: ${{ github.workspace }}/alpha/orches-cli-alpha
           AA_CODEX_BRIDGE_SRC: ${{ github.workspace }}/alpha/codex-bridge-alpha
+          AA_BUNDLED_NODE_DOWNLOAD: "1"
         run: node scripts/dist-desktop.mjs linux "${{ matrix.arch_flag }}"
 
       - name: Upload Desktop Alpha workflow artifacts

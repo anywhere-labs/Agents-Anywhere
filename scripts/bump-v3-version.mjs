@@ -55,18 +55,18 @@ export function parseV3Semver(version) {
   };
 }
 
-function readRel(relPath) {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+function readRel(relPath, repoRoot = REPO_ROOT) {
+  return fs.readFileSync(path.join(repoRoot, relPath), "utf8");
 }
 
-function writeRel(relPath, content, dryRun) {
+function writeRel(relPath, content, dryRun, repoRoot = REPO_ROOT) {
   if (!dryRun) {
-    fs.writeFileSync(path.join(REPO_ROOT, relPath), content, "utf8");
+    fs.writeFileSync(path.join(repoRoot, relPath), content, "utf8");
   }
 }
 
-function extractSingle(relPath, regex, label) {
-  const text = readRel(relPath);
+function extractSingle(relPath, regex, label, repoRoot = REPO_ROOT) {
+  const text = readRel(relPath, repoRoot);
   const m = regex.exec(text);
   if (!m?.[1]) {
     throw new Error(`Failed to locate ${label} in ${relPath}`);
@@ -74,8 +74,8 @@ function extractSingle(relPath, regex, label) {
   return m[1];
 }
 
-function extractAll(relPath, regex, label) {
-  const text = readRel(relPath);
+function extractAll(relPath, regex, label, repoRoot = REPO_ROOT) {
+  const text = readRel(relPath, repoRoot);
   const values = [...text.matchAll(regex)].map((m) => m[1]);
   if (values.length === 0) {
     throw new Error(`Failed to locate ${label} in ${relPath}`);
@@ -83,57 +83,69 @@ function extractAll(relPath, regex, label) {
   return values;
 }
 
-export function readCurrentVersions() {
-  const connPkg = JSON.parse(readRel("connector-v3/package.json")).version;
+export function readCurrentVersions(repoRoot = REPO_ROOT) {
+  const connPkg = JSON.parse(readRel("connector-v3/package.json", repoRoot)).version;
   const connTs = extractSingle(
     "connector-v3/src/common/version.ts",
     /export const CONNECTOR_VERSION = "([^"]+)";/,
     "CONNECTOR_VERSION",
+    repoRoot,
   );
-  const deskPkg = JSON.parse(readRel("desktop-v3/package.json")).version;
+  const deskPkg = JSON.parse(readRel("desktop-v3/package.json", repoRoot)).version;
   const deskExpected = extractSingle(
     "desktop-v3/src/main/connector-supervisor.ts",
     /export const EXPECTED_CONNECTOR_VERSION = "([^"]+)";/,
     "EXPECTED_CONNECTOR_VERSION",
+    repoRoot,
   );
-  const webPkg = JSON.parse(readRel("web-v3/package.json")).version;
+  const webPkg = JSON.parse(readRel("web-v3/package.json", repoRoot)).version;
   const serverPy = extractSingle(
     "server-v3/pyproject.toml",
     /^version\s*=\s*"([^"]+)"/m,
     "server-v3 pyproject version",
+    repoRoot,
   );
   const androidVersionName = extractSingle(
     "android-v3/app/build.gradle.kts",
     /val resolvedVersionName = resolveBuildOption\([^\n]+\)\s*\?:\s*"([^"]+)"/,
     "Android resolvedVersionName",
+    repoRoot,
   );
   const androidVersionCode = Number(
     extractSingle(
       "android-v3/app/build.gradle.kts",
       /val resolvedVersionCode = resolveBuildOption\([\s\S]*?\}\s*\?:\s*(\d+)/,
       "Android resolvedVersionCode",
+      repoRoot,
     ),
   );
   const iosDisplayVersion = extractSingle(
     "ios-v3/Info.plist",
     /<key>AADisplayVersion<\/key>\s*<string>([^<]+)<\/string>/,
     "iOS AADisplayVersion",
+    repoRoot,
   );
   const iosBuildNumbers = extractAll(
     "ios-v3/AgentsAnywhere.xcodeproj/project.pbxproj",
     /CURRENT_PROJECT_VERSION = (\d+);/g,
     "iOS CURRENT_PROJECT_VERSION",
+    repoRoot,
   ).map(Number);
   const iosMarketingVersions = extractAll(
     "ios-v3/AgentsAnywhere.xcodeproj/project.pbxproj",
     /MARKETING_VERSION = ([^;]+);/g,
     "iOS MARKETING_VERSION",
+    repoRoot,
   );
-  const orchesVersion = extractSingle(
-    "orches-cli/internal/version/version.go",
-    /var Version = "([^"]+)"/,
-    "Orches Version",
-  );
+  const orchesVersionRel = "orches-cli/internal/version/version.go";
+  const orchesVersion = fs.existsSync(path.join(repoRoot, orchesVersionRel))
+    ? extractSingle(
+        orchesVersionRel,
+        /var Version = "([^"]+)"/,
+        "Orches Version",
+        repoRoot,
+      )
+    : null;
 
   return {
     connPkg,
@@ -151,8 +163,8 @@ export function readCurrentVersions() {
   };
 }
 
-export function checkVersionConsistency() {
-  const cur = readCurrentVersions();
+export function checkVersionConsistency(repoRoot = REPO_ROOT) {
+  const cur = readCurrentVersions(repoRoot);
   const parsed = parseV3Semver(cur.connPkg);
   const errors = [];
 
@@ -169,7 +181,9 @@ export function checkVersionConsistency() {
   expectEq("android-v3/app/build.gradle.kts (resolvedVersionName)", cur.androidVersionName, parsed.raw);
   expectEq("android-v3/app/build.gradle.kts (resolvedVersionCode)", cur.androidVersionCode, parsed.androidVersionCode);
   expectEq("ios-v3/Info.plist (AADisplayVersion)", cur.iosDisplayVersion, parsed.raw);
-  expectEq("orches-cli/internal/version/version.go (Version)", cur.orchesVersion, parsed.raw);
+  if (cur.orchesVersion !== null) {
+    expectEq("orches-cli/internal/version/version.go (Version)", cur.orchesVersion, parsed.raw);
+  }
 
   const serverBase = cur.serverPy.replace(/(?:a|b|rc|\.dev|\.post)\d*$/i, "");
   expectEq("server-v3/pyproject.toml (base X.Y.Z)", serverBase, parsed.base);
@@ -344,17 +358,19 @@ function bumpAll(targetVersion, { iosBuildOverride, dryRun }) {
     record(relPath, text !== before);
   }
 
-  // 10. orches-cli/internal/version/version.go
-  record(
-    "orches-cli/internal/version/version.go",
-    replaceRequired(
+  // 10. orches-cli/internal/version/version.go (optional once Go orches-cli is retired)
+  if (fs.existsSync(path.join(REPO_ROOT, "orches-cli/internal/version/version.go"))) {
+    record(
       "orches-cli/internal/version/version.go",
-      /(var Version = ")[^"]+(")/,
-      `$1${next.raw}$2`,
-      "Orches Version",
-      dryRun,
-    ),
-  );
+      replaceRequired(
+        "orches-cli/internal/version/version.go",
+        /(var Version = ")[^"]+(")/,
+        `$1${next.raw}$2`,
+        "Orches Version",
+        dryRun,
+      ),
+    );
+  }
 
   return { next, nextIosBuild, changed };
 }

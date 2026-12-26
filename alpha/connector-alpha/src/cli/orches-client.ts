@@ -18,32 +18,32 @@ import path from "node:path";
 
 import { Mesh, Router } from "meshcall";
 
-import { LocalAdminClient } from "../../generated/clients/index.js";
+import { LocalAdminClient } from "../../generated/clients/local-admin.js";
 import { EXIT_ERROR } from "../common/caller.js";
 import { canonicalizeServerUrl, writeAtomicFileSync } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import { CloudClient, CloudHttpError } from "../host/cloud-client.js";
-import { probeLocalAdminOverMesh } from "../host/connector-host.js";
+import type { LocalAdminAccessLevel } from "../services/local-admin-service.js";
+import { readLocalAdminDiscovery } from "../storage/lock.js";
+import { StateDb } from "../storage/state-db.js";
 import {
+  ORCHES_CACHE_LOCK_SUFFIX,
+  OrchesCacheLockError,
+  withOrchesCacheLockSync,
+} from "./orches-cache-lock.js";
+import {
+  assertConnectorNotWedged,
   MCP_PROTOCOL_VERSION,
+  probeLocalAdminOverMesh,
   readLocalMcpDiscovery,
   type LocalMcpDiscovery,
-} from "../runtime/mcp/local-mcp-server.js";
-import type { LocalAdminAccessLevel } from "../services/local-admin-service.js";
+} from "./orches-local-probe.js";
 
 export interface LocalAdminUser {
   id: string;
   email?: string;
   name?: string;
 }
-import { readLocalAdminDiscovery } from "../storage/lock.js";
-import { StateDb } from "../storage/state-db.js";
-import { assertNotWedged } from "./offline-ops.js";
-import {
-  ORCHES_CACHE_LOCK_SUFFIX,
-  OrchesCacheLockError,
-  withOrchesCacheLockSync,
-} from "./orches-cache-lock.js";
 
 export const ORCHES_MCP_AUTH_FILE = "orches-mcp-auth.json";
 export const ORCHES_CONFIG_FILE = "orches-config.json";
@@ -1140,7 +1140,7 @@ async function readConnectorAuthSnapshot(
             { hint: "Run 'orches login' to sign in again." },
           );
         }
-        await assertNotWedged({ dataDir, env, fetchImpl });
+        await assertConnectorNotWedged(dataDir);
         const cloud = new CloudClient({ fetchImpl });
         let refreshed;
         try {

@@ -19,13 +19,21 @@ exports.default = async function afterPack(context) {
   const target = path.join(resources, "connector", "node_modules");
   cpSync(source, target, { recursive: true, verbatimSymlinks: true });
 
-  // Ensure bundled Unix `frpc` binaries retain executable permissions before code signing.
+  // Ensure bundled Unix `frpc`, `node`, and `codex-bridge` binaries retain executable permissions before code signing.
   if (context.electronPlatformName !== "win32") {
     const corsairDir = path.join(target, "@corsair-dev");
     if (existsSync(corsairDir)) {
       for (const entry of readdirSync(corsairDir)) {
         if (!entry.startsWith("frpc-") || entry.includes("-win32-")) continue;
         const binPath = path.join(corsairDir, entry, "frpc");
+        if (existsSync(binPath)) chmodSync(binPath, 0o755);
+      }
+    }
+    const connectorBinDir = path.join(resources, "connector", "bin");
+    if (existsSync(connectorBinDir)) {
+      for (const entry of readdirSync(connectorBinDir)) {
+        if (entry.endsWith(".exe")) continue;
+        const binPath = path.join(connectorBinDir, entry);
         if (existsSync(binPath)) chmodSync(binPath, 0o755);
       }
     }

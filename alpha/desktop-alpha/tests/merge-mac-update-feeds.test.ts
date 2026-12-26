@@ -100,6 +100,8 @@ test("sanitizeReleaseEnv strips inherited host AA_* binary/runtime overrides whi
     PATH: "/usr/bin",
     MACOS_SIGN_IDENTITY: "Developer ID Application: Test",
     AA_CHANNEL: "stable",
+    AA_BUNDLED_NODE_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/node-darwin-arm64",
+    AA_ORCHES_ENTRY: "/Applications/Agents Anywhere.app/Contents/Resources/connector/dist/src/orches-bundle.mjs",
     AA_ORCHES_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches-darwin-arm64",
     AA_CODEX_BRIDGE_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/codex-bridge-darwin-arm64",
     AA_FRPC_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/node_modules/@corsair-dev/frpc-darwin-arm64/frpc",
@@ -111,6 +113,8 @@ test("sanitizeReleaseEnv strips inherited host AA_* binary/runtime overrides whi
   assert.equal(env.PATH, "/usr/bin");
   assert.equal(env.MACOS_SIGN_IDENTITY, "Developer ID Application: Test");
   assert.equal(env.AA_CHANNEL, "stable");
+  assert.equal(env.AA_BUNDLED_NODE_BIN, undefined);
+  assert.equal(env.AA_ORCHES_ENTRY, undefined);
   assert.equal(env.AA_ORCHES_BIN, undefined);
   assert.equal(env.AA_CODEX_BRIDGE_BIN, undefined);
   assert.equal(env.AA_FRPC_BIN, undefined);

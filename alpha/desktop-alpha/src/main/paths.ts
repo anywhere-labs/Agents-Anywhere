@@ -74,7 +74,15 @@ export function sanitizeCrossChannelEnv(
   if (clean.AA_LOCAL_MCP_PORT?.trim() === String(otherProfile.defaultLocalMcpPort)) {
     delete clean.AA_LOCAL_MCP_PORT;
   }
-  for (const key of ["AA_FRPC_BIN", "AA_ORCHES_BIN", "AA_CODEX_BRIDGE_BIN", "AA_CONNECTOR_CLI_ENTRY", "AA_CONNECTOR_EXEC_PATH"] as const) {
+  for (const key of [
+    "AA_FRPC_BIN",
+    "AA_BUNDLED_NODE_BIN",
+    "AA_ORCHES_ENTRY",
+    "AA_ORCHES_BIN",
+    "AA_CODEX_BRIDGE_BIN",
+    "AA_CONNECTOR_CLI_ENTRY",
+    "AA_CONNECTOR_EXEC_PATH",
+  ] as const) {
     const val = clean[key]?.trim();
     if (val && isOppositeChannelBundlePath(val, channel)) {
       delete clean[key];
@@ -183,8 +191,71 @@ export function resolveBundledFrpcPath(options: {
 }
 
 /**
- * Resolves the bundled native Go `orches` CLI binary (`connector/bin/orches-<platform>-<arch>[.exe]`).
- * Returns `null` when unavailable so the CLI installer cleanly falls back to the Electron-backed shim.
+ * Resolves the bundled standard Node.js runtime (`connector/bin/node-<platform>-<arch>[.exe]`).
+ * Returns `null` when unavailable so CLI shims and `ConnectorSupervisor` cleanly fall back to Electron.
+ */
+export function resolveBundledNodeBinPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = options.env ?? process.env;
+  if (env.AA_BUNDLED_NODE_BIN?.trim()) {
+    const explicit = path.resolve(env.AA_BUNDLED_NODE_BIN.trim());
+    if (existsSync(explicit)) return explicit;
+  }
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const ext = platform === "win32" ? ".exe" : "";
+  const archBin = `node-${platform}-${arch}${ext}`;
+  const candidates = options.isPackaged
+    ? [path.join(options.resourcesPath, "connector", "bin", archBin)]
+    : [path.join(options.appRoot, "build", "connector", "bin", archBin)];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Resolves the bundled lightweight TS `orches` CLI entry (`connector/dist/src/orches-bundle.mjs` in
+ * packaged/staged builds, or sibling `connector-alpha/dist/src/orches-cli.js` in development).
+ */
+export function resolveBundledOrchesEntryPath(options: {
+  isPackaged: boolean;
+  resourcesPath: string;
+  appRoot: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = options.env ?? process.env;
+  if (env.AA_ORCHES_ENTRY?.trim()) {
+    const explicit = path.resolve(env.AA_ORCHES_ENTRY.trim());
+    if (existsSync(explicit)) return explicit;
+  }
+  const candidates = options.isPackaged
+    ? [path.join(options.resourcesPath, "connector", "dist", "src", "orches-bundle.mjs")]
+    : [
+        path.join(options.appRoot, "build", "connector", "dist", "src", "orches-bundle.mjs"),
+        path.join(
+          resolveSiblingPackageDir(options.appRoot, "connector-v3", "connector-alpha"),
+          "dist",
+          "src",
+          "orches-cli.js",
+        ),
+      ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Resolves an optional explicit native `orches` binary override (`AA_ORCHES_BIN` or legacy staged
+ * `connector/bin/orches-<platform>-<arch>[.exe]`). Returns `null` under TS single-track Alpha builds
+ * so shims use the bundled standard Node runtime + `orches-bundle.mjs`.
  */
 export function resolveBundledOrchesBinPath(options: {
   isPackaged: boolean;
@@ -212,7 +283,6 @@ export function resolveBundledOrchesBinPath(options: {
     : [
         path.join(options.appRoot, "build", "connector", "bin", archBin),
         path.join(options.appRoot, "build", "connector", "bin", plainBin),
-        path.join(resolveSiblingPackageDir(options.appRoot, "orches-cli", "orches-cli-alpha"), "bin", plainBin),
       ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;

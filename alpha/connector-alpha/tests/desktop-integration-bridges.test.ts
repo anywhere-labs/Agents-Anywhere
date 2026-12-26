@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import { AGENT_CATALOG, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
 import { resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
-import { resolveStandaloneNodeExecutable } from "../src/runtime/agents/agy-native-manager.js";
+import {
+  isBundledStandardNodePath,
+  isElectronExecutablePath,
+  resolveStandaloneNodeExecutable,
+} from "../src/runtime/agents/agy-native-manager.js";
 import {
   CODEX_BRIDGE_BACKUP_KV_KEY,
   CODEX_BRIDGE_EXPECTED_VERSION,
@@ -296,6 +300,115 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
     assert.ok(nodePath === null || !nodePath.includes("Agents Anywhere"));
   } finally {
     db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("agy-native-manager accepts Desktop bundled standard Node inside .app/resources while rejecting Electron executables", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "aa-agy-bundled-node-"));
+  try {
+    // Path classification matrix
+    const allowedBundledPaths = [
+      "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/bin/node-darwin-arm64",
+      "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/node-darwin-x64",
+      "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/bin/node",
+      "C:\\Users\\dev\\AppData\\Local\\Programs\\Agents Anywhere Alpha\\resources\\connector\\bin\\node-win32-x64.exe",
+      "C:\\Program Files\\Agents Anywhere\\resources\\connector\\bin\\node.exe",
+      "/opt/Agents Anywhere Alpha/resources/connector/bin/node-linux-x64",
+    ];
+    for (const candidate of allowedBundledPaths) {
+      assert.equal(isBundledStandardNodePath(candidate), true, `expected bundled node: ${candidate}`);
+      assert.equal(isElectronExecutablePath(candidate), false, `must not reject bundled node: ${candidate}`);
+    }
+
+    const rejectedElectronPaths = [
+      "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
+      "/Applications/Agents Anywhere.app/Contents/MacOS/Agents Anywhere",
+      "/Applications/Agents Anywhere Alpha.app/Contents/Frameworks/Agents Anywhere Alpha Helper.app/Contents/MacOS/Agents Anywhere Alpha Helper",
+      "/Applications/Electron.app/Contents/MacOS/Electron",
+      "C:\\Program Files\\Agents Anywhere Alpha\\Agents Anywhere Alpha.exe",
+      "C:\\Program Files\\Agents Anywhere\\Agents Anywhere.exe",
+      "/opt/electron/electron",
+      "C:\\electron\\electron.exe",
+    ];
+    for (const candidate of rejectedElectronPaths) {
+      assert.equal(isBundledStandardNodePath(candidate), false, `must not match bundled node: ${candidate}`);
+      assert.equal(isElectronExecutablePath(candidate), true, `must reject Electron executable: ${candidate}`);
+    }
+
+    // End-to-end resolution on disk with empty PATH (user has no system Node installed)
+    const macBundledNode = path.join(
+      tmp,
+      "Agents Anywhere Alpha.app",
+      "Contents",
+      "Resources",
+      "connector",
+      "bin",
+      "node-darwin-arm64",
+    );
+    const macElectronApp = path.join(
+      tmp,
+      "Agents Anywhere Alpha.app",
+      "Contents",
+      "MacOS",
+      "Agents Anywhere Alpha",
+    );
+    const winBundledNode = path.join(
+      tmp,
+      "Agents Anywhere Alpha",
+      "resources",
+      "connector",
+      "bin",
+      "node-win32-x64.exe",
+    );
+    mkdirSync(path.dirname(macBundledNode), { recursive: true });
+    mkdirSync(path.dirname(macElectronApp), { recursive: true });
+    mkdirSync(path.dirname(winBundledNode), { recursive: true });
+    writeFileSync(macBundledNode, "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(macElectronApp, "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(winBundledNode, "MZ", { mode: 0o755 });
+
+    const isolatedEnv = { PATH: "", AA_DATA_DIR: path.join(tmp, "empty-data") };
+
+    // 1. Running managed Connector on Desktop bundled standard Node (`!isElectron`, `execPath = macBundledNode`)
+    assert.equal(
+      resolveStandaloneNodeExecutable(isolatedEnv, "darwin", {
+        execPath: macBundledNode,
+        isElectron: false,
+      }),
+      macBundledNode,
+    );
+
+    // 2. AA_BUNDLED_NODE_BIN resolves even when running under Electron (`isElectron: true`)
+    assert.equal(
+      resolveStandaloneNodeExecutable(
+        { ...isolatedEnv, AA_BUNDLED_NODE_BIN: macBundledNode },
+        "darwin",
+        { execPath: macElectronApp, isElectron: true },
+      ),
+      path.resolve(macBundledNode),
+    );
+
+    // 3. Windows bundled node path via AA_NODE_BIN
+    assert.equal(
+      resolveStandaloneNodeExecutable(
+        { ...isolatedEnv, AA_NODE_BIN: winBundledNode },
+        "win32",
+        { execPath: macElectronApp, isElectron: true },
+      ),
+      path.resolve(winBundledNode),
+    );
+
+    // 4. Actual Electron app binary is still rejected via both AA_NODE_BIN and execPath
+    assert.equal(
+      resolveStandaloneNodeExecutable(
+        { ...isolatedEnv, AA_NODE_BIN: macElectronApp, AA_BUNDLED_NODE_BIN: macElectronApp },
+        "darwin",
+        { execPath: macElectronApp, isElectron: false },
+      ),
+      null,
+    );
+  } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
