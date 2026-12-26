@@ -8,24 +8,35 @@ import AAClientCore
 import Foundation
 import UserNotifications
 
-final class IOSNotificationService: NotificationService, PushTokenPublishing, @unchecked Sendable {
+final class IOSNotificationService: NotificationService, PushTokenPublishing, LiveActivitySyncBinding, @unchecked Sendable {
+    typealias AlertPoster = @Sendable (LocalNotificationEvent) async throws -> Void
+    typealias PermissionProvider = @Sendable () async -> NotificationPermissionState
+
     private let eventDedup: SharedNotificationEventDedup
+    private let liveActivityCoordinator: LiveActivityCoordinator?
+    private let permissionProvider: PermissionProvider?
+    private let alertPoster: AlertPoster?
     private let tokenHub = PushTokenWatcherHub()
     private let lock = NSLock()
-    private var liveActivityCoordinator: LiveActivityCoordinator?
     private var liveActivitySyncHandler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)?
 
-    init(eventDedup: SharedNotificationEventDedup) {
+    init(
+        eventDedup: SharedNotificationEventDedup,
+        liveActivityCoordinator: LiveActivityCoordinator? = nil,
+        permissionProvider: PermissionProvider? = nil,
+        alertPoster: AlertPoster? = nil
+    ) {
         self.eventDedup = eventDedup
+        self.liveActivityCoordinator = liveActivityCoordinator
+        self.permissionProvider = permissionProvider
+        self.alertPoster = alertPoster
     }
 
-    func attachLiveActivity(
-        _ coordinator: LiveActivityCoordinator,
-        syncHandler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)? = nil
+    func bindLiveActivitySyncHandler(
+        _ handler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)?
     ) {
         lock.withLock {
-            liveActivityCoordinator = coordinator
-            liveActivitySyncHandler = syncHandler
+            liveActivitySyncHandler = handler
         }
     }
 
@@ -47,6 +58,9 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, @u
     }
 
     func permissionState() async -> NotificationPermissionState {
+        if let permissionProvider {
+            return await permissionProvider()
+        }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         return Self.mapAuthorizationStatus(settings.authorizationStatus)
     }
@@ -57,61 +71,31 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, @u
     }
 
     func deliverLocal(_ event: LocalNotificationEvent) async -> NotificationDeliveryResult {
-        let perm = await permissionState()
-        switch perm {
-        case .unsupported:
-            return .unsupported
-        case .denied, .notDetermined, .unknown:
-            return .denied
-        case .authorized, .provisional:
-            break
-        }
-
-        if !event.skipDedup {
-            let legacyKey = event.dedupFallbackKey ?? NotificationEventDedup.makeLegacyKey(
-                deviceID: event.deviceID,
-                sessionID: event.encryptedDevice ? nil : event.sessionID,
-                eventType: event.eventType,
-                title: event.title,
-                body: event.body
-            )
-            guard eventDedup.claim(eventID: event.eventID, legacyKey: legacyKey) else {
-                return .suppressed(reason: .duplicateEvent)
-            }
-            let lowerType = event.eventType.lowercased()
-            if lowerType == "activity" || lowerType == "error" {
-                _ = eventDedup.claimTurnCompletionBridge(
-                    deviceID: event.deviceID,
-                    sessionID: event.encryptedDevice ? nil : event.sessionID,
-                    eventType: lowerType
+        await NotificationDeliveryPipeline.deliverLocal(
+            event,
+            permissionState: { await self.permissionState() },
+            dedup: eventDedup
+        ) { target in
+            if let alertPoster = self.alertPoster {
+                try await alertPoster(target)
+            } else {
+                try await LocalNotificationDispatcher.postSessionAlert(
+                    title: target.title,
+                    body: target.body,
+                    deviceID: target.deviceID,
+                    sessionID: target.encryptedDevice ? nil : target.sessionID,
+                    eventType: target.eventType,
+                    encryptedDevice: target.encryptedDevice,
+                    agentID: target.encryptedDevice ? nil : target.agentID,
+                    deviceColor: target.deviceColor,
+                    eventID: target.eventID,
+                    interactionID: target.encryptedDevice ? nil : target.interactionID,
+                    interactionRole: target.encryptedDevice ? nil : target.interactionRole,
+                    blocking: target.encryptedDevice ? nil : target.blocking,
+                    soundEnabled: target.playSound,
+                    forceForegroundBanner: target.forceForegroundBanner
                 )
             }
-        }
-
-        do {
-            try await LocalNotificationDispatcher.postSessionAlert(
-                title: event.title,
-                body: event.body,
-                deviceID: event.deviceID,
-                sessionID: event.encryptedDevice ? nil : event.sessionID,
-                eventType: event.eventType,
-                encryptedDevice: event.encryptedDevice,
-                agentID: event.encryptedDevice ? nil : event.agentID,
-                deviceColor: event.deviceColor,
-                eventID: event.eventID,
-                interactionID: event.encryptedDevice ? nil : event.interactionID,
-                interactionRole: event.encryptedDevice ? nil : event.interactionRole,
-                blocking: event.encryptedDevice ? nil : event.blocking,
-                soundEnabled: event.playSound,
-                forceForegroundBanner: event.forceForegroundBanner
-            )
-            let resolvedID = event.eventID?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let id = (resolvedID?.isEmpty == false)
-                ? resolvedID!
-                : "\(event.deviceID):\(event.sessionID ?? ""):\(event.eventType)"
-            return .delivered(eventID: id)
-        } catch {
-            return .failed(message: error.localizedDescription)
         }
     }
 
@@ -142,8 +126,8 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, @u
     }
 
     func syncLiveActivity(_ state: LiveActivitySyncState) async -> LiveActivitySyncResult {
-        let (coordinator, handler) = lock.withLock { (liveActivityCoordinator, liveActivitySyncHandler) }
-        guard let coordinator else {
+        let handler = lock.withLock { liveActivitySyncHandler }
+        guard let coordinator = liveActivityCoordinator else {
             return .unsupported
         }
         if !state.enabled {
@@ -158,13 +142,17 @@ final class IOSNotificationService: NotificationService, PushTokenPublishing, @u
         return .updated
     }
 
+    /// Ends all active iOS ActivityKit Live Activities.
+    ///
+    /// Note: `keepForegroundNotification` and `hasActiveTerminal` are Android Foreground Service
+    /// parameters that do not apply to iOS ActivityKit; iOS ignores them and directly calls
+    /// `coordinator.endAll()`.
     func dismissLiveActivity(
         keepForegroundNotification: Bool,
         hasActiveTerminal: Bool
     ) async -> LiveActivitySyncResult {
         _ = (keepForegroundNotification, hasActiveTerminal)
-        let coordinator = lock.withLock { liveActivityCoordinator }
-        guard let coordinator else {
+        guard let coordinator = liveActivityCoordinator else {
             return .unsupported
         }
         await MainActor.run { coordinator.endAll() }

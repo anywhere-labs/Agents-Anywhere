@@ -649,16 +649,26 @@ final class AppModel {
         }()
         let activeLanDiscovery: any LanDiscoveryService = lanDiscovery ?? IOSLanDiscoveryService()
         let activeCacheStorage: any CacheStorageService = cacheStorage ?? FileCacheStorageService()
+        let secretStoreAdapter = LegacySecretStoreAdapter(store: secrets)
         let notificationDedup = SharedNotificationEventDedup(clock: clock)
+        let identity = ClientIdentityStore(store: secrets)
+        let trust = TrustStore(store: secrets)
+        let lanStore = LanDeviceStore(store: secrets)
+        let lanPairing = LanPairingCoordinator(httpService: lanHttpService, clock: clock, identity: identity, trust: trust, lanStore: lanStore)
+        let auth = AuthSession(ownerScope: appScope, store: secrets, identity: identity, httpService: httpService, clock: clock, secretStoreService: secretStoreAdapter)
+        let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
         let activeNotificationService: any NotificationService = notificationService ?? {
-            let driver = IOSNotificationService(eventDedup: notificationDedup)
+            let driver = IOSNotificationService(
+                eventDedup: notificationDedup,
+                liveActivityCoordinator: liveActivity
+            )
             _ = appScope.effect { driver.close() }
             return driver
         }()
         _ = try? mountPeripheralServices(
             appScope,
             http: httpService,
-            secretStore: LegacySecretStoreAdapter(store: secrets),
+            secretStore: secretStoreAdapter,
             clock: clock,
             kvStorage: activeKvStorage,
             appRuntime: activeAppRuntime,
@@ -672,12 +682,6 @@ final class AppModel {
             migrations: IOSConfigMigrations.all()
         )
         localConfigService.hydrateSync()
-        let identity = ClientIdentityStore(store: secrets)
-        let trust = TrustStore(store: secrets)
-        let lanStore = LanDeviceStore(store: secrets)
-        let lanPairing = LanPairingCoordinator(httpService: lanHttpService, clock: clock, identity: identity, trust: trust, lanStore: lanStore)
-        let auth = (try? AuthSession.fromScope(appScope, identity: identity, fallbackStore: secrets))
-            ?? AuthSession(ownerScope: appScope, store: secrets, identity: identity, httpService: httpService, clock: clock, secretStoreService: LegacySecretStoreAdapter(store: secrets))
         let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
         let control = ControlPlaneClient(ownerScope: appScope, auth: auth, clock: clock) { [accountSessionService] forceRefresh in
             try await accountSessionService.validAccessToken(forceRefresh: forceRefresh)
@@ -694,7 +698,6 @@ final class AppModel {
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
         let telemetry = Self.makeTelemetryReporter(ownerScope: appScope, auth: auth, config: localConfigService, clock: clock)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfigService)
@@ -776,8 +779,8 @@ final class AppModel {
         self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
         let weakBox = WeakAppModelBox(self)
-        if let iosNotificationDriver = activeNotificationService as? IOSNotificationService {
-            iosNotificationDriver.attachLiveActivity(liveActivity) {
+        if let liveActivityBinder = activeNotificationService as? any LiveActivitySyncBinding {
+            liveActivityBinder.bindLiveActivitySyncHandler {
                 weakBox.value?.performLiveActivityCoordinatorSync(explicitInteractionAlerts: $0.explicitInteractionAlerts)
             }
         }

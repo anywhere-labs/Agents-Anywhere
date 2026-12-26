@@ -15,13 +15,17 @@
 package dev.agentsanywhere.v3.core.services
 
 import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
+import dev.agentsanywhere.v3.core.push.NotificationDedupClaimToken
 import dev.agentsanywhere.v3.core.push.NotificationEventDedup
 import dev.agentsanywhere.v3.core.push.NotificationEventId
 import dev.agentsanywhere.v3.core.push.NotificationEventType
 import dev.agentsanywhere.v3.core.scope.Disposable
 import dev.agentsanywhere.v3.core.scope.Scope
+import kotlinx.coroutines.CompletableDeferred
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 public enum class NotificationPermissionState {
     AUTHORIZED,
@@ -156,8 +160,11 @@ public interface NotificationService {
 /**
  * Thread-safe, lock-ordered push-token watcher hub shared by [FakeNotificationService] and
  * platform drivers (`AndroidNotificationService`). Guarantees:
- * - Callbacks are never invoked while holding internal locks.
- * - `scope.dispose()` detaches watchers immediately and suppresses all late callbacks.
+ * - Callbacks are never invoked while holding the global hub lock (strict acyclic lock order:
+ *   `entry.serialLock -> entry.stateLock -> hub.lock`).
+ * - Per-entry delivery gate + `scope.onAbort` deactivation + `scope.effect` drain strictly
+ *   guarantee ZERO callbacks execute after `scope.dispose()` returns (no disposal-vs-callback
+ *   TOCTOU race) while remaining deadlock-free if a callback re-entrantly triggers disposal.
  * - Replays already-published latest tokens on subscribe (when live) without duplicates.
  */
 public class PushTokenWatcherHub {
@@ -167,8 +174,70 @@ public class PushTokenWatcherHub {
         val callback: (PushTokenUpdate) -> Unit,
         val lastDeliveredByProvider: MutableMap<PushTokenProviderKind, PushTokenUpdate> = HashMap(),
         var detachAbort: Disposable? = null,
+        var detachEffect: Disposable? = null,
         var active: Boolean = true,
-    )
+    ) {
+        private val serialLock = ReentrantLock()
+        private val stateLock = Any()
+        private var deactivated: Boolean = false
+        private var inFlightCount: Int = 0
+        private var deliveringThreadId: Long = -1L
+        private val drainWaiters = ArrayList<CompletableDeferred<Unit>>()
+
+        fun deactivate() {
+            synchronized(stateLock) {
+                deactivated = true
+            }
+        }
+
+        fun deliver(value: PushTokenUpdate, isHubOpen: () -> Boolean) {
+            serialLock.withLock {
+                val threadId = Thread.currentThread().id
+                val shouldInvoke = synchronized(stateLock) {
+                    if (deactivated || scope.isDisposed || !isHubOpen()) {
+                        false
+                    } else {
+                        inFlightCount += 1
+                        deliveringThreadId = threadId
+                        true
+                    }
+                }
+                if (!shouldInvoke) return
+                try {
+                    callback(value)
+                } finally {
+                    val waiters: List<CompletableDeferred<Unit>> = synchronized(stateLock) {
+                        inFlightCount -= 1
+                        if (inFlightCount == 0) {
+                            deliveringThreadId = -1L
+                            if (drainWaiters.isNotEmpty()) {
+                                ArrayList(drainWaiters).also { drainWaiters.clear() }
+                            } else {
+                                emptyList()
+                            }
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    for (waiter in waiters) {
+                        waiter.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        suspend fun awaitDrain() {
+            val waiter: CompletableDeferred<Unit>? = synchronized(stateLock) {
+                deactivated = true
+                if (inFlightCount == 0 || deliveringThreadId == Thread.currentThread().id) {
+                    null
+                } else {
+                    CompletableDeferred<Unit>().also { drainWaiters.add(it) }
+                }
+            }
+            waiter?.await()
+        }
+    }
 
     private val lock = Any()
     private val nextWatcherId = AtomicLong(1L)
@@ -182,20 +251,29 @@ public class PushTokenWatcherHub {
     public fun latestToken(provider: PushTokenProviderKind): PushTokenUpdate? =
         synchronized(lock) { latestByProvider[provider] }
 
+    private fun isOpen(): Boolean = synchronized(lock) { !closed }
+
     public fun close() {
-        val detaches: List<Disposable> = synchronized(lock) {
+        val snapshot: Pair<List<WatcherEntry>, List<Disposable>> = synchronized(lock) {
             if (closed) return
             closed = true
-            val handles = ArrayList<Disposable>(watchers.size)
+            val entries = ArrayList<WatcherEntry>(watchers.size)
+            val handles = ArrayList<Disposable>(watchers.size * 2)
             for (entry in watchers.values) {
                 entry.active = false
+                entries.add(entry)
                 entry.detachAbort?.let(handles::add)
+                entry.detachEffect?.let(handles::add)
                 entry.detachAbort = null
+                entry.detachEffect = null
             }
             watchers.clear()
-            handles
+            entries to handles
         }
-        for (detach in detaches) {
+        for (entry in snapshot.first) {
+            entry.deactivate()
+        }
+        for (detach in snapshot.second) {
             detach()
         }
     }
@@ -217,9 +295,7 @@ public class PushTokenWatcherHub {
             out
         }
         for ((entry, value) in deliveries) {
-            val stillActive = synchronized(lock) { !closed && entry.active }
-            if (!stillActive || entry.scope.isDisposed) continue
-            entry.callback(value)
+            entry.deliver(value, ::isOpen)
         }
     }
 
@@ -240,15 +316,29 @@ public class PushTokenWatcherHub {
 
         val abortHandle = scope.onAbort {
             synchronized(lock) {
-                if (!entry.active) return@synchronized
-                entry.active = false
-                entry.detachAbort = null
-                watchers.remove(entry.id)
+                if (entry.active) {
+                    entry.active = false
+                    entry.detachAbort = null
+                    watchers.remove(entry.id)
+                }
             }
+            entry.deactivate()
         }
+        val effectHandle = scope.effect {
+            synchronized(lock) {
+                if (entry.active) {
+                    entry.active = false
+                    watchers.remove(entry.id)
+                }
+                entry.detachEffect = null
+            }
+            entry.awaitDrain()
+        }
+
         val disposedEarly = synchronized(lock) {
             if (!closed && entry.active && !scope.isDisposed) {
                 entry.detachAbort = abortHandle
+                entry.detachEffect = effectHandle
                 false
             } else {
                 entry.active = false
@@ -257,26 +347,31 @@ public class PushTokenWatcherHub {
             }
         }
         if (disposedEarly) {
+            entry.deactivate()
             abortHandle()
+            effectHandle()
             return {}
         }
 
         for (initial in initialDeliveries) {
-            val stillActive = synchronized(lock) { !closed && entry.active }
-            if (!stillActive || scope.isDisposed) break
-            entry.callback(initial)
+            entry.deliver(initial, ::isOpen)
+            if (scope.isDisposed) break
         }
 
         return {
-            val detach: Disposable? = synchronized(lock) {
-                if (!entry.active) return@synchronized null
+            val detaches: Pair<Disposable?, Disposable?> = synchronized(lock) {
+                if (!entry.active) return@synchronized (null to null)
                 entry.active = false
-                val d = entry.detachAbort
+                val dAbort = entry.detachAbort
+                val dEffect = entry.detachEffect
                 entry.detachAbort = null
+                entry.detachEffect = null
                 watchers.remove(entry.id)
-                d
+                dAbort to dEffect
             }
-            detach?.invoke()
+            entry.deactivate()
+            detaches.first?.invoke()
+            detaches.second?.invoke()
         }
     }
 }
@@ -351,20 +446,21 @@ public class FakeNotificationService(
             NotificationPermissionState.AUTHORIZED,
             NotificationPermissionState.PROVISIONAL -> Unit
         }
-        deliveryFailureMessage?.let { return NotificationDeliveryResult.Failed(it) }
 
+        var claimToken: NotificationDedupClaimToken? = null
         if (!event.skipDedup) {
             val eventType = NotificationEventType.fromWire(event.eventType) ?: NotificationEventType.ACTIVITY
             val fallbackKey = event.dedupFallbackKey
                 ?: NotificationEventId.legacyFallbackKey(event.deviceId, event.sessionId, eventType)
-            val claimed = dedup.claim(
+            claimToken = dedup.claimWithToken(
                 eventId = event.eventId,
                 fallbackKey = fallbackKey,
                 secondaryTurnKey = event.secondaryTurnKey,
-            )
-            if (!claimed) {
-                return NotificationDeliveryResult.Suppressed(NotificationSuppressionReason.DUPLICATE_EVENT)
-            }
+            ) ?: return NotificationDeliveryResult.Suppressed(NotificationSuppressionReason.DUPLICATE_EVENT)
+        }
+        deliveryFailureMessage?.let { msg ->
+            claimToken?.let(dedup::release)
+            return NotificationDeliveryResult.Failed(msg)
         }
         deliveredList.add(event)
         val resolvedId = event.eventId?.trim()?.takeIf { it.isNotEmpty() }

@@ -306,7 +306,7 @@ public protocol LocalConfigDomain: Sendable {
         onChange: @escaping @Sendable (Set<String>) -> Void
     ) -> Disposable
 
-    func flush() async
+    func flush() async throws
 }
 
 public extension LocalConfigDomain {

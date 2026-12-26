@@ -10,6 +10,7 @@
 package dev.agentsanywhere.v3.core.services
 
 import dev.agentsanywhere.v3.core.cache.CacheStore
+import dev.agentsanywhere.v3.core.push.NotificationEventId
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -36,35 +37,51 @@ public object CacheStorageKeyValidator {
         validateSegment(key, kind = "key")
 
     /**
-     * Deterministically maps an arbitrary scope identifier (such as an Android
-     * `"<serverUrl>::<userId>"` account scope key or iOS user ID) into a validated, filesystem-safe
-     * namespace while preserving legacy `[A-Za-z0-9._-]` directory names for offline cache continuity.
+     * Collision-free, deterministic, cross-platform identical account cache namespace encoder:
+     * `<readableSafePrefix>--<sha256_32hex>` (128-bit SHA-256 hex digest of raw UTF-8 bytes).
+     *
+     * Guarantees:
+     * - Strictly `[A-Za-z0-9_-]` ASCII bytes (35–66 chars, always well below [MAX_SEGMENT_BYTES]).
+     * - Zero collisions for `"a:b"` / `"a_b"` / `"a..b"` / `"ab"`, case variants (even on
+     *   case-insensitive filesystems), Unicode, and >250-char strings differing only at the end.
+     * - Byte-for-byte identical output across Android, iOS, and future HarmonyOS drivers.
+     */
+    public fun accountNamespace(rawAccountId: String): String {
+        val rawBytes = rawAccountId.toByteArray(Charsets.UTF_8)
+        val digestHex = NotificationEventId.sha256Hex(rawAccountId).take(32)
+        val buf = StringBuilder(minOf(rawBytes.size, 64))
+        var lastDash = false
+        for (byte in rawBytes) {
+            val u = byte.toInt() and 0xFF
+            val isWord = (u in 'A'.code..'Z'.code) ||
+                (u in 'a'.code..'z'.code) ||
+                (u in '0'.code..'9'.code) ||
+                u == '_'.code
+            if (isWord) {
+                buf.append(u.toChar())
+                lastDash = false
+            } else if (buf.isNotEmpty() && !lastDash) {
+                buf.append('-')
+                lastDash = true
+            }
+        }
+        val prefix = buf.toString()
+            .trim('-')
+            .take(32)
+            .trimEnd('-')
+            .ifEmpty { "acct" }
+        return validateNamespace("$prefix--$digestHex")
+    }
+
+    /**
+     * Deterministically maps an arbitrary scope identifier into a validated, collision-free,
+     * filesystem-safe namespace. Blank identifiers fall back to [fallback]; all non-blank inputs
+     * delegate to [accountNamespace] so distinct identifiers never share a cache directory.
      */
     public fun sanitizeNamespace(raw: String, fallback: String = "default"): String {
         val safeFallback = validateNamespace(fallback)
         if (raw.isBlank()) return safeFallback
-        val mapped = buildString(raw.length) {
-            for (ch in raw) {
-                val safe = (ch in 'A'..'Z') ||
-                    (ch in 'a'..'z') ||
-                    (ch in '0'..'9') ||
-                    ch == '.' ||
-                    ch == '_' ||
-                    ch == '-'
-                append(if (safe) ch else '_')
-            }
-        }
-        var collapsed = mapped
-        while (collapsed.contains("..")) {
-            collapsed = collapsed.replace("..", "_")
-        }
-        if (collapsed.isBlank() || collapsed == ".") return safeFallback
-        val truncated = if (collapsed.toByteArray(Charsets.UTF_8).size > 200) {
-            collapsed.take(200)
-        } else {
-            collapsed
-        }
-        return if (truncated.isBlank() || truncated == ".") safeFallback else validateNamespace(truncated)
+        return accountNamespace(raw)
     }
 
     /**

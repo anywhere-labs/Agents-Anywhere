@@ -97,11 +97,40 @@ struct CacheStorageServiceTests {
     @Test("Segment encoding preserves legacy names and avoids collisions")
     func segmentEncodingPreservesLegacyAndAvoidsCollisions() throws {
         #expect(CacheStorageKeyValidator.sanitizeNamespace("   ") == "default")
-        #expect(CacheStorageKeyValidator.sanitizeNamespace(".") == "default")
-        #expect(CacheStorageKeyValidator.sanitizeNamespace("a..b") == "a_b")
-        #expect(LocalCache.accountNamespace(for: "lan-local") == "lan-local")
-        #expect(LocalCache.accountNamespace(for: "usr_123") == "usr_123")
-        #expect(LocalCache.accountNamespace(for: "../..") == "default")
+
+        // Cross-platform golden vectors: must match Android `CacheStorageServiceTest` byte-for-byte.
+        let longPrefix = String(repeating: "x", count: 250)
+        let goldenVectors: [(String, String)] = [
+            ("a:b", "a-b--6783a31eabf68ccc0660f935c0826282"),
+            ("a_b", "a_b--648fa9b31bc7ff7eb914e7a7180f07e0"),
+            ("a..b", "a-b--f62b42414c514fa689d3e087ba397c60"),
+            ("ab", "ab--fb8e20fc2e4c3f248c60c39bd652f3c1"),
+            ("UserA", "UserA--da95c3bd7566ac8c92937f9a0d11cd06"),
+            ("usera", "usera--43595993db0980e4b214bd521a3d324d"),
+            ("lan-local", "lan-local--b01a4767a678f1822c7e811c61b423e0"),
+            ("https://v3.agents-anywhere.com/api/control::usr_123", "https-v3-agents-anywhere-com-api--ad7a1a1d96bdbe5e1eab2ec19f0ccfa5"),
+            ("../..", "acct--0cfd1c96cbc0c0e025888750a8b75d7d"),
+            ("   ", "acct--0aad7da77d2ed59c396c99a74e49f3a4"),
+            ("用户", "acct--0d0e1a86b3aa787709b00329fcd32b5b"),
+            ("你好", "acct--670d9743542cae3ea7ebe36af56bd536"),
+            ("用户A", "A--0705b5f12cb6c9aa55aded6a16b638c3"),
+            ("用户B", "B--f215a77d9326191bddf0515359976990"),
+            ("e\u{0301}", "e--bf12767b0f2a56b2190075bae8169f65"),
+            ("\(longPrefix)1", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx--559b548f548be2a445de60e704ce18f1"),
+            ("\(longPrefix)2", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx--c3af5d9788003e0284fa64e174d37791"),
+        ]
+        var outputs = Set<String>()
+        var lowerOutputs = Set<String>()
+        for (raw, expected) in goldenVectors {
+            let actual = CacheStorageKeyValidator.accountNamespace(for: raw)
+            #expect(actual == expected, "Golden vector mismatch for \(raw)")
+            #expect(LocalCache.accountNamespace(for: raw) == expected)
+            #expect(try CacheStorageKeyValidator.validateNamespace(actual) == actual)
+            #expect(outputs.insert(actual).inserted, "Collision detected for \(raw) -> \(actual)")
+            #expect(lowerOutputs.insert(actual.lowercased()).inserted, "Case-insensitive FS collision for \(raw) -> \(actual)")
+        }
+        #expect(CacheStorageKeyValidator.sanitizeNamespace("a..b") == CacheStorageKeyValidator.accountNamespace(for: "a..b"))
+        #expect(CacheStorageKeyValidator.sanitizeNamespace(".") == CacheStorageKeyValidator.accountNamespace(for: "."))
 
         #expect(try CacheStorageKeyValidator.encodeFileSegment("devices.json") == "devices.json")
         #expect(try CacheStorageKeyValidator.encodeFileSegment("slice_abc-123.json") == "slice_abc-123.json")
@@ -197,7 +226,8 @@ struct CacheStorageServiceTests {
         #expect(await cacheB.devices() == [devB])
 
         // Corrupt JSON recovers cleanly instead of crashing.
-        try storage.writeBytes(namespace: "user-b", key: LocalCache.devicesKey, data: Data("{broken".utf8))
+        let nsB = LocalCache.accountNamespace(for: "user-b")
+        try storage.writeBytes(namespace: nsB, key: LocalCache.devicesKey, data: Data("{broken".utf8))
         #expect(await cacheB.devices().isEmpty)
 
         // Write error does not crash LocalCache.

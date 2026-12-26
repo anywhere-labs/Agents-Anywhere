@@ -162,7 +162,7 @@ enum class NotificationEventType(
 object NotificationEventId {
     private const val MAX_WIRE_LENGTH = 128
 
-    private fun sha256Hex(value: String): String {
+    fun sha256Hex(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         val chars = CharArray(digest.size * 2)
         val hex = "0123456789abcdef"
@@ -200,6 +200,15 @@ object NotificationEventId {
  * - Optional [secondaryTurnKey] allows cross-channel dedup between local watch turn transitions (which do not know
  *   the Connector's internal `turnSeq`) and JPush `activity`/`error` pushes WITHOUT ever blocking distinct approvals/questions.
  */
+/**
+ * Opaque rollback token returned by [NotificationEventDedup.claimWithToken] containing only the
+ * `(key, recordedTimestampMs)` entries newly written by that claim so failed deliveries can
+ * release their own reservation without ever deleting a previously committed or newer claim.
+ */
+class NotificationDedupClaimToken internal constructor(
+    internal val entries: List<Pair<String, Long>>,
+)
+
 class NotificationEventDedup(
     private val clockService: ClockService,
     private val eventIdTtlMs: Long = DEFAULT_EVENT_ID_TTL_MS,
@@ -215,7 +224,24 @@ class NotificationEventDedup(
         fallbackKey: String? = null,
         secondaryTurnKey: String? = null,
         nowMs: Long = clock(),
-    ): Boolean = synchronized(lock) {
+    ): Boolean = claimWithToken(
+        eventId = eventId,
+        fallbackKey = fallbackKey,
+        secondaryTurnKey = secondaryTurnKey,
+        nowMs = nowMs,
+    ) != null
+
+    /**
+     * Claims an event for delivery and returns a rollback token if newly seen, or `null` if
+     * suppressed as a duplicate. Callers that fail to deliver the notification should invoke
+     * [release] with the returned token so a subsequent retry can succeed.
+     */
+    fun claimWithToken(
+        eventId: String?,
+        fallbackKey: String? = null,
+        secondaryTurnKey: String? = null,
+        nowMs: Long = clock(),
+    ): NotificationDedupClaimToken? = synchronized(lock) {
         pruneExpiredLocked(nowMs)
         val cleanEventId = eventId?.trim()?.takeIf { it.isNotEmpty() }
         val cleanFallback = fallbackKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -225,41 +251,59 @@ class NotificationEventDedup(
             val evKey = "ev:$cleanEventId"
             val prev = seen[evKey]
             if (prev != null && nowMs - prev in 0L until eventIdTtlMs) {
-                return false
+                return null
             }
+            val recorded = ArrayList<Pair<String, Long>>(2)
             if (cleanTurnKey != null) {
                 val turnSecKey = "turn:$cleanTurnKey"
                 val prevTurn = seen[turnSecKey]
                 if (prevTurn != null && nowMs - prevTurn in 0L until legacyWindowMs) {
                     recordLocked(evKey, nowMs)
-                    return false
+                    return null
                 }
                 recordLocked(turnSecKey, nowMs)
+                recorded.add(turnSecKey to nowMs)
             }
             recordLocked(evKey, nowMs)
-            return true
+            recorded.add(evKey to nowMs)
+            return NotificationDedupClaimToken(recorded)
         }
 
         if (cleanFallback != null) {
             val legKey = "leg:$cleanFallback"
             val prev = seen[legKey]
             if (prev != null && nowMs - prev in 0L until legacyWindowMs) {
-                return false
+                return null
             }
+            val recorded = ArrayList<Pair<String, Long>>(2)
             if (cleanTurnKey != null) {
                 val turnSecKey = "turn:$cleanTurnKey"
                 val prevTurn = seen[turnSecKey]
                 if (prevTurn != null && nowMs - prevTurn in 0L until legacyWindowMs) {
                     recordLocked(legKey, nowMs)
-                    return false
+                    return null
                 }
                 recordLocked(turnSecKey, nowMs)
+                recorded.add(turnSecKey to nowMs)
             }
             recordLocked(legKey, nowMs)
-            return true
+            recorded.add(legKey to nowMs)
+            return NotificationDedupClaimToken(recorded)
         }
 
-        return true
+        return NotificationDedupClaimToken(emptyList())
+    }
+
+    /**
+     * Releases only the entries written by [token] whose stored timestamp still matches the token,
+     * leaving any previously committed or subsequently overwritten entry untouched.
+     */
+    fun release(token: NotificationDedupClaimToken) = synchronized(lock) {
+        for ((key, ts) in token.entries) {
+            if (seen[key] == ts) {
+                seen.remove(key)
+            }
+        }
     }
 
     fun hasSeenEventId(eventId: String?, nowMs: Long = clock()): Boolean = synchronized(lock) {

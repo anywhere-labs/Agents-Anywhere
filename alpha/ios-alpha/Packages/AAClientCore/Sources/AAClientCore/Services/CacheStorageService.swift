@@ -39,34 +39,53 @@ public enum CacheStorageKeyValidator {
         try validateSegment(key, isNamespace: false)
     }
 
-    /// Deterministically maps an arbitrary account identifier into a validated, filesystem-safe
-    /// namespace while preserving legacy `[A-Za-z0-9._-]` directory names for offline cache continuity.
+    /// Collision-free, deterministic, cross-platform identical account cache namespace encoder:
+    /// `<readableSafePrefix>--<sha256_32hex>` (128-bit SHA-256 hex digest of raw UTF-8 bytes).
+    ///
+    /// Guarantees:
+    /// - Strictly `[A-Za-z0-9_-]` ASCII bytes (35–66 chars, always well below `maxSegmentBytes`).
+    /// - Zero collisions for `"a:b"` / `"a_b"` / `"a..b"` / `"ab"`, case variants (even on
+    ///   case-insensitive filesystems), Unicode, and >250-char strings differing only at the end.
+    /// - Byte-for-byte identical output across iOS, Android, and future HarmonyOS drivers,
+    ///   with zero `CryptoKit` dependency inside `CacheStorageService.swift`.
+    public static func accountNamespace(for rawAccountID: String) -> String {
+        let rawBytes = Array(rawAccountID.utf8)
+        let digestHex = String(NotificationEventID.sha256Hex(rawAccountID).prefix(32))
+        var buf = String()
+        buf.reserveCapacity(min(rawBytes.count, 64))
+        var lastDash = false
+        for b in rawBytes {
+            let isWord = (b >= 0x41 && b <= 0x5A) // A-Z
+                || (b >= 0x61 && b <= 0x7A) // a-z
+                || (b >= 0x30 && b <= 0x39) // 0-9
+                || b == 0x5F // '_'
+            if isWord {
+                buf.append(Character(UnicodeScalar(b)))
+                lastDash = false
+            } else if !buf.isEmpty && !lastDash {
+                buf.append("-")
+                lastDash = true
+            }
+        }
+        var prefix = buf
+        while prefix.hasPrefix("-") { prefix.removeFirst() }
+        while prefix.hasSuffix("-") { prefix.removeLast() }
+        if prefix.count > 32 {
+            prefix = String(prefix.prefix(32))
+            while prefix.hasSuffix("-") { prefix.removeLast() }
+        }
+        if prefix.isEmpty { prefix = "acct" }
+        return "\(prefix)--\(digestHex)"
+    }
+
+    /// Deterministically maps an arbitrary identifier into a validated, collision-free,
+    /// filesystem-safe namespace. Blank identifiers fall back to `fallback`; all non-blank inputs
+    /// delegate to `accountNamespace(for:)` so distinct identifiers never share a cache directory.
     public static func sanitizeNamespace(_ raw: String, fallback: String = "default") -> String {
         let safeFallback = (try? validateNamespace(fallback)) ?? "default"
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return safeFallback }
-        var mapped = String()
-        mapped.reserveCapacity(raw.count)
-        for ch in raw {
-            if let ascii = ch.asciiValue, isUnreservedFileByte(ascii) {
-                mapped.append(ch)
-            } else {
-                mapped.append("_")
-            }
-        }
-        while mapped.contains("..") {
-            mapped = mapped.replacingOccurrences(of: "..", with: "_")
-        }
-        if mapped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || mapped == "." {
-            return safeFallback
-        }
-        if mapped.utf8.count > 200 {
-            mapped = String(mapped.prefix(200))
-        }
-        if mapped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || mapped == "." {
-            return safeFallback
-        }
-        return (try? validateNamespace(mapped)) ?? safeFallback
+        return accountNamespace(for: raw)
     }
 
     /// Losslessly encodes an already-validated namespace or key into a single safe path segment.

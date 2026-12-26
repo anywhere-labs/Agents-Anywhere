@@ -308,7 +308,9 @@ class ArchitectureRatchetTest {
         val rawStorageRegex = Regex("""\b(?:SharedPreferences|getSharedPreferences)\b""")
         val httpUrlConnectionRegex = Regex("""\bHttpURLConnection\b""")
         val okHttpRegex = Regex("""(?m)^\s*import\s+(?:okhttp3|okio)\.|\bOkHttpClient\b""")
-        val fileIoRegex = Regex("""(?m)^\s*import\s+(?:java\.io\.File\b|java\.nio\.file\.)|\bjava\.io\.File\b|\bjava\.nio\.file\.""")
+        val fileIoRegex = Regex(
+            """(?m)^\s*import\s+(?:java\.io\.(?:File\b|\*)|java\.nio\.file\.(?:[A-Za-z0-9_.*]+))|\bjava\.io\.File\b|\bjava\.nio\.file\.""",
+        )
         val cryptoRegex = Regex("""(?m)^\s*import\s+javax\.crypto\.|\bjavax\.crypto\.""")
 
         val violations = mutableListOf<String>()
@@ -363,6 +365,22 @@ class ArchitectureRatchetTest {
         assertTrue(
             !androidPlatformRegex.containsMatchIn("""val key = "android.background_keep_alive""""),
             "Gate 1 regex must not false-positive on lowercase config keys",
+        )
+        assertTrue(
+            fileIoRegex.containsMatchIn("import java.io.*"),
+            "Gate 1 fileIoRegex must catch wildcard `import java.io.*`",
+        )
+        assertTrue(
+            fileIoRegex.containsMatchIn("import java.nio.file.*"),
+            "Gate 1 fileIoRegex must catch wildcard `import java.nio.file.*`",
+        )
+        assertTrue(
+            fileIoRegex.containsMatchIn("import java.io.File"),
+            "Gate 1 fileIoRegex must catch `import java.io.File`",
+        )
+        assertTrue(
+            !fileIoRegex.containsMatchIn("import java.io.IOException\nimport java.io.ByteArrayOutputStream"),
+            "Gate 1 fileIoRegex must still permit non-File stream/exception imports",
         )
         assertTrue(
             violations.isEmpty(),

@@ -138,5 +138,5 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
         )
     }
 
-    func flush() async { await root.flush() }
+    func flush() async throws { try await root.flush() }
 }

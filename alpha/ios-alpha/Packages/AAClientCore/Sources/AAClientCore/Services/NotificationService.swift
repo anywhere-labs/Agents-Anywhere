@@ -177,6 +177,15 @@ public protocol PushTokenPublishing: Sendable {
     func publishPushToken(_ update: PushTokenUpdate)
 }
 
+/// Optional app-shell Live Activity binding capability conformed to by `NotificationService`
+/// drivers (`IOSNotificationService`, `FakeNotificationService`) so `AppModel` can bind its
+/// Live Activity synchronization handler without downcasting to a concrete platform driver.
+public protocol LiveActivitySyncBinding: Sendable {
+    func bindLiveActivitySyncHandler(
+        _ handler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)?
+    )
+}
+
 /// Layer 2 peripheral service mounted on `appScope` at `PeripheralKeys.notification`.
 public protocol NotificationService: Sendable {
     func permissionState() async -> NotificationPermissionState
@@ -214,6 +223,12 @@ public extension NotificationService {
 
 /// Thread-safe, lock-ordered push-token watcher hub shared by `FakeNotificationService` and
 /// platform drivers (`IOSNotificationService`).
+///
+/// Guarantees:
+/// - Strict acyclic lock order (`entry.serialLock -> entry.stateLock -> hub.lock`).
+/// - Per-entry delivery gate + `scope.onAbort` deactivation + `scope.effect` drain strictly
+///   guarantee ZERO callbacks execute after `scope.dispose()` returns (eliminating any
+///   disposal-vs-callback TOCTOU race) while avoiding deadlock on re-entrant disposal.
 public final class PushTokenWatcherHub: @unchecked Sendable {
     private final class WatcherEntry: @unchecked Sendable {
         let id: UInt64
@@ -221,7 +236,15 @@ public final class PushTokenWatcherHub: @unchecked Sendable {
         let callback: @Sendable (PushTokenUpdate) -> Void
         var lastDeliveredByProvider: [PushTokenProviderKind: PushTokenUpdate] = [:]
         var detachAbort: Disposable?
+        var detachEffect: Disposable?
         var active: Bool = true
+
+        private let serialLock = NSRecursiveLock()
+        private let stateLock = NSLock()
+        private var deactivated: Bool = false
+        private var inFlightCount: Int = 0
+        private var deliveringThreadToken: UInt = 0
+        private var drainWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(
             id: UInt64,
@@ -231,6 +254,66 @@ public final class PushTokenWatcherHub: @unchecked Sendable {
             self.id = id
             self.scope = scope
             self.callback = callback
+        }
+
+        private static func currentThreadToken() -> UInt {
+            UInt(bitPattern: pthread_self())
+        }
+
+        func deactivate() {
+            stateLock.withLock {
+                deactivated = true
+            }
+        }
+
+        func deliver(_ value: PushTokenUpdate, isHubOpen: () -> Bool) {
+            serialLock.lock()
+            defer { serialLock.unlock() }
+            let token = Self.currentThreadToken()
+            let shouldInvoke: Bool = stateLock.withLock {
+                guard !deactivated, !scope.isDisposed, isHubOpen() else { return false }
+                inFlightCount += 1
+                deliveringThreadToken = token
+                return true
+            }
+            guard shouldInvoke else { return }
+            defer {
+                let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
+                    inFlightCount -= 1
+                    if inFlightCount == 0 {
+                        deliveringThreadToken = 0
+                        guard !drainWaiters.isEmpty else { return [] }
+                        let snapshot = drainWaiters
+                        drainWaiters.removeAll(keepingCapacity: false)
+                        return snapshot
+                    }
+                    return []
+                }
+                for waiter in waiters {
+                    waiter.resume()
+                }
+            }
+            callback(value)
+        }
+
+        private func registerDrainWaiterIfNeeded(_ cont: CheckedContinuation<Void, Never>) -> Bool {
+            let token = Self.currentThreadToken()
+            return stateLock.withLock {
+                deactivated = true
+                if inFlightCount == 0 || deliveringThreadToken == token {
+                    return true
+                }
+                drainWaiters.append(cont)
+                return false
+            }
+        }
+
+        func awaitDrain() async {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                if registerDrainWaiterIfNeeded(cont) {
+                    cont.resume()
+                }
+            }
         }
     }
 
@@ -251,20 +334,31 @@ public final class PushTokenWatcherHub: @unchecked Sendable {
         lock.withLock { latestByProvider[provider] }
     }
 
+    private func isOpen() -> Bool {
+        lock.withLock { !closed }
+    }
+
     public func close() {
-        let detaches: [Disposable] = lock.withLock {
-            guard !closed else { return [] }
+        let snapshot: ([WatcherEntry], [Disposable]) = lock.withLock {
+            guard !closed else { return ([], []) }
             closed = true
+            var entries: [WatcherEntry] = []
             var handles: [Disposable] = []
             for entry in watchers.values {
                 entry.active = false
+                entries.append(entry)
                 if let d = entry.detachAbort { handles.append(d) }
+                if let d = entry.detachEffect { handles.append(d) }
                 entry.detachAbort = nil
+                entry.detachEffect = nil
             }
             watchers.removeAll()
-            return handles
+            return (entries, handles)
         }
-        for detach in detaches {
+        for entry in snapshot.0 {
+            entry.deactivate()
+        }
+        for detach in snapshot.1 {
             detach()
         }
     }
@@ -292,9 +386,7 @@ public final class PushTokenWatcherHub: @unchecked Sendable {
             return out
         }
         for (entry, value) in deliveries {
-            let stillActive = lock.withLock { !closed && entry.active }
-            guard stillActive, !entry.scope.isDisposed else { continue }
-            entry.callback(value)
+            entry.deliver(value, isHubOpen: isOpen)
         }
     }
 
@@ -322,17 +414,33 @@ public final class PushTokenWatcherHub: @unchecked Sendable {
         guard let (entry, initials) = setup else { return {} }
 
         let abortHandle = scope.onAbort { [weak self, entry] in
-            guard let self else { return }
-            self.lock.withLock {
-                guard entry.active else { return }
-                entry.active = false
-                entry.detachAbort = nil
-                self.watchers.removeValue(forKey: entry.id)
+            if let self {
+                self.lock.withLock {
+                    if entry.active {
+                        entry.active = false
+                        entry.detachAbort = nil
+                        self.watchers.removeValue(forKey: entry.id)
+                    }
+                }
             }
+            entry.deactivate()
+        }
+        let effectHandle = scope.effect { [weak self, entry] in
+            if let self {
+                self.lock.withLock {
+                    if entry.active {
+                        entry.active = false
+                        self.watchers.removeValue(forKey: entry.id)
+                    }
+                    entry.detachEffect = nil
+                }
+            }
+            await entry.awaitDrain()
         }
         let disposedEarly: Bool = lock.withLock {
             if !closed && entry.active && !scope.isDisposed {
                 entry.detachAbort = abortHandle
+                entry.detachEffect = effectHandle
                 return false
             } else {
                 entry.active = false
@@ -341,33 +449,104 @@ public final class PushTokenWatcherHub: @unchecked Sendable {
             }
         }
         if disposedEarly {
+            entry.deactivate()
             abortHandle()
+            effectHandle()
             return {}
         }
 
         for initial in initials {
-            let stillActive = lock.withLock { !closed && entry.active }
-            guard stillActive, !scope.isDisposed else { break }
-            entry.callback(initial)
+            entry.deliver(initial, isHubOpen: isOpen)
+            if scope.isDisposed { break }
         }
 
         return { [weak self, entry] in
-            guard let self else { return }
-            let detach: Disposable? = self.lock.withLock {
-                guard entry.active else { return nil }
-                entry.active = false
-                let d = entry.detachAbort
-                entry.detachAbort = nil
-                self.watchers.removeValue(forKey: entry.id)
-                return d
+            var detaches: (Disposable?, Disposable?) = (nil, nil)
+            if let self {
+                detaches = self.lock.withLock {
+                    guard entry.active else { return (nil, nil) }
+                    entry.active = false
+                    let dAbort = entry.detachAbort
+                    let dEffect = entry.detachEffect
+                    entry.detachAbort = nil
+                    entry.detachEffect = nil
+                    self.watchers.removeValue(forKey: entry.id)
+                    return (dAbort, dEffect)
+                }
             }
-            detach?()
+            entry.deactivate()
+            detaches.0?()
+            detaches.1?()
+        }
+    }
+}
+
+/// Shared transactional local-notification delivery pipeline used by both `IOSNotificationService`
+/// and `FakeNotificationService`: checks permission, claims `SharedNotificationEventDedup` (and
+/// optional turn-completion bridge) tokens, runs `deliver`, and rolls back only this attempt's
+/// newly written tokens if `deliver` throws so retries with the same `eventID` succeed.
+public enum NotificationDeliveryPipeline {
+    public static func deliverLocal(
+        _ event: LocalNotificationEvent,
+        permissionState: () async -> NotificationPermissionState,
+        dedup: SharedNotificationEventDedup,
+        deliver: (LocalNotificationEvent) async throws -> Void
+    ) async -> NotificationDeliveryResult {
+        let perm = await permissionState()
+        switch perm {
+        case .unsupported:
+            return .unsupported
+        case .denied, .notDetermined, .unknown:
+            return .denied
+        case .authorized, .provisional:
+            break
+        }
+
+        var claimToken: NotificationDedupClaimToken?
+        var turnBridgeToken: NotificationDedupClaimToken?
+        if !event.skipDedup {
+            let legacyKey = event.dedupFallbackKey ?? NotificationEventDedup.makeLegacyKey(
+                deviceID: event.deviceID,
+                sessionID: event.encryptedDevice ? nil : event.sessionID,
+                eventType: event.eventType,
+                title: event.title,
+                body: event.body
+            )
+            guard let token = dedup.claimWithToken(eventID: event.eventID, legacyKey: legacyKey) else {
+                return .suppressed(reason: .duplicateEvent)
+            }
+            claimToken = token
+            let lowerType = event.eventType.lowercased()
+            if lowerType == "activity" || lowerType == "error" {
+                turnBridgeToken = dedup.claimTurnCompletionBridgeWithToken(
+                    deviceID: event.deviceID,
+                    sessionID: event.encryptedDevice ? nil : event.sessionID,
+                    eventType: lowerType
+                )
+            }
+        }
+
+        do {
+            try await deliver(event)
+            let resolvedID = event.eventID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = (resolvedID?.isEmpty == false)
+                ? resolvedID!
+                : "\(event.deviceID):\(event.sessionID ?? ""):\(event.eventType)"
+            return .delivered(eventID: id)
+        } catch {
+            if let turnBridgeToken {
+                dedup.release(turnBridgeToken)
+            }
+            if let claimToken {
+                dedup.release(claimToken)
+            }
+            return .failed(message: error.localizedDescription)
         }
     }
 }
 
 /// Deterministic pure-memory test driver for `NotificationService`.
-public final class FakeNotificationService: NotificationService, PushTokenPublishing, @unchecked Sendable {
+public final class FakeNotificationService: NotificationService, PushTokenPublishing, LiveActivitySyncBinding, @unchecked Sendable {
     private let lock = NSLock()
     private let dedup: SharedNotificationEventDedup
     private let tokenHub = PushTokenWatcherHub()
@@ -376,6 +555,7 @@ public final class FakeNotificationService: NotificationService, PushTokenPublis
     private var _requestPermissionResult: NotificationPermissionState
     private var _liveActivityResult: LiveActivitySyncResult
     private var _deliveryFailureMessage: String?
+    private var _liveActivitySyncHandler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)?
     private var _deliveredEvents: [LocalNotificationEvent] = []
     private var _dismissedEventIDs: [String] = []
     private var _liveActivityStates: [LiveActivitySyncState] = []
@@ -461,9 +641,8 @@ public final class FakeNotificationService: NotificationService, PushTokenPublis
         case .authorized, .provisional:
             break
         }
-        if let failure {
-            return .failed(message: failure)
-        }
+        var claimToken: NotificationDedupClaimToken?
+        var turnBridgeToken: NotificationDedupClaimToken?
         if !event.skipDedup {
             let legacyKey = event.dedupFallbackKey ?? NotificationEventDedup.makeLegacyKey(
                 deviceID: event.deviceID,
@@ -472,17 +651,23 @@ public final class FakeNotificationService: NotificationService, PushTokenPublis
                 title: event.title,
                 body: event.body
             )
-            guard dedup.claim(eventID: event.eventID, legacyKey: legacyKey) else {
+            guard let token = dedup.claimWithToken(eventID: event.eventID, legacyKey: legacyKey) else {
                 return .suppressed(reason: .duplicateEvent)
             }
+            claimToken = token
             let lowerType = event.eventType.lowercased()
             if lowerType == "activity" || lowerType == "error" {
-                _ = dedup.claimTurnCompletionBridge(
+                turnBridgeToken = dedup.claimTurnCompletionBridgeWithToken(
                     deviceID: event.deviceID,
                     sessionID: event.encryptedDevice ? nil : event.sessionID,
                     eventType: lowerType
                 )
             }
+        }
+        if let failure {
+            if let turnBridgeToken { dedup.release(turnBridgeToken) }
+            if let claimToken { dedup.release(claimToken) }
+            return .failed(message: failure)
         }
         lock.withLock { _deliveredEvents.append(event) }
         let resolvedID = event.eventID?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -509,11 +694,21 @@ public final class FakeNotificationService: NotificationService, PushTokenPublis
         lock.withLock { _badgeCounts.append(count) }
     }
 
+    public func bindLiveActivitySyncHandler(
+        _ handler: (@MainActor @Sendable (LiveActivitySyncState) -> Void)?
+    ) {
+        lock.withLock { _liveActivitySyncHandler = handler }
+    }
+
     public func syncLiveActivity(_ state: LiveActivitySyncState) async -> LiveActivitySyncResult {
-        lock.withLock {
+        let (result, handler) = lock.withLock { () -> (LiveActivitySyncResult, (@MainActor @Sendable (LiveActivitySyncState) -> Void)?) in
             _liveActivityStates.append(state)
-            return _liveActivityResult
+            return (_liveActivityResult, _liveActivitySyncHandler)
         }
+        if state.enabled, result == .updated, let handler {
+            await MainActor.run { handler(state) }
+        }
+        return result
     }
 
     public func dismissLiveActivity(

@@ -26,8 +26,6 @@ import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,7 +40,7 @@ import kotlin.coroutines.resumeWithException
  *   cleaning up ONLY the cancelled attempt's `.part` file.
  * - Delegates package/certificate verification and stale-APK cleanup to [AppUpdateManager].
  */
-class AndroidApkDownloader(
+class AndroidApkDownloader internal constructor(
     private val httpClient: OkHttpClient,
     private val clock: ClockService,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -50,6 +48,7 @@ class AndroidApkDownloader(
     private val targetFileForVersion: (version: String) -> File,
     private val signatureVerifier: suspend (File) -> ApkSignatureVerdict = { ApkSignatureVerdict.Valid },
     private val staleApkCleaner: suspend (currentVersion: String, keepFile: File) -> Unit = { _, _ -> },
+    private val fileReplaceOps: FileReplaceOps = DefaultFileReplaceOps,
 ) : ApkPackageDownloader {
 
     override suspend fun downloadAndVerify(
@@ -122,7 +121,9 @@ class AndroidApkDownloader(
         AppUpdateClient.validateUpdateUrl(downloadUrl, allowInsecureLocalhost = allowInsecureLocalhost)
         val normalizedExpected = AppUpdateClient.validateExpectedSha256(expectedSha256)
 
-        // Reuse already-downloaded APK if its SHA-256 matches exactly.
+        // Reuse already-downloaded APK if its SHA-256 matches exactly; otherwise preserve any
+        // existing target file untouched until the newly downloaded `.part` file passes SHA-256
+        // verification and is atomically moved into place by `SafeFileReplacer`.
         if (targetFile.isFile && targetFile.length() > 0L) {
             val existingHash = computeFileSha256(targetFile)
             if (existingHash.equals(normalizedExpected, ignoreCase = true)) {
@@ -130,7 +131,6 @@ class AndroidApkDownloader(
                 onProgress(len, len, null)
                 return@withContext targetFile
             }
-            runCatching { targetFile.delete() }
         }
 
         targetFile.parentFile?.mkdirs()
@@ -277,21 +277,7 @@ class AndroidApkDownloader(
     }
 
     private fun movePartFileIntoTarget(partFile: File, targetFile: File) {
-        val moved = runCatching {
-            Files.move(
-                partFile.toPath(),
-                targetFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-            true
-        }.getOrDefault(false)
-        if (!moved) {
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-            }
-        }
+        SafeFileReplacer.replace(source = partFile, target = targetFile, ops = fileReplaceOps)
     }
 
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->

@@ -28,8 +28,8 @@ struct LocalConfigMigrationRunResult {
 }
 
 actor LocalConfigFlushSerializer {
-    func run(_ work: @Sendable () async -> Bool) async -> Bool {
-        await work()
+    func run(_ work: @Sendable () async throws -> Bool) async throws -> Bool {
+        try await work()
     }
 }
 
@@ -100,7 +100,8 @@ enum LocalConfigFlushHelper {
         drainBatch: @Sendable () -> [LocalConfigPendingOp],
         requeue: @Sendable ([LocalConfigPendingOp]) -> Void,
         onError: (@Sendable (any Error, String) -> Void)?
-    ) async -> Bool {
+    ) async throws -> Bool {
+        try Task.checkCancellation()
         var hadFailures = false
         var writtenOpsAwaitingFlush: [LocalConfigPendingOp] = []
         while true {
@@ -117,6 +118,7 @@ enum LocalConfigFlushHelper {
                     continue
                 }
                 do {
+                    try Task.checkCancellation()
                     switch op {
                     case .set(let ns, let key, let value):
                         try await storage.set(namespace: ns, key: key, value: value)
@@ -129,7 +131,7 @@ enum LocalConfigFlushHelper {
                     remaining.append(contentsOf: failedOpsToRequeue)
                     remaining.append(contentsOf: batch[idx...])
                     requeue(remaining)
-                    return true
+                    throw CancellationError()
                 } catch {
                     failedNamespaces.insert(op.namespace)
                     failedOpsToRequeue.append(op)
@@ -143,12 +145,13 @@ enum LocalConfigFlushHelper {
             }
         }
         do {
+            try Task.checkCancellation()
             try await storage.flush(namespace: nil)
         } catch is CancellationError {
-            hadFailures = true
             if !writtenOpsAwaitingFlush.isEmpty {
                 requeue(writtenOpsAwaitingFlush)
             }
+            throw CancellationError()
         } catch {
             hadFailures = true
             if !writtenOpsAwaitingFlush.isEmpty {
