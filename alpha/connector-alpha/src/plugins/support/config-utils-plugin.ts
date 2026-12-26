@@ -64,6 +64,7 @@ export class ConfigUtilsPluginService extends Service {
 
     return {
       supportedFormats,
+      supportsModelConfig: driver.capabilities.supportsModelConfig,
       defaultFormat: driver.capabilities.defaultFormat,
       supportsMultiModel: driver.capabilities.supportsMultiModel,
       requiresModel: driver.capabilities.requiresModel,

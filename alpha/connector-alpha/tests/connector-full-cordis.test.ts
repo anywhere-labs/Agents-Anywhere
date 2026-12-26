@@ -174,12 +174,13 @@ test("Full ConnectorHost Cordis tree: all 18 services inject cleanly, hub watch 
     ] as const,
     async apply(ctx) {
       const health = await ctx.pluginHost.health();
+      const catalog = await ctx.pluginHost.bridge.listCatalog();
       pluginWorkerPid = health.pid;
       inspectedSummary = {
         hasStateDb: Boolean(ctx.storage.stateDb),
         hasGate: Boolean(ctx.security.gate),
         hasAgentConfig: Boolean(ctx.agentConfig.engine),
-        hasEightDrivers: ctx.agentDrivers.list().length === 8,
+        hasIsolatedNineteenBuiltins: catalog.length === 19 && ctx.agentDrivers.list().length === 0,
         hasSupervisor: Boolean(ctx.agentSupervisor),
         hasTerminals: ctx.terminals.activeCount === 0,
         hasPreviews: ctx.previews.activeCount === 0,
@@ -365,8 +366,8 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
   assert.ok(agentProcLines <= 500, `agent-process.ts grew to ${agentProcLines} lines (cap 500)`);
 
   const legacyCeilings = new Map<string, number>([
-    ["src/runtime/agents/multi-agent-aap-hub.ts", 3850],
-    ["src/services/agents-service.ts", 3650],
+    ["src/runtime/agents/multi-agent-aap-hub.ts", 1100],
+    ["src/services/agents-service.ts", 1100],
     ["src/cli/orches-cli.ts", 600],
     ["src/storage/state-db.ts", 2500],
     ["src/runtime/mcp/local-mcp-server.ts", 2500],
@@ -392,6 +393,66 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
     assert.ok(
       lines <= cap,
       `${rel} grew to ${lines} lines (ratchet cap ${cap}) — extract a focused sibling module or Cordis plugin instead`,
+    );
+  }
+
+  // 5. Wave P3-B permanent gate: Connector Core zero-hardcoded-Agent-ID invariant
+  const compatFile = path.join(connectorRoot, "src", "services", "legacy-agent-settings-compat.ts");
+  const compatLines = readFileSync(compatFile, "utf8").split("\n").length;
+  assert.ok(
+    compatLines < 150,
+    `src/services/legacy-agent-settings-compat.ts grew to ${compatLines} lines (strict cap < 150)`,
+  );
+
+  const coreWhitelist = new Set<string>([
+    "src/runtime/telemetry/telemetry-reporter.ts",
+    "src/services/legacy-agent-settings-compat.ts",
+  ]);
+  const coreFiles = [
+    ...walk(path.join(connectorRoot, "src", "host")),
+    ...walk(path.join(connectorRoot, "src", "services")),
+    path.join(connectorRoot, "src", "runtime", "agents", "multi-agent-aap-hub.ts"),
+    path.join(connectorRoot, "src", "runtime", "agents", "hub-cordis.ts"),
+    ...walk(path.join(connectorRoot, "src", "runtime", "agents", "hub")),
+    path.join(connectorRoot, "src", "cli", "offline-ops.ts"),
+    path.join(connectorRoot, "src", "cli", "orches-skill.ts"),
+  ];
+  assert.ok(coreFiles.length >= 25, `expected >= 25 Core files scanned, got ${coreFiles.length}`);
+
+  const forbiddenImportRe =
+    /\b(?:from\s+["'][^"']*(?:agy-native-manager|codex-bridge-manager|dsh-bridge|workbuddy\/|native-drivers|vendor-drivers)[^"']*["']|AGENT_CATALOG)\b/;
+  const forbiddenLegacyHelperRe =
+    /\b(?:isNativeDshAgent|applyAgyAppDataDir|effectiveAgyTransport|effectiveCodexDesktopBridge|getCodexBridgeManager)\b/;
+  const builtinIds =
+    "antigravity|agy|codex|claude|dsh|workbuddy|pi|gemini|kimi|qwen|opencode|cursor|copilot|minimax|goose|kilo|qoder|codebuddy|omp|amp|auggie";
+  const hardcodedBranchRe = new RegExp(
+    `(?:===|!==|case\\s+)\\s*["'\`](?:${builtinIds})["'\`]|["'\`](?:${builtinIds})["'\`]\\s*(?:===|!==)|\\.(?:includes|has|get)\\(\\s*["'\`](?:${builtinIds})["'\`]\\s*\\)`,
+  );
+
+  const stripCommentsAndDescriptions = (source: string): string =>
+    source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/\bdescription:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g, 'description: ""');
+
+  for (const file of coreFiles) {
+    const rel = path.relative(connectorRoot, file).replace(/\\/g, "/");
+    if (coreWhitelist.has(rel)) continue;
+    const cleaned = stripCommentsAndDescriptions(readFileSync(file, "utf8"));
+    assert.doesNotMatch(
+      cleaned,
+      forbiddenImportRe,
+      `${rel}: Connector Core must not import plugin-owned drivers/managers or AGENT_CATALOG`,
+    );
+    assert.doesNotMatch(
+      cleaned,
+      forbiddenLegacyHelperRe,
+      `${rel}: Connector Core must not reintroduce legacy hardcoded agent helper`,
+    );
+    assert.doesNotMatch(
+      cleaned,
+      hardcodedBranchRe,
+      `${rel}: Connector Core must not branch on hardcoded built-in Agent IDs — read plugin manifest / PluginRuntimeBridge instead`,
     );
   }
 });

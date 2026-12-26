@@ -12,7 +12,6 @@ import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
 import type { AppChannel } from "../../common/channel.js";
 import { resolveOnlineDeviceName } from "../../common/device-name.js";
 import { createAapMeshServices } from "../../contracts/timeline-types.js";
-import { AGENT_CATALOG } from "../../runtime/agents/agent-catalog.js";
 import type { DeviceGate } from "../../security/device-gate.js";
 import { AgentsService } from "../../services/agents-service.js";
 import {
@@ -83,7 +82,7 @@ export class ConnectorRpcServicesService extends Service {
       hub,
       stateDb,
       cacheDb,
-      catalog: AGENT_CATALOG,
+      pluginBridge: hub.pluginBridge,
       agentConfig: ctx.agentConfig.engine,
       resolveCaller,
       ...(telemetry ? { telemetry } : {}),

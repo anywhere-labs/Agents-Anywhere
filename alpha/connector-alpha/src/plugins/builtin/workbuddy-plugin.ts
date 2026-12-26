@@ -55,8 +55,19 @@ export function createBuiltinWorkBuddyPlugin(): BuiltinPluginPackage {
           protocol: "aap",
           platforms: ["macos", "linux", "windows"],
           icon: mark,
+          programs: catalogEntry.programs,
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs: [],
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           skillDirs: ["~/.workbuddy/skills"],
+          skillTargets: [
+            {
+              id: "workbuddy",
+              label: "WorkBuddy (~/.workbuddy/skills)",
+              dir: "~/.workbuddy/skills",
+              detectDir: "~/.workbuddy",
+            },
+          ],
           lifecycleHints: {
             probeDependsOn: ["command", "env"],
           },

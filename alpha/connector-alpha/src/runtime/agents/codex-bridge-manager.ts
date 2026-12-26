@@ -772,6 +772,37 @@ export class CodexBridgeManager {
   }
 
   /**
+   * Async startup recovery guard for isolated Plugin Host (reads from scoped Plugin KV or legacy `StateDb`).
+   * Restores `~/.codex/config.toml` if an unclean legacy backup belongs to a dead PID and no persistent
+   * background service is active, then clears the obsolete KV entry.
+   */
+  async recoverStaleBackupAsync(opts?: { env?: NodeJS.ProcessEnv; homeDir?: string }): Promise<boolean> {
+    const stored = await this.readStoredBackupSafe();
+    if (!stored) return false;
+    if (stored.pid === process.pid || isProcessAlive(stored.pid)) {
+      return false;
+    }
+    const serviceDir = resolveCodexBridgeServiceDir(opts?.env ?? process.env, opts?.homeDir);
+    if (readServiceBackupFile(serviceDir) || this.readLiveEndpoint(opts)) {
+      await this.clearStoredBackupSafe();
+      return false;
+    }
+    try {
+      const res = restoreCodexConfigFromBackup(stored);
+      await this.clearStoredBackupSafe();
+      this.logFn("info", "recovered stale legacy Codex bridge config backup after unclean exit", {
+        configPath: stored.configPath,
+        reason: res.reason,
+      });
+      return res.restored;
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
+      this.logFn("warn", "failed to recover stale legacy Codex bridge backup", { error: this.lastError });
+      return false;
+    }
+  }
+
+  /**
    * Installs or updates the persistent background `codex-bridge` service, waits for it to bind its
    * stable loopback port, and patches `~/.codex/config.toml` once (saving a durable backup first).
    */

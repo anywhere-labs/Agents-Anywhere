@@ -90,6 +90,8 @@ export interface PluginAddonStatus {
   readonly summary?: LocalizedString;
   readonly rows: readonly PluginStatusRow[];
   readonly actions?: readonly PluginActionDescriptor[];
+  /** Optional raw integration status payload forwarded transparently to legacy desktop RPCs. */
+  readonly raw?: Record<string, unknown>;
 }
 
 export interface PluginActionResult {
@@ -107,11 +109,22 @@ export interface AgentPluginCapabilities {
   readonly supportsInstall?: boolean;
   readonly supportsUpdate?: boolean;
   readonly supportsConfig?: boolean;
+  readonly supportsModelConfig?: boolean;
   readonly supportsMcp?: boolean;
   readonly supportsUsage?: boolean;
   readonly supportedApiFormats?: readonly ProviderApiFormat[];
+  readonly defaultApiFormat?: ProviderApiFormat | null;
+  readonly supportsMultiModel?: boolean;
+  readonly requiresModel?: boolean;
   readonly ccSwitchAppType?: string | null;
   readonly ccSwitchCompatible?: boolean;
+}
+
+export interface PluginSkillTarget {
+  readonly id: string;
+  readonly label: string;
+  readonly dir: string;
+  readonly detectDir?: string;
 }
 
 export interface AgentPluginLifecycleHints {
@@ -129,8 +142,22 @@ export interface AgentPluginManifest {
   readonly aliases?: readonly string[];
   readonly icon?: AgentMark;
   readonly iconHash?: string;
+  readonly programs?: readonly string[];
+  readonly serverPrograms?: readonly string[];
+  readonly folders?: readonly string[];
+  readonly baseArgs?: readonly string[];
+  readonly adapter?: string;
+  readonly programEnv?: string;
+  readonly acpPreferredVersion?: 1 | 2;
+  readonly installUrl?: string;
+  readonly installMethods?: readonly AgentInstallMethod[];
+  readonly npmPackageSpec?: string;
+  readonly loginArgs?: readonly string[];
+  readonly logoutArgs?: readonly string[];
+  readonly defaultAutoTitle?: boolean;
   readonly scratchDirs?: readonly string[];
   readonly skillDirs?: readonly string[];
+  readonly skillTargets?: readonly PluginSkillTarget[];
   readonly capabilities?: AgentPluginCapabilities;
   readonly lifecycleHints?: AgentPluginLifecycleHints;
   readonly settingsSchema?: readonly PluginSettingField[];
@@ -210,6 +237,8 @@ export interface AgentUpdateCheckContext {
     readonly available: boolean;
   }[];
   readonly externalNpmAvailable?: boolean;
+  /** When true, resolve the local update plan & install origin without hitting remote registries. */
+  readonly planOnly?: boolean;
   readonly settings?: Readonly<Record<string, unknown>>;
   readonly signal?: AbortSignal;
 }
@@ -224,7 +253,11 @@ export interface AgentUpdateCheckResult {
   readonly updateMethod?: AgentUpdateMethodKind | null;
   readonly updateCommand?: string | null;
   readonly updateManagedBy?: EmbeddedCodexApp | null;
-  readonly stagedBinary?: { readonly targetPath: string; readonly binaryName: string } | null;
+  readonly stagedBinary?: {
+    readonly targetPath: string;
+    readonly binaryName: string;
+    readonly commandTemplate?: string;
+  } | null;
   readonly managedNpm?: { readonly packageSpec: string; readonly extraFlags: readonly string[] } | null;
   readonly managerPath?: string | null;
   readonly managerBinDir?: string | null;
@@ -273,6 +306,7 @@ export interface AgentAuthCheckContext {
   readonly settings?: Readonly<Record<string, unknown>>;
   readonly activeProvider?: { readonly name: string; readonly hasKey: boolean; readonly official: boolean } | null;
   readonly runtimeDescriptor?: AgentDescriptor;
+  readonly cachedUsage?: Record<string, unknown>;
   readonly signal?: AbortSignal;
 }
 
@@ -308,6 +342,7 @@ export interface AgentAuthFacet {
 
 export interface AgentConfigFacet {
   readonly supportedFormats: readonly ProviderApiFormat[];
+  readonly supportsModelConfig?: boolean;
   readonly defaultFormat?: ProviderApiFormat | null;
   readonly supportsMultiModel?: boolean;
   readonly requiresModel?: boolean;

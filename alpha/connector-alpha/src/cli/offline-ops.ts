@@ -6,6 +6,8 @@
  * SQLite handles in `finally`.
  */
 
+import os from "node:os";
+
 import { InvalidArgumentError, MeshCallError } from "meshcall";
 
 import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
@@ -29,17 +31,18 @@ import {
   PENDING_LOGIN_KV_KEY,
   type PersistedPendingLogin,
 } from "../host/connector-host.js";
+import type { AgentPluginManifest } from "../plugin-sdk/index.js";
+import { getStaticBuiltinManifests } from "../plugins/builtin/index.js";
 import {
-  AGENT_CATALOG,
-  agentCanSignOut,
-  agentSupportsArgs,
-  baseArgsForAgent,
-  defaultScratchDirsForAgent,
-  agentAutoTitle,
-  findCatalogAgent,
   scanAgents,
+  type CatalogAgent,
   type ProbeBinary,
 } from "../runtime/agents/agent-catalog.js";
+import {
+  mergeLegacySettingsPatch,
+  projectLegacyWireSettings,
+  validateLegacyAgentSettingsPatch,
+} from "../services/legacy-agent-settings-compat.js";
 import {
   AgentConfigEngine,
   type AgentConfigApplyInput,
@@ -659,13 +662,79 @@ export async function offlineRevokeClient(ctx: OfflineContext, clientPubKey: str
 
 // ── agents (offline list & settings) ─────────────────────────────────────────────────────────────────────────────
 
-function effectiveCustomAgent(db: StateDb, agentId: string) {
-  if (findCatalogAgent(AGENT_CATALOG, agentId) !== undefined) return null;
+function loadOfflineManifests(cacheDb?: CacheDb): readonly AgentPluginManifest[] {
+  if (cacheDb) {
+    try {
+      const cached = cacheDb.getPluginManifests<AgentPluginManifest>();
+      if (cached.length > 0) return cached;
+    } catch {
+      // Fall back to static built-in manifests when cache.db is empty or unreadable.
+    }
+  }
+  return getStaticBuiltinManifests();
+}
+
+function findOfflineManifest(
+  manifests: readonly AgentPluginManifest[],
+  agentId: string,
+): AgentPluginManifest | undefined {
+  return manifests.find((m) => m.id === agentId);
+}
+
+function defaultScratchDirsFromManifest(
+  manifest: AgentPluginManifest | undefined,
+  homeDir: string = os.homedir(),
+): string[] {
+  const dirs = manifest?.scratchDirs ?? [];
+  const out: string[] = [];
+  for (const raw of dirs) {
+    try {
+      const resolved = resolveScratchDir(raw, homeDir);
+      if (!out.includes(resolved)) out.push(resolved);
+    } catch {
+      // ignore invalid entries
+    }
+  }
+  return out;
+}
+
+function manifestToScanCatalogEntry(m: AgentPluginManifest): CatalogAgent {
+  return {
+    id: m.id,
+    name: m.name,
+    website: m.website ?? "",
+    protocol: m.protocol,
+    programs: m.programs ?? [m.id],
+    ...(m.serverPrograms ? { serverPrograms: m.serverPrograms } : {}),
+    ...(m.folders ? { folders: m.folders } : {}),
+    ...(m.baseArgs ? { args: m.baseArgs } : {}),
+    ...(m.adapter !== undefined ? { adapter: m.adapter } : {}),
+    ...(m.programEnv !== undefined ? { programEnv: m.programEnv } : {}),
+    ...(m.acpPreferredVersion !== undefined ? { acpPreferredVersion: m.acpPreferredVersion } : {}),
+    ...(m.capabilities?.supportsArgs !== undefined ? { supportsArgs: m.capabilities.supportsArgs } : {}),
+    ...(m.loginArgs ? { login: m.loginArgs } : {}),
+    ...(m.logoutArgs ? { logout: m.logoutArgs } : {}),
+    ...(m.scratchDirs ? { scratchDirs: m.scratchDirs } : {}),
+    install: m.installMethods ?? [],
+  };
+}
+
+function effectiveCustomAgent(
+  db: StateDb,
+  manifests: readonly AgentPluginManifest[],
+  agentId: string,
+) {
+  if (findOfflineManifest(manifests, agentId) !== undefined) return null;
   return db.getCustomAgent(agentId);
 }
 
-function agentSettingsView(db: StateDb, agentId: string) {
-  const custom = effectiveCustomAgent(db, agentId);
+function agentSettingsView(
+  db: StateDb,
+  manifests: readonly AgentPluginManifest[],
+  agentId: string,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const custom = effectiveCustomAgent(db, manifests, agentId);
   if (custom) {
     return {
       agent_id: agentId,
@@ -684,31 +753,35 @@ function agentSettingsView(db: StateDb, agentId: string) {
       updated_at: custom.updatedAt,
     };
   }
-  const catalogAgent = findCatalogAgent(AGENT_CATALOG, agentId);
-  if (!catalogAgent) {
+  const manifest = findOfflineManifest(manifests, agentId);
+  if (!manifest) {
     throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, {
       retryable: false,
       details: { reason: "agent_not_found", agent_id: agentId },
     });
   }
   const config = db.getAgentConfig(agentId);
-  const defaults = defaultScratchDirsForAgent(AGENT_CATALOG, agentId);
-  const supportsArgs = agentSupportsArgs(AGENT_CATALOG, agentId, null);
+  const defaults = defaultScratchDirsFromManifest(manifest);
+  const supportsArgs = manifest.capabilities?.supportsArgs ?? true;
+  const legacyWire = projectLegacyWireSettings(agentId, manifest, config, {
+    ...env,
+    ...(config?.env ?? {}),
+  });
   return {
     agent_id: agentId,
     kind: "builtin" as const,
-    name: catalogAgent.name,
-    protocol: catalogAgent.protocol,
+    name: manifest.name,
+    protocol: manifest.protocol,
     enabled: config?.enabled ?? false,
     command: config?.command ?? null,
     args: supportsArgs ? (config?.args ?? null) : null,
     supports_args: supportsArgs,
-    base_args: baseArgsForAgent(AGENT_CATALOG, agentId, null),
+    base_args: [...(manifest.baseArgs ?? [])],
     env_keys: Object.keys(config?.env ?? {}).sort(),
     scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
     default_scratch_dirs: defaults,
-    agy_app_data_dir: agentId === "antigravity" ? (config?.agyAppDataDir ?? "antigravity-cli") : null,
-    auto_title: agentAutoTitle(catalogAgent, config),
+    agy_app_data_dir: legacyWire.agy_app_data_dir,
+    ...(legacyWire.auto_title !== undefined ? { auto_title: legacyWire.auto_title } : {}),
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -718,15 +791,17 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
   const cacheDb = new CacheDb(ctx.dataDir);
   const agentConfig = new AgentConfigEngine({ dataDir: ctx.dataDir, ...(ctx.env ? { env: ctx.env } : {}) });
   try {
-    const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
-    const customAgents = db.listCustomAgents().filter((a) => !catalogIds.has(a.agentId));
+    const manifests = loadOfflineManifests(cacheDb);
+    const manifestIds = new Set(manifests.map((m) => m.id));
+    const customAgents = db.listCustomAgents().filter((a) => !manifestIds.has(a.agentId));
     const agentConfigs = new Map<string, Pick<AgentConfigRecord, "command" | "args" | "env">>();
-    for (const agent of AGENT_CATALOG) {
-      const cfg = db.getAgentConfig(agent.id);
-      if (cfg) agentConfigs.set(agent.id, { command: cfg.command, args: cfg.args, env: cfg.env });
+    for (const m of manifests) {
+      const cfg = db.getAgentConfig(m.id);
+      if (cfg) agentConfigs.set(m.id, { command: cfg.command, args: cfg.args, env: cfg.env });
     }
+    const scanCatalog = manifests.map(manifestToScanCatalogEntry);
     const scan = await scanAgents({
-      catalog: AGENT_CATALOG,
+      catalog: scanCatalog,
       customAgents,
       cacheDb,
       forceRefresh,
@@ -735,27 +810,35 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
       ...(ctx.probeBinary ? { probeBinary: ctx.probeBinary } : {}),
     });
     const scanMap = new Map(scan.map((e) => [e.agent_id, e]));
-    const ids = [...AGENT_CATALOG.map((a) => a.id), ...customAgents.map((a) => a.agentId)];
+    const ids = [...manifests.map((m) => m.id), ...customAgents.map((a) => a.agentId)];
+    const baseEnv = ctx.env ?? process.env;
     const agents = ids.map((id) => {
-      const custom = effectiveCustomAgent(db, id);
-      const catalog = findCatalogAgent(AGENT_CATALOG, id);
+      const custom = effectiveCustomAgent(db, manifests, id);
+      const manifest = findOfflineManifest(manifests, id);
       const cfg = db.getAgentConfig(id);
       const entry = scanMap.get(id);
       const providerId =
         agentConfig.backups.getManagedState(id)?.profileId ?? agentConfig.legacyCurrentId(id) ?? null;
       const installed = entry?.installed ?? false;
+      const supportsArgs = custom ? true : (manifest?.capabilities?.supportsArgs ?? true);
       const customized = Boolean(
         !custom &&
           cfg &&
           (cfg.command !== null ||
-            (agentSupportsArgs(AGENT_CATALOG, id, null) && cfg.args !== null && cfg.args.length > 0) ||
+            (supportsArgs && cfg.args !== null && cfg.args.length > 0) ||
             (cfg.env !== null && Object.keys(cfg.env).length > 0)),
       );
+      const canSignOut = Boolean(
+        !custom && (manifest?.capabilities?.supportsLogout || (manifest?.logoutArgs?.length ?? 0) > 0),
+      );
+      const legacyWire = custom
+        ? { agy_app_data_dir: null as AgyAppDataDir | null }
+        : projectLegacyWireSettings(id, manifest, cfg, { ...baseEnv, ...(cfg?.env ?? {}) });
       return {
         agent_id: id,
-        name: custom?.name ?? catalog?.name ?? id,
+        name: custom?.name ?? manifest?.name ?? id,
         kind: custom ? ("custom" as const) : ("builtin" as const),
-        protocol: custom?.protocol ?? catalog?.protocol ?? ("acp" as const),
+        protocol: custom?.protocol ?? manifest?.protocol ?? ("acp" as const),
         enabled: custom ? custom.enabled : (cfg?.enabled ?? false),
         status: "disabled" as const,
         sleeping: false,
@@ -771,9 +854,9 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
         login: entry?.login ?? null,
         install_methods: entry?.install_methods ?? [],
         customized,
-        can_sign_out: installed && agentCanSignOut(AGENT_CATALOG, id),
-        agy_app_data_dir: !custom && id === "antigravity" ? (cfg?.agyAppDataDir ?? "antigravity-cli") : null,
-        auto_title: agentAutoTitle(catalog, cfg),
+        can_sign_out: installed && canSignOut,
+        agy_app_data_dir: legacyWire.agy_app_data_dir,
+        ...(legacyWire.auto_title !== undefined ? { auto_title: legacyWire.auto_title } : {}),
       };
     });
     return { agents };
@@ -899,31 +982,39 @@ export async function offlineAgentSettings(
   const db = new StateDb(ctx.dataDir);
   const cacheDb = new CacheDb(ctx.dataDir);
   try {
+    const manifests = loadOfflineManifests(cacheDb);
+    const env = ctx.env ?? process.env;
     if (!patch || Object.keys(patch).length === 0) {
-      return agentSettingsView(db, agentId);
+      return agentSettingsView(db, manifests, agentId, env);
     }
-    const custom = effectiveCustomAgent(db, agentId);
-    const catalog = findCatalogAgent(AGENT_CATALOG, agentId);
-    if (!custom && !catalog) {
+    const custom = effectiveCustomAgent(db, manifests, agentId);
+    const manifest = findOfflineManifest(manifests, agentId);
+    if (!custom && !manifest) {
       throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, {
         retryable: false,
         details: { reason: "agent_not_found", agent_id: agentId },
       });
     }
-    if (!agentSupportsArgs(AGENT_CATALOG, agentId, custom) && patch.args !== undefined && patch.args !== null && patch.args.length > 0) {
+    const supportsArgs = custom ? true : (manifest?.capabilities?.supportsArgs ?? true);
+    if (!supportsArgs && patch.args !== undefined && patch.args !== null && patch.args.length > 0) {
       throw new InvalidArgumentError(`${agentId} does not support custom CLI arguments`, {
         details: { reason: "args_unsupported" },
       });
     }
-    if (patch.agy_app_data_dir !== undefined && patch.agy_app_data_dir !== null && agentId !== "antigravity") {
-      throw new InvalidArgumentError(`${agentId} does not support agy_app_data_dir`, {
-        details: { reason: "agy_app_data_dir_unsupported" },
+    try {
+      validateLegacyAgentSettingsPatch(agentId, manifest, {
+        agy_app_data_dir: patch.agy_app_data_dir,
+        auto_title: patch.auto_title,
       });
-    }
-    if (patch.auto_title !== undefined && agentAutoTitle(catalog, null) === undefined) {
-      throw new InvalidArgumentError(`${agentId} does not support auto_title`, {
-        details: { reason: "auto_title_unsupported" },
-      });
+    } catch (err) {
+      if (err instanceof MeshCallError) {
+        const reason =
+          err.details && typeof err.details === "object" && "reason" in err.details
+            ? String((err.details as { reason: unknown }).reason)
+            : "invalid_argument";
+        throw new InvalidArgumentError(err.message, { details: { reason } });
+      }
+      throw err;
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (patch.scratch_dirs !== undefined) {
@@ -971,26 +1062,29 @@ export async function offlineAgentSettings(
       });
     } else {
       const existing = db.getAgentConfig(agentId);
+      const mergedLegacy = mergeLegacySettingsPatch(existing, {
+        agy_app_data_dir: patch.agy_app_data_dir,
+        auto_title: patch.auto_title,
+      });
       db.upsertAgentConfig(agentId, {
         ...(patch.command !== undefined ? { command: patch.command } : {}),
         ...(patch.args !== undefined ? { args: patch.args } : {}),
         ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
         ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
-        ...(patch.agy_app_data_dir !== undefined ? { agyAppDataDir: patch.agy_app_data_dir } : {}),
-        ...(patch.auto_title !== undefined ? { autoTitle: patch.auto_title } : {}),
+        ...mergedLegacy.settingsPatch,
       });
     }
     if (normalizedScratchDirs !== undefined) {
       const scratchRoot = resolveScratchWorkspacesDir(ctx.dataDir);
       const allScratchDirs = new Set<string>();
-      for (const a of AGENT_CATALOG) {
-        const cfg = db.getAgentConfig(a.id);
-        const dirs = cfg && cfg.scratchDirs !== null ? cfg.scratchDirs : defaultScratchDirsForAgent(AGENT_CATALOG, a.id);
+      for (const m of manifests) {
+        const cfg = db.getAgentConfig(m.id);
+        const dirs = cfg && cfg.scratchDirs !== null ? cfg.scratchDirs : defaultScratchDirsFromManifest(m);
         for (const dir of dirs) allScratchDirs.add(dir);
       }
-      const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
+      const manifestIds = new Set(manifests.map((m) => m.id));
       for (const c of db.listCustomAgents()) {
-        if (catalogIds.has(c.agentId)) continue;
+        if (manifestIds.has(c.agentId)) continue;
         for (const dir of c.scratchDirs) allScratchDirs.add(dir);
       }
       const dirs = [...allScratchDirs];
@@ -1009,7 +1103,7 @@ export async function offlineAgentSettings(
       cacheDb.invalidateAgentsScan();
     }
     return {
-      settings: agentSettingsView(db, agentId),
+      settings: agentSettingsView(db, manifests, agentId, env),
       restart_required: false,
       restarted: false,
     };

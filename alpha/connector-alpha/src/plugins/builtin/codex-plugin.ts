@@ -46,7 +46,7 @@ import type { PluginKvService } from "../support/plugin-kv-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 
-const CODEX_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
+export const CODEX_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
   {
     key: "codex_desktop_bridge",
     type: "boolean",
@@ -197,6 +197,7 @@ function formatCodexBridgeAddonStatus(status: CodexDesktopBridgeStatus): PluginA
         },
     rows,
     actions: CODEX_ACTIONS,
+    raw: status as unknown as Record<string, unknown>,
   };
 }
 
@@ -255,6 +256,8 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
           return resolveCodexBridgeBinary(merged);
         },
       });
+      // Best-effort async recovery of any legacy pre-v0.2 stale backup migrated into Plugin KV.
+      void bridgeManager.recoverStaleBackupAsync().catch(() => undefined);
 
       const handleBridgeFlag = new WeakMap<AgentHandle, boolean>();
       const configDriver = configFs.createConfigFacet("codex");
@@ -295,8 +298,21 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
           platforms: ["macos", "linux", "windows"],
           aliases: ["codex-cli", "openai-codex"],
           icon: mark,
+          programs: catalogEntry.programs,
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs: [...(catalogEntry.args ?? [])],
+          ...(catalogEntry.programEnv !== undefined ? { programEnv: catalogEntry.programEnv } : {}),
+          defaultAutoTitle: true,
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           skillDirs: ["~/.codex/skills"],
+          skillTargets: [
+            {
+              id: "codex",
+              label: "Codex CLI (~/.codex/skills)",
+              dir: "~/.codex/skills",
+              detectDir: "~/.codex",
+            },
+          ],
           lifecycleHints: {
             probeDependsOn: ["command", "env"],
           },

@@ -14,7 +14,6 @@
 
 import { Context, Service, type Disposable } from "cordis";
 
-import { AGENT_CATALOG } from "../../runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../../runtime/agents/agent-process.js";
 import "../../runtime/agents/drivers/index.js";
 import {
@@ -32,6 +31,7 @@ import type { LockHostMode } from "../../storage/lock.js";
 import { LogStore } from "../../storage/log-store.js";
 import { StateDb } from "../../storage/state-db.js";
 import "./host-bus.js";
+import "./plugin-host-plugin.js";
 
 export interface ConnectorStorageConfig {
   readonly dataDir: string;
@@ -208,6 +208,7 @@ export class AgentHubService extends Service {
     "agentDrivers",
     "agentSupervisor",
     "hostBus",
+    "pluginHost",
   ] as const;
 
   readonly hub: MultiAgentAapHub;
@@ -221,8 +222,8 @@ export class AgentHubService extends Service {
       dataDir: config.dataDir,
       logStore: ctx.storage.logStore,
       agentConfig: ctx.agentConfig.engine,
-      catalog: AGENT_CATALOG,
       cordis: ctx,
+      ...(ctx.pluginHost.enabled ? { pluginBridge: ctx.pluginHost.bridge } : {}),
       onSessionNotification: (event) => {
         ctx.hostBus.emit("session:notification", event);
       },
@@ -237,7 +238,7 @@ export class AgentHubService extends Service {
   }
 
   async [Service.init](): Promise<Disposable<Promise<void>>> {
-    await this.hub.builtinDriversReady;
+    await this.hub.ready;
     return async () => {
       this.unsubscribeRuntime?.();
       this.unsubscribeRuntime = null;

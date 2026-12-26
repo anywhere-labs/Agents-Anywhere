@@ -3,8 +3,8 @@
  *  - `HubEventBus`: single typed Cordis `EventEmitter` replacing 5 manual `Bus<T>` classes
  *  - `AgentWatchInstance` / `AgentWatchHandle`: single-lifecycle Cordis child Fiber owning a
  *    running agent's `watchSessions` + `watchAgents` streams and debounced `turnEndTimer`
- *  - `DshReconnectInstance` / `DshReconnectHandle`: single-lifecycle Cordis child Fiber owning
- *    DSH transient disconnect exponential-backoff reconnect attempts
+ *  - `AgentReconnectInstance` / `AgentReconnectHandle`: single-lifecycle Cordis child Fiber owning
+ *    manifest-driven transient disconnect exponential-backoff reconnect attempts
  *  - `HubSchedulerPlugin`: Cordis Fiber owning the periodic `idleTick` + `refreshTick` interval
  */
 
@@ -203,7 +203,7 @@ export class AgentWatchHandle {
   }
 }
 
-export interface DshReconnectPluginConfig {
+export interface AgentReconnectPluginConfig {
   readonly agentId: string;
   readonly backoffMs: readonly number[];
   readonly canAttempt: () => boolean;
@@ -211,13 +211,13 @@ export interface DshReconnectPluginConfig {
   readonly onReconnected: (attempt: number) => void;
 }
 
-export class DshReconnectInstance {
+export class AgentReconnectInstance {
   private readonly ctx: Context;
-  private readonly config: DshReconnectPluginConfig;
+  private readonly config: AgentReconnectPluginConfig;
   private timer: NodeJS.Timeout | null = null;
   private disposed = false;
 
-  constructor(ctx: Context, config: DshReconnectPluginConfig) {
+  constructor(ctx: Context, config: AgentReconnectPluginConfig) {
     this.ctx = ctx;
     this.config = config;
   }
@@ -260,12 +260,12 @@ export class DshReconnectInstance {
   }
 }
 
-export class DshReconnectHandle {
-  readonly fiber: Fiber<DshReconnectInstance>;
+export class AgentReconnectHandle {
+  readonly fiber: Fiber<AgentReconnectInstance>;
   private disposed = false;
 
-  constructor(ctx: Context, config: DshReconnectPluginConfig) {
-    this.fiber = ctx.use(DshReconnectInstance, config);
+  constructor(ctx: Context, config: AgentReconnectPluginConfig) {
+    this.fiber = ctx.use(AgentReconnectInstance, config);
     void this.fiber.then(() => undefined, () => undefined);
   }
 

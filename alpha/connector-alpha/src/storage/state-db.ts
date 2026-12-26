@@ -150,6 +150,8 @@ export interface AgentConfigRecord {
   proxy?: ProxyConfig | null;
   /** Inherit the agent's default when unset. */
   autoTitle?: boolean | null;
+  /** Generic declarative plugin settings bag persisted as `settings_json`. */
+  settings?: Record<string, unknown> | null;
   updatedAt: string;
 }
 
@@ -490,6 +492,9 @@ export class StateDb {
     if (!agentConfigCols.some((c) => String(c.name) === "codex_desktop_bridge")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN codex_desktop_bridge INTEGER;");
     }
+    if (!agentConfigCols.some((c) => String(c.name) === "settings_json")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN settings_json TEXT;");
+    }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
       this.db.exec("ALTER TABLE custom_agents ADD COLUMN scratch_dirs_json TEXT;");
@@ -574,6 +579,23 @@ export class StateDb {
         repairDegenerateTailProjectSortKeys(this.db);
         this.setKv(REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION, true);
       });
+    }
+    // Idempotently migrate legacy pre-plugin Codex Desktop Bridge config backup into builtin-codex scoped KV
+    // so upgrading users never lose their original `~/.codex/config.toml` backup.
+    const legacyCodexBackup = this.getKv<unknown>("codex_desktop_bridge_backup");
+    if (
+      legacyCodexBackup !== null &&
+      this.getKv<string>("plugin_kv:builtin-codex:codex_desktop_bridge_backup") === null
+    ) {
+      const serialized =
+        typeof legacyCodexBackup === "string"
+          ? legacyCodexBackup
+          : typeof legacyCodexBackup === "object"
+            ? JSON.stringify(legacyCodexBackup)
+            : null;
+      if (serialized && serialized.length > 0) {
+        this.setKv("plugin_kv:builtin-codex:codex_desktop_bridge_backup", serialized);
+      }
     }
   }
 
@@ -939,6 +961,7 @@ export class StateDb {
       codexDesktopBridge: row.codex_desktop_bridge == null ? null : Number(row.codex_desktop_bridge) === 1,
       proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
       autoTitle: row.auto_title == null ? null : Number(row.auto_title) === 1,
+      settings: parseNullableJson<Record<string, unknown>>(row.settings_json),
       updatedAt: String(row.updated_at),
     };
   }
@@ -978,12 +1001,13 @@ export class StateDb {
         patch.codexDesktopBridge === undefined ? (existing?.codexDesktopBridge ?? null) : patch.codexDesktopBridge,
       proxy: patch.proxy === undefined ? (existing?.proxy ?? null) : patch.proxy,
       autoTitle: patch.autoTitle === undefined ? (existing?.autoTitle ?? null) : patch.autoTitle,
+      settings: patch.settings === undefined ? (existing?.settings ?? null) : patch.settings,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, agy_transport, codex_desktop_bridge, proxy_json, auto_title, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, agy_transport, codex_desktop_bridge, proxy_json, auto_title, settings_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -997,6 +1021,7 @@ export class StateDb {
            codex_desktop_bridge = excluded.codex_desktop_bridge,
            proxy_json = excluded.proxy_json,
            auto_title = excluded.auto_title,
+           settings_json = excluded.settings_json,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -1013,6 +1038,7 @@ export class StateDb {
         merged.codexDesktopBridge == null ? null : Number(merged.codexDesktopBridge),
         merged.proxy == null ? null : JSON.stringify(merged.proxy),
         merged.autoTitle == null ? null : Number(merged.autoTitle),
+        merged.settings == null ? null : JSON.stringify(merged.settings),
         merged.updatedAt,
       );
     return merged;
