@@ -57,8 +57,20 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           platforms: ["macos", "linux", "windows"],
           aliases: ["claude-code", "claudecode"],
           icon: mark,
+          programs: catalogEntry.programs,
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs: [],
+          ...(catalogEntry.programEnv !== undefined ? { programEnv: catalogEntry.programEnv } : {}),
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           skillDirs: ["~/.claude/skills"],
+          skillTargets: [
+            {
+              id: "claude",
+              label: "Claude Code (~/.claude/skills)",
+              dir: "~/.claude/skills",
+              detectDir: "~/.claude",
+            },
+          ],
           lifecycleHints: {
             probeDependsOn: ["command", "env"],
           },

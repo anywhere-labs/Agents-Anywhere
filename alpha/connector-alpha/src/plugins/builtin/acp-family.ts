@@ -13,6 +13,7 @@ import {
   PLUGIN_SDK_API_VERSION,
   type AgentPluginDefinition,
   type PluginPackageManifest,
+  type PluginSkillTarget,
 } from "../../plugin-sdk/index.js";
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
 import { AGENT_CATALOG, type CatalogAgent } from "../../runtime/agents/agent-catalog.js";
@@ -28,14 +29,63 @@ const ALIASES_BY_AGENT: Readonly<Record<string, readonly string[]>> = {
   qoder: ["qodercli", "qoder-cli"],
 };
 
-const SKILL_DIRS_BY_AGENT: Readonly<Record<string, readonly string[]>> = {
-  cursor: ["~/.cursor/skills"],
-  opencode: ["~/.config/opencode/skills"],
-  qwen: ["~/.qwen/skills"],
-  codebuddy: ["~/.codebuddy/skills"],
-  omp: ["~/.omp/agent/skills"],
-  kimi: ["~/.kimi-code/skills"],
-  copilot: ["~/.copilot/skills"],
+const SKILL_TARGETS_BY_AGENT: Readonly<Record<string, readonly PluginSkillTarget[]>> = {
+  cursor: [
+    {
+      id: "cursor",
+      label: "Cursor (~/.cursor/skills)",
+      dir: "~/.cursor/skills",
+      detectDir: "~/.cursor",
+    },
+  ],
+  opencode: [
+    {
+      id: "opencode",
+      label: "OpenCode (~/.config/opencode/skills)",
+      dir: "~/.config/opencode/skills",
+      detectDir: "~/.config/opencode",
+    },
+  ],
+  qwen: [
+    {
+      id: "qwen",
+      label: "Qwen Code (~/.qwen/skills)",
+      dir: "~/.qwen/skills",
+      detectDir: "~/.qwen",
+    },
+  ],
+  codebuddy: [
+    {
+      id: "codebuddy",
+      label: "CodeBuddy (~/.codebuddy/skills)",
+      dir: "~/.codebuddy/skills",
+      detectDir: "~/.codebuddy",
+    },
+  ],
+  omp: [
+    {
+      id: "omp",
+      label: "Oh My Pi (~/.omp/agent/skills)",
+      dir: "~/.omp/agent/skills",
+      detectDir: "~/.omp",
+    },
+  ],
+  kimi: [
+    {
+      id: "kimi",
+      label: "Kimi Code (~/.kimi-code/skills)",
+      dir: "~/.kimi-code/skills",
+      detectDir: "~/.kimi-code",
+    },
+  ],
+  copilot: [
+    {
+      id: "copilot",
+      label: "GitHub Copilot CLI (~/.copilot/skills)",
+      dir: "~/.copilot/skills",
+      detectDir: "~/.copilot",
+    },
+  ],
 };
 
 function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
@@ -80,8 +130,25 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
           platforms: [...platforms],
           ...(ALIASES_BY_AGENT[catalogEntry.id] ? { aliases: ALIASES_BY_AGENT[catalogEntry.id] } : {}),
           ...(mark ? { icon: mark } : {}),
+          programs: catalogEntry.programs,
+          ...(catalogEntry.serverPrograms ? { serverPrograms: catalogEntry.serverPrograms } : {}),
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs:
+            catalogEntry.adapter !== undefined
+              ? ["-y", catalogEntry.adapter, ...(catalogEntry.args ?? [])]
+              : [...(catalogEntry.args ?? [])],
+          ...(catalogEntry.adapter !== undefined ? { adapter: catalogEntry.adapter } : {}),
+          ...(catalogEntry.programEnv !== undefined ? { programEnv: catalogEntry.programEnv } : {}),
+          ...(catalogEntry.acpPreferredVersion !== undefined
+            ? { acpPreferredVersion: catalogEntry.acpPreferredVersion }
+            : {}),
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
-          ...(SKILL_DIRS_BY_AGENT[catalogEntry.id] ? { skillDirs: SKILL_DIRS_BY_AGENT[catalogEntry.id] } : {}),
+          ...(SKILL_TARGETS_BY_AGENT[catalogEntry.id]
+            ? {
+                skillDirs: SKILL_TARGETS_BY_AGENT[catalogEntry.id]!.map((t) => t.dir),
+                skillTargets: SKILL_TARGETS_BY_AGENT[catalogEntry.id],
+              }
+            : {}),
           lifecycleHints: {
             probeDependsOn: ["command", "env"],
           },

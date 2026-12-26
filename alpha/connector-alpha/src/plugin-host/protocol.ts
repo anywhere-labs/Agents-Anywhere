@@ -10,6 +10,7 @@
 import { mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE, PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
+import { serializeAapError } from "./aap-proxy.js";
 import type {
   AgentAuthCheckContext,
   AgentAuthCheckResult,
@@ -41,167 +42,43 @@ import type {
 } from "../runtime/agent-config/types.js";
 import type { AgentInstallMethod, AgentPlatform } from "../runtime/agents/agent-catalog.js";
 import {
-  AAP_STREAM_METHODS,
-  AAP_UNARY_METHODS,
   type AapStreamMethod,
   type AapUnaryMethod,
 } from "./aap-proxy.js";
+import {
+  AapStreamMethodSchema,
+  AapUnaryMethodSchema,
+  AgentLaunchModeSchema,
+  CustomAgentLaunchSchema,
+  InstallMethodIdSchema,
+  McpScopeSchema,
+  PlatformSchema,
+  PluginAapStreamEventSchema,
+  PluginCatalogOutputSchema,
+  PluginHostKvOutputSchema,
+  PluginHostOkOutputSchema,
+  PluginHostPingOutputSchema,
+  PluginLogLevelSchema,
+  PluginPayloadOutputSchema,
+  PluginRuntimeHealthOutputSchema,
+  PluginRuntimeListOutputSchema,
+  PluginStartAgentOutputSchema,
+  PluginStartupTimeoutOutputSchema,
+  PluginSummarySchema,
+  PluginUpdateAgentRuntimeOutputSchema,
+  RuntimeSessionHintsPatchSchema,
+  RuntimeSessionHintsSnapshotSchema,
+  type CustomAgentLaunchSpec,
+  type PluginAgentExitedEvent,
+  type PluginHostBootstrapMessage,
+  type PluginHostPingOutput,
+  type PluginHostReadyMessage,
+  type PluginLogLevel,
+  type PluginRuntimeHealthOutput,
+  type PluginSummary,
+} from "./schemas.js";
 
-export const PluginLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
-export type PluginLogLevel = z.infer<typeof PluginLogLevelSchema>;
-
-export const PluginHostPingOutputSchema = z
-  .object({
-    ok: z.boolean(),
-    core_pid: z.number().int(),
-    safe_mode: z.boolean(),
-  })
-  .meta({ id: "PluginHostPingOutput" });
-export type PluginHostPingOutput = z.infer<typeof PluginHostPingOutputSchema>;
-
-export const PluginHostOkOutputSchema = z
-  .object({
-    ok: z.boolean(),
-  })
-  .meta({ id: "PluginHostOkOutput" });
-
-export const PluginHostKvOutputSchema = z
-  .object({
-    value: z.string().nullable(),
-  })
-  .meta({ id: "PluginHostKvOutput" });
-
-export const PluginSummarySchema = z
-  .object({
-    id: z.string(),
-    name: z.string(),
-    version: z.string(),
-    source: z.enum(["builtin", "user"]),
-    enabled: z.boolean(),
-    status: z.enum(["loaded", "disabled", "error"]),
-    error: z.string().nullable().optional(),
-  })
-  .meta({ id: "PluginSummary" });
-export type PluginSummary = z.infer<typeof PluginSummarySchema>;
-
-export const PluginRuntimeHealthOutputSchema = z
-  .object({
-    ok: z.boolean(),
-    pid: z.number().int(),
-    instance_id: z.string(),
-    safe_mode: z.boolean(),
-    plugins_loaded: z.number().int(),
-    uptime_ms: z.number().int(),
-  })
-  .meta({ id: "PluginRuntimeHealthOutput" });
-export type PluginRuntimeHealthOutput = z.infer<typeof PluginRuntimeHealthOutputSchema>;
-
-export const PluginRuntimeListOutputSchema = z
-  .object({
-    plugins: z.array(PluginSummarySchema),
-  })
-  .meta({ id: "PluginRuntimeListOutput" });
-export type PluginRuntimeListOutput = z.infer<typeof PluginRuntimeListOutputSchema>;
-
-export const PluginCatalogOutputSchema = z
-  .object({
-    agents: z.array(z.record(z.string(), z.unknown())),
-  })
-  .meta({ id: "PluginCatalogOutput" });
-
-export const PluginPayloadOutputSchema = z
-  .object({
-    payload: z.unknown(),
-  })
-  .meta({ id: "PluginPayloadOutput" });
-
-export const PluginStartAgentOutputSchema = z
-  .object({
-    agent_id: z.string(),
-    protocol_version: z.union([z.literal(1), z.literal(2)]).nullable(),
-    runtime_epoch: z.number().int().positive(),
-  })
-  .meta({ id: "PluginStartAgentOutput" });
-
-export const PluginUpdateAgentRuntimeOutputSchema = z
-  .object({
-    restart_required: z.boolean(),
-  })
-  .meta({ id: "PluginUpdateAgentRuntimeOutput" });
-
-export const PluginStartupTimeoutOutputSchema = z
-  .object({
-    timeout_ms: z.number().int().positive(),
-  })
-  .meta({ id: "PluginStartupTimeoutOutput" });
-
-export const AgentLaunchModeSchema = z.enum(["interactive", "background_reconnect"]);
-
-export const RuntimeSessionHintsSnapshotSchema = z
-  .object({
-    autoTitleEnabled: z.boolean().optional(),
-    autoTitleAllowedSessions: z.array(z.string()).optional(),
-    forkParents: z.record(z.string(), z.string()).optional(),
-    resolvedInteractions: z.record(z.string(), z.array(z.string())).optional(),
-  })
-  .meta({ id: "RuntimeSessionHintsSnapshot" });
-
-export const RuntimeSessionHintsPatchSchema = z
-  .object({
-    autoTitleEnabled: z.boolean().optional(),
-    autoTitleAllowedSessions: z.array(z.string()).optional(),
-    addAutoTitleAllowed: z.array(z.string()).optional(),
-    removeAutoTitleAllowed: z.array(z.string()).optional(),
-    forkParentsSet: z.record(z.string(), z.string().nullable()).optional(),
-    resolvedInteractionsAdd: z.record(z.string(), z.array(z.string())).optional(),
-    resolvedInteractionsClear: z.array(z.string()).optional(),
-  })
-  .meta({ id: "RuntimeSessionHintsPatch" });
-
-export interface PluginAgentExitedEvent {
-  readonly agentId: string;
-  readonly runtimeEpoch: number;
-  readonly reason: string;
-  readonly code?: number | null;
-  readonly signal?: string | null;
-}
-
-export const PluginAapStreamEventSchema = z
-  .object({
-    event: z.unknown(),
-  })
-  .meta({ id: "PluginAapStreamEvent" });
-
-const AapUnaryMethodSchema = z.enum(AAP_UNARY_METHODS);
-const AapStreamMethodSchema = z.enum(AAP_STREAM_METHODS);
-const PlatformSchema = z.enum(["macos", "linux", "windows"]);
-const InstallMethodIdSchema = z.enum(["script", "npm", "brew", "winget", "uv"]);
-const McpScopeSchema = z.enum(["user", "project"]);
-
-/** Bootstrap envelope sent once from Connector Core to the Plugin Host over stdin. */
-export interface PluginHostBootstrapMessage {
-  readonly v: 1;
-  readonly router_url: string;
-  readonly username: string;
-  readonly password: string;
-  readonly instance_id: string;
-  readonly safe_mode: boolean;
-  readonly data_dir: string;
-  readonly load_default_builtins?: boolean;
-  readonly builtin_plugin_dirs?: readonly string[];
-  readonly user_plugin_dirs?: readonly string[];
-  readonly disabled_plugin_ids?: readonly string[];
-  readonly allow_builtin_override?: boolean;
-}
-
-/** Single-line readiness event emitted by Plugin Host on stdout once registered on the Router. */
-export interface PluginHostReadyMessage {
-  readonly v: 1;
-  readonly event: "ready";
-  readonly pid: number;
-  readonly instance_id: string;
-  readonly safe_mode: boolean;
-}
+export * from "./schemas.js";
 
 export interface PluginHostControlHandlers {
   readonly isSafeMode: () => boolean;
@@ -373,6 +250,7 @@ export interface PluginRuntimeHandlers {
     launchMode?: AgentLaunchMode;
     initialCatalog?: InitialAgentCatalog;
     sessionHints?: RuntimeSessionHintsSnapshot;
+    customLaunch?: CustomAgentLaunchSpec;
     signal?: AbortSignal;
   }) => Promise<{ agentId: string; protocolVersion: 1 | 2 | null; runtimeEpoch: number }>;
   readonly updateAgentRuntime: (params: {
@@ -380,7 +258,7 @@ export interface PluginRuntimeHandlers {
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
   }) => Promise<{ restartRequired: boolean }>;
-  readonly stopAgent: (agentId: string) => Promise<void>;
+  readonly stopAgent: (agentId: string, expectedEpoch?: number) => Promise<void>;
   readonly getAddonStatus: (
     agentId: string,
     env: Record<string, string>,
@@ -597,6 +475,7 @@ export class PluginRuntimeService {
         .nullable()
         .optional(),
       runtime_descriptor: z.record(z.string(), z.unknown()).optional(),
+      cached_usage: z.record(z.string(), z.unknown()).optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -608,6 +487,7 @@ export class PluginRuntimeService {
     settings: Record<string, unknown> | undefined,
     active_provider: { name: string; hasKey: boolean; official: boolean } | null | undefined,
     runtime_descriptor: Record<string, unknown> | undefined,
+    cached_usage: Record<string, unknown> | undefined,
     ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     if (!this._handlers.checkAuthStatus) {
@@ -622,6 +502,7 @@ export class PluginRuntimeService {
       ...(runtime_descriptor !== undefined
         ? { runtimeDescriptor: runtime_descriptor as unknown as AgentAuthCheckContext["runtimeDescriptor"] }
         : {}),
+      ...(cached_usage !== undefined ? { cachedUsage: cached_usage } : {}),
       signal: ctx.signal,
     });
     return { payload: res };
@@ -647,13 +528,17 @@ export class PluginRuntimeService {
     if (!this._handlers.signOutAgent) {
       return { payload: { ok: false, detail: `${agent_id} does not support sign-out` } };
     }
-    const res = await this._handlers.signOutAgent(agent_id, {
-      env: env ?? {},
-      ...(program !== undefined ? { program } : {}),
-      ...(settings !== undefined ? { settings } : {}),
-      signal: ctx.signal,
-    });
-    return { payload: res };
+    try {
+      const res = await this._handlers.signOutAgent(agent_id, {
+        env: env ?? {},
+        ...(program !== undefined ? { program } : {}),
+        ...(settings !== undefined ? { settings } : {}),
+        signal: ctx.signal,
+      });
+      return { payload: res };
+    } catch (err) {
+      serializeAapError(err);
+    }
   }
 
   @query({
@@ -674,6 +559,7 @@ export class PluginRuntimeService {
         )
         .optional(),
       external_npm_available: z.boolean().optional(),
+      plan_only: z.boolean().optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
     },
     output: PluginPayloadOutputSchema,
@@ -688,6 +574,7 @@ export class PluginRuntimeService {
       | Array<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>
       | undefined,
     external_npm_available: boolean | undefined,
+    plan_only: boolean | undefined,
     settings: Record<string, unknown> | undefined,
     ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
@@ -703,6 +590,7 @@ export class PluginRuntimeService {
       ...(current_version !== undefined ? { currentVersion: current_version } : {}),
       ...(available_methods !== undefined ? { availableMethods: available_methods } : {}),
       ...(external_npm_available !== undefined ? { externalNpmAvailable: external_npm_available } : {}),
+      ...(plan_only !== undefined ? { planOnly: plan_only } : {}),
       ...(settings !== undefined ? { settings } : {}),
       signal: ctx.signal,
     });
@@ -777,6 +665,7 @@ export class PluginRuntimeService {
       launch_mode: AgentLaunchModeSchema.optional(),
       initial_catalog: z.record(z.string(), z.unknown()).optional(),
       session_hints: RuntimeSessionHintsSnapshotSchema.optional(),
+      custom_launch: CustomAgentLaunchSchema.optional(),
     },
     output: PluginStartAgentOutputSchema,
   })
@@ -791,6 +680,7 @@ export class PluginRuntimeService {
     launch_mode: AgentLaunchMode | undefined,
     initial_catalog: Record<string, unknown> | undefined,
     session_hints: RuntimeSessionHintsSnapshot | undefined,
+    custom_launch: CustomAgentLaunchSpec | undefined,
     ctx: RpcContext,
   ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
     const res = await this._handlers.startAgent({
@@ -806,6 +696,7 @@ export class PluginRuntimeService {
         ? { initialCatalog: initial_catalog as unknown as InitialAgentCatalog }
         : {}),
       ...(session_hints !== undefined ? { sessionHints: session_hints } : {}),
+      ...(custom_launch !== undefined ? { customLaunch: custom_launch } : {}),
       signal: ctx.signal,
     });
     return {
@@ -842,11 +733,18 @@ export class PluginRuntimeService {
   @mutates({
     description: "Stop a running plugin agent runtime and release its handle.",
     idempotent: true,
-    input: { agent_id: z.string().min(1) },
+    input: {
+      agent_id: z.string().min(1),
+      expected_epoch: z.number().int().positive().optional(),
+    },
     output: PluginHostOkOutputSchema,
   })
-  async stop_agent(agent_id: string, _ctx: RpcContext): Promise<{ ok: boolean }> {
-    await this._handlers.stopAgent(agent_id);
+  async stop_agent(
+    agent_id: string,
+    expected_epoch: number | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ ok: boolean }> {
+    await this._handlers.stopAgent(agent_id, expected_epoch);
     return { ok: true };
   }
 

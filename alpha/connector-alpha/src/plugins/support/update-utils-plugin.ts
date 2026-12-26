@@ -6,6 +6,7 @@
  */
 
 import { Context, Service } from "cordis";
+import { AapError } from "@anywhere-labs/aap";
 
 import type {
   AgentAuthCheckResult,
@@ -19,6 +20,7 @@ import {
   runAgentSignOut,
   type AgentAuthStatus,
 } from "../../runtime/agents/agent-auth.js";
+import type { SubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
 import {
   agentCanSignOut,
   installMethods,
@@ -29,6 +31,7 @@ import {
   buildCodexDaemonStopCommand,
   checkAgentUpdate,
   resolveAgentUpdatePlan,
+  resolveInstallOrigin,
   supportsAgentUpdateCheck,
   type AgentUpdateInfo,
   type AgentUpdatePlan,
@@ -105,6 +108,47 @@ export class UpdateUtilsPluginService extends Service {
                       command: m.command,
                       available: true,
                     }));
+              const plan = resolveAgentUpdatePlan({
+                agent: catalogEntry,
+                program: ctx.program ?? null,
+                platform: ctx.platform,
+                availableMethods,
+                env: ctx.env,
+                ...(ctx.externalNpmAvailable !== undefined
+                  ? { externalNpmAvailable: ctx.externalNpmAvailable }
+                  : {}),
+              });
+              if (ctx.planOnly === true) {
+                const origin = resolveInstallOrigin(catalogEntry.id, ctx.program ?? null, ctx.platform);
+                return {
+                  supported: true,
+                  status: plan ? "up_to_date" : "unsupported",
+                  currentVersion: ctx.currentVersion ?? null,
+                  latestVersion: null,
+                  updateAvailable: false,
+                  canUpdate: Boolean(plan),
+                  updateMethod: plan?.method ?? null,
+                  updateCommand: plan?.command ?? null,
+                  updateManagedBy: origin.embeddedCodexApp ?? null,
+                  stagedBinary: plan?.stagedBinary
+                    ? {
+                        targetPath: plan.stagedBinary.targetPath,
+                        binaryName: plan.stagedBinary.binaryName,
+                        commandTemplate: plan.stagedBinary.buildCommand("__AA_STAGING_DIR__"),
+                      }
+                    : null,
+                  managedNpm: plan?.managedNpm
+                    ? {
+                        packageSpec: plan.managedNpm.packageSpec,
+                        extraFlags: [...plan.managedNpm.extraFlags],
+                      }
+                    : null,
+                  managerPath: plan?.managerPath ?? null,
+                  managerBinDir: plan?.managerBinDir ?? null,
+                  checkedAt: null,
+                  detail: null,
+                };
+              }
               const info = await checkAgentUpdate({
                 agent: catalogEntry,
                 agentId: catalogEntry.id,
@@ -117,16 +161,6 @@ export class UpdateUtilsPluginService extends Service {
                   ? { externalNpmAvailable: ctx.externalNpmAvailable }
                   : {}),
                 ...(ctx.signal ? { signal: ctx.signal } : {}),
-              });
-              const plan = resolveAgentUpdatePlan({
-                agent: catalogEntry,
-                program: ctx.program ?? null,
-                platform: ctx.platform,
-                availableMethods,
-                env: ctx.env,
-                ...(ctx.externalNpmAvailable !== undefined
-                  ? { externalNpmAvailable: ctx.externalNpmAvailable }
-                  : {}),
               });
               return {
                 supported: info.supported,
@@ -142,6 +176,7 @@ export class UpdateUtilsPluginService extends Service {
                   ? {
                       targetPath: plan.stagedBinary.targetPath,
                       binaryName: plan.stagedBinary.binaryName,
+                      commandTemplate: plan.stagedBinary.buildCommand("__AA_STAGING_DIR__"),
                     }
                   : null,
                 managedNpm: plan?.managedNpm
@@ -193,6 +228,9 @@ export class UpdateUtilsPluginService extends Service {
           env: envToStringRecord(ctx.env),
           ...(ctx.activeProvider !== undefined ? { activeProvider: ctx.activeProvider } : {}),
           ...(ctx.runtimeDescriptor !== undefined ? { runtimeDescriptor: ctx.runtimeDescriptor } : {}),
+          ...(ctx.cachedUsage !== undefined
+            ? { cachedUsage: ctx.cachedUsage as unknown as SubscriptionUsage }
+            : {}),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
         return mapAuthStatusToResult(res);
@@ -200,14 +238,40 @@ export class UpdateUtilsPluginService extends Service {
       ...(canSignOut
         ? {
             signOut: async (ctx) => {
-              const res = await runAgentSignOut({
-                agentId: catalogEntry.id,
-                catalogAgent: catalogEntry,
-                program: ctx.program ?? null,
-                env: envToStringRecord(ctx.env),
-                ...(ctx.signal ? { signal: ctx.signal } : {}),
-              });
-              return { ok: true, detail: res.message };
+              try {
+                const res = await runAgentSignOut({
+                  agentId: catalogEntry.id,
+                  catalogAgent: catalogEntry,
+                  program: ctx.program ?? null,
+                  env: envToStringRecord(ctx.env),
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                });
+                return { ok: true, detail: res.message };
+              } catch (err) {
+                if (err instanceof AapError) throw err;
+                const reason =
+                  err &&
+                  typeof err === "object" &&
+                  "reason" in err &&
+                  typeof (err as { reason?: unknown }).reason === "string"
+                    ? (err as { reason: string }).reason
+                    : undefined;
+                if (reason === "sign_out_unsupported") {
+                  throw new AapError(
+                    "unsupported_capability",
+                    err instanceof Error ? err.message : String(err),
+                    { retryable: false, details: { reason } },
+                  );
+                }
+                if (reason === "program_not_found") {
+                  throw new AapError(
+                    "not_found",
+                    err instanceof Error ? err.message : String(err),
+                    { retryable: false, details: { reason } },
+                  );
+                }
+                throw err;
+              }
             },
           }
         : {}),

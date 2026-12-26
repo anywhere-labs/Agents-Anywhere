@@ -60,6 +60,9 @@ export function createBuiltinDshPlugin(): BuiltinPluginPackage {
           platforms: ["macos", "linux", "windows"],
           aliases: ["deepseek-harness", "dsh-agent-bridge"],
           icon: mark,
+          programs: catalogEntry.programs,
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs: [...(catalogEntry.args ?? [])],
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           skillDirs: ["~/.dsh/skills"],
           lifecycleHints: {

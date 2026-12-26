@@ -21,7 +21,6 @@ import {
   type PluginActionDescriptor,
   type PluginAddonStatus,
   type PluginPackageManifest,
-  type PluginSettingField,
   type PluginStatusRow,
 } from "../../plugin-sdk/index.js";
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
@@ -45,40 +44,9 @@ import type { HostRuntimePluginService } from "../support/host-runtime-plugin.js
 import type { PluginKvService } from "../support/plugin-kv-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
+import { CODEX_SETTINGS_SCHEMA } from "./static-skill-targets.js";
 
-const CODEX_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
-  {
-    key: "codex_desktop_bridge",
-    type: "boolean",
-    defaultValue: false,
-    restartRequired: true,
-    label: {
-      default: "Connect to Codex Desktop Bridge",
-      i18n: { "zh-CN": "连接 Codex 桌面端桥接服务" },
-    },
-    description: {
-      default:
-        "Attach Codex sessions to the persistent local Codex Desktop background bridge so desktop and remote conversations stay synchronized.",
-      i18n: {
-        "zh-CN": "将 Codex 会话附着到本地常驻的 Codex 桌面端后台桥接服务，实现桌面端与远程会话双向同步。",
-      },
-    },
-  },
-  {
-    key: "auto_title",
-    type: "boolean",
-    defaultValue: true,
-    restartRequired: false,
-    label: {
-      default: "Auto-generate conversation titles",
-      i18n: { "zh-CN": "自动生成对话标题" },
-    },
-    description: {
-      default: "Automatically generate a short title for new Codex conversations without a custom title.",
-      i18n: { "zh-CN": "为尚未手动命名的 Codex 新对话自动生成简短标题。" },
-    },
-  },
-];
+export { CODEX_SETTINGS_SCHEMA };
 
 const CODEX_ACTIONS: readonly PluginActionDescriptor[] = [
   {
@@ -197,6 +165,7 @@ function formatCodexBridgeAddonStatus(status: CodexDesktopBridgeStatus): PluginA
         },
     rows,
     actions: CODEX_ACTIONS,
+    raw: status as unknown as Record<string, unknown>,
   };
 }
 
@@ -255,6 +224,8 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
           return resolveCodexBridgeBinary(merged);
         },
       });
+      // Best-effort async recovery of any legacy pre-v0.2 stale backup migrated into Plugin KV.
+      void bridgeManager.recoverStaleBackupAsync().catch(() => undefined);
 
       const handleBridgeFlag = new WeakMap<AgentHandle, boolean>();
       const configDriver = configFs.createConfigFacet("codex");
@@ -295,8 +266,21 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
           platforms: ["macos", "linux", "windows"],
           aliases: ["codex-cli", "openai-codex"],
           icon: mark,
+          programs: catalogEntry.programs,
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs: [...(catalogEntry.args ?? [])],
+          ...(catalogEntry.programEnv !== undefined ? { programEnv: catalogEntry.programEnv } : {}),
+          defaultAutoTitle: true,
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           skillDirs: ["~/.codex/skills"],
+          skillTargets: [
+            {
+              id: "codex",
+              label: "Codex CLI (~/.codex/skills)",
+              dir: "~/.codex/skills",
+              detectDir: "~/.codex",
+            },
+          ],
           lifecycleHints: {
             probeDependsOn: ["command", "env"],
           },

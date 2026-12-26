@@ -113,6 +113,12 @@ export class CacheDb {
         data_json TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS plugin_manifests (
+        agent_id TEXT PRIMARY KEY,
+        updated_at TEXT NOT NULL,
+        data_json TEXT NOT NULL
+      );
+
       PRAGMA user_version = ${CACHE_SCHEMA_VERSION};
     `);
     return db;
@@ -145,6 +151,11 @@ export class CacheDb {
           agent_id TEXT PRIMARY KEY,
           updated_at TEXT NOT NULL,
           source_fingerprint TEXT,
+          data_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS plugin_manifests (
+          agent_id TEXT PRIMARY KEY,
+          updated_at TEXT NOT NULL,
           data_json TEXT NOT NULL
         );
       `);
@@ -463,6 +474,45 @@ export class CacheDb {
       this.db.prepare("DELETE FROM agent_updates WHERE agent_id = ?").run(agentId);
     } else {
       this.db.prepare("DELETE FROM agent_updates").run();
+    }
+  }
+
+  // --- plugin_manifests ---
+
+  getPluginManifests<T = unknown>(): T[] {
+    const rows = this.db
+      .prepare("SELECT data_json FROM plugin_manifests ORDER BY rowid ASC")
+      .all() as SqlRow[];
+    const out: T[] = [];
+    for (const row of rows) {
+      try {
+        out.push(JSON.parse(String(row.data_json)) as T);
+      } catch {
+        // drop corrupt row
+      }
+    }
+    return out;
+  }
+
+  setPluginManifests<T extends { id: string }>(manifests: readonly T[]): void {
+    const updatedAt = nowIso();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("DELETE FROM plugin_manifests").run();
+      const stmt = this.db.prepare(
+        `INSERT OR REPLACE INTO plugin_manifests (agent_id, updated_at, data_json) VALUES (?, ?, ?)`,
+      );
+      for (const manifest of manifests) {
+        stmt.run(manifest.id, updatedAt, JSON.stringify(manifest));
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      throw err;
     }
   }
 }

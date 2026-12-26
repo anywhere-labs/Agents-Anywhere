@@ -56,8 +56,20 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
           protocol: "aap",
           platforms: ["macos", "linux", "windows"],
           icon: mark,
+          programs: catalogEntry.programs,
+          ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
+          baseArgs: [...(catalogEntry.args ?? [])],
+          ...(catalogEntry.programEnv !== undefined ? { programEnv: catalogEntry.programEnv } : {}),
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           skillDirs: ["~/.pi/agent/skills"],
+          skillTargets: [
+            {
+              id: "pi",
+              label: "Pi (~/.pi/agent/skills)",
+              dir: "~/.pi/agent/skills",
+              detectDir: "~/.pi/agent",
+            },
+          ],
           lifecycleHints: {
             probeDependsOn: ["command", "env"],
           },

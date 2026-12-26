@@ -6,9 +6,11 @@
 import { Context, Service, type Disposable } from "cordis";
 
 import {
+  createWorkerPluginBridge,
   PluginHostSupervisor,
   type PluginAgentExitedEvent,
   type PluginHostSnapshot,
+  type PluginRuntimeBridge,
   type PluginRuntimeClient,
   type PluginRuntimeHealthOutput,
   type PluginSummary,
@@ -40,7 +42,9 @@ export class PluginHostService extends Service {
 
   private readonly _config: PluginHostServiceConfig;
   private readonly _onAgentExitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
+  private readonly _onStateChangeListeners = new Set<(snapshot: PluginHostSnapshot) => void>();
   private _supervisor: PluginHostSupervisor | null = null;
+  private _bridge: PluginRuntimeBridge | null = null;
 
   constructor(ctx: Context, config: PluginHostServiceConfig) {
     super(ctx, "pluginHost");
@@ -120,6 +124,13 @@ export class PluginHostService extends Service {
         if (!this.ctx.fiber.signal.aborted) {
           this.ctx.hostBus.emit("pluginHost:state_changed", snapshot);
         }
+        for (const cb of this._onStateChangeListeners) {
+          try {
+            cb(snapshot);
+          } catch {
+            // isolate listener errors
+          }
+        }
       },
       onAgentExit: (event) => {
         if (!this.ctx.fiber.signal.aborted) {
@@ -153,6 +164,9 @@ export class PluginHostService extends Service {
     return async () => {
       const sup = this._supervisor;
       this._supervisor = null;
+      this._bridge = null;
+      this._onStateChangeListeners.clear();
+      this._onAgentExitListeners.clear();
       await sup?.stop().catch(() => undefined);
     };
   }
@@ -162,6 +176,28 @@ export class PluginHostService extends Service {
     return () => {
       this._onAgentExitListeners.delete(listener);
     };
+  }
+
+  onStateChange(listener: (snapshot: PluginHostSnapshot) => void): () => void {
+    this._onStateChangeListeners.add(listener);
+    return () => {
+      this._onStateChangeListeners.delete(listener);
+    };
+  }
+
+  get bridge(): PluginRuntimeBridge {
+    if (!this._supervisor) {
+      throw new Error("PluginHostService is disabled or not started");
+    }
+    if (!this._bridge) {
+      this._bridge = createWorkerPluginBridge({
+        getClient: () => this.client,
+        getSnapshot: () => this.snapshot,
+        onAgentExit: (cb) => this.onAgentExit(cb),
+        onHostStateChange: (cb) => this.onStateChange(cb),
+      });
+    }
+    return this._bridge;
   }
 
   get client(): PluginRuntimeClient {

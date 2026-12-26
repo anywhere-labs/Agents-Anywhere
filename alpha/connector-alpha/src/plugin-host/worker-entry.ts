@@ -369,7 +369,13 @@ async function main(): Promise<void> {
           ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
         }),
       ),
-    stopAgent: (agentId) => runWithAapErrors(() => agentPlatform.stopAgent(agentId)),
+    stopAgent: (agentId, expectedEpoch) =>
+      runWithAapErrors(() =>
+        agentPlatform.stopAgent(
+          agentId,
+          expectedEpoch !== undefined ? { expectedEpoch } : undefined,
+        ),
+      ),
     getAddonStatus: (agentId, env, settings) =>
       runWithAapErrors(() =>
         agentPlatform.getAddonStatus(agentId, { env: mergeWorkerEnv(env), settings }),

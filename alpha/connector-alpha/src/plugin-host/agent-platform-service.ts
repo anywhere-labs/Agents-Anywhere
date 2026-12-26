@@ -45,7 +45,10 @@ import type {
   AgentConfigInspection,
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
-import type { PluginAgentExitedEvent } from "./protocol.js";
+import { parseCatalogNpmCommand } from "../runtime/agents/managed-npm.js";
+import type { AapStdioPluginService } from "../plugins/support/aap-stdio-plugin.js";
+import type { AcpRuntimePluginService } from "../plugins/support/acp-runtime-plugin.js";
+import type { CustomAgentLaunchSpec, PluginAgentExitedEvent } from "./schemas.js";
 
 /**
  * Synchronous in-memory mirror of per-agent session hints pushed from Connector Core.
@@ -228,31 +231,74 @@ export class AgentPlatformService extends Service {
       compiledIcon = validateAgentMark(rawManifest.icon);
     }
 
+    const projectedInstallMethods =
+      rawManifest.installMethods ?? definition.ops?.installMethods;
+    let projectedNpmPackageSpec = rawManifest.npmPackageSpec;
+    if (!projectedNpmPackageSpec && projectedInstallMethods) {
+      for (const method of projectedInstallMethods) {
+        if (method.id !== "npm") continue;
+        const parsed = parseCatalogNpmCommand(method.command);
+        if (parsed) {
+          projectedNpmPackageSpec = parsed.packageSpec;
+          break;
+        }
+      }
+    }
+    const projectedLoginArgs = rawManifest.loginArgs ?? definition.auth?.loginArgs;
+    const projectedLogoutArgs = rawManifest.logoutArgs ?? definition.auth?.logoutArgs;
+    const autoTitleField = rawManifest.settingsSchema?.find((f) => f.key === "auto_title");
+    const projectedDefaultAutoTitle =
+      rawManifest.defaultAutoTitle !== undefined
+        ? rawManifest.defaultAutoTitle
+        : typeof autoTitleField?.defaultValue === "boolean"
+          ? autoTitleField.defaultValue
+          : undefined;
+
     const normalizedManifest: AgentPluginManifest = {
       ...rawManifest,
       id,
       ...(compiledIcon ? { icon: compiledIcon.mark, iconHash: compiledIcon.hash } : {}),
+      ...(projectedInstallMethods ? { installMethods: projectedInstallMethods } : {}),
+      ...(projectedNpmPackageSpec ? { npmPackageSpec: projectedNpmPackageSpec } : {}),
+      ...(projectedLoginArgs ? { loginArgs: projectedLoginArgs } : {}),
+      ...(projectedLogoutArgs ? { logoutArgs: projectedLogoutArgs } : {}),
+      ...(projectedDefaultAutoTitle !== undefined
+        ? { defaultAutoTitle: projectedDefaultAutoTitle }
+        : {}),
       capabilities: {
         ...(rawManifest.capabilities ?? {}),
         supportsInstall:
           rawManifest.capabilities?.supportsInstall ??
-          Boolean(definition.ops?.install || (definition.ops?.installMethods?.length ?? 0) > 0),
+          Boolean(definition.ops?.install || (projectedInstallMethods?.length ?? 0) > 0),
         supportsUpdate:
           rawManifest.capabilities?.supportsUpdate ??
           Boolean(definition.ops?.update || definition.ops?.checkUpdate),
         supportsLogin:
           rawManifest.capabilities?.supportsLogin ??
-          Boolean(definition.auth?.loginArgs?.length),
+          Boolean(projectedLoginArgs?.length),
         supportsLogout:
           rawManifest.capabilities?.supportsLogout ??
-          Boolean(definition.auth?.signOut || definition.auth?.logoutArgs?.length),
+          Boolean(definition.auth?.signOut || projectedLogoutArgs?.length),
         supportsConfig:
           rawManifest.capabilities?.supportsConfig ?? Boolean(definition.configDriver),
+        supportsModelConfig:
+          rawManifest.capabilities?.supportsModelConfig ??
+          (definition.configDriver?.supportsModelConfig ??
+            (definition.configDriver ? definition.configDriver.supportedFormats.length > 0 : false)),
         supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(definition.mcpDriver),
         supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(definition.usage),
         ...(definition.configDriver
           ? {
               supportedApiFormats: definition.configDriver.supportedFormats,
+              ...(definition.configDriver.defaultFormat !== undefined
+                ? { defaultApiFormat: definition.configDriver.defaultFormat }
+                : {}),
+              ...(definition.configDriver.supportsMultiModel !== undefined
+                ? { supportsMultiModel: definition.configDriver.supportsMultiModel }
+                : {}),
+              ...(definition.configDriver.requiresModel !== undefined
+                ? { requiresModel: definition.configDriver.requiresModel }
+                : {}),
               ...(definition.configDriver.ccSwitchAppType !== undefined
                 ? { ccSwitchAppType: definition.configDriver.ccSwitchAppType }
                 : {}),
@@ -423,10 +469,16 @@ export class AgentPlatformService extends Service {
     rawId: string,
     launchCtx: Omit<AgentRuntimeLaunchContext, "agentId" | "onStderr" | "sessionHints"> & {
       readonly sessionHints?: RuntimeSessionHintsSnapshot;
+      readonly customLaunch?: CustomAgentLaunchSpec;
     },
   ): Promise<AgentStartResult> {
-    const entry = this._requireEntry(rawId);
-    const id = entry.normalizedManifest.id;
+    const resolvedId = this.resolveAgentId(rawId);
+    const entry = this._agents.get(resolvedId);
+    const customLaunch = launchCtx.customLaunch;
+    if (!entry && !customLaunch) {
+      throw new AapError("not_found", `Unknown plugin agent "${rawId}"`);
+    }
+    const id = entry ? entry.normalizedManifest.id : rawId.trim();
 
     const inflightStart = this._starting.get(id);
     if (inflightStart) {
@@ -448,14 +500,14 @@ export class AgentPlatformService extends Service {
         };
       }
 
-      if (this._agents.get(id) !== entry) {
+      if (entry && this._agents.get(id) !== entry) {
         throw new AapError("cancelled", `Plugin agent "${id}" was unloaded before start completed`);
       }
 
       const hintsMirror = new SessionHintsMirror(launchCtx.sessionHints, id);
       const runtimeEpoch = ++this._nextRuntimeEpoch;
-      const { sessionHints: _snap, ...restLaunch } = launchCtx;
-      const handle = await entry.definition.createRuntime({
+      const { sessionHints: _snap, customLaunch: _custom, ...restLaunch } = launchCtx;
+      const fullLaunchCtx: AgentRuntimeLaunchContext = {
         ...restLaunch,
         agentId: id,
         sessionHints: hintsMirror,
@@ -468,10 +520,46 @@ export class AgentPlatformService extends Service {
             }
           }
         },
-      });
+      };
+
+      let handle: AgentHandle;
+      if (entry) {
+        handle = await entry.definition.createRuntime(fullLaunchCtx);
+      } else if (customLaunch!.protocol === "acp") {
+        const acpRuntime = (this.ctx as Context & { acpRuntime?: AcpRuntimePluginService }).acpRuntime;
+        if (!acpRuntime) {
+          throw new AapError("internal", `acpRuntime support service is not available for custom agent "${id}"`);
+        }
+        handle = await acpRuntime.launch(
+          {
+            ...fullLaunchCtx,
+            command: customLaunch!.command,
+            args: customLaunch!.args ?? fullLaunchCtx.args,
+          },
+          { programs: [customLaunch!.command] },
+        );
+      } else {
+        const aapStdioRuntime = (
+          this.ctx as Context & { aapStdioRuntime?: AapStdioPluginService }
+        ).aapStdioRuntime;
+        if (!aapStdioRuntime) {
+          throw new AapError(
+            "internal",
+            `aapStdioRuntime support service is not available for custom agent "${id}"`,
+          );
+        }
+        handle = await aapStdioRuntime.launch(
+          {
+            ...fullLaunchCtx,
+            command: customLaunch!.command,
+            args: customLaunch!.args ?? fullLaunchCtx.args,
+          },
+          { command: customLaunch!.command },
+        );
+      }
 
       // If the plugin was unregistered or a stop arrived while createRuntime() was awaiting, tear down immediately.
-      if (this._agents.get(id) !== entry || this._stopping.has(id)) {
+      if ((entry && this._agents.get(id) !== entry) || this._stopping.has(id)) {
         await handle.close().catch(() => undefined);
         throw new AapError("cancelled", `Plugin agent "${id}" was stopped during startup`);
       }
@@ -541,8 +629,9 @@ export class AgentPlatformService extends Service {
       readonly hintsPatch?: RuntimeSessionHintsPatch;
     },
   ): Promise<{ restartRequired: boolean }> {
-    const entry = this._requireEntry(rawId);
-    const id = entry.normalizedManifest.id;
+    const resolvedId = this.resolveAgentId(rawId);
+    const entry = this._agents.get(resolvedId);
+    const id = entry ? entry.normalizedManifest.id : rawId.trim();
     const live = this._live.get(id);
     if (!live) {
       throw new AapError("not_found", `Plugin agent "${id}" is not running`, { retryable: true });
@@ -551,7 +640,7 @@ export class AgentPlatformService extends Service {
       live.hintsMirror.applyPatch(update.hintsPatch);
     }
     let restartRequired = false;
-    if (update.settings !== undefined) {
+    if (update.settings !== undefined && entry) {
       if (entry.definition.lifecycle?.onSettingsChanged) {
         const res = await entry.definition.lifecycle.onSettingsChanged(live.handle, update.settings);
         restartRequired = Boolean(res?.restartRequired);
@@ -559,7 +648,7 @@ export class AgentPlatformService extends Service {
         const schema = entry.normalizedManifest.settingsSchema ?? [];
         restartRequired = schema.some(
           (field) =>
-            field.restartRequired === true &&
+            field.restartRequired !== false &&
             Object.prototype.hasOwnProperty.call(update.settings!, field.key),
         );
       }
@@ -567,8 +656,43 @@ export class AgentPlatformService extends Service {
     return { restartRequired };
   }
 
-  async stopAgent(rawId: string): Promise<void> {
+  async stopAgent(rawId: string, options?: { expectedEpoch?: number }): Promise<void> {
     const id = this.resolveAgentId(rawId);
+    const expectedEpoch = options?.expectedEpoch;
+
+    if (expectedEpoch !== undefined) {
+      // CAS path: never mark `_stopping` (which would cancel a newer in-flight start) until we have
+      // verified that the live runtime actually matches `expectedEpoch`.
+      const existingStop = this._stopping.get(id);
+      if (existingStop) {
+        await existingStop;
+      }
+      const inflightStart = this._starting.get(id);
+      if (inflightStart) {
+        await inflightStart.catch(() => undefined);
+      }
+      const live = this._live.get(id);
+      if (!live || live.runtimeEpoch !== expectedEpoch) {
+        return;
+      }
+      const casStop = (async () => {
+        const current = this._live.get(id);
+        if (!current || current.runtimeEpoch !== expectedEpoch) return;
+        this._live.delete(id);
+        current.unsubExit();
+        await current.handle.close().catch(() => undefined);
+      })();
+      this._stopping.set(id, casStop);
+      try {
+        await casStop;
+      } finally {
+        if (this._stopping.get(id) === casStop) {
+          this._stopping.delete(id);
+        }
+      }
+      return;
+    }
+
     const existingStop = this._stopping.get(id);
     if (existingStop) {
       return existingStop;

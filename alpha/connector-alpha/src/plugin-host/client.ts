@@ -7,6 +7,7 @@ import type { AapHandler } from "@anywhere-labs/aap";
 import type { Mesh } from "meshcall";
 
 import { PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
+import { deserializeAapError } from "./aap-proxy.js";
 import type {
   AgentAuthCheckResult,
   AgentBeforeUpdateResult,
@@ -42,9 +43,10 @@ import {
   type RemoteAapHandlerOptions,
 } from "./aap-proxy.js";
 import type {
+  CustomAgentLaunchSpec,
   PluginRuntimeHealthOutput,
   PluginSummary,
-} from "./protocol.js";
+} from "./schemas.js";
 
 export class PluginRuntimeClient {
   private readonly _getMesh: () => Mesh;
@@ -194,6 +196,7 @@ export class PluginRuntimeClient {
       settings?: Record<string, unknown>;
       activeProvider?: { name: string; hasKey: boolean; official: boolean } | null;
       runtimeDescriptor?: Record<string, unknown>;
+      cachedUsage?: Record<string, unknown>;
       signal?: AbortSignal;
     } = {},
     timeoutMs = 15_000,
@@ -208,6 +211,7 @@ export class PluginRuntimeClient {
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
         ...(opts.activeProvider !== undefined ? { active_provider: opts.activeProvider } : {}),
         ...(opts.runtimeDescriptor !== undefined ? { runtime_descriptor: opts.runtimeDescriptor } : {}),
+        ...(opts.cachedUsage !== undefined ? { cached_usage: opts.cachedUsage } : {}),
       },
       timeoutMs,
       opts.signal,
@@ -225,18 +229,22 @@ export class PluginRuntimeClient {
     } = {},
     timeoutMs = 20_000,
   ): Promise<AgentSignOutResult> {
-    const res = await this._call<Record<string, unknown>, { payload: AgentSignOutResult }>(
-      "sign_out_agent",
-      {
-        agent_id: agentId,
-        ...(opts.program !== undefined ? { program: opts.program } : {}),
-        ...(opts.env !== undefined ? { env: opts.env } : {}),
-        ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
-      },
-      timeoutMs,
-      opts.signal,
-    );
-    return res.payload;
+    try {
+      const res = await this._call<Record<string, unknown>, { payload: AgentSignOutResult }>(
+        "sign_out_agent",
+        {
+          agent_id: agentId,
+          ...(opts.program !== undefined ? { program: opts.program } : {}),
+          ...(opts.env !== undefined ? { env: opts.env } : {}),
+          ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
+        },
+        timeoutMs,
+        opts.signal,
+      );
+      return res.payload;
+    } catch (err) {
+      deserializeAapError(err);
+    }
   }
 
   async checkAgentUpdate(
@@ -248,6 +256,7 @@ export class PluginRuntimeClient {
       currentVersion?: string | null;
       availableMethods?: readonly { id: AgentInstallMethod["id"]; command: string; available: boolean }[];
       externalNpmAvailable?: boolean;
+      planOnly?: boolean;
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
     } = {},
@@ -263,6 +272,7 @@ export class PluginRuntimeClient {
         ...(opts.currentVersion !== undefined ? { current_version: opts.currentVersion } : {}),
         ...(opts.availableMethods !== undefined ? { available_methods: [...opts.availableMethods] } : {}),
         ...(opts.externalNpmAvailable !== undefined ? { external_npm_available: opts.externalNpmAvailable } : {}),
+        ...(opts.planOnly !== undefined ? { plan_only: opts.planOnly } : {}),
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
       },
       timeoutMs,
@@ -311,6 +321,7 @@ export class PluginRuntimeClient {
       launchMode?: AgentLaunchMode;
       initialCatalog?: InitialAgentCatalog;
       sessionHints?: RuntimeSessionHintsSnapshot;
+      customLaunch?: CustomAgentLaunchSpec;
       signal?: AbortSignal;
     },
     timeoutMs: number | null = null,
@@ -333,6 +344,7 @@ export class PluginRuntimeClient {
           ? { initial_catalog: params.initialCatalog as unknown as Record<string, unknown> }
           : {}),
         ...(params.sessionHints !== undefined ? { session_hints: params.sessionHints } : {}),
+        ...(params.customLaunch !== undefined ? { custom_launch: params.customLaunch } : {}),
       },
       timeoutMs,
       params.signal,
@@ -358,10 +370,19 @@ export class PluginRuntimeClient {
     );
   }
 
-  async stopAgent(agentId: string, timeoutMs = 15_000): Promise<void> {
-    await this._call<{ agent_id: string }, { ok: boolean }>(
+  async stopAgent(
+    agentId: string,
+    optsOrTimeout?: number | { expectedEpoch?: number; timeoutMs?: number },
+  ): Promise<void> {
+    const expectedEpoch = typeof optsOrTimeout === "object" ? optsOrTimeout?.expectedEpoch : undefined;
+    const timeoutMs =
+      typeof optsOrTimeout === "number" ? optsOrTimeout : (optsOrTimeout?.timeoutMs ?? 15_000);
+    await this._call<{ agent_id: string; expected_epoch?: number }, { ok: boolean }>(
       "stop_agent",
-      { agent_id: agentId },
+      {
+        agent_id: agentId,
+        ...(expectedEpoch !== undefined ? { expected_epoch: expectedEpoch } : {}),
+      },
       timeoutMs,
     );
   }

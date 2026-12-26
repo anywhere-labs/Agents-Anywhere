@@ -8,6 +8,8 @@ import { createBuiltinPiPlugin } from "./pi-plugin.js";
 import { createBuiltinWorkBuddyPlugin } from "./workbuddy-plugin.js";
 
 export * from "./agent-marks.js";
+export * from "./static-skill-targets.js";
+export * from "./static-manifests.js";
 export * from "./acp-family.js";
 export * from "./antigravity-plugin.js";
 export * from "./claude-plugin.js";

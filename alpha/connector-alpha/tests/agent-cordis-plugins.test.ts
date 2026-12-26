@@ -398,9 +398,17 @@ test("ConnectorHost exposes live agentDrivers & agentSupervisor Cordis services 
 
   const drivers = host.cordis.get("agentDrivers");
   const supervisor = host.cordis.get("agentSupervisor");
+  const pluginHost = host.cordis.get("pluginHost");
   assert.ok(drivers, "ConnectorHost must mount agentDrivers service");
   assert.ok(supervisor, "ConnectorHost must mount agentSupervisor service");
-  assert.equal(drivers.list().length, 8, "all 8 built-in Agent Driver Plugins should be active on boot");
+  assert.ok(pluginHost, "ConnectorHost must mount isolated pluginHost service");
+  assert.equal(
+    drivers.list().length,
+    0,
+    "built-in agents run in isolated PluginHost; host agentDrivers stays clean for custom host driver plugins",
+  );
+  const catalog = await pluginHost.bridge.listCatalog();
+  assert.equal(catalog.length, 19, "all 19 built-in Agent Cordis plugins should be active in isolated PluginHost");
 
   // Plug a live third-party Cordis Agent Driver directly onto host.cordis (no agentHandlerFactory override!)
   let pluginLaunches = 0;
