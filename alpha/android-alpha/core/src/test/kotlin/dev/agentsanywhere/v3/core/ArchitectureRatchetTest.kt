@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.core
 
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -475,9 +476,9 @@ class ArchitectureRatchetTest {
         val managedTaskPrimitiveRegistry = listOf(
             ManagedTaskPrimitiveEntry(
                 file = "core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/Scope.kt",
-                symbol = "Scope.coroutineScope / Scope.internalRunner",
+                symbol = "Scope.coroutineScope / InternalCleanupRunner",
                 ownerScope = "Scope (root & forked tree)",
-                cancelMechanism = "Scope.dispose() / Scope.disposeAsync() cascades SupervisorJob cancellation",
+                cancelMechanism = "Scope.dispose() / Scope.disposeAsync() cascades SupervisorJob cancellation and drains bounded post-dispose cleanups",
                 reason = "Authoritative Cordis-Lite lifecycle kernel owning all core coroutine jobs",
             ),
         )
@@ -674,6 +675,103 @@ class ArchitectureRatchetTest {
         assertTrue(
             violations.isEmpty(),
             "Android Wave B-1 CacheStorageService boundary violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    /**
+     * Wave B-2 Boundary Gate: Android app shell (`AppState`, coordinators, settings pages) must
+     * route OS notifications, local dedup, Live Updates, and push-token observation through
+     * Layer 2 `PeripheralKeys.notification` / `AndroidNotificationService` (never touching
+     * `NotificationManagerCompat` or calling `liveUpdates.*` directly outside platform drivers).
+     * Cold-process `AAJPushMessageReceiver` and `LiveUpdateManager` / `LiveKeepAliveService`
+     * remain untouched platform drivers.
+     */
+    @Test
+    fun notificationServiceBoundaryHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val appMainDir = File(androidRoot, "app/src/main")
+        assertTrue(appMainDir.isDirectory)
+        val appFiles = appMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .sortedBy { it.invariantSeparatorsPath }
+            .toList()
+        assertTrue(appFiles.size > 30, "Expected > 30 Android :app Kotlin files, found ${appFiles.size}")
+
+        val auditedShellFiles = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/auth/AppStateAccountLifecycleHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/push/AppStateNotificationHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/push/NotificationAndLiveUpdateCoordinator.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/push/BackgroundKeepAliveCoordinator.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/ui/NotificationsSettingsPage.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt",
+        )
+        val forbiddenNotificationManagerRegex = Regex("""\bNotificationManagerCompat\b""")
+        val forbiddenDirectLiveUpdatesCallRegex = Regex(
+            """\bliveUpdates\.(?:notifySessionEvent|updateMulti|dismiss|cancelSessionEvent|hasNotificationPermission)\s*\(""",
+        )
+        val forbiddenConcreteDriverDowncastRegex = Regex("""\bas\??\s+AndroidNotificationService\b""")
+
+        val violations = mutableListOf<String>()
+        var observedDriverMount = false
+        var observedHostResolution = false
+        var observedCoordinatorUsage = false
+        var observedAuditedCount = 0
+
+        for (file in appFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" &&
+                stripped.contains("AndroidNotificationService(") &&
+                stripped.contains("peripheralServices.notification")
+            ) {
+                observedDriverMount = true
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/push/AppStateNotificationHost.kt" &&
+                stripped.contains("PeripheralKeys.notification")
+            ) {
+                observedHostResolution = true
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/push/NotificationAndLiveUpdateCoordinator.kt" &&
+                stripped.contains("host.notificationService")
+            ) {
+                observedCoordinatorUsage = true
+            }
+            if (rel in auditedShellFiles) {
+                observedAuditedCount += 1
+                if (forbiddenNotificationManagerRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden direct NotificationManagerCompat — route via PeripheralKeys.notification"
+                }
+                if (forbiddenDirectLiveUpdatesCallRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden direct liveUpdates.* call — route via NotificationService"
+                }
+                if (forbiddenConcreteDriverDowncastRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden downcast to AndroidNotificationService — use NotificationService / PushTokenPublishing"
+                }
+            }
+        }
+
+        assertEquals(
+            auditedShellFiles.size,
+            observedAuditedCount,
+            "Guard must observe all ${auditedShellFiles.size} audited Android notification shell files (non-vacuous check)",
+        )
+        assertTrue(
+            observedDriverMount,
+            "Guard must observe AppState.kt mounting AndroidNotificationService via peripheralServices.notification",
+        )
+        assertTrue(
+            observedHostResolution,
+            "Guard must observe AppStateNotificationHost.kt resolving PeripheralKeys.notification",
+        )
+        assertTrue(
+            observedCoordinatorUsage,
+            "Guard must observe NotificationAndLiveUpdateCoordinator.kt calling host.notificationService",
+        )
+        assertTrue(
+            violations.isEmpty(),
+            "Android Wave B-2 NotificationService boundary violated:\n${violations.joinToString("\n")}",
         )
     }
 

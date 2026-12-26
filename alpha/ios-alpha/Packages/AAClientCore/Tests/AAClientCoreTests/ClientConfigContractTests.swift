@@ -1282,6 +1282,121 @@ struct ClientConfigContractTests {
 
         await raceScope.dispose()
     }
+
+    @Test("Storage flush failure and cancellation requeue written ops and commit durably on next flush")
+    func storageFlushFailureAndCancellationRequeueAndRecover() async throws {
+        let durable = InMemoryKvStorage()
+        let flaky = FlakyFlushKvStorage(durable: durable)
+        let errors = LockedArray<String>()
+        let appScope = Scope.root("ios-flush-failure-test")
+        let config = try LocalConfigService(
+            storage: flaky,
+            appScope: appScope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios"),
+            onError: { _, ctx in errors.append(ctx) }
+        )
+
+        // 1. Failing storage.flush(namespace: nil) requeues written ops and stops infinite retry loop.
+        flaky.setMode(.throwIOError)
+        await config.hydrate()
+        config.set(ClientConfigKeys.uiAppearance, "dark")
+        config.set(ClientConfigKeys.chatDetail, "compact")
+        await config.flush()
+
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.uiAppearance.id) == nil)
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == nil)
+        #expect(errors.snapshot().contains(where: { $0.contains("storage.flush") }))
+        #expect(flaky.flushAttemptCount <= 3)
+
+        // 2. Cancelled storage.flush(namespace: nil) also requeues ops while preserving newer overwrite ("light").
+        flaky.setMode(.throwCancellation)
+        config.set(ClientConfigKeys.uiAppearance, "light")
+        await config.flush()
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == nil)
+
+        // 3. Subsequent healthy flush commits all requeued ops in order (data + schema_version) with newer value winning.
+        flaky.setMode(.succeed)
+        await config.flush()
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.uiAppearance.id) == .string("light"))
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == .string("compact"))
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == .int64(1))
+
+        await appScope.dispose()
+    }
+}
+
+private final class FlakyFlushKvStorage: KvStorageService, @unchecked Sendable {
+    enum FlushMode: Sendable {
+        case succeed
+        case throwIOError
+        case throwCancellation
+    }
+
+    private let durable: InMemoryKvStorage
+    private let lock = NSLock()
+    private var staged: [String: [String: KvValue?]] = [:]
+    private var mode: FlushMode = .succeed
+    private var _flushAttempts: Int = 0
+
+    init(durable: InMemoryKvStorage) {
+        self.durable = durable
+    }
+
+    var flushAttemptCount: Int { lock.withLock { _flushAttempts } }
+
+    func setMode(_ next: FlushMode) {
+        lock.withLock { mode = next }
+    }
+
+    func loadAllSync(namespace: String) -> [String: KvValue]? {
+        durable.loadAllSync(namespace: namespace)
+    }
+
+    func loadAll(namespace: String) async -> [String: KvValue] {
+        await durable.loadAll(namespace: namespace)
+    }
+
+    func set(namespace: String, key: String, value: KvValue) async throws {
+        lock.withLock {
+            var ns = staged[namespace] ?? [:]
+            ns[key] = value
+            staged[namespace] = ns
+        }
+    }
+
+    func remove(namespace: String, key: String) async throws {
+        lock.withLock {
+            var ns = staged[namespace] ?? [:]
+            ns[key] = .some(nil)
+            staged[namespace] = ns
+        }
+    }
+
+    func flush(namespace: String?) async throws {
+        let (currentMode, snapshot): (FlushMode, [String: [String: KvValue?]]) = lock.withLock {
+            _flushAttempts += 1
+            let s = staged
+            staged.removeAll()
+            return (mode, s)
+        }
+        switch currentMode {
+        case .throwIOError:
+            throw SimulatedStorageCrashError()
+        case .throwCancellation:
+            throw CancellationError()
+        case .succeed:
+            for (ns, entries) in snapshot {
+                for (key, value) in entries {
+                    if let value {
+                        try await durable.set(namespace: ns, key: key, value: value)
+                    } else {
+                        try await durable.remove(namespace: ns, key: key)
+                    }
+                }
+            }
+            try await durable.flush(namespace: namespace)
+        }
+    }
 }
 
 private struct SimulatedStorageCrashError: Error {}

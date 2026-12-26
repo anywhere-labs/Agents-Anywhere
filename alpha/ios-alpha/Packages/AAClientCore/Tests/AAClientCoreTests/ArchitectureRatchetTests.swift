@@ -384,14 +384,6 @@ struct ArchitectureRatchetTests {
         let httpDriverAllowlist: Set<String> = [
             "Packages/AAClientCore/Sources/AAClientCore/Services/HttpService.swift",
         ]
-        // Wave B shrinking allowlist: NotificationServiceExtension temp icon cache (awaiting Wave B-2).
-        let waveBFileManagerAllowlist: Set<String> = [
-            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
-        ]
-        // Wave B shrinking allowlist: shared with `NotificationServiceExtension` target (imports AAClientCore only).
-        let waveBUserNotificationsAllowlist: Set<String> = [
-            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
-        ]
         // Wave B shrinking allowlist: crypto primitives awaiting cross-platform CryptoService decision.
         let waveBCryptoKitAllowlist: Set<String> = [
             "Packages/AAClientCore/Sources/AAClientCore/LAN/LanCrypto.swift",
@@ -400,27 +392,24 @@ struct ArchitectureRatchetTests {
             "Packages/AAClientCore/Sources/AAClientCore/Security/SASPairing.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Telemetry/TelemetryReporter.swift",
         ]
-        // Wave B shrinking allowlist: Apple image transcoding & NotificationServiceExtension icon rasterization.
+        // Wave B shrinking allowlist: Apple image transcoding & vector icon rasterization.
         let waveBGraphicsAllowlist: Set<String> = [
             "Packages/AAClientCore/Sources/AAClientCore/Composer/ImageCompatibility.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationAgentMarks.swift",
-            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationIconRenderer.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Push/SVGPathParser.swift",
         ]
 
         // Zero-tolerance bans across all of `AAClientCore`.
         let hardBannedImports = try NSRegularExpression(
-            pattern: #"(?m)^\s*import\s+(?:UIKit|SwiftUI|Network|StoreKit|Security)\b"#
+            pattern: #"(?m)^\s*import\s+(?:UIKit|SwiftUI|Network|StoreKit|Security|UserNotifications)\b"#
         )
         let hardBannedSymbols = try NSRegularExpression(
-            pattern: #"\b(?:SecRandomCopyBytes|AppTransaction|UserDefaults|UNUserNotificationCenter)\b"#
+            pattern: #"\b(?:SecRandomCopyBytes|AppTransaction|UserDefaults|UNUserNotificationCenter|FileManager)\b"#
         )
         let urlSessionRegex = try NSRegularExpression(
             pattern: #"\bURLSession(?:Configuration|TaskDelegate|DataTask|UploadTask)?\b"#
         )
-        let fileManagerRegex = try NSRegularExpression(pattern: #"\bFileManager\b"#)
-        let userNotificationsImportRegex = try NSRegularExpression(pattern: #"(?m)^\s*import\s+UserNotifications\b"#)
         let cryptoKitImportRegex = try NSRegularExpression(pattern: #"(?m)^\s*import\s+CryptoKit\b"#)
         let graphicsImportRegex = try NSRegularExpression(
             pattern: #"(?m)^\s*import\s+(?:CoreGraphics|ImageIO|UniformTypeIdentifiers)\b"#
@@ -433,35 +422,21 @@ struct ArchitectureRatchetTests {
 
         var violations: [String] = []
         var matchedHttp: Set<String> = []
-        var matchedFileManager: Set<String> = []
-        var matchedUserNotifications: Set<String> = []
         var matchedCryptoKit: Set<String> = []
         var matchedGraphics: Set<String> = []
 
         for (rel, url) in coreFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
             if matches(hardBannedImports, in: stripped) {
-                violations.append("\(rel): forbidden platform framework import (UIKit/SwiftUI/Network/StoreKit/Security) inside AAClientCore")
+                violations.append("\(rel): forbidden platform framework import (UIKit/SwiftUI/Network/StoreKit/Security/UserNotifications) inside AAClientCore")
             }
             if matches(hardBannedSymbols, in: stripped) {
-                violations.append("\(rel): forbidden platform symbol (SecRandomCopyBytes/AppTransaction/UserDefaults/UNUserNotificationCenter) inside AAClientCore")
+                violations.append("\(rel): forbidden platform symbol (SecRandomCopyBytes/AppTransaction/UserDefaults/UNUserNotificationCenter/FileManager) inside AAClientCore")
             }
             if matches(urlSessionRegex, in: stripped) {
                 matchedHttp.insert(rel)
                 if !httpDriverAllowlist.contains(rel) {
                     violations.append("\(rel): forbidden URLSession usage inside AAClientCore — inject HttpService")
-                }
-            }
-            if matches(fileManagerRegex, in: stripped) {
-                matchedFileManager.insert(rel)
-                if !waveBFileManagerAllowlist.contains(rel) {
-                    violations.append("\(rel): forbidden FileManager usage inside AAClientCore — route via CacheStorageService")
-                }
-            }
-            if matches(userNotificationsImportRegex, in: stripped) {
-                matchedUserNotifications.insert(rel)
-                if !waveBUserNotificationsAllowlist.contains(rel) {
-                    violations.append("\(rel): forbidden UserNotifications import inside AAClientCore")
                 }
             }
             if matches(cryptoKitImportRegex, in: stripped) {
@@ -480,12 +455,6 @@ struct ArchitectureRatchetTests {
 
         for stale in httpDriverAllowlist.subtracting(matchedHttp) {
             violations.append("\(stale): stale URLSession allowlist entry — remove from allowlist")
-        }
-        for stale in waveBFileManagerAllowlist.subtracting(matchedFileManager) {
-            violations.append("\(stale): stale FileManager allowlist entry — remove from allowlist")
-        }
-        for stale in waveBUserNotificationsAllowlist.subtracting(matchedUserNotifications) {
-            violations.append("\(stale): stale UserNotifications allowlist entry — remove from allowlist")
         }
         for stale in waveBCryptoKitAllowlist.subtracting(matchedCryptoKit) {
             violations.append("\(stale): stale CryptoKit allowlist entry — remove from allowlist")
@@ -514,13 +483,6 @@ struct ArchitectureRatchetTests {
         ]
         let clockDriverFiles: Set<String> = [
             "Packages/AAClientCore/Sources/AAClientCore/Services/ClockService.swift",
-        ]
-        // Single-file Wave B exception shared with `NotificationServiceExtension` (does not receive AppModel scope).
-        let waveBExtensionDecoratorFiles: Set<String> = [
-            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
-        ]
-        let waveBFileManagerDefaultFiles: Set<String> = [
-            "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationContentDecorator.swift",
         ]
 
         let forbiddenHttpBypass = try NSRegularExpression(
@@ -555,15 +517,13 @@ struct ArchitectureRatchetTests {
             if !httpDriverFiles.contains(rel) && matches(forbiddenHttpBypass, in: stripped) {
                 violations.append("\(rel): forbidden URLSession/URLSessionHttpService default bypass — inject HttpService")
             }
-            if !clockDriverFiles.contains(rel) && !waveBExtensionDecoratorFiles.contains(rel)
-                && matches(forbiddenClockBypass, in: stripped)
-            {
+            if !clockDriverFiles.contains(rel) && matches(forbiddenClockBypass, in: stripped) {
                 violations.append("\(rel): forbidden SystemClockService/Date()/Date.init/ContinuousClock default bypass — inject ClockService")
             }
-            if !waveBExtensionDecoratorFiles.contains(rel) && matches(forbiddenProcessInfo, in: stripped) {
+            if matches(forbiddenProcessInfo, in: stripped) {
                 violations.append("\(rel): forbidden ProcessInfo.processInfo in AAClientCore — inject env/OS version from platform root")
             }
-            if !waveBFileManagerDefaultFiles.contains(rel) && matches(forbiddenFileManagerDefault, in: stripped) {
+            if matches(forbiddenFileManagerDefault, in: stripped) {
                 violations.append("\(rel): forbidden FileManager.default in AAClientCore — inject storage abstraction")
             }
             if matches(forbiddenSingletons, in: stripped) {
@@ -741,6 +701,9 @@ struct ArchitectureRatchetTests {
         let pathMonitorRegex = try NSRegularExpression(pattern: #"\bNWPathMonitor\b"#)
         let nwBrowserRegex = try NSRegularExpression(pattern: #"\bNWBrowser\b"#)
         let bonjourBrowserRegex = try NSRegularExpression(pattern: #"\bLanBonjourBrowser\b"#)
+        let forbiddenRuntimeDowncastRegex = try NSRegularExpression(
+            pattern: #"\b(?:as[?!]|is)\s+IOSAppRuntimeService\b"#
+        )
 
         func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
             let ns = text as NSString
@@ -754,6 +717,7 @@ struct ArchitectureRatchetTests {
         var matchedBonjourBrowsers: Set<String> = []
         var observedSheetDiscoveryUsage = false
         var observedAppModelRuntimeBinding = false
+        var observedLifecycleReportingProtocol = false
 
         for (rel, url) in appFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
@@ -762,10 +726,18 @@ struct ArchitectureRatchetTests {
             {
                 observedSheetDiscoveryUsage = true
             }
-            if rel == "AgentsAnywhere/App/AppModel+Runtime.swift" &&
-                stripped.contains("bindAppRuntimeTransitions")
-            {
-                observedAppModelRuntimeBinding = true
+            if rel == "AgentsAnywhere/App/AppModel+Runtime.swift" {
+                if stripped.contains("bindAppRuntimeTransitions") {
+                    observedAppModelRuntimeBinding = true
+                }
+                if stripped.contains("AppRuntimeLifecycleReporting") {
+                    observedLifecycleReportingProtocol = true
+                }
+            }
+            if rel.hasPrefix("AgentsAnywhere/App/AppModel") && matches(forbiddenRuntimeDowncastRegex, in: stripped) {
+                violations.append(
+                    "\(rel): forbidden downcast to concrete IOSAppRuntimeService — use neutral AppRuntimeLifecycleReporting protocol"
+                )
             }
             if matches(importNetworkRegex, in: stripped) {
                 matchedNetworkImports.insert(rel)
@@ -813,6 +785,10 @@ struct ArchitectureRatchetTests {
         #expect(
             observedAppModelRuntimeBinding,
             "Guard must observe AppModel+Runtime.swift calling bindAppRuntimeTransitions (non-vacuous check)"
+        )
+        #expect(
+            observedLifecycleReportingProtocol,
+            "Guard must observe AppModel+Runtime.swift using AppRuntimeLifecycleReporting protocol (non-vacuous check)"
         )
         #expect(
             violations.isEmpty,
@@ -901,6 +877,126 @@ struct ArchitectureRatchetTests {
         #expect(
             violations.isEmpty,
             "iOS Wave B-1 CacheStorageService boundary violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    /// Wave B-2 Boundary Gate: `AgentsAnywhere/App/AppModel*.swift` and notification settings views
+    /// must NEVER import `UserNotifications` or call `UNUserNotificationCenter` directly, nor downcast
+    /// to concrete `IOSNotificationService` — route through Layer 2 `PeripheralKeys.notification`.
+    @Test("Wave B-2: iOS NotificationService app-shell boundary holds")
+    func notificationServiceBoundaryHolds() throws {
+        let root = Self.iosProjectRoot()
+        let fm = FileManager.default
+        let appDir = root.appendingPathComponent("AgentsAnywhere")
+        guard fm.fileExists(atPath: appDir.path),
+              let enumerator = fm.enumerator(
+                  at: appDir,
+                  includingPropertiesForKeys: [.isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              )
+        else {
+            Issue.record("Missing AgentsAnywhere directory at \(appDir.path)")
+            return
+        }
+        let rootPrefix = root.standardizedFileURL.path.hasSuffix("/")
+            ? root.standardizedFileURL.path
+            : root.standardizedFileURL.path + "/"
+
+        var appFiles: [(rel: String, url: URL)] = []
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let fullPath = fileURL.standardizedFileURL.path
+            let rel = fullPath.hasPrefix(rootPrefix)
+                ? String(fullPath.dropFirst(rootPrefix.count))
+                : fileURL.lastPathComponent
+            appFiles.append((rel, fileURL))
+        }
+        appFiles.sort { $0.rel < $1.rel }
+        #expect(appFiles.count > 25, "Expected > 25 AgentsAnywhere Swift files, found \(appFiles.count)")
+
+        let importUserNotificationsRegex = try NSRegularExpression(pattern: #"(?m)^\s*import\s+UserNotifications\b"#)
+        let unCenterRegex = try NSRegularExpression(pattern: #"\bUNUserNotificationCenter\b"#)
+        let forbiddenConcreteDriverCastRegex = try NSRegularExpression(
+            pattern: #"\b(?:as[?!]|is)\s+IOSNotificationService\b"#
+        )
+
+        func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+            let ns = text as NSString
+            return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+        }
+
+        let auditedViews: Set<String> = [
+            "AgentsAnywhere/Views/NotificationsSettingsPage.swift",
+            "AgentsAnywhere/Views/AccountSettingsSheet.swift",
+        ]
+
+        var violations: [String] = []
+        var observedDriver = false
+        var observedAppModelMount = false
+        var observedNotificationsExtension = false
+        var observedAccountLifecycle = false
+        var observedAppModelFileCount = 0
+        var observedAuditedViewCount = 0
+
+        for (rel, url) in appFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if rel == "AgentsAnywhere/App/IOSNotificationService.swift" &&
+                stripped.contains("final class IOSNotificationService: NotificationService")
+            {
+                observedDriver = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel.swift" &&
+                stripped.contains("IOSNotificationService(") &&
+                stripped.contains("notification: activeNotificationService") &&
+                stripped.contains("watchPushToken(")
+            {
+                observedAppModelMount = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel+Notifications.swift" {
+                if stripped.contains("PeripheralKeys.notification") &&
+                    stripped.contains("notifService.syncLiveActivity(") &&
+                    stripped.contains("notifService.dismissLiveActivity(")
+                {
+                    observedNotificationsExtension = true
+                }
+                if stripped.contains("Task {") {
+                    violations.append("\(rel): forbidden unmanaged `Task {` — bind notification tasks to appScope.launch / launchMainActor")
+                }
+            }
+            if rel == "AgentsAnywhere/App/AppModel+AccountLifecycle.swift" &&
+                stripped.contains("PeripheralKeys.notification")
+            {
+                observedAccountLifecycle = true
+            }
+
+            let isAppModelFile = rel.hasPrefix("AgentsAnywhere/App/AppModel")
+            let isAuditedView = auditedViews.contains(rel)
+            if isAppModelFile { observedAppModelFileCount += 1 }
+            if isAuditedView { observedAuditedViewCount += 1 }
+
+            if isAppModelFile || isAuditedView {
+                if matches(importUserNotificationsRegex, in: stripped) {
+                    violations.append("\(rel): forbidden `import UserNotifications` — route via PeripheralKeys.notification")
+                }
+                if matches(unCenterRegex, in: stripped) {
+                    violations.append("\(rel): forbidden direct UNUserNotificationCenter — route via PeripheralKeys.notification")
+                }
+            }
+            if rel != "AgentsAnywhere/App/AppModel.swift" &&
+                matches(forbiddenConcreteDriverCastRegex, in: stripped)
+            {
+                violations.append("\(rel): forbidden downcast to concrete IOSNotificationService — use NotificationService / PushTokenPublishing")
+            }
+        }
+
+        #expect(observedDriver, "Guard must observe AgentsAnywhere/App/IOSNotificationService.swift")
+        #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting IOSNotificationService and watchPushToken")
+        #expect(observedNotificationsExtension, "Guard must observe AppModel+Notifications.swift resolving PeripheralKeys.notification")
+        #expect(observedAccountLifecycle, "Guard must observe AppModel+AccountLifecycle.swift resolving PeripheralKeys.notification")
+        #expect(observedAppModelFileCount >= 5, "Guard must observe AppModel*.swift files (non-vacuous check)")
+        #expect(observedAuditedViewCount == auditedViews.count, "Guard must observe audited notification settings views")
+        #expect(
+            violations.isEmpty,
+            "iOS Wave B-2 NotificationService boundary violated:\n\(violations.joined(separator: "\n"))"
         )
     }
 }

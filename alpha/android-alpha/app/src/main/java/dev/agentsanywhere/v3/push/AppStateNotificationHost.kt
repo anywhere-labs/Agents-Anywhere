@@ -11,13 +11,16 @@ import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
-import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
-import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.NotificationService
+import dev.agentsanywhere.v3.core.services.PeripheralKeys
+import dev.agentsanywhere.v3.core.services.PushTokenProviderKind
+import dev.agentsanywhere.v3.core.services.PushTokenPublishing
+import dev.agentsanywhere.v3.core.services.PushTokenUpdate
 
 /** Production [NotificationAndLiveUpdateHost] adapter backed by [AppState]. */
 internal class AppStateNotificationHost(
@@ -25,6 +28,8 @@ internal class AppStateNotificationHost(
 ) : NotificationAndLiveUpdateHost {
     override fun appScope(): Scope = state.appScope
     override fun accountScope(): Scope = state.accountScope
+    override val notificationService: NotificationService
+        get() = state.appScope.get(PeripheralKeys.notification) ?: state.notificationService
 
     override val debugDemoActive: Boolean get() = state.debugDemoActive
     override val isSignedInCloud: Boolean get() = state.isSignedInCloud
@@ -111,76 +116,19 @@ internal class AppStateNotificationHost(
     }
 
     override fun attachPushRuntimeBridge(
-        onRegistrationId: (String) -> Unit,
         onDestinationOpened: (PushNotificationDestination) -> Unit,
     ) {
+        val publisher = notificationService as? PushTokenPublishing
         PushRuntimeBridge.attach(
-            onRegistrationId = onRegistrationId,
+            onRegistrationId = { regId ->
+                publisher?.publishPushToken(PushTokenUpdate(PushTokenProviderKind.JPUSH, regId))
+            },
             onDestinationOpened = onDestinationOpened,
         )
     }
 
     override fun handlePushDestination(dest: PushNotificationDestination) =
         state.handlePushDestination(dest)
-
-    override fun claimNotificationDedup(
-        eventId: String?,
-        fallbackKey: String,
-        secondaryTurnKey: String?,
-    ): Boolean = PushRuntimeBridge.dedup.claim(
-        eventId = eventId,
-        fallbackKey = fallbackKey,
-        secondaryTurnKey = secondaryTurnKey,
-    )
-
-    override fun dismissLiveUpdates(keepForegroundNotification: Boolean, hasActiveTerminal: Boolean) {
-        state.liveUpdates.dismiss(
-            keepForegroundNotification = keepForegroundNotification,
-            hasActiveTerminal = hasActiveTerminal,
-        )
-    }
-
-    override fun updateLiveUpdatesMulti(
-        state: LiveUpdateMultiState,
-        keepForegroundNotification: Boolean,
-        hasActiveTerminal: Boolean,
-    ) {
-        this.state.liveUpdates.updateMulti(
-            state = state,
-            keepForegroundNotification = keepForegroundNotification,
-            hasActiveTerminal = hasActiveTerminal,
-        )
-    }
-
-    override fun notifySessionEvent(
-        deviceId: String,
-        deviceName: String,
-        deviceColor: String?,
-        sessionId: String,
-        agentId: String?,
-        agentName: String?,
-        encrypted: Boolean,
-        kind: LocalSessionNotificationKind,
-        rawTitle: String,
-        interactionId: String?,
-        interactionTitle: String?,
-        playSound: Boolean,
-    ) {
-        state.liveUpdates.notifySessionEvent(
-            deviceId = deviceId,
-            deviceName = deviceName,
-            deviceColor = deviceColor,
-            sessionId = sessionId,
-            agentId = agentId,
-            agentName = agentName,
-            encrypted = encrypted,
-            kind = kind,
-            rawTitle = rawTitle,
-            interactionId = interactionId,
-            interactionTitle = interactionTitle,
-            playSound = playSound,
-        )
-    }
 
     override suspend fun onPushRegistrationIdReceived(regId: String) {
         state.pushCoordinator.onRegistrationIdReceived(regId)

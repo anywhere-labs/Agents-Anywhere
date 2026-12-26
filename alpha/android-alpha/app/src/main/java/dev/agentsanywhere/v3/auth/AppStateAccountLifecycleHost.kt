@@ -98,7 +98,7 @@ internal class AppStateAccountLifecycleHost(
         state.trustStoreRevision += 1
         state.mergeState = SessionMerge.createState()
         state.destination = PrimaryDestination.NewSession()
-        state.liveUpdates.dismiss()
+        state.appScope.launch { state.notificationService.dismissLiveActivity() }
         state.publishPushRuntimeSnapshot()
         state.appScope.launch {
             if (!state.auth.isSignedIn) {

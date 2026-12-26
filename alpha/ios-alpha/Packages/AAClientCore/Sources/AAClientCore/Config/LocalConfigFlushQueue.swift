@@ -57,6 +57,20 @@ enum LocalConfigFlushHelper {
         into pendingOps: inout [LocalConfigPendingOp]
     ) {
         guard !failedOps.isEmpty else { return }
+        // Deduplicate within `failedOps` keeping the latest op per (namespace, key).
+        var dedupedOrder: [String] = []
+        var dedupedByToken: [String: LocalConfigPendingOp] = [:]
+        dedupedOrder.reserveCapacity(failedOps.count)
+        dedupedByToken.reserveCapacity(failedOps.count)
+        for op in failedOps {
+            let token = "\(op.namespace)\u{0}\(op.key)"
+            if dedupedByToken[token] != nil {
+                dedupedOrder.removeAll { $0 == token }
+            }
+            dedupedOrder.append(token)
+            dedupedByToken[token] = op
+        }
+
         var existingKeys = Set<String>()
         existingKeys.reserveCapacity(pendingOps.count)
         for op in pendingOps {
@@ -64,9 +78,9 @@ enum LocalConfigFlushHelper {
         }
         var dataOps: [LocalConfigPendingOp] = []
         var versionOps: [LocalConfigPendingOp] = []
-        for op in failedOps {
-            let token = "\(op.namespace)\u{0}\(op.key)"
+        for token in dedupedOrder {
             if existingKeys.contains(token) { continue }
+            guard let op = dedupedByToken[token] else { continue }
             if op.key == LocalConfigService.schemaVersionKey {
                 versionOps.append(op)
             } else {
@@ -88,6 +102,7 @@ enum LocalConfigFlushHelper {
         onError: (@Sendable (any Error, String) -> Void)?
     ) async -> Bool {
         var hadFailures = false
+        var writtenOpsAwaitingFlush: [LocalConfigPendingOp] = []
         while true {
             let batch = drainBatch()
             if batch.isEmpty { break }
@@ -108,8 +123,10 @@ enum LocalConfigFlushHelper {
                     case .remove(let ns, let key):
                         try await storage.remove(namespace: ns, key: key)
                     }
+                    writtenOpsAwaitingFlush.append(op)
                 } catch is CancellationError {
-                    var remaining = failedOpsToRequeue
+                    var remaining = writtenOpsAwaitingFlush
+                    remaining.append(contentsOf: failedOpsToRequeue)
                     remaining.append(contentsOf: batch[idx...])
                     requeue(remaining)
                     return true
@@ -129,8 +146,14 @@ enum LocalConfigFlushHelper {
             try await storage.flush(namespace: nil)
         } catch is CancellationError {
             hadFailures = true
+            if !writtenOpsAwaitingFlush.isEmpty {
+                requeue(writtenOpsAwaitingFlush)
+            }
         } catch {
             hadFailures = true
+            if !writtenOpsAwaitingFlush.isEmpty {
+                requeue(writtenOpsAwaitingFlush)
+            }
             onError?(error, "LocalConfigService.storage.flush")
         }
         return hadFailures

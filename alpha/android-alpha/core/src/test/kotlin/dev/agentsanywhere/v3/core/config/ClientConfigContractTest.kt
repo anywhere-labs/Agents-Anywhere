@@ -1257,4 +1257,89 @@ class ClientConfigContractTest {
 
         raceScope.dispose()
     }
+
+    @Test
+    fun storageFlushFailureAndCancellationRequeueWrittenOpsAndPersistOnNextFlush() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val durable = InMemoryKvStorage()
+        val staged = LinkedHashMap<Pair<String, String>, KvValue?>()
+        var failFlushWithError = true
+        var cancelNextFlush = false
+        var flushAttempts = 0
+        val errors = mutableListOf<String>()
+
+        val flakyFlushStorage = object : KvStorageService {
+            override fun loadAllSync(namespace: String): Map<String, KvValue> = durable.loadAllSync(namespace)
+            override suspend fun loadAll(namespace: String): Map<String, KvValue> = durable.loadAll(namespace)
+            override suspend fun set(namespace: String, key: String, value: KvValue) {
+                staged[namespace to key] = value
+            }
+            override suspend fun remove(namespace: String, key: String) {
+                staged[namespace to key] = null
+            }
+            override suspend fun flush(namespace: String?) {
+                flushAttempts += 1
+                if (failFlushWithError) {
+                    // Simulate failed durable commit: staged buffer is lost on failure!
+                    staged.clear()
+                    throw java.io.IOException("simulated disk flush failure")
+                }
+                if (cancelNextFlush) {
+                    staged.clear()
+                    throw kotlinx.coroutines.CancellationException("simulated flush cancel")
+                }
+                for ((pair, v) in staged) {
+                    if (v == null) durable.remove(pair.first, pair.second)
+                    else durable.set(pair.first, pair.second, v)
+                }
+                staged.clear()
+                durable.flush(namespace)
+            }
+        }
+
+        val appScope = Scope.root("flush-failure-test", dispatcher = dispatcher)
+        val config = LocalConfigService(
+            storage = flakyFlushStorage,
+            appScope = appScope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+            onError = { _, ctx -> errors.add(ctx) },
+        )
+        config.hydrate()
+        config.set(ClientConfigKeys.uiAppearance, "dark")
+        config.set(ClientConfigKeys.chatDetail, "compact")
+        config.flush()
+        advanceUntilIdle()
+
+        // First flush failed -> nothing committed durably yet, and drain loop did NOT spin infinitely!
+        assertEquals(null, durable.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.uiAppearance.id))
+        assertEquals(null, durable.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY))
+        assertTrue(errors.any { it.contains("storage.flush") })
+        val attemptsAfterError = flushAttempts
+        assertTrue(attemptsAfterError <= 3, "hadFailures must stop infinite drain loop, saw $attemptsAfterError attempts")
+        advanceUntilIdle()
+        assertEquals(attemptsAfterError, flushAttempts, "hadFailures must prevent background drain from re-scheduling")
+
+        // Overwrite uiAppearance with newer value before retry -> newer value must win on re-queue dedup.
+        failFlushWithError = false
+        cancelNextFlush = true
+        config.set(ClientConfigKeys.uiAppearance, "light")
+        var caughtCancel = false
+        try {
+            config.flush()
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue(caughtCancel, "flush() cancellation must propagate after re-queueing ops")
+        assertEquals(null, durable.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.chatDetail.id))
+
+        // Next healthy flush persists BOTH the re-queued ops (keeping newer 'light') AND schema_version!
+        cancelNextFlush = false
+        config.flush()
+        assertEquals(KvValue.StringValue("light"), durable.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.uiAppearance.id))
+        assertEquals(KvValue.StringValue("compact"), durable.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.chatDetail.id))
+        assertEquals(KvValue.Int64Value(1L), durable.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY))
+
+        appScope.dispose()
+    }
 }

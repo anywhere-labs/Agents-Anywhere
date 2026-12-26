@@ -3,7 +3,6 @@
 
 import AAClientCore
 import Foundation
-import UserNotifications
 
 @MainActor
 extension AppModel {
@@ -14,7 +13,7 @@ extension AppModel {
         isLanOnlyMode || isLanDirectDevice(deviceID)
     }
 
-    /// True when local-only `UNUserNotificationCenter` banners and local Live Activities must redact content.
+    /// True when local-only notification banners and local Live Activities must redact content.
     /// - Cloud E2EE device (`modeHint == "encrypted"` && not LAN-direct): `true` (strict E2EE redline).
     /// - Local LAN direct device: `false` (shows real titles, details, agent icon, and session deep links!).
     func shouldRedactLocalNotification(for deviceID: String) -> Bool {
@@ -80,9 +79,26 @@ extension AppModel {
         await syncPushRegistration()
     }
 
+    func handleAPNsHexToken(_ hexToken: String) async {
+        await push.setAPNsHexToken(hexToken)
+        await syncPushRegistration()
+    }
+
     func handleJPushRegistrationID(_ registrationID: String) async {
         await push.setJPushRegistrationID(registrationID)
         await syncPushRegistration()
+    }
+
+    func handlePushTokenUpdate(_ update: PushTokenUpdate) async {
+        guard !appScope.isDisposed else { return }
+        switch update.provider {
+        case .apns:
+            await handleAPNsHexToken(update.token)
+        case .jpush:
+            await handleJPushRegistrationID(update.token)
+        case .hmsPush, .fcm, .custom:
+            break
+        }
     }
 
     func setPushEnabled(_ enabled: Bool) async {
@@ -261,8 +277,9 @@ extension AppModel {
         )
         guard lastPublishedBadgeCount != count else { return }
         lastPublishedBadgeCount = count
-        Task {
-            try? await UNUserNotificationCenter.current().setBadgeCount(count)
+        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
+        _ = try? appScope.launch {
+            await notifService.setBadgeCount(count)
         }
     }
 
@@ -345,8 +362,6 @@ extension AppModel {
                 eventID: alert.eventID
             )
         }
-        syncLiveActivity(explicitInteractionAlerts: explicitIslandAlerts)
-
         let isViewingTarget = isViewingTarget(
             deviceID: deviceID,
             sessionID: session.sessionID,
@@ -364,88 +379,89 @@ extension AppModel {
             onlyWhenBackground: notifyOnlyWhenBackground
         )
 
-        for alert in validAlerts {
-            guard SessionNotificationPolicy.shouldDeliver(
-                kind: alert.kind,
-                prefs: prefs,
-                isSharedActivity: isSharedActivity,
-                isAppForeground: isAppInForeground,
-                isViewingTarget: isViewingTarget
-            ) else {
-                continue
-            }
+        // Run Live Activity sync FIRST via `PeripheralKeys.notification`, then evaluate Dynamic
+        // Island suppression and deliver local notifications sequentially inside a single
+        // `appScope`-bound MainActor task so an expanding island claims alerts before banners run.
+        _ = try? appScope.launchMainActor { [weak self] in
+            guard let self else { return }
+            await self.syncLiveActivityNow(explicitInteractionAlerts: explicitIslandAlerts)
+            let notifService = (try? self.appScope.require(PeripheralKeys.notification)) ?? self.notificationService
 
-            if liveActivitiesEnabled,
-               liveActivity.didAlertOnIslandRecently(
-                   deviceID: deviceID,
-                   sessionID: localEncrypted ? nil : session.sessionID,
-                   encrypted: localEncrypted,
-                   kind: alert.kind
-               )
-            {
-                // Dynamic Island already expanded for this exact session transition; avoid stacking a duplicate banner.
-                continue
-            }
-
-            let title: String
-            switch alert.kind {
-            case .approval:
-                title = "等待审批"
-            case .question:
-                title = "Agent 提问"
-            case .complete:
-                title = "回复已完成"
-            case .error:
-                title = "运行出错"
-            }
-
-            let bodySubject: String = {
-                if let interactionTitle = alert.interactionTitle, !interactionTitle.isEmpty {
-                    return sessionLabel.isEmpty
-                        ? "\(interactionTitle) · \(deviceName)"
-                        : "\(sessionLabel) · \(interactionTitle)"
+            for alert in validAlerts {
+                guard SessionNotificationPolicy.shouldDeliver(
+                    kind: alert.kind,
+                    prefs: prefs,
+                    isSharedActivity: isSharedActivity,
+                    isAppForeground: self.isAppInForeground,
+                    isViewingTarget: isViewingTarget
+                ) else {
+                    continue
                 }
-                return sessionLabel.isEmpty
-                    ? "\(agentDisplay) · \(deviceName)"
-                    : "\(sessionLabel) · \(deviceName)"
-            }()
 
-            let legacyKey = NotificationEventDedup.makeLegacyKey(
-                deviceID: deviceID,
-                sessionID: localEncrypted ? nil : session.sessionID,
-                eventType: alert.kind.pushEventType,
-                title: title,
-                body: bodySubject
-            )
-            guard notificationDedup.claim(eventID: alert.eventID, legacyKey: legacyKey) else {
-                continue
-            }
-            if alert.kind == .complete || alert.kind == .error {
-                _ = notificationDedup.claimTurnCompletionBridge(
-                    deviceID: deviceID,
-                    sessionID: localEncrypted ? nil : session.sessionID,
-                    eventType: alert.kind.pushEventType
-                )
-            }
+                if self.liveActivitiesEnabled,
+                   self.liveActivity.didAlertOnIslandRecently(
+                       deviceID: deviceID,
+                       sessionID: localEncrypted ? nil : session.sessionID,
+                       encrypted: localEncrypted,
+                       kind: alert.kind
+                   )
+                {
+                    // Dynamic Island already expanded for this exact session transition; avoid stacking a duplicate banner.
+                    continue
+                }
 
-            let playSound = SessionNotificationPolicy.shouldPlaySound(kind: alert.kind, prefs: prefs)
-            Task {
-                try? await LocalNotificationDispatcher.postSessionAlert(
-                    title: title,
-                    body: bodySubject,
+                let title: String
+                switch alert.kind {
+                case .approval:
+                    title = "等待审批"
+                case .question:
+                    title = "Agent 提问"
+                case .complete:
+                    title = "回复已完成"
+                case .error:
+                    title = "运行出错"
+                }
+
+                let bodySubject: String = {
+                    if let interactionTitle = alert.interactionTitle, !interactionTitle.isEmpty {
+                        return sessionLabel.isEmpty
+                            ? "\(interactionTitle) · \(deviceName)"
+                            : "\(sessionLabel) · \(interactionTitle)"
+                    }
+                    return sessionLabel.isEmpty
+                        ? "\(agentDisplay) · \(deviceName)"
+                        : "\(sessionLabel) · \(deviceName)"
+                }()
+
+                let legacyKey = NotificationEventDedup.makeLegacyKey(
                     deviceID: deviceID,
                     sessionID: localEncrypted ? nil : session.sessionID,
                     eventType: alert.kind.pushEventType,
-                    encryptedDevice: localEncrypted,
-                    agentID: localEncrypted ? nil : session.agent,
-                    deviceColor: resolvedColor,
+                    title: title,
+                    body: bodySubject
+                )
+                let playSound = SessionNotificationPolicy.shouldPlaySound(kind: alert.kind, prefs: prefs)
+                let event = LocalNotificationEvent(
                     eventID: alert.eventID,
+                    dedupFallbackKey: legacyKey,
+                    deviceID: deviceID,
+                    deviceName: deviceName,
+                    deviceColor: resolvedColor,
+                    sessionID: localEncrypted ? nil : session.sessionID,
+                    agentID: localEncrypted ? nil : session.agent,
+                    agentName: localEncrypted ? nil : agentDisplay,
+                    eventType: alert.kind.pushEventType,
+                    title: title,
+                    body: bodySubject,
+                    encryptedDevice: localEncrypted,
                     interactionID: localEncrypted ? nil : alert.interactionID,
+                    interactionTitle: localEncrypted ? nil : alert.interactionTitle,
                     interactionRole: localEncrypted ? nil : alert.interactionRole,
                     blocking: localEncrypted ? nil : alert.blocking,
-                    soundEnabled: playSound,
+                    playSound: playSound,
                     forceForegroundBanner: false
                 )
+                _ = await notifService.deliverLocal(event)
             }
         }
         return true
@@ -453,8 +469,37 @@ extension AppModel {
 
     func syncLiveActivity(explicitInteractionAlerts: [LiveActivityExplicitInteractionAlert] = []) {
         guard hasActiveWorkspace else { return }
+        _ = try? appScope.launchMainActor { [weak self] in
+            await self?.syncLiveActivityNow(explicitInteractionAlerts: explicitInteractionAlerts)
+        }
+    }
+
+    func syncLiveActivityNow(explicitInteractionAlerts: [LiveActivityExplicitInteractionAlert] = []) async {
+        guard hasActiveWorkspace else { return }
+        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
+        if !liveActivitiesEnabled {
+            _ = await notifService.dismissLiveActivity(
+                keepForegroundNotification: false,
+                hasActiveTerminal: false
+            )
+            return
+        }
+        let state = LiveActivitySyncState(
+            enabled: true,
+            activeSessionCount: mergedSessions.count,
+            explicitInteractionAlerts: explicitInteractionAlerts
+        )
+        _ = await notifService.syncLiveActivity(state)
+    }
+
+    /// Invoked exclusively by `IOSNotificationService.syncLiveActivity` after confirming
+    /// `liveActivitiesEnabled` and `coordinator.isSupportedBySystem`.
+    func performLiveActivityCoordinatorSync(
+        explicitInteractionAlerts: [LiveActivityExplicitInteractionAlert]
+    ) {
+        guard hasActiveWorkspace, liveActivitiesEnabled else { return }
         liveActivity.sync(
-            enabled: liveActivitiesEnabled,
+            enabled: true,
             isSignedIn: isSignedIn,
             devices: devices,
             mergedSessions: mergedSessions,

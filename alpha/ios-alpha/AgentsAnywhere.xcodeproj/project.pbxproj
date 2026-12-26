@@ -8,7 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		A30000000000000000000011 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000041 /* AAClientCore */; };
+		A300000000000000000000B1 /* AAAppleNotificationSupport in Frameworks */ = {isa = PBXBuildFile; productRef = A300000000000000000000B2 /* AAAppleNotificationSupport */; };
 		A30000000000000000000051 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000052 /* AAClientCore */; };
+		A300000000000000000000B3 /* AAAppleNotificationSupport in Frameworks */ = {isa = PBXBuildFile; productRef = A300000000000000000000B4 /* AAAppleNotificationSupport */; };
 		A30000000000000000000053 /* AgentsAnywhereNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A30000000000000000000071 /* AAClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000072 /* AAClientCore */; };
 		A30000000000000000000073 /* AgentsAnywhereLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000070 /* AgentsAnywhereLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -104,6 +106,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A30000000000000000000011 /* AAClientCore in Frameworks */,
+				A300000000000000000000B1 /* AAAppleNotificationSupport in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -112,6 +115,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A30000000000000000000051 /* AAClientCore in Frameworks */,
+				A300000000000000000000B3 /* AAAppleNotificationSupport in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -176,6 +180,7 @@
 			name = AgentsAnywhere;
 			packageProductDependencies = (
 				A30000000000000000000041 /* AAClientCore */,
+				A300000000000000000000B2 /* AAAppleNotificationSupport */,
 			);
 			productName = AgentsAnywhere;
 			productReference = A30000000000000000000002 /* AgentsAnywhere.app */;
@@ -199,6 +204,7 @@
 			name = AgentsAnywhereNotificationService;
 			packageProductDependencies = (
 				A30000000000000000000052 /* AAClientCore */,
+				A300000000000000000000B4 /* AAAppleNotificationSupport */,
 			);
 			productName = AgentsAnywhereNotificationService;
 			productReference = A30000000000000000000050 /* AgentsAnywhereNotificationService.appex */;
@@ -657,6 +663,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
 			productName = AAClientCore;
+		};
+		A300000000000000000000B2 /* AAAppleNotificationSupport */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
+			productName = AAAppleNotificationSupport;
+		};
+		A300000000000000000000B4 /* AAAppleNotificationSupport */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A30000000000000000000040 /* XCLocalSwiftPackageReference "Packages/AAClientCore" */;
+			productName = AAAppleNotificationSupport;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

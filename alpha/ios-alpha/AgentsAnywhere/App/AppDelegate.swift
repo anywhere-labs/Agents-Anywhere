@@ -26,7 +26,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         JPushAdapter.shared.onRegistrationID = { [weak self] registrationID in
             Task { @MainActor in
-                await self?.appModel?.handleJPushRegistrationID(registrationID)
+                if let publisher = self?.appModel?.notificationService as? any PushTokenPublishing {
+                    publisher.publishPushToken(
+                        PushTokenUpdate(provider: .jpush, token: registrationID, environment: nil)
+                    )
+                } else {
+                    await self?.appModel?.handleJPushRegistrationID(registrationID)
+                }
             }
         }
         JPushAdapter.shared.startIfConfigured(launchOptions: launchOptions)
@@ -149,7 +155,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         JPushAdapter.shared.registerAPNsDeviceToken(deviceToken)
         Task { @MainActor [weak self] in
-            await self?.appModel?.handleAPNsDeviceToken(deviceToken)
+            guard let model = self?.appModel else { return }
+            if let publisher = model.notificationService as? any PushTokenPublishing {
+                let hex = PushCoordinator.hexToken(from: deviceToken)
+                publisher.publishPushToken(
+                    PushTokenUpdate(provider: .apns, token: hex, environment: model.apnsBuildEnvironment)
+                )
+            } else {
+                await model.handleAPNsDeviceToken(deviceToken)
+            }
         }
     }
 

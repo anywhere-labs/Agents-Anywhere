@@ -109,6 +109,13 @@ public protocol AppRuntimeService: Sendable {
     ) -> Disposable
 }
 
+/// Optional write-side reporting capability implemented by host lifecycle drivers
+/// (`IOSAppRuntimeService`) and `FakeAppRuntimeService` so app roots can forward host lifecycle
+/// signals (`ScenePhase`) without downcasting to a concrete platform driver type.
+public protocol AppRuntimeLifecycleReporting: Sendable {
+    func reportLifecycleState(_ state: AppLifecycleState)
+}
+
 /// Thread-safe, lock-ordered state & watcher hub shared by `FakeAppRuntimeService` and platform
 /// drivers (`IOSAppRuntimeService`) so callback delivery never occurs while holding internal locks
 /// and `scope.dispose()` cleans up both the watcher entry and its `onAbort` handle.
@@ -352,7 +359,7 @@ public final class AppRuntimeStateHub: AppRuntimeService, @unchecked Sendable {
 }
 
 /// Deterministic pure-memory test driver for `AppRuntimeService`.
-public final class FakeAppRuntimeService: AppRuntimeService, @unchecked Sendable {
+public final class FakeAppRuntimeService: AppRuntimeService, AppRuntimeLifecycleReporting, @unchecked Sendable {
     private let hub: AppRuntimeStateHub
 
     public init(
@@ -379,6 +386,10 @@ public final class FakeAppRuntimeService: AppRuntimeService, @unchecked Sendable
 
     public func setLifecycle(_ next: AppLifecycleState) {
         hub.updateLifecycle(next)
+    }
+
+    public func reportLifecycleState(_ state: AppLifecycleState) {
+        setLifecycle(state)
     }
 
     public func setNetwork(_ next: NetworkConnectivityState) {

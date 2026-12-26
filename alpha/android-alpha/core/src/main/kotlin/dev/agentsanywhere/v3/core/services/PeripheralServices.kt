@@ -15,6 +15,7 @@ public object PeripheralKeys {
     public val appRuntime: ServiceKey<AppRuntimeService> = ServiceKey("service:appRuntime")
     public val lanDiscovery: ServiceKey<LanDiscoveryService> = ServiceKey("service:lanDiscovery")
     public val cacheStorage: ServiceKey<CacheStorageService> = ServiceKey("service:cacheStorage")
+    public val notification: ServiceKey<NotificationService> = ServiceKey("service:notification")
 }
 
 public data class MountedPeripheralServices(
@@ -25,13 +26,14 @@ public data class MountedPeripheralServices(
     public val appRuntime: AppRuntimeService,
     public val lanDiscovery: LanDiscoveryService,
     public val cacheStorage: CacheStorageService,
+    public val notification: NotificationService,
 )
 
 /**
  * Provides all Layer 2 peripheral services ([PeripheralKeys.http], [PeripheralKeys.secretStore],
  * [PeripheralKeys.clock], [PeripheralKeys.kvStorage], [PeripheralKeys.appRuntime],
- * [PeripheralKeys.lanDiscovery], and [PeripheralKeys.cacheStorage]) on [scope] (typically
- * `appScope`, or overridden on a child scope for testing/isolation).
+ * [PeripheralKeys.lanDiscovery], [PeripheralKeys.cacheStorage], and [PeripheralKeys.notification])
+ * on [scope] (typically `appScope`, or overridden on a child scope for testing/isolation).
  */
 public fun mountPeripheralServices(
     scope: Scope,
@@ -42,6 +44,7 @@ public fun mountPeripheralServices(
     appRuntime: AppRuntimeService = FakeAppRuntimeService(),
     lanDiscovery: LanDiscoveryService = FakeLanDiscoveryService(),
     cacheStorage: CacheStorageService = InMemoryCacheStorage(),
+    notification: NotificationService = FakeNotificationService(clock = clock),
 ): MountedPeripheralServices {
     scope.provide(PeripheralKeys.http, http)
     scope.provide(PeripheralKeys.secretStore, secretStore)
@@ -50,6 +53,7 @@ public fun mountPeripheralServices(
     scope.provide(PeripheralKeys.appRuntime, appRuntime)
     scope.provide(PeripheralKeys.lanDiscovery, lanDiscovery)
     scope.provide(PeripheralKeys.cacheStorage, cacheStorage)
+    scope.provide(PeripheralKeys.notification, notification)
     return MountedPeripheralServices(
         http = http,
         secretStore = secretStore,
@@ -58,5 +62,6 @@ public fun mountPeripheralServices(
         appRuntime = appRuntime,
         lanDiscovery = lanDiscovery,
         cacheStorage = cacheStorage,
+        notification = notification,
     )
 }

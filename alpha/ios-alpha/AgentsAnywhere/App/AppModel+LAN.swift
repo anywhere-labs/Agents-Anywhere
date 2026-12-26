@@ -148,7 +148,8 @@ extension AppModel {
         lanRevision &+= 1
         notifyTrustStateChanged()
         rebuildUnifiedDevicesList()
-        liveActivity.endAll()
+        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
+        _ = await notifService.dismissLiveActivity()
     }
 
     func startLanOnlySession(boundAccount: Scope? = nil) async {

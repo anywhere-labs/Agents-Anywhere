@@ -116,7 +116,7 @@ internal class BackgroundKeepAliveCoordinator(
                             if (state.liveUpdatesEnabled) {
                                 state.syncLiveUpdateFromMerged()
                             } else {
-                                state.liveUpdates.dismiss()
+                                state.notificationService.dismissLiveActivity()
                             }
                             if (!state.isAppForegrounded && !state.debugDemoActive) {
                                 closeBackgroundSocketsNow()
@@ -133,7 +133,7 @@ internal class BackgroundKeepAliveCoordinator(
                     if (state.liveUpdatesEnabled && state.isAppForegrounded) {
                         state.syncLiveUpdateFromMerged()
                     } else {
-                        state.liveUpdates.dismiss()
+                        state.scope.launch { state.notificationService.dismissLiveActivity() }
                     }
                 }
                 if (!state.isAppForegrounded && !state.debugDemoActive && backgroundIdleCloseJob?.isActive != true) {
@@ -159,7 +159,7 @@ internal class BackgroundKeepAliveCoordinator(
         keepAliveGraceStopJob?.cancel()
         keepAliveGraceStopJob = null
         state.keepAliveServiceActive = false
-        state.liveUpdates.dismiss()
+        state.scope.launch { state.notificationService.dismissLiveActivity() }
         if (!state.isAppForegrounded && !state.debugDemoActive) {
             state.scope.launch { closeBackgroundSocketsNow() }
         }

@@ -8,13 +8,12 @@ import dev.agentsanywhere.v3.core.auth.PutPushPreferencesRequest
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
-import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
-import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
 import dev.agentsanywhere.v3.core.push.SessionWatchNotificationTracker
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.NotificationService
 
 /**
  * Pure Kotlin host boundary for [NotificationAndLiveUpdateCoordinator], decoupling notification
@@ -24,6 +23,7 @@ import dev.agentsanywhere.v3.core.scope.Scope
 internal interface NotificationAndLiveUpdateHost {
     fun appScope(): Scope
     fun accountScope(): Scope
+    val notificationService: NotificationService
 
     val debugDemoActive: Boolean
     val isSignedInCloud: Boolean
@@ -71,37 +71,9 @@ internal interface NotificationAndLiveUpdateHost {
     fun persistPrivacyConsented()
     fun updatePushRuntimeSnapshot(snapshot: PushRuntimeSnapshot)
     fun attachPushRuntimeBridge(
-        onRegistrationId: (String) -> Unit,
         onDestinationOpened: (PushNotificationDestination) -> Unit,
     )
     fun handlePushDestination(dest: PushNotificationDestination)
-
-    fun claimNotificationDedup(
-        eventId: String?,
-        fallbackKey: String,
-        secondaryTurnKey: String?,
-    ): Boolean
-
-    fun dismissLiveUpdates(keepForegroundNotification: Boolean, hasActiveTerminal: Boolean)
-    fun updateLiveUpdatesMulti(
-        state: LiveUpdateMultiState,
-        keepForegroundNotification: Boolean,
-        hasActiveTerminal: Boolean,
-    )
-    fun notifySessionEvent(
-        deviceId: String,
-        deviceName: String,
-        deviceColor: String?,
-        sessionId: String,
-        agentId: String?,
-        agentName: String?,
-        encrypted: Boolean,
-        kind: LocalSessionNotificationKind,
-        rawTitle: String,
-        interactionId: String?,
-        interactionTitle: String?,
-        playSound: Boolean,
-    )
 
     suspend fun onPushRegistrationIdReceived(regId: String)
     suspend fun syncPushRegistration(

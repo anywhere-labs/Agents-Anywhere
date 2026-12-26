@@ -3,7 +3,6 @@ import Foundation
 import MeshCall
 import Observation
 import SwiftUI
-import UserNotifications
 
 extension ListDevicesResponseDeviceRecord: @retroactive Identifiable {}
 extension ProjectsListResponseProjectRecord: @retroactive Identifiable {}
@@ -268,6 +267,7 @@ final class AppModel {
     @ObservationIgnored let appRuntime: any AppRuntimeService
     @ObservationIgnored let lanDiscovery: any LanDiscoveryService
     @ObservationIgnored let cacheStorage: any CacheStorageService
+    @ObservationIgnored let notificationService: any NotificationService
     @ObservationIgnored var interruptTracker: SessionInterruptTracker
     @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
     @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
@@ -628,7 +628,8 @@ final class AppModel {
         kvStorage: (any KvStorageService)? = nil,
         appRuntime: (any AppRuntimeService)? = nil,
         lanDiscovery: (any LanDiscoveryService)? = nil,
-        cacheStorage: (any CacheStorageService)? = nil
+        cacheStorage: (any CacheStorageService)? = nil,
+        notificationService: (any NotificationService)? = nil
     ) {
         self.secrets = secrets
         let appScope = Scope.root("app")
@@ -648,6 +649,12 @@ final class AppModel {
         }()
         let activeLanDiscovery: any LanDiscoveryService = lanDiscovery ?? IOSLanDiscoveryService()
         let activeCacheStorage: any CacheStorageService = cacheStorage ?? FileCacheStorageService()
+        let notificationDedup = SharedNotificationEventDedup(clock: clock)
+        let activeNotificationService: any NotificationService = notificationService ?? {
+            let driver = IOSNotificationService(eventDedup: notificationDedup)
+            _ = appScope.effect { driver.close() }
+            return driver
+        }()
         _ = try? mountPeripheralServices(
             appScope,
             http: httpService,
@@ -656,7 +663,8 @@ final class AppModel {
             kvStorage: activeKvStorage,
             appRuntime: activeAppRuntime,
             lanDiscovery: activeLanDiscovery,
-            cacheStorage: activeCacheStorage
+            cacheStorage: activeCacheStorage,
+            notification: activeNotificationService
         )
         let localConfigService = try! LocalConfigService(
             storage: activeKvStorage,
@@ -686,7 +694,6 @@ final class AppModel {
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let notificationDedup = SharedNotificationEventDedup(clock: clock)
         let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
         let telemetry = Self.makeTelemetryReporter(ownerScope: appScope, auth: auth, config: localConfigService, clock: clock)
         let currentVersion = Self.currentAppVersion
@@ -717,6 +724,7 @@ final class AppModel {
         self.appRuntime = activeAppRuntime
         self.lanDiscovery = activeLanDiscovery
         self.cacheStorage = activeCacheStorage
+        self.notificationService = activeNotificationService
         self.isAppInForeground = activeAppRuntime.snapshot.isForeground
         self.interruptTracker = SessionInterruptTracker(clock: clock)
         self.subscriptionUsageStore = SubscriptionUsageStore(ownerScope: appScope, clock: clock)
@@ -768,6 +776,14 @@ final class AppModel {
         self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
         let weakBox = WeakAppModelBox(self)
+        if let iosNotificationDriver = activeNotificationService as? IOSNotificationService {
+            iosNotificationDriver.attachLiveActivity(liveActivity) {
+                weakBox.value?.performLiveActivityCoordinatorSync(explicitInteractionAlerts: $0.explicitInteractionAlerts)
+            }
+        }
+        _ = activeNotificationService.watchPushToken(scope: appScope) { update in
+            _ = try? appScope.launchMainActor { await weakBox.value?.handlePushTokenUpdate(update) }
+        }
         localConfigService.watchGroup(IOSConfigKeys.chromePrefWatchKeys, scope: appScope) { _ in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { weakBox.value?.broadcastChromePrefs() }

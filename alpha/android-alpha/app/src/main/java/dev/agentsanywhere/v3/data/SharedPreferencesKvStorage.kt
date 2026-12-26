@@ -16,6 +16,7 @@ import dev.agentsanywhere.v3.core.services.KvValue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -73,7 +74,9 @@ public class SharedPreferencesKvStorage(
 
     override suspend fun flush(namespace: String?) {
         withContext(ioDispatcher) {
-            prefs.edit().commit()
+            if (!prefs.edit().commit()) {
+                throw IOException("SharedPreferences.Editor.commit() returned false")
+            }
         }
     }
 

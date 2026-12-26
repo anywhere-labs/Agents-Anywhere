@@ -313,6 +313,7 @@ public class LocalConfigService(
 
     private suspend fun flushInternal(): Boolean = flushMutex.withLock {
         var hadFailures = false
+        val writtenOpsAwaitingFlush = ArrayList<PendingOp>()
         while (true) {
             val batch: List<PendingOp> = synchronized(lock) {
                 if (pendingOps.isEmpty()) emptyList() else ArrayList(pendingOps).also { pendingOps.clear() }
@@ -336,8 +337,12 @@ public class LocalConfigService(
                         is PendingOp.Set -> storage.set(op.namespace, op.key, op.value)
                         is PendingOp.Remove -> storage.remove(op.namespace, op.key)
                     }
+                    writtenOpsAwaitingFlush.add(op)
                 } catch (err: CancellationException) {
-                    val remaining = ArrayList<PendingOp>(failedOpsToRequeue.size + (batch.size - idx))
+                    val remaining = ArrayList<PendingOp>(
+                        writtenOpsAwaitingFlush.size + failedOpsToRequeue.size + (batch.size - idx),
+                    )
+                    remaining.addAll(writtenOpsAwaitingFlush)
                     remaining.addAll(failedOpsToRequeue)
                     for (j in idx until batch.size) remaining.add(batch[j])
                     requeueFailedOps(remaining)
@@ -357,9 +362,15 @@ public class LocalConfigService(
         try {
             storage.flush(null)
         } catch (err: CancellationException) {
+            if (writtenOpsAwaitingFlush.isNotEmpty()) {
+                requeueFailedOps(writtenOpsAwaitingFlush)
+            }
             throw err
         } catch (err: Throwable) {
             hadFailures = true
+            if (writtenOpsAwaitingFlush.isNotEmpty()) {
+                requeueFailedOps(writtenOpsAwaitingFlush)
+            }
             onError?.invoke(err, "LocalConfigService.storage.flush")
         }
         hadFailures
@@ -367,6 +378,13 @@ public class LocalConfigService(
 
     private fun requeueFailedOps(failedOps: List<PendingOp>) {
         if (failedOps.isEmpty()) return
+        // Deduplicate within failedOps keeping the latest op per (namespace, key).
+        val deduped = LinkedHashMap<Pair<String, String>, PendingOp>(failedOps.size)
+        for (op in failedOps) {
+            val token = op.namespace to op.key
+            deduped.remove(token)
+            deduped[token] = op
+        }
         synchronized(lock) {
             val existingKeys = HashSet<Pair<String, String>>(pendingOps.size)
             for (op in pendingOps) {
@@ -374,8 +392,8 @@ public class LocalConfigService(
             }
             val dataOps = ArrayList<PendingOp>()
             val versionOps = ArrayList<PendingOp>()
-            for (op in failedOps) {
-                if ((op.namespace to op.key) in existingKeys) continue
+            for ((token, op) in deduped) {
+                if (token in existingKeys) continue
                 if (op.key == SCHEMA_VERSION_KEY) {
                     versionOps.add(op)
                 } else {
