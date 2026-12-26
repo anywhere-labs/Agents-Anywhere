@@ -7,7 +7,7 @@
 
 > **小提示**：大多数个人用户可以直接使用官方云端服务（[v3.agents-anywhere.com](https://v3.agents-anywhere.com)），无需自建与运维服务器；如需私有化部署到内网或自有云主机，推荐使用下方的 **AI 助手辅助部署** 或按分步指南完成。
 >
-> 历史 v2 Docker 编排文件已归档至 [`_deprecated/v2/docker/`](../_deprecated/v2/docker/)。本地开发测试用数据库 [`docker/docker-compose.local.yml`](docker-compose.local.yml) 保留于此目录供 `server-v3` 开发与测试使用。
+> 历史 v2.x Docker 编排文件与早期原型代码已归档至 Git 标签 `archive/deprecated-final`。本地开发测试用数据库 [`docker/docker-compose.local.yml`](docker-compose.local.yml) 保留于此目录供 `server-v3` 开发与测试使用。
 <!-- /aa:block -->
 
 <!-- aa:block id="docker-readme.ai-prompt" -->

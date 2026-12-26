@@ -1,4 +1,0 @@
-- insert:
-    - id: agents-anywhere-bridge-next
-      name: '@agents-anywhere/dsh-bridge-next'
-      config: {}

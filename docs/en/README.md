@@ -58,5 +58,5 @@ Every managed bilingual Markdown file registered in [`docs/blocks.config.json`](
   node scripts/docs-blocks.mjs lock [block_id ...]  # Sign off proofread blocks into docs/blocks.lock.json
   ```
 
-> **Archive boundary**: Legacy v2.x source and docs live in [`_deprecated/v2/`](../../_deprecated/v2/); superseded early v3 design proposals live in [`docs/_deprecated/v3/`](../_deprecated/v3/). Active docs must not link into archived proposals as current truth.
+> **Archive boundary**: Legacy v2.x and early prototype code is archived under Git tag `archive/deprecated-final`; superseded early v3 design proposals live in [`docs/_deprecated/v3/`](../_deprecated/v3/). Active docs must not link into archived proposals as current truth.
 <!-- /aa:block -->

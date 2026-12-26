@@ -7,7 +7,7 @@ This guide walks through deploying a complete **Agents Anywhere v3** stack on yo
 
 > **Note**: Most individual users can sign in directly to our hosted service ([v3.agents-anywhere.com](https://v3.agents-anywhere.com)) without operating a server. For private or on-premises hosting, use the **AI assistant deployment prompt** below or follow the step-by-step instructions.
 >
-> Legacy v2 Compose templates are archived under [`_deprecated/v2/docker/`](../_deprecated/v2/docker/). [`docker/docker-compose.local.yml`](docker-compose.local.yml) stays here for local `server-v3` development and `pytest`.
+> Legacy v2.x Compose templates and early prototype code are archived under Git tag `archive/deprecated-final`. [`docker/docker-compose.local.yml`](docker-compose.local.yml) stays here for local `server-v3` development and `pytest`.
 <!-- /aa:block -->
 
 <!-- aa:block id="docker-readme.ai-prompt" -->

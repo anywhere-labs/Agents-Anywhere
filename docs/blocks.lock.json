@@ -341,12 +341,12 @@
       "zh-CN": {
         "file": "docker/README.md",
         "line": 1,
-        "sha256": "2c242c75722ac2ff"
+        "sha256": "1c27735a0905bf8e"
       },
       "en": {
         "file": "docker/README.en.md",
         "line": 1,
-        "sha256": "ed1430aac19ae013"
+        "sha256": "55d5fd916f9cd082"
       }
     },
     "docker-readme.manual-steps": {
@@ -389,12 +389,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 39,
-        "sha256": "3178398fea6c7f80"
+        "sha256": "75213209005531e8"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 39,
-        "sha256": "2418d805c20966d6"
+        "sha256": "291bb383eb380b77"
       }
     },
     "docs-index.header": {
@@ -689,12 +689,12 @@
       "zh-CN": {
         "file": "README.md",
         "line": 107,
-        "sha256": "7b83693bd80d4749"
+        "sha256": "1be2904a77caff8f"
       },
       "en": {
         "file": "README.en.md",
         "line": 107,
-        "sha256": "b7b0e505e0d87405"
+        "sha256": "68ebc956ed8a784a"
       }
     },
     "readme.hero": {

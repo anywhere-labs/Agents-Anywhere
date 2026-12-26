@@ -36,8 +36,8 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 
 不在当前主线上开发的目录：
 
-- `_deprecated/`（含 `_deprecated/v2/` 全部历史 v2 源码、脚本、契约、文档及旧版 `dsh-bridge*`，以及早期旧 v3 原型）：历史归档与参考代码，**不参与构建或 CI，禁止从中导入或在原处修改**。
-- `_reference/` 以及各子项目内 `_deprecated/`：历史参考代码，不参与构建。
+- 历史 v2.x 与早期原型代码（原根目录 `_deprecated/`，含 v2 源码、脚本、契约、文档及旧版 `dsh-bridge*`）已归档至 Git 标签 `archive/deprecated-final`，不参与构建或 CI。
+- `_reference/` 以及 `docs/_deprecated/`：历史参考与已被现行实现取代的早期设计提案，不参与构建。
 - `docs/` 中名字带 `proposal`、`plan`、`target`、`gap` 的文档：描述特定阶段的设计或状态，动手前要与当前源码和契约核对。
 
 ## 开发与验证

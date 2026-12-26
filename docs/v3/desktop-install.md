@@ -7,7 +7,7 @@
 - **主路径（v3 专属）**：`<OS user home>/.agents-anywhere/desktop-v3.json`
   - 始终基于操作系统用户主目录（Node 使用 `os.userInfo().homedir`），不随 `AA_CONNECTOR_DATA_DIR` 改变，确保外部集成方始终可在固定位置只读发现。
   - 目录权限 `0700`，文件权限 `0600`，使用临时文件 + `fsync` + 原子 `rename` 写入，并经短期文件锁（`<file>.lock.json`）串行化并发写入。
-- **兼容路径**：`desktop-v3` 启动时仍同步更新 `<OS user home>/.agents-anywhere/connector-runtime.json` 的 `desktop` 字段（历史 v2 格式见 `_deprecated/v2/contracts/local-machine/2.0/README.md`），保持对现有只读消费者与旧版插件的向后兼容。
+- **兼容路径**：`desktop-v3` 启动时仍同步更新 `<OS user home>/.agents-anywhere/connector-runtime.json` 的 `desktop` 字段（历史 v2 格式已归档至 Git 标签 `archive/deprecated-final`），保持对现有只读消费者与旧版插件的向后兼容。
 
 ## Schema（`v: 1`）
 

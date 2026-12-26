@@ -18,4 +18,4 @@ node scripts/docs-blocks.mjs review --stale  # 仅输出发生变更/待校对�
 node scripts/docs-blocks.mjs lock            # 校对完成后更新 docs/blocks.lock.json
 ```
 
-> 历史 v2.x 源码与文档归档于 [`_deprecated/v2/`](../_deprecated/v2/)；已被现行实现取代的早期 v3 提案归档于 [`docs/_deprecated/v3/`](_deprecated/v3/)，均不参与构建与 CI。
+> 历史 v2.x 与早期原型代码已归档至 Git 标签 `archive/deprecated-final`；已被现行实现取代的早期 v3 提案归档于 [`docs/_deprecated/v3/`](_deprecated/v3/)，均不参与构建与 CI。

@@ -63,7 +63,7 @@ uv run alembic upgrade head
 
 ## 6. 历史 v2 部署与旧版客户端升级说明
 
-v2 代码、Docker 模板与迁移脚本已归档至 [`_deprecated/v2/`](../_deprecated/v2/)，不再接收新功能或常规维护。仍在使用 v2 的自托管实例建议按 [Docker 部署指南](../docker/README.md) 独立部署全新的 v3 实例并切换客户端接入（v2 与 v3 之间不做历史 Timeline 数据库原地转换，工作电脑上的本地 Agent 历史对话会在接入 v3 后由 `connector-v3` 自动扫描发现）。
+历史 v2.x 与早期原型代码（含旧版 Docker 模板与迁移脚本）已归档至 Git 标签 `archive/deprecated-final`，不再接收新功能或常规维护。仍在使用 v2 的自托管实例建议按 [Docker 部署指南](../docker/README.md) 独立部署全新的 v3 实例并切换客户端接入（v2 与 v3 之间不做历史 Timeline 数据库原地转换，工作电脑上的本地 Agent 历史对话会在接入 v3 后由 `connector-v3` 自动扫描发现）。
 
 ### 从 v2 桌面端 / 手机端升级到 3.0 常见问题
 

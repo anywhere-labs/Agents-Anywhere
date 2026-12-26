@@ -139,7 +139,7 @@ anywhere-cli serve          # Connect this host to your workbench; see connector
 - **Linux / headless servers**: Node.js ≥ 22.5; install with `npm install -g anywhere-cli` and connect via `anywhere-cli serve`.
 - **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; install the latest 3.0 release via **TestFlight** (the App Store listing is still legacy v2 and cannot pair with 3.0).
 - **Android**: Native Jetpack Compose app for phones, tablets, and foldables (Android 10+ / API 29+), with in-app update checking and verified direct-APK upgrades.
-- **Release tracks & v2 archive**: `main` tracks v3; the latest stable release is [v3.0.0](docs/releases/3.0.0.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x source and docs have been archived under `_deprecated/v2/`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
+- **Release tracks & v2 archive**: `main` tracks v3; the latest stable release is [v3.0.0](docs/releases/3.0.0.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x and early prototype code has been archived to Git tag `archive/deprecated-final`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
 
 </details>
 <!-- /aa:block -->

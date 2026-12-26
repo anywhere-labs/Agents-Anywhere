@@ -58,5 +58,5 @@
   node scripts/docs-blocks.mjs lock [block_id ...]  # 完成双语校对后签收更新 blocks.lock.json
   ```
 
-> **历史归档边界**：v2.x 源码与文档归档在 [`_deprecated/v2/`](../../_deprecated/v2/)；早期已被当前实现取代的 v3 设计提案归档在 [`docs/_deprecated/v3/`](../_deprecated/v3/)。活跃文档禁止引用归档路径作为现行契约。
+> **历史归档边界**：历史 v2.x 与早期原型代码已归档至 Git 标签 `archive/deprecated-final`；早期已被当前实现取代的 v3 设计提案归档在 [`docs/_deprecated/v3/`](../_deprecated/v3/)。活跃文档禁止引用归档路径作为现行契约。
 <!-- /aa:block -->

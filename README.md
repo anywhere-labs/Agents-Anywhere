@@ -139,7 +139,7 @@ anywhere-cli serve          # 将当前主机接入工作台；详见 connector-
 - **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli` 后执行 `anywhere-cli serve` 接入设备。
 - **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；3.0 最新版当前请通过 **TestFlight** 安装（App Store 仍为旧版 v2，暂不支持连接 3.0）。
 - **Android**：原生 Jetpack Compose 客户端，适配手机、平板与折叠屏（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
-- **版本说明与历史归档**：当前 `main` 为 v3 主线，最新正式版为 [v3.0.0](docs/releases/3.0.0.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。历史 v2.x 代码与文档已归档至 `_deprecated/v2/`；如需查阅历史 v2.x 发布说明，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
+- **版本说明与历史归档**：当前 `main` 为 v3 主线，最新正式版为 [v3.0.0](docs/releases/3.0.0.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。历史 v2.x 与早期原型代码已归档至 Git 标签 `archive/deprecated-final`；如需查阅历史 v2.x 发布说明，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
 
 </details>
 <!-- /aa:block -->
