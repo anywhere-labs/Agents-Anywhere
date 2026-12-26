@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.topology
+package dev.agentsanywhere.v3.core.topology
 
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
@@ -15,7 +15,7 @@ import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
  * from delivering late `onDirectLanConnected` / `onDirectLanFailed` callbacks into a freshly
  * re-entered workspace's new `accountScope`.
  */
-internal class ScopedLanDeviceRouteResolver(
+public class ScopedLanDeviceRouteResolver(
     private val boundAccountScope: Scope,
     private val resolveRoute: (String) -> LanDeviceRoute?,
     private val currentPeerScope: (String) -> Scope?,

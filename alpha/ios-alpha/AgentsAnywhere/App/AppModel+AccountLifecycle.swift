@@ -43,7 +43,6 @@ extension AppModel {
         let epochAdvanced = snapshot.accountEpoch > lastHandledLifecycleEpoch
         if epochAdvanced {
             lastHandledLifecycleEpoch = snapshot.accountEpoch
-            lanPeerScopes.disposeAll()
             authSessionEpoch &+= 1
         }
         self.accountLifecycle = snapshot
@@ -301,13 +300,7 @@ extension AppModel {
         self.serverWebOrigin = nil
         localConfigService.remove(ClientConfigKeys.connectionWebOrigin)
         self.localSharedDeviceColors = [:]
-        self.cloudDevices = []
-        self.cloudRelayedPeersByHost = [:]
-        self.lanDirectPresence = [:]
-        self.lanDirectStatus = [:]
-        self.lanRelayedPeersByHost = [:]
-        self.lanRelayedPeers = [:]
-        self.devices = []
+        _ = kernel.lanTopology.resetForScopeRotation()
         self.remoteSharedDeviceColors = [:]
         self.merger = SessionMerger()
         self.mergedSessions = []

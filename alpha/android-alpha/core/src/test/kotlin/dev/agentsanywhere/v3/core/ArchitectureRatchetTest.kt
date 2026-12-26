@@ -19,7 +19,7 @@ class ArchitectureRatchetTest {
         private const val NEW_FILE_MAX_LINES = 1000
 
         private val LEGACY_CEILINGS: Map<String, Int> = mapOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1790,
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1775,
             "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt" to 2320,
             "app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt" to 2280,
             "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt" to 2120,
@@ -808,11 +808,27 @@ class ArchitectureRatchetTest {
     fun appKernelAssemblyBoundaryHolds() {
         val androidRoot = resolveAndroidRoot()
         val kernelRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt"
+        val lanEngineRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/topology/LanTopologyEngine.kt"
         val appStateRel = "app/src/main/java/dev/agentsanywhere/v3/AppState.kt"
         val kernelFile = File(androidRoot, kernelRel)
+        val lanEngineFile = File(androidRoot, lanEngineRel)
         val appStateFile = File(androidRoot, appStateRel)
         assertTrue(kernelFile.isFile, "Gate 5 requires pure Core AppKernel at $kernelRel")
+        assertTrue(lanEngineFile.isFile, "Gate 5 (Wave C-2) requires pure Core LanTopologyEngine at $lanEngineRel")
         assertTrue(appStateFile.isFile, "Expected AppState.kt at $appStateRel")
+
+        val retiredLegacyLanFiles = listOf(
+            "app/src/main/java/dev/agentsanywhere/v3/topology/LanTopologyHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/topology/AppStateLanTopologyHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/topology/LanTopologyController.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/topology/ScopedLanDeviceRouteResolver.kt",
+        )
+        for (retired in retiredLegacyLanFiles) {
+            assertTrue(
+                !File(androidRoot, retired).exists(),
+                "Gate 5 (Wave C-2): retired shell LAN file must not reappear: $retired",
+            )
+        }
 
         val sourceRoots = listOf("app/src/main", "core/src/main", "ui-kit/src/main")
             .map { File(androidRoot, it) }
@@ -827,14 +843,19 @@ class ArchitectureRatchetTest {
         val mountCallRegex = Regex("""\b(?:mountPeripheralServices|mountCoreDomainServices)\s*\(""")
         val mountDeclRegex = Regex("""\bfun\s+(?:mountPeripheralServices|mountCoreDomainServices)\s*\(""")
         val forbiddenShellDomainInstantiationRegex = Regex(
-            """\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|WorkspaceSyncService|ConversationSyncService)\s*\(""",
+            """\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncService|ConversationSyncService)\s*\(""",
+        )
+        val forbiddenRetiredShellLanDeclRegex = Regex(
+            """\b(?:class|interface)\s+(?:LanTopologyController|LanTopologyHost|AppStateLanTopologyHost)\b""",
         )
 
         val violations = mutableListOf<String>()
         var observedKernelPeripheralsMount = false
         var observedKernelDomainsMount = false
+        var observedKernelLanTopologyMount = false
         var observedAppStateKernelConstruction = false
         var observedHostBindAccountResources = false
+        var observedLanTopologyWatch = false
 
         for (file in allProdFiles) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
@@ -842,6 +863,9 @@ class ArchitectureRatchetTest {
             if (rel == kernelRel) {
                 if (stripped.contains("mountPeripheralServices(")) observedKernelPeripheralsMount = true
                 if (stripped.contains("mountCoreDomainServices(")) observedKernelDomainsMount = true
+                if (stripped.contains("val lanTopology: LanTopologyEngine") && stripped.contains("LanTopologyEngine(")) {
+                    observedKernelLanTopologyMount = true
+                }
                 continue
             }
             if (rel == appStateRel && stripped.contains("AppKernel(")) {
@@ -852,21 +876,29 @@ class ArchitectureRatchetTest {
             ) {
                 observedHostBindAccountResources = true
             }
+            if (rel.startsWith("app/src/main/") && stripped.contains("kernel.lanTopology.watch(")) {
+                observedLanTopologyWatch = true
+            }
 
             // Remove function declarations so helper files defining `fun mountPeripheralServices(` don't false-positive.
             val withoutMountDecls = stripped.replace(mountDeclRegex, "")
             if (mountCallRegex.containsMatchIn(withoutMountDecls)) {
                 violations += "$rel: forbidden direct mountPeripheralServices/mountCoreDomainServices call — AppKernel.kt is the sole production assembly root"
             }
-            if (rel.startsWith("app/src/main/") && forbiddenShellDomainInstantiationRegex.containsMatchIn(stripped)) {
-                violations += "$rel: forbidden direct Core domain/service assembly inside :app shell — delegate to AppKernel"
+            if (rel.startsWith("app/src/main/")) {
+                if (forbiddenShellDomainInstantiationRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden direct Core domain/service assembly inside :app shell — delegate to AppKernel"
+                }
+                if (forbiddenRetiredShellLanDeclRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden reintroduction of retired shell LAN controller/host — use AppKernel.lanTopology"
+                }
             }
         }
 
         val appStateCeiling = LEGACY_CEILINGS.getValue(appStateRel)
         assertTrue(
-            appStateCeiling < 1798,
-            "Gate 5 requires AppState.kt ceiling ($appStateCeiling) strictly below pre-Wave-C baseline 1798",
+            appStateCeiling <= 1775,
+            "Gate 5 (Wave C-2) requires AppState.kt ceiling ($appStateCeiling) <= 1775 (down from 1798 -> 1790)",
         )
         val appStateLines = appStateFile.useLines { it.count() }
         if (appStateLines > appStateCeiling) {
@@ -874,8 +906,8 @@ class ArchitectureRatchetTest {
         }
 
         assertTrue(
-            observedKernelPeripheralsMount && observedKernelDomainsMount,
-            "Gate 5 must observe AppKernel.kt calling mountPeripheralServices(...) and mountCoreDomainServices(...) (non-vacuous check)",
+            observedKernelPeripheralsMount && observedKernelDomainsMount && observedKernelLanTopologyMount,
+            "Gate 5 must observe AppKernel.kt mounting peripherals, core domains, and lanTopology: LanTopologyEngine (non-vacuous check)",
         )
         assertTrue(
             observedAppStateKernelConstruction,
@@ -884,6 +916,10 @@ class ArchitectureRatchetTest {
         assertTrue(
             observedHostBindAccountResources,
             "Gate 5 must observe AppStateAccountLifecycleHost.kt calling kernel.bindAccountResources(...) (non-vacuous check)",
+        )
+        assertTrue(
+            observedLanTopologyWatch,
+            "Gate 5 (Wave C-2) must observe Android shell subscribing to kernel.lanTopology.watch(...) (non-vacuous check)",
         )
         assertTrue(
             violations.isEmpty(),

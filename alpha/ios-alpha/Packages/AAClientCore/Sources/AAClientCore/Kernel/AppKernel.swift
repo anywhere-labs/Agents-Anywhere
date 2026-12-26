@@ -56,6 +56,10 @@ public struct AppKernelDrivers: Sendable {
     public let configMigrations: [ConfigMigration]
     public let onScopeError: (@Sendable (any Error, String) -> Void)?
     public let onConfigError: (@Sendable (any Error, String) -> Void)?
+    public let lanOpenPeerTunnel: LanTopologyEngine.OpenPeerTunnelHandler?
+    public let lanFetchJumpPeers: LanTopologyEngine.FetchLanJumpPeersHandler?
+    public let lanDisplayNameResolver: (@Sendable (String) -> String?)?
+    public let lanIsSuspendedProvider: (@Sendable () -> Bool)?
 
     public init(
         http: any HttpService,
@@ -73,7 +77,11 @@ public struct AppKernelDrivers: Sendable {
         eventDedup: SharedNotificationEventDedup? = nil,
         configMigrations: [ConfigMigration] = ClientConfigMigrations.standardV0ToV1(platform: "ios"),
         onScopeError: (@Sendable (any Error, String) -> Void)? = nil,
-        onConfigError: (@Sendable (any Error, String) -> Void)? = nil
+        onConfigError: (@Sendable (any Error, String) -> Void)? = nil,
+        lanOpenPeerTunnel: LanTopologyEngine.OpenPeerTunnelHandler? = nil,
+        lanFetchJumpPeers: LanTopologyEngine.FetchLanJumpPeersHandler? = nil,
+        lanDisplayNameResolver: (@Sendable (String) -> String?)? = nil,
+        lanIsSuspendedProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.http = http
         self.lanHttp = lanHttp ?? http
@@ -91,6 +99,10 @@ public struct AppKernelDrivers: Sendable {
         self.configMigrations = configMigrations
         self.onScopeError = onScopeError
         self.onConfigError = onConfigError
+        self.lanOpenPeerTunnel = lanOpenPeerTunnel
+        self.lanFetchJumpPeers = lanFetchJumpPeers
+        self.lanDisplayNameResolver = lanDisplayNameResolver
+        self.lanIsSuspendedProvider = lanIsSuspendedProvider
     }
 }
 
@@ -148,6 +160,9 @@ public final class AppKernel: Sendable {
 
     /// Layer 4 authoritative device topology & per-device scope owner.
     public let deviceTopology: DeviceTopologyService
+
+    /// Layer 4 pure Core LAN direct & 1-hop relay topology engine.
+    public let lanTopology: LanTopologyEngine
 
     /// Layer 4 E2EE trust & anti-downgrade evaluation service.
     public let deviceTrust: any DeviceTrustDomain
@@ -243,6 +258,19 @@ public final class AppKernel: Sendable {
             accountSession: accountSessionService
         ) { tunnelPool.deviceRPC(for: $0) }
         let trustService = DeviceTrustService(trustStore: trust)
+        let lanTopologyEngine = LanTopologyEngine(
+            appScope: rootScope,
+            accountSession: accountSessionService,
+            lanStore: lanDeviceStore,
+            deviceTrust: trustService,
+            deviceTopology: topologyService,
+            tunnels: tunnelPool,
+            clock: mountedPeripherals.clock,
+            openPeerTunnel: drivers.lanOpenPeerTunnel,
+            fetchLanJumpPeers: drivers.lanFetchJumpPeers,
+            displayNameResolver: drivers.lanDisplayNameResolver,
+            isSuspendedProvider: drivers.lanIsSuspendedProvider
+        )
         let workspaceSyncService = WorkspaceSyncService(
             appScope: rootScope,
             accountSession: accountSessionService,
@@ -286,6 +314,7 @@ public final class AppKernel: Sendable {
         self.tunnels = tunnelPool
         self.sasPairing = sasCoordinator
         self.deviceTopology = topologyService
+        self.lanTopology = lanTopologyEngine
         self.deviceTrust = trustService
         self.workspaceSync = workspaceSyncService
         self.conversationSync = conversationSyncService

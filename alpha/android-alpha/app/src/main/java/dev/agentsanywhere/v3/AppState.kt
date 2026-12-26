@@ -111,6 +111,8 @@ import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
+import dev.agentsanywhere.v3.core.topology.LanTopologyEngine
+import dev.agentsanywhere.v3.core.topology.LanTopologySnapshot
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.SasPairingCoordinator
 import dev.agentsanywhere.v3.core.security.TrustStore
@@ -149,10 +151,8 @@ import dev.agentsanywhere.v3.sync.AppStateWorkspaceSyncHost
 import dev.agentsanywhere.v3.sync.DeviceRpcActions
 import dev.agentsanywhere.v3.sync.SidebarProjectionController
 import dev.agentsanywhere.v3.sync.WorkspaceSyncController
-import dev.agentsanywhere.v3.topology.AppStateLanTopologyHost
 import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
-import dev.agentsanywhere.v3.topology.LanTopologyController
-import dev.agentsanywhere.v3.topology.ScopedLanDeviceRouteResolver
+import dev.agentsanywhere.v3.topology.LanUiActions
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.AndroidNotificationService
 import dev.agentsanywhere.v3.push.AppStateNotificationHost
@@ -222,6 +222,7 @@ class AppState(
             onScopeError = { err, ctx -> Log.w(TAG, "Scope cleanup error ($ctx): ${err.message}", err) },
             onConfigError = { err, ctx -> Log.w("AAv3Config", "LocalConfig error ($ctx): ${err.message}", err) },
             tunnelPoolFactory = ::buildAndroidTunnelPool,
+            onLanDebugLog = { msg -> Log.d(TAG, msg) },
             subscriptionUsageFetcher = { deviceId, agentId, refresh ->
                 val boundAccount = accountScope
                 val res = settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
@@ -263,6 +264,7 @@ class AppState(
         get() = kernel.tunnels
         internal set(value) { kernel.replaceTunnelPool(value) }
     val deviceTopologyService: DeviceTopologyService get() = kernel.deviceTopology
+    val lanTopologyEngine: LanTopologyEngine get() = kernel.lanTopology
     val workspaceSyncService: WorkspaceSyncDomain get() = kernel.workspaceSync
     val conversationSyncService: ConversationSyncDomain get() = kernel.conversationSync
     val coreDomains: MountedCoreDomains get() = kernel.domains
@@ -289,7 +291,7 @@ class AppState(
     private val settingsPreferences = SettingsPreferencesCoordinator(this, ioDispatcher)
     private val accountLifecycleCoordinator = AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
 
-    internal val lanTopology: LanTopologyController = LanTopologyController(AppStateLanTopologyHost(this))
+    private val lanUiActions: LanUiActions = LanUiActions(this)
     private val deviceTopology: DeviceTopologyCoordinator = DeviceTopologyCoordinator(this, ioDispatcher)
     private val deviceTrust: DeviceTrustAndShareController = DeviceTrustAndShareController(
         host = AppStateDeviceTrustHost(this),
@@ -343,29 +345,7 @@ class AppState(
         ownerScope = req.ownerScope,
         ioDispatcher = req.ioDispatcher,
         userDisplayNameProvider = req.userDisplayNameProvider,
-        lanRouteResolver = ScopedLanDeviceRouteResolver(
-            boundAccountScope = req.ownerScope,
-            resolveRoute = { id -> lanTopology.resolveRoute(id) },
-            currentPeerScope = { id -> lanTopology.currentPeerScope(id) },
-            onConnected = { peerId, endpoint, latencyMs, hello, opened, expectedScope ->
-                lanTopology.handleDirectLanConnected(
-                    peerDeviceId = peerId,
-                    winningEndpoint = endpoint,
-                    latencyMs = latencyMs,
-                    hello = hello,
-                    opened = opened,
-                    expectedScope = expectedScope,
-                )
-            },
-            onFailed = { peerId, err, revoked, expectedScope ->
-                lanTopology.handleDirectLanFailed(
-                    peerDeviceId = peerId,
-                    err = err,
-                    revoked = revoked,
-                    expectedScope = expectedScope,
-                )
-            },
-        ),
+        lanRouteResolver = req.lanRouteResolver,
         lanHttpClient = req.lanHttpClient,
         lanProber = req.lanProber,
         lanMeshHttpClient = lanMeshHttpClient,
@@ -408,13 +388,14 @@ class AppState(
     val lanOnlyMode: Boolean get() = accountLifecycle.isLanMode
     val canEnterWorkspace: Boolean get() = accountLifecycle.hasActiveWorkspace
     val activeAccountScopeKey: String? get() = accountLifecycle.accountScopeKey
-    var cloudDevices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); internal set
-    var lanDirectPeers by mutableStateOf<List<LanPeerRecord>>(lanPeerStore.all()); internal set
-    var lanRuntimeById by mutableStateOf<Map<String, LanPeerRuntimeState>>(emptyMap()); internal set
-    var lanRelayedByHost by mutableStateOf<Map<String, List<LanRelayedPeerEntry>>>(emptyMap()); internal set
-    var cloudRelayedByHost by mutableStateOf<Map<String, List<LanRelayedPeerEntry>>>(emptyMap()); internal set
-    var lanRelayedPeers by mutableStateOf<List<LanRelayedPeerEntry>>(emptyList()); internal set
-    var devices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); internal set
+    internal var lanTopologySnapshot by mutableStateOf<LanTopologySnapshot>(kernel.lanTopology.snapshot)
+    val cloudDevices: List<ListDevicesResponseDeviceRecord> get() = lanTopologySnapshot.cloudDevices
+    val lanDirectPeers: List<LanPeerRecord> get() = lanTopologySnapshot.lanDirectPeers
+    val lanRuntimeById: Map<String, LanPeerRuntimeState> get() = lanTopologySnapshot.lanRuntimeById
+    val lanRelayedByHost: Map<String, List<LanRelayedPeerEntry>> get() = lanTopologySnapshot.lanRelayedByHost
+    val cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>> get() = lanTopologySnapshot.cloudRelayedByHost
+    val lanRelayedPeers: List<LanRelayedPeerEntry> get() = lanTopologySnapshot.lanRelayedPeers
+    val devices: List<ListDevicesResponseDeviceRecord> get() = lanTopologySnapshot.unifiedDevices
     var devicesLoaded by mutableStateOf(false); internal set
     var devicesError by mutableStateOf<String?>(null); internal set
     var deviceInfoById by mutableStateOf<Map<String, CachedDeviceInfoState>>(emptyMap()); internal set
@@ -597,7 +578,7 @@ class AppState(
      */
     internal fun resetTransientControllersForScopeRotation() {
         conversationRuntime.stopWatch(clearState = true)
-        lanTopology.disposeAllPeerScopes()
+        kernel.lanTopology.disposeAllPeerScopes()
         deviceTrust.onAccountScopeReset()
         workspaceSync.onAccountScopeReset()
         bridgeCoordinator.onAccountScopeReset()
@@ -621,9 +602,12 @@ class AppState(
         signedInOverride: AuthState.SignedIn? = null,
     ) = accountLifecycleCoordinator.applyDebugDemoLifecycle(scopeLabel, signedInOverride)
 
-    internal fun reconcileDeviceTopologyDomain() = deviceTopology.reconcileDeviceTopologyDomain()
+    internal fun reconcileDeviceTopologyDomain() {
+        kernel.lanTopology.recomputeUnifiedDevices()
+    }
 
-    internal fun isShadowedByCloudDevice(peer: LanPeerRecord): Boolean = lanTopology.isShadowedByCloudDevice(peer)
+    internal fun isShadowedByCloudDevice(peer: LanPeerRecord): Boolean =
+        lanTopologySnapshot.isShadowedByCloudDevice(peer)
 
     internal fun scopedDeviceClient(deviceId: String): DeviceClient = deviceTopology.scopedDeviceClient(deviceId)
 
@@ -739,6 +723,7 @@ class AppState(
     init {
         val initialPool = tunnelPool
         accountScope.effect { withContext(ioDispatcher) { initialPool.closeAll() } }
+        lanUiActions.attach(appScope)
         observeSubscriptionUsageStore()
         wireTunnelPoolRevocation()
         wireDeviceFileReader()
@@ -956,18 +941,18 @@ class AppState(
     }
 
     // ── Control Plane + LAN/VPN Direct & 1-Hop Relay + Per-Device Live `watch_sessions` ──
-    // Delegates cleanly to `LanTopologyController` (owns per-peer `lanPeerScope`s and route table).
+    // Delegates cleanly to pure Core `AppKernel.lanTopology` (`LanTopologyEngine`) & thin `LanUiActions`.
 
-    fun isLanDirectDevice(deviceId: String): Boolean = lanTopology.isLanDirectDevice(deviceId)
+    fun isLanDirectDevice(deviceId: String): Boolean = lanTopologySnapshot.isLanDirectDevice(deviceId)
 
-    fun isLanRelayedDevice(deviceId: String): Boolean = lanTopology.isLanRelayedDevice(deviceId)
+    fun isLanRelayedDevice(deviceId: String): Boolean = lanTopologySnapshot.isLanRelayedDevice(deviceId)
 
-    fun isCloudRelayedLanDevice(deviceId: String): Boolean = lanTopology.isCloudRelayedLanDevice(deviceId)
+    fun isCloudRelayedLanDevice(deviceId: String): Boolean = lanTopologySnapshot.isCloudRelayedLanDevice(deviceId)
 
-    fun isLanDevice(deviceId: String): Boolean = lanTopology.isLanDevice(deviceId)
+    fun isLanDevice(deviceId: String): Boolean = lanTopologySnapshot.isLanDevice(deviceId)
 
     /** True for direct LAN or local 1-hop LAN relayed devices (never routed through cloud servers). */
-    fun isLocalLanDevice(deviceId: String): Boolean = lanTopology.isLocalLanDevice(deviceId)
+    fun isLocalLanDevice(deviceId: String): Boolean = lanTopologySnapshot.isLocalLanDevice(deviceId)
 
     /**
      * True only for Cloud E2EE devices requiring zero-plaintext redaction.
@@ -980,59 +965,61 @@ class AppState(
             requiresTunnelE2ee = tunnelPool.requiresE2ee(deviceId),
         )
 
-    fun lanDeviceMeta(deviceId: String): LanDeviceMeta? = lanTopology.lanDeviceMeta(deviceId)
+    fun lanDeviceMeta(deviceId: String): LanDeviceMeta? = lanTopologySnapshot.lanDeviceMeta(deviceId)
 
     /** Single primary direct LAN computer in signed-out LAN-only mode (`docs/v3/lan-mode-spec.md`). */
     val primaryLanHost: LanPeerRecord?
-        get() = lanTopology.primaryLanHost
+        get() = lanTopologySnapshot.primaryLanHost
 
     fun openAddLanDeviceSheet(initialUri: String? = null, fromSignIn: Boolean = false) =
-        lanTopology.openAddLanDeviceSheet(initialUri, fromSignIn)
+        lanUiActions.openAddLanDeviceSheet(initialUri, fromSignIn)
 
-    fun closeAddLanDeviceSheet() = lanTopology.closeAddLanDeviceSheet()
+    fun closeAddLanDeviceSheet() = lanUiActions.closeAddLanDeviceSheet()
 
-    fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) = lanTopology.enterLanOnlyMode(openAddIfEmpty)
+    fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) = lanUiActions.enterLanOnlyMode(openAddIfEmpty)
 
     /** Disconnects the active single primary LAN host, clears its local connection/tunnel state, and returns to SignInScreen. */
-    fun disconnectLanAndReturnToSignIn() = lanTopology.disconnectLanAndReturnToSignIn()
+    fun disconnectLanAndReturnToSignIn() = lanUiActions.disconnectLanAndReturnToSignIn()
 
-    fun exitLanOnlyModeToSignIn() = lanTopology.disconnectLanAndReturnToSignIn()
+    fun exitLanOnlyModeToSignIn() = lanUiActions.disconnectLanAndReturnToSignIn()
 
     suspend fun completeLanPeerPaired(
         record: LanPeerRecord,
         endpoint: LanEndpoint,
         hello: LanHelloPayload,
         activateImmediately: Boolean = false,
-    ): String? = lanTopology.completeLanPeerPaired(record, endpoint, hello, activateImmediately)
+    ): String? = lanUiActions.completeLanPeerPaired(record, endpoint, hello, activateImmediately)
 
-    fun enterPairedLanWorkspace(deviceId: String? = null) = lanTopology.enterPairedLanWorkspace(deviceId)
+    fun enterPairedLanWorkspace(deviceId: String? = null) = lanUiActions.enterPairedLanWorkspace(deviceId)
 
-    fun reconnectLanPeer(deviceId: String) = lanTopology.reconnectLanPeer(deviceId)
+    fun reconnectLanPeer(deviceId: String) = kernel.lanTopology.reconnectPeer(deviceId)
 
-    fun removeLanPeer(deviceId: String) = lanTopology.removeLanPeer(deviceId)
+    fun removeLanPeer(deviceId: String) = lanUiActions.removeLanPeer(deviceId)
 
-    fun connectAllLanDirectPeers(forceRefresh: Boolean = false) = lanTopology.connectAllLanDirectPeers(forceRefresh)
+    fun connectAllLanDirectPeers(forceRefresh: Boolean = false) =
+        kernel.lanTopology.connectAllDirectPeers(forceRefresh)
 
     fun connectLanDirectPeer(peerDeviceId: String, forceRefresh: Boolean = false) =
-        lanTopology.connectLanDirectPeer(peerDeviceId, forceRefresh)
+        kernel.lanTopology.connectDirectPeer(peerDeviceId, forceRefresh)
 
     internal fun handleDirectLanFailedFromTrust(
         peerDeviceId: String,
         err: Throwable,
         revoked: Boolean,
         expectedScope: Scope?,
-    ) = lanTopology.handleDirectLanFailed(peerDeviceId, err, revoked, expectedScope)
+    ) = kernel.lanTopology.handleDirectLanFailed(peerDeviceId, err, revoked, expectedScope)
 
-    suspend fun refreshLanJumpPeers(hostDeviceId: String) = lanTopology.refreshLanJumpPeers(hostDeviceId)
+    suspend fun refreshLanJumpPeers(hostDeviceId: String) =
+        lanUiActions.refreshLanJumpPeers(hostDeviceId)
 
     suspend fun refreshCloudRelayedPeers(hostDeviceId: String? = null) =
-        lanTopology.refreshCloudRelayedPeers(hostDeviceId)
+        lanUiActions.refreshCloudRelayedPeers(hostDeviceId)
 
     internal fun recomputeUnifiedDevices(notifyWebViews: Boolean) =
-        lanTopology.recomputeUnifiedDevices(notifyWebViews)
+        lanUiActions.recomputeUnifiedDevices(notifyWebViews)
 
     internal fun clearCloudLanListUnsupported(deviceId: String? = null) =
-        lanTopology.clearCloudLanListUnsupported(deviceId)
+        kernel.lanTopology.clearCloudLanListUnsupported(deviceId)
 
     internal fun notifyConversationDeviceWentOffline(deviceId: String) =
         conversationRuntime.onDeviceWentOffline(deviceId)
@@ -1765,7 +1752,7 @@ class AppState(
         workspaceSync.stopControlPlaneWatch()
         conversationRuntime.stopWatch(clearState = false)
         cancelAllDeviceWatchers()
-        lanTopology.disposeAllPeerScopes()
+        kernel.lanTopology.disposeAllPeerScopes()
     }
 
     fun applyDebugDemoScreen(screen: String?) =

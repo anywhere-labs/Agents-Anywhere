@@ -172,13 +172,14 @@ struct AppKernelIntegrationTests {
         #expect((try k.appScope.require(PeripheralKeys.cacheStorage) as AnyObject) === h.cacheStorage)
         #expect((try k.appScope.require(PeripheralKeys.notification) as AnyObject) === h.notification)
 
-        // All 6 appScope Layer 4 core domains resolve identically from appScope.
+        // All 6 appScope Layer 4 core domains + LanTopologyEngine resolve cleanly.
         #expect(try k.appScope.require(DomainKeys.accountSession) === k.accountSession)
         #expect(try k.appScope.require(DomainKeys.deviceTopology) === k.deviceTopology)
         #expect((try k.appScope.require(DomainKeys.deviceTrust) as AnyObject) === (k.deviceTrust as AnyObject))
         #expect((try k.appScope.require(DomainKeys.workspaceSync) as AnyObject) === (k.workspaceSync as AnyObject))
         #expect((try k.appScope.require(DomainKeys.conversationSync) as AnyObject) === (k.conversationSync as AnyObject))
         #expect((try k.appScope.require(DomainKeys.localConfig) as AnyObject) === k.localConfig)
+        #expect(k.lanTopology.snapshot.revision >= 1)
 
         await k.dispose()
     }
@@ -329,15 +330,18 @@ struct AppKernelIntegrationTests {
         let networkEvents = KernelTestCounter()
         let lanEvents = KernelTestCounter()
         let pushTokenEvents = KernelTestCounter()
+        let topologyEvents = KernelTestCounter()
 
         _ = h.appRuntime.watchLifecycle(scope: k.appScope) { _ in lifecycleEvents.increment() }
         _ = h.appRuntime.watchNetwork(scope: k.appScope) { _ in networkEvents.increment() }
         _ = h.lanDiscovery.startBrowse(scope: k.appScope) { _ in lanEvents.increment() }
         _ = h.notification.watchPushToken(scope: k.appScope) { _ in pushTokenEvents.increment() }
+        _ = k.lanTopology.watch(scope: k.appScope) { _ in topologyEvents.increment() }
 
         #expect(h.appRuntime.activeWatcherCount == 2)
         #expect(h.lanDiscovery.activeBrowseCount == 1)
         #expect(h.notification.activePushTokenWatcherCount == 1)
+        #expect(k.lanTopology.activeWatcherCount == 1)
 
         // Launch a long-lived child task on appScope to confirm deterministic cancellation on dispose().
         let taskStarted = KernelTestSignal()
@@ -366,12 +370,14 @@ struct AppKernelIntegrationTests {
         #expect(h.appRuntime.activeWatcherCount == 0)
         #expect(h.lanDiscovery.activeBrowseCount == 0)
         #expect(h.notification.activePushTokenWatcherCount == 0)
+        #expect(k.lanTopology.activeWatcherCount == 0)
 
         // Post-dispose mutations on all fake drivers must deliver ZERO late callbacks.
         let beforeLifecycle = lifecycleEvents.value
         let beforeNetwork = networkEvents.value
         let beforeLan = lanEvents.value
         let beforeToken = pushTokenEvents.value
+        let beforeTopology = topologyEvents.value
 
         h.appRuntime.setLifecycle(.background)
         h.appRuntime.setNetwork(.offline)
@@ -384,11 +390,13 @@ struct AppKernelIntegrationTests {
             )
         )
         h.notification.emitPushToken(PushTokenUpdate(provider: .apns, token: "late-token"))
+        _ = k.lanTopology.recomputeUnifiedDevices()
 
         #expect(lifecycleEvents.value == beforeLifecycle)
         #expect(networkEvents.value == beforeNetwork)
         #expect(lanEvents.value == beforeLan)
         #expect(pushTokenEvents.value == beforeToken)
+        #expect(topologyEvents.value == beforeTopology)
 
         // Unflushed config mutation was durably flushed to backing InMemoryKvStorage during dispose().
         #expect(

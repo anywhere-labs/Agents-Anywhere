@@ -68,11 +68,7 @@ internal class AppStateAccountLifecycleHost(
         state.sheetHasActiveTerminals = false
         LiveKeepAliveService.stop(state.app)
         state.bridgeCoordinator.cancelAllActiveStreams()
-        state.cloudDevices = emptyList()
-        state.lanDirectPeers = state.lanPeerStore.all()
-        state.lanRelayedByHost = emptyMap()
-        state.cloudRelayedByHost = emptyMap()
-        state.lanRuntimeById = emptyMap()
+        state.kernel.lanTopology.hydratePersistedPeers(takeSinglePrimary = false)
         state.devicesLoaded = false
         state.devicesError = null
         state.deviceInfoById = emptyMap()
@@ -91,7 +87,7 @@ internal class AppStateAccountLifecycleHost(
         state.manualInterrupts.clearAll()
         state.watchNotificationTracker.clearAll()
         state.notifySharedActivity = false
-        state.lanTopology.clearCloudLanListUnsupported()
+        state.kernel.lanTopology.clearCloudLanListUnsupported()
         state.trustStoreRevision += 1
         state.mergeState = SessionMerge.createState()
         state.destination = PrimaryDestination.NewSession()
@@ -108,11 +104,6 @@ internal class AppStateAccountLifecycleHost(
     override fun onEnterCloudPendingWorkspace(accountScope: Scope) {
         state.kernel.unbindAccountConfig()
         state.bridgeCoordinator.cancelAllActiveStreams()
-        state.cloudDevices = emptyList()
-        state.lanDirectPeers = emptyList()
-        state.lanRelayedByHost = emptyMap()
-        state.cloudRelayedByHost = emptyMap()
-        state.lanRuntimeById = emptyMap()
         state.devicesLoaded = false
         state.devicesError = null
         state.recomputeUnifiedDevices(notifyWebViews = false)
@@ -154,14 +145,10 @@ internal class AppStateAccountLifecycleHost(
         state.manualInterrupts.clearAll()
         state.watchNotificationTracker.clearAll()
         state.notificationCoordinator.loadLocalNotificationPreferencesForAccount(accountKey)
-        state.lanTopology.clearCloudLanListUnsupported()
+        state.kernel.lanTopology.clearCloudLanListUnsupported()
         state.trustStoreRevision += 1
         state.wireMainBridge()
 
-        state.lanDirectPeers = emptyList()
-        state.lanRelayedByHost = emptyMap()
-        state.cloudRelayedByHost = emptyMap()
-        state.lanRuntimeById = emptyMap()
         val targetScopeKey = accountKey
         val targetCache = state.cache
         val targetTrustStore = state.trustStore
@@ -183,8 +170,7 @@ internal class AppStateAccountLifecycleHost(
             state.activatedEncryptedDevices.addAll(localE2eeIds)
             state.trustStoreRevision += 1
             if (cachedDevices.isNotEmpty() && !state.devicesLoaded && state.cloudDevices.isEmpty()) {
-                state.cloudDevices = cachedDevices
-                state.recomputeUnifiedDevices(notifyWebViews = false)
+                state.kernel.lanTopology.setCloudDevices(cachedDevices)
                 state.mergeState = SessionMerge.createState(slices)
             }
         }
@@ -224,10 +210,9 @@ internal class AppStateAccountLifecycleHost(
         state.observeSubscriptionUsageStore()
         state.wireMainBridge()
 
-        state.lanDirectPeers = state.lanPeerStore.all().take(1)
+        state.kernel.lanTopology.hydratePersistedPeers(takeSinglePrimary = true)
         state.devicesLoaded = true
         state.devicesError = null
-        state.recomputeUnifiedDevices(notifyWebViews = false)
         if (state.devices.isNotEmpty()) {
             val slices = state.cache.allSessionSlices(state.devices.map { it.id })
             state.mergeState = SessionMerge.createState(slices)

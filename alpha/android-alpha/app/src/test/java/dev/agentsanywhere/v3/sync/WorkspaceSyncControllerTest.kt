@@ -40,7 +40,7 @@ import dev.agentsanywhere.v3.core.topology.CloudDeviceInput
 import dev.agentsanywhere.v3.core.topology.DeviceEffectiveRoute
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.topology.DirectLanDeviceInput
-import dev.agentsanywhere.v3.topology.ScopedLanDeviceRouteResolver
+import dev.agentsanywhere.v3.core.topology.ScopedLanDeviceRouteResolver
 import io.github.t4wefan.meshcall.CallOptions
 import io.github.t4wefan.meshcall.DuplexCall
 import io.github.t4wefan.meshcall.MeshCallRpc
@@ -264,6 +264,7 @@ class WorkspaceSyncControllerTest {
             hasColorPatch: Boolean,
             color: String?,
             endpoints: List<LanEndpoint>?,
+            relayEnabled: Boolean?,
         ): Boolean = false
 
         override fun updateTrustNameHintAsync(deviceId: String, name: String?) = Unit

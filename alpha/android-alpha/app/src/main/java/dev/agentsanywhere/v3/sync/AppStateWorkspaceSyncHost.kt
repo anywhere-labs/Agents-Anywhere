@@ -59,22 +59,12 @@ internal class AppStateWorkspaceSyncHost(
     override var devicesLoaded: Boolean
         get() = state.devicesLoaded
         set(value) { state.devicesLoaded = value }
-    override var cloudDevices: List<ListDevicesResponseDeviceRecord>
-        get() = state.cloudDevices
-        set(value) { state.cloudDevices = value }
+    override val cloudDevices: List<ListDevicesResponseDeviceRecord> get() = state.cloudDevices
     override val devices: List<ListDevicesResponseDeviceRecord> get() = state.devices
-    override var lanDirectPeers: List<LanPeerRecord>
-        get() = state.lanDirectPeers
-        set(value) { state.lanDirectPeers = value }
-    override var lanRuntimeById: Map<String, LanPeerRuntimeState>
-        get() = state.lanRuntimeById
-        set(value) { state.lanRuntimeById = value }
-    override var lanRelayedByHost: Map<String, List<LanRelayedPeerEntry>>
-        get() = state.lanRelayedByHost
-        set(value) { state.lanRelayedByHost = value }
-    override var cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>>
-        get() = state.cloudRelayedByHost
-        set(value) { state.cloudRelayedByHost = value }
+    override val lanDirectPeers: List<LanPeerRecord> get() = state.lanDirectPeers
+    override val lanRuntimeById: Map<String, LanPeerRuntimeState> get() = state.lanRuntimeById
+    override val lanRelayedByHost: Map<String, List<LanRelayedPeerEntry>> get() = state.lanRelayedByHost
+    override val cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>> get() = state.cloudRelayedByHost
     override var deviceInfoById: Map<String, CachedDeviceInfoState>
         get() = state.deviceInfoById
         set(value) { state.deviceInfoById = value }
@@ -126,20 +116,36 @@ internal class AppStateWorkspaceSyncHost(
         hasColorPatch: Boolean,
         color: String?,
         endpoints: List<LanEndpoint>?,
+        relayEnabled: Boolean?,
+    ): Boolean = state.kernel.lanTopology.updateDirectPeerAppearance(
+        peerDeviceId = peerDeviceId,
+        name = name,
+        hasColorPatch = hasColorPatch,
+        color = color,
+        endpoints = endpoints,
+        relayEnabled = relayEnabled,
+    )
+
+    override fun patchRelayedPeerAppearance(
+        peerDeviceId: String,
+        name: String?,
+        hasColorPatch: Boolean,
+        color: String?,
     ): Boolean {
-        val prevRecord = state.lanDirectPeers.firstOrNull { it.peerDeviceId == peerDeviceId }
-        val updated = state.lanPeerStore.updateAppearance(
-            peerDeviceId = peerDeviceId,
-            name = name,
-            hasColorPatch = hasColorPatch,
-            color = color,
-            endpoints = endpoints,
-        )
-        if (updated != null && updated != prevRecord) {
-            state.lanDirectPeers = state.lanPeerStore.all()
-            return true
-        }
-        return false
+        val before = state.kernel.lanTopology.snapshot.revision
+        val after = state.kernel.lanTopology.patchRelayedPeerAppearance(peerDeviceId, name, hasColorPatch, color).revision
+        return after != before
+    }
+
+    override fun patchCloudDeviceAppearance(
+        deviceId: String,
+        name: String?,
+        hasColorPatch: Boolean,
+        color: String?,
+    ): Boolean {
+        val before = state.kernel.lanTopology.snapshot.revision
+        val after = state.kernel.lanTopology.patchCloudDeviceAppearance(deviceId, name, hasColorPatch, color).revision
+        return after != before
     }
 
     override fun updateTrustNameHintAsync(deviceId: String, name: String?) =

@@ -367,17 +367,16 @@ internal class WorkspaceSyncController(
 
         if (host.isLanDirectDevice(deviceId)) {
             val remoteEndpoints = info.lanEndpoints?.map(LanEndpoint::fromGenerated)
+            val prevRelay = host.lanRuntimeById[deviceId]?.relayEnabled
             host.updateLanDirectPeerAppearance(
                 peerDeviceId = deviceId,
                 name = nextName,
                 hasColorPatch = true,
                 color = nextColor,
                 endpoints = remoteEndpoints,
+                relayEnabled = info.lanRelayEnabled,
             )
-            val prevRuntime = host.lanRuntimeById[deviceId]
-            val relayFlag = info.lanRelayEnabled
-            if (relayFlag != null && prevRuntime != null && prevRuntime.relayEnabled != relayFlag) {
-                host.lanRuntimeById = host.lanRuntimeById + (deviceId to prevRuntime.copy(relayEnabled = relayFlag))
+            if (info.lanRelayEnabled != null && prevRelay != null && prevRelay != info.lanRelayEnabled) {
                 launchOn(host.accountScope()) { host.refreshLanJumpPeers(deviceId) }
             }
             host.recomputeUnifiedDevices(notifyWebViews = true)
@@ -385,21 +384,7 @@ internal class WorkspaceSyncController(
         }
 
         if (host.isLanRelayedDevice(deviceId)) {
-            val patchedLanMap = host.lanRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(name = nextName ?: item.name, deviceColor = nextColor)
-                }
-            }
-            val patchedCloudMap = host.cloudRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(name = nextName ?: item.name, deviceColor = nextColor)
-                }
-            }
-            if (patchedLanMap != host.lanRelayedByHost || patchedCloudMap != host.cloudRelayedByHost) {
-                host.lanRelayedByHost = patchedLanMap
-                host.cloudRelayedByHost = patchedCloudMap
+            if (host.patchRelayedPeerAppearance(deviceId, nextName, hasColorPatch = true, color = nextColor)) {
                 host.recomputeUnifiedDevices(notifyWebViews = true)
             }
             return
@@ -412,9 +397,7 @@ internal class WorkspaceSyncController(
             val nameChanged = currentDev.name != resolvedName
             if (nameChanged || colorChanged) {
                 appearanceChanged = true
-                host.cloudDevices = host.cloudDevices.map { d ->
-                    if (d.id == deviceId) d.copy(name = resolvedName, color = nextColor) else d
-                }
+                host.patchCloudDeviceAppearance(deviceId, resolvedName, hasColorPatch = true, color = nextColor)
                 host.recomputeUnifiedDevices(notifyWebViews = false)
                 scheduleDevicesPersist(host.cloudDevices)
             }
@@ -529,33 +512,20 @@ internal class WorkspaceSyncController(
             )
             host.recomputeUnifiedDevices(notifyWebViews = false)
         } else if (host.isLanRelayedDevice(deviceId)) {
-            host.lanRelayedByHost = host.lanRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(
-                        name = trimmedName ?: item.name,
-                        deviceColor = if (hasColor) normalizedColor else item.deviceColor,
-                    )
-                }
-            }
-            host.cloudRelayedByHost = host.cloudRelayedByHost.mapValues { (_, list) ->
-                list.map { item ->
-                    if (item.peerDeviceId != deviceId) item
-                    else item.copy(
-                        name = trimmedName ?: item.name,
-                        deviceColor = if (hasColor) normalizedColor else item.deviceColor,
-                    )
-                }
-            }
+            host.patchRelayedPeerAppearance(
+                peerDeviceId = deviceId,
+                name = trimmedName,
+                hasColorPatch = hasColor,
+                color = normalizedColor,
+            )
             host.recomputeUnifiedDevices(notifyWebViews = false)
         } else {
-            host.cloudDevices = host.cloudDevices.map { d ->
-                if (d.id != deviceId) d
-                else d.copy(
-                    name = trimmedName ?: d.name,
-                    color = if (hasColor) normalizedColor else d.color,
-                )
-            }
+            host.patchCloudDeviceAppearance(
+                deviceId = deviceId,
+                name = trimmedName,
+                hasColorPatch = hasColor,
+                color = normalizedColor,
+            )
             host.recomputeUnifiedDevices(notifyWebViews = false)
             scheduleDevicesPersist(host.cloudDevices)
         }
