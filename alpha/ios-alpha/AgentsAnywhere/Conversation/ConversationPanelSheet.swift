@@ -66,12 +66,15 @@ struct PanelSheetRequest: Identifiable, Hashable {
 }
 
 final class ConversationPanelViewController: UIViewController {
-    private let model: AppModel
+    private let workspace: WorkspaceStore
+    private let settings: SettingsStore
+    private let conversationStore: ConversationStore
+    private let telemetry: TelemetryReporter
     private let request: PanelSheetRequest
     private let auxHost: NativeWebViewHost
     private let onReturnWarmHost: ((NativeWebViewHost) -> Void)?
     private let terminalBridge = TerminalStreamBridge()
-    private lazy var overlays = NativeOverlayCoordinator(presenter: self, model: model)
+    private lazy var overlays = NativeOverlayCoordinator(presenter: self, tunnels: workspace.kernel.tunnels)
 
     private var webView: WKWebView?
     private var activeTab: String
@@ -94,13 +97,19 @@ final class ConversationPanelViewController: UIViewController {
     static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
 
     static func makeSheetController(
-        model: AppModel,
+        workspace: WorkspaceStore,
+        settings: SettingsStore,
+        conversationStore: ConversationStore,
+        telemetry: TelemetryReporter,
         request: PanelSheetRequest,
         warmHost: NativeWebViewHost? = nil,
         onReturnWarmHost: ((NativeWebViewHost) -> Void)? = nil
     ) -> UINavigationController {
         let panelVC = ConversationPanelViewController(
-            model: model,
+            workspace: workspace,
+            settings: settings,
+            conversationStore: conversationStore,
+            telemetry: telemetry,
             request: request,
             warmHost: warmHost,
             onReturnWarmHost: onReturnWarmHost
@@ -113,12 +122,18 @@ final class ConversationPanelViewController: UIViewController {
     }
 
     init(
-        model: AppModel,
+        workspace: WorkspaceStore,
+        settings: SettingsStore,
+        conversationStore: ConversationStore,
+        telemetry: TelemetryReporter,
         request: PanelSheetRequest,
         warmHost: NativeWebViewHost? = nil,
         onReturnWarmHost: ((NativeWebViewHost) -> Void)? = nil
     ) {
-        self.model = model
+        self.workspace = workspace
+        self.settings = settings
+        self.conversationStore = conversationStore
+        self.telemetry = telemetry
         self.request = request
         self.auxHost = warmHost ?? NativeWebViewHost(opaqueBackground: true)
         self.onReturnWarmHost = onReturnWarmHost
@@ -128,11 +143,11 @@ final class ConversationPanelViewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         self.activePath = request.path.map { SidebarTree.resolveDevicePath($0, cwd: self.sessionCwd()) }
         self.auxHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(
-            tunnels: model.tunnels,
+            tunnels: workspace.kernel.tunnels,
             cwdProvider: { [weak self] in self?.sessionCwd() }
         )
-        rebindBridgeScope(under: model.accountScope)
-        model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
+        rebindBridgeScope(under: workspace.kernel.accountScope)
+        workspace.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
             guard let self, !self.isBeingDismissed else { return }
             self.rebindBridgeScope(under: nextAccount)
         }
@@ -150,8 +165,8 @@ final class ConversationPanelViewController: UIViewController {
         terminalBridge.rebind(bridgeScope: nextScope)
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
-            tunnels: model.tunnels,
-            auth: model.auth,
+            tunnels: workspace.kernel.tunnels,
+            auth: workspace.kernel.auth,
             sendToWeb: { [weak auxHost] msg in
                 auxHost?.enqueueTransportMessage(msg)
             },
@@ -175,7 +190,7 @@ final class ConversationPanelViewController: UIViewController {
     }
 
     private func sessionCwd() -> String? {
-        if let observed = model.observedConversation,
+        if let observed = conversationStore.observedConversation,
            observed.deviceID == request.deviceID,
            observed.sessionID == request.sessionID,
            let cwd = observed.session?.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -183,7 +198,7 @@ final class ConversationPanelViewController: UIViewController {
             return cwd
         }
         if let sid = request.sessionID,
-           let merged = model.mergedSessions.first(where: { $0.deviceID == request.deviceID && $0.id == sid }),
+           let merged = workspace.mergedSessions.first(where: { $0.deviceID == request.deviceID && $0.id == sid }),
            !merged.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return merged.cwd
         }
@@ -251,7 +266,8 @@ final class ConversationPanelViewController: UIViewController {
             self?.updateExtraKeysVisibility()
         }
         terminalBridge.onTerminalAttached = { [weak self] in
-            self?.model.recordTelemetryFeature(.terminal)
+            guard let self else { return }
+            self.settings.recordTelemetryFeature(.terminal, telemetry: self.telemetry)
         }
         bindAuxBridge()
 
@@ -286,7 +302,7 @@ final class ConversationPanelViewController: UIViewController {
             fallbackRevealWorkItem?.cancel()
             fallbackRevealWorkItem = nil
             loadingSpinner.stopAnimating()
-            model.removeAccountScopeObserver(owner: self)
+            workspace.removeAccountScopeObserver(owner: self)
             panelBridgeSlot.clear()
             auxHost.onMessage = nil
             auxHost.onReady = nil
@@ -329,7 +345,7 @@ final class ConversationPanelViewController: UIViewController {
     }
 
     private func sendRoute() {
-        let device = model.devices.first(where: { $0.id == request.deviceID })
+        let device = workspace.devices.first(where: { $0.id == request.deviceID })
         auxHost.send(.chromeRoute(BridgeRoute(
             kind: "panel",
             deviceID: request.deviceID,
@@ -339,8 +355,8 @@ final class ConversationPanelViewController: UIViewController {
             slotID: activeSlotID,
             terminalID: activeTerminalID,
             encrypted: device?.modeHint == "encrypted",
-            paired: device?.modeHint == "encrypted" ? model.isDevicePaired(request.deviceID) : nil,
-            me: model.currentUser?.label
+            paired: device?.modeHint == "encrypted" ? workspace.isDevicePaired(request.deviceID) : nil,
+            me: workspace.currentUser?.label
         )))
     }
 
@@ -487,7 +503,7 @@ final class ConversationPanelViewController: UIViewController {
         )))
         let lang = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true ? "en" : "zh-CN"
         auxHost.send(.chromeLocale(lang))
-        auxHost.send(.chromePrefs(model.chromePrefsPayload()))
+        auxHost.send(.chromePrefs(settings.chromePrefsPayload()))
         syncPanelHeaderCSSVariables()
     }
 
@@ -517,7 +533,8 @@ final class ConversationPanelViewController: UIViewController {
         }
 
         auxHost.onProcessTerminated = { [weak self] in
-            self?.model.recordTelemetryClientError(module: .webview, errorCode: "webview_crash")
+            guard let self else { return }
+            self.settings.recordTelemetryClientError(module: .webview, errorCode: "webview_crash", telemetry: self.telemetry)
         }
 
         auxHost.onMessage = { [weak self] message in
@@ -572,7 +589,7 @@ final class ConversationPanelViewController: UIViewController {
                 self.switchTab(tab)
 
             case .navOpenPreview(let urlString):
-                self.model.recordTelemetryFeature(.portPreview)
+                self.settings.recordTelemetryFeature(.portPreview, telemetry: self.telemetry)
                 self.overlays.presentSafari(urlString: urlString)
 
             case .navOpenLink(let urlString):
@@ -620,7 +637,7 @@ final class ConversationPanelViewController: UIViewController {
                     type: type,
                     raw: raw,
                     defaultDeviceID: self.request.deviceID,
-                    tunnels: self.model.tunnels,
+                    tunnels: self.workspace.kernel.tunnels,
                     send: { [weak self] msg in self?.auxHost.send(msg) }
                 )
 

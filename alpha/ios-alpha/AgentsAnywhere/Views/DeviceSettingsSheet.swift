@@ -6,7 +6,7 @@
 // - Level 1 (Pushed section): Native `NavigationStack` owns the slide-push transition, top-left Liquid Glass `<`
 //   Back button, interactive edge swipe-back gesture, centered section title, and top-right `[×]` close button.
 //   `通用` / `远程与加密` / `外部控制` render in the shared pre-warmed `WKWebView`; `已隐藏` renders natively in
-//   SwiftUI (`DeviceHiddenItemsView`) directly over `AppModel`'s merged projects & sessions so both standard and
+//   SwiftUI (`DeviceHiddenItemsView`) directly over `WorkspaceStore`'s merged projects & sessions so both standard and
 //   end-to-end encrypted devices can view and recover hidden projects and conversations identically to Web v3.
 
 import AAClientCore
@@ -74,7 +74,18 @@ struct DeviceSettingsRequest: Identifiable, Hashable {
 }
 
 struct DeviceSettingsSheet: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
+    let request: DeviceSettingsRequest
+
+    var body: some View {
+        DeviceSettingsSheetContent(workspace: workspace, navigation: navigation, request: request)
+    }
+}
+
+private struct DeviceSettingsSheetContent: View {
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
     let request: DeviceSettingsRequest
 
     @Environment(\.dismiss) private var dismiss
@@ -87,18 +98,19 @@ struct DeviceSettingsSheet: View {
     @State private var signingOutDevice = false
     @State private var webHost: PrewarmedSettingsWebHost
 
-    init(model: AppModel, request: DeviceSettingsRequest) {
-        self.model = model
+    init(workspace: WorkspaceStore, navigation: NavigationStore, request: DeviceSettingsRequest) {
+        self.workspace = workspace
+        self.navigation = navigation
         self.request = request
-        _webHost = State(initialValue: PrewarmedSettingsWebHost(model: model))
+        _webHost = State(initialValue: PrewarmedSettingsWebHost(workspace: workspace, navigation: navigation))
     }
 
     private var device: ListDevicesResponseDeviceRecord? {
-        model.devices.first(where: { $0.id == request.deviceID })
+        workspace.devices.first(where: { $0.id == request.deviceID })
     }
 
     private var deviceName: String {
-        model.resolveDeviceDisplayName(deviceID: request.deviceID)
+        workspace.resolveDeviceDisplayName(deviceID: request.deviceID)
     }
 
     private var isEncrypted: Bool {
@@ -110,7 +122,7 @@ struct DeviceSettingsSheet: View {
     }
 
     private var connectionKind: DeviceConnectionKind {
-        model.deviceConnectionKind(request.deviceID)
+        workspace.deviceConnectionKind(request.deviceID)
     }
 
     private var isLan: Bool {
@@ -118,7 +130,7 @@ struct DeviceSettingsSheet: View {
     }
 
     private var relayedPeer: LanRelayedDeviceMeta? {
-        model.lanRelayedPeers[request.deviceID]
+        workspace.lanRelayedPeers[request.deviceID]
     }
 
     private var sharedOwnerName: String {
@@ -155,7 +167,7 @@ struct DeviceSettingsSheet: View {
     }
 
     private var hiddenCount: Int {
-        let items = model.hiddenItems(for: request.deviceID)
+        let items = workspace.hiddenItems(for: request.deviceID)
         return items.hiddenProjects.count + items.hiddenSessions.count
     }
 
@@ -173,7 +185,7 @@ struct DeviceSettingsSheet: View {
     private func openHostLanSettings(_ hostDeviceID: String) {
         dismiss()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: hostDeviceID, initialSection: .lan)
+            navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: hostDeviceID, initialSection: .lan)
         }
     }
 
@@ -197,16 +209,16 @@ struct DeviceSettingsSheet: View {
             deviceID: request.deviceID,
             tab: section.rawValue,
             encrypted: isEncrypted,
-            paired: isEncrypted ? model.isDevicePaired(request.deviceID) : nil,
-            userID: model.currentUser?.id,
-            devices: model.devicesJsonForBridge()
+            paired: isEncrypted ? workspace.isDevicePaired(request.deviceID) : nil,
+            userID: workspace.currentUser?.id,
+            devices: workspace.devicesJsonForBridge()
         )
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             WebAlignedList {
-                if let device, model.isDeviceDowngraded(device) {
+                if let device, workspace.isDeviceDowngraded(device) {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(alignment: .top, spacing: 8) {
@@ -231,7 +243,7 @@ struct DeviceSettingsSheet: View {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 dismiss()
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                    model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                                    navigation.requestNormalModeFallbackPrompt(deviceID: device.id)
                                 }
                             }
                         }
@@ -278,8 +290,8 @@ struct DeviceSettingsSheet: View {
                         if let device {
                             DeviceStatusIconView(
                                 device: device,
-                                isPaired: model.isDevicePaired(device.id),
-                                isDowngradeProblem: model.isDeviceDowngraded(device),
+                                isPaired: workspace.isDevicePaired(device.id),
+                                isDowngradeProblem: workspace.isDeviceDowngraded(device),
                                 isLan: isLan,
                                 isCloudRelayed: connectionKind.isCloudRelayed,
                                 compactLeading: true
@@ -295,10 +307,10 @@ struct DeviceSettingsSheet: View {
                 }
 
                 if !isShared {
-                    DeviceTelemetrySettingsSection(model: model, deviceID: request.deviceID)
+                    DeviceTelemetrySettingsSection(deviceID: request.deviceID)
                 }
 
-                if !isLan && isEncrypted && model.isDevicePaired(request.deviceID) {
+                if !isLan && isEncrypted && workspace.isDevicePaired(request.deviceID) {
                     Section {
                         Button(role: .destructive) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -362,7 +374,7 @@ struct DeviceSettingsSheet: View {
             }
             .navigationDestination(for: DeviceSettingsSection.self) { section in
                 if section == .hidden {
-                    DeviceHiddenItemsView(model: model, deviceID: request.deviceID)
+                    DeviceHiddenItemsView(workspace: workspace, navigation: navigation, deviceID: request.deviceID)
                         .navigationTitle(section.title)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -372,7 +384,8 @@ struct DeviceSettingsSheet: View {
                         }
                 } else if section == .sharing {
                     DeviceShareSettingsView(
-                        model: model,
+                        workspace: workspace,
+                        navigation: navigation,
                         deviceID: request.deviceID,
                         isEncrypted: isEncrypted
                     )
@@ -385,12 +398,11 @@ struct DeviceSettingsSheet: View {
                     }
                 } else if section == .lanRelay {
                     LanRelayedConnectionSettingsView(
-                        model: model,
                         deviceID: request.deviceID,
                         onOpenJumpHost: { hostID in
                             dismiss()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                model.destination = .device(deviceID: hostID)
+                                navigation.destination = .device(deviceID: hostID)
                             }
                         },
                         onOpenHostLanSettings: { hostID in
@@ -406,7 +418,6 @@ struct DeviceSettingsSheet: View {
                     }
                 } else if section == .general && isLan {
                     LanDeviceGeneralView(
-                        model: model,
                         deviceID: request.deviceID,
                         onRemoved: { dismiss() },
                         onOpenHostLanSettings: { hostID in
@@ -422,7 +433,8 @@ struct DeviceSettingsSheet: View {
                     }
                 } else if section == .general && isShared {
                     SharedDeviceGeneralView(
-                        model: model,
+                        workspace: workspace,
+                        navigation: navigation,
                         deviceID: request.deviceID,
                         onLeftShare: { dismiss() }
                     )
@@ -456,8 +468,8 @@ struct DeviceSettingsSheet: View {
                         confirmsSignOutDevice = true
                     }
                 }
-                if let dev = device, model.isDeviceAccessible(dev) {
-                    Task { await model.refreshDeviceProjects(deviceID: request.deviceID) }
+                if let dev = device, workspace.isDeviceAccessible(dev) {
+                    Task { await workspace.refreshDeviceProjects(deviceID: request.deviceID) }
                 }
                 guard !didSeedInitialSection,
                       let initial = request.initialSection,
@@ -472,7 +484,7 @@ struct DeviceSettingsSheet: View {
             Button("取消", role: .cancel) {}
             Button("取消配对", role: .destructive) {
                 Task {
-                    await model.removeLocalDeviceTrust(request.deviceID)
+                    await workspace.removeLocalDeviceTrust(request.deviceID)
                     dismiss()
                 }
             }
@@ -489,11 +501,11 @@ struct DeviceSettingsSheet: View {
                 Task {
                     defer { signingOutDevice = false }
                     do {
-                        try await model.deleteDevice(deviceID: targetID)
-                        model.showToast("已在「\(targetName)」上登出。", tone: "success")
+                        try await workspace.deleteDevice(deviceID: targetID)
+                        navigation.showToast("已在「\(targetName)」上登出。", tone: "success")
                         dismiss()
                     } catch {
-                        model.showToast(error.localizedDescription, tone: "danger")
+                        navigation.showToast(error.localizedDescription, tone: "danger")
                     }
                 }
             }
@@ -502,9 +514,9 @@ struct DeviceSettingsSheet: View {
         }
         .onDisappear {
             webHost.teardown()
-            Task { [model, deviceID = request.deviceID] in
-                guard model.devices.contains(where: { $0.id == deviceID }) else { return }
-                await model.refreshDeviceMetadata(deviceID: deviceID)
+            Task { [workspace, deviceID = request.deviceID] in
+                guard workspace.devices.contains(where: { $0.id == deviceID }) else { return }
+                await workspace.refreshDeviceMetadata(deviceID: deviceID)
             }
         }
     }
@@ -514,7 +526,8 @@ struct DeviceSettingsSheet: View {
 
 /// 1:1 native SwiftUI counterpart to the `hidden` section of Web v3 `device-settings-dialog.tsx`.
 private struct DeviceHiddenItemsView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
     let deviceID: String
 
     @Environment(\.colorScheme) private var colorScheme
@@ -522,7 +535,7 @@ private struct DeviceHiddenItemsView: View {
     @State private var errorMessage: String?
 
     private var device: ListDevicesResponseDeviceRecord? {
-        model.devices.first(where: { $0.id == deviceID })
+        workspace.devices.first(where: { $0.id == deviceID })
     }
 
     private var deviceOnline: Bool {
@@ -531,11 +544,11 @@ private struct DeviceHiddenItemsView: View {
 
     private var deviceAccessible: Bool {
         guard let device else { return false }
-        return model.isDeviceAccessible(device)
+        return workspace.isDeviceAccessible(device)
     }
 
     private var hiddenItems: (hiddenProjects: [HiddenProjectEntry], hiddenSessions: [HiddenSessionEntry]) {
-        model.hiddenItems(for: deviceID)
+        workspace.hiddenItems(for: deviceID)
     }
 
     var body: some View {
@@ -562,7 +575,7 @@ private struct DeviceHiddenItemsView: View {
                     }
                     .padding(.vertical, 4)
                 }
-            } else if let device, model.isDeviceDowngraded(device) {
+            } else if let device, workspace.isDeviceDowngraded(device) {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
@@ -573,7 +586,7 @@ private struct DeviceHiddenItemsView: View {
                                 .foregroundStyle(AppTheme.mutedForeground(colorScheme))
                         }
                         Button("以标准保护重新连接") {
-                            model.requestNormalModeFallbackPrompt(deviceID: device.id)
+                            navigation.requestNormalModeFallbackPrompt(deviceID: device.id)
                         }
                         .font(.footnote.weight(.semibold))
                     }
@@ -651,8 +664,8 @@ private struct DeviceHiddenItemsView: View {
         }
         .task(id: deviceID) {
             guard deviceAccessible else { return }
-            async let projectsRefresh: Void = model.refreshDeviceProjects(deviceID: deviceID)
-            async let sessionsRefresh: Void = model.refreshDeviceSessionsDirect(deviceID: deviceID)
+            async let projectsRefresh: Void = workspace.refreshDeviceProjects(deviceID: deviceID)
+            async let sessionsRefresh: Void = workspace.refreshDeviceSessionsDirect(deviceID: deviceID)
             _ = await (projectsRefresh, sessionsRefresh)
         }
     }
@@ -807,11 +820,11 @@ private struct DeviceHiddenItemsView: View {
         errorMessage = nil
         defer { restoringKey = nil }
         do {
-            try await model.unhideProject(deviceID: deviceID, projectID: projectID)
-            model.showToast("已恢复显示。", tone: "success")
+            try await workspace.unhideProject(deviceID: deviceID, projectID: projectID)
+            navigation.showToast("已恢复显示。", tone: "success")
         } catch {
             errorMessage = error.localizedDescription
-            model.showToast(error.localizedDescription, tone: "error")
+            navigation.showToast(error.localizedDescription, tone: "error")
         }
     }
 
@@ -821,7 +834,7 @@ private struct DeviceHiddenItemsView: View {
         errorMessage = nil
         defer { restoringKey = nil }
         do {
-            let restoredParent = try await model.setSessionHidden(
+            let restoredParent = try await workspace.setSessionHidden(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 hidden: false
@@ -832,13 +845,13 @@ private struct DeviceHiddenItemsView: View {
                     customName: restoredParent.name,
                     homeLabel: "主目录"
                 )
-                model.showToast("已恢复显示，所属项目「\(parentName)」已同步恢复。", tone: "success")
+                navigation.showToast("已恢复显示，所属项目「\(parentName)」已同步恢复。", tone: "success")
             } else {
-                model.showToast("对话已恢复显示。", tone: "success")
+                navigation.showToast("对话已恢复显示。", tone: "success")
             }
         } catch {
             errorMessage = error.localizedDescription
-            model.showToast(error.localizedDescription, tone: "error")
+            navigation.showToast(error.localizedDescription, tone: "error")
         }
     }
 }
@@ -846,7 +859,8 @@ private struct DeviceHiddenItemsView: View {
 // MARK: - Owner Device Sharing Management (`设备设置 › 分享`)
 
 private struct DeviceShareSettingsView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
     let deviceID: String
     let isEncrypted: Bool
 
@@ -1180,7 +1194,7 @@ private struct DeviceShareSettingsView: View {
                 onCopy: { url in
                     UIPasteboard.general.string = url
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    model.showToast("已复制邀请链接。", tone: "success")
+                    navigation.showToast("已复制邀请链接。", tone: "success")
                 }
             )
             .tint(.primary)
@@ -1297,7 +1311,7 @@ private struct DeviceShareSettingsView: View {
             if !silent { loading = false }
         }
         do {
-            let res = try await model.auth.listDeviceShares(deviceID: deviceID)
+            let res = try await workspace.kernel.auth.listDeviceShares(deviceID: deviceID)
             shares = res.shares
             invites = res.invites
             loaded = true
@@ -1315,7 +1329,7 @@ private struct DeviceShareSettingsView: View {
 
         let shareTargets = shares
         let inviteTargets = invites
-        let auth = model.auth
+        let auth = workspace.kernel.auth
         let targetDeviceID = deviceID
 
         enum OpResult: Sendable {
@@ -1359,7 +1373,7 @@ private struct DeviceShareSettingsView: View {
             return nil
         }).first {
             await loadShares()
-            model.showToast(firstFailure, tone: "error")
+            navigation.showToast(firstFailure, tone: "error")
             return
         }
 
@@ -1372,9 +1386,9 @@ private struct DeviceShareSettingsView: View {
         userEnabled = false
         disableConfirmOpen = false
         if anyDeferredOffline {
-            model.showToast("已关闭共享。若设备当前离线，已配对的协作者将在设备下次上线时彻底清理。", tone: "info")
+            navigation.showToast("已关闭共享。若设备当前离线，已配对的协作者将在设备下次上线时彻底清理。", tone: "info")
         } else {
-            model.showToast("已关闭共享，并清空全部协作者与邀请链接。", tone: "success")
+            navigation.showToast("已关闭共享，并清空全部协作者与邀请链接。", tone: "success")
         }
     }
 
@@ -1383,7 +1397,7 @@ private struct DeviceShareSettingsView: View {
         creating = true
         defer { creating = false }
         do {
-            let res = try await model.auth.createDeviceShareInvite(
+            let res = try await workspace.kernel.auth.createDeviceShareInvite(
                 deviceID: deviceID,
                 request: DeviceSharingPolicy.makeReusableInviteRequest(expiresInHours: expiryHours)
             )
@@ -1391,9 +1405,9 @@ private struct DeviceShareSettingsView: View {
             invites.removeAll { $0.inviteID == res.invite.inviteID }
             invites.insert(res.invite, at: 0)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            model.showToast("已生成分享链接。", tone: "success")
+            navigation.showToast("已生成分享链接。", tone: "success")
         } catch {
-            model.showToast(error.localizedDescription, tone: "error")
+            navigation.showToast(error.localizedDescription, tone: "error")
         }
     }
 
@@ -1402,11 +1416,11 @@ private struct DeviceShareSettingsView: View {
         revokingInviteID = inviteID
         defer { revokingInviteID = nil }
         do {
-            _ = try await model.auth.revokeDeviceShareInvite(deviceID: deviceID, inviteID: inviteID)
+            _ = try await workspace.kernel.auth.revokeDeviceShareInvite(deviceID: deviceID, inviteID: inviteID)
             invites.removeAll { $0.inviteID == inviteID }
-            model.showToast("已撤销分享链接。", tone: "success")
+            navigation.showToast("已撤销分享链接。", tone: "success")
         } catch {
-            model.showToast(error.localizedDescription, tone: "error")
+            navigation.showToast(error.localizedDescription, tone: "error")
         }
     }
 
@@ -1418,16 +1432,16 @@ private struct DeviceShareSettingsView: View {
         removing = true
         defer { removing = false }
         do {
-            let res = try await model.auth.revokeDeviceShare(deviceID: deviceID, shareID: target.shareID)
+            let res = try await workspace.kernel.auth.revokeDeviceShare(deviceID: deviceID, shareID: target.shareID)
             shares.removeAll { $0.shareID == target.shareID }
             removeTarget = nil
             if isEncrypted && !res.deviceNotified {
-                model.showToast("已移除「\(displayName)」。若设备当前离线，将在设备下次上线时彻底清理对方加密配对。", tone: "info")
+                navigation.showToast("已移除「\(displayName)」。若设备当前离线，将在设备下次上线时彻底清理对方加密配对。", tone: "info")
             } else {
-                model.showToast("已移除协作者「\(displayName)」。", tone: "success")
+                navigation.showToast("已移除协作者「\(displayName)」。", tone: "success")
             }
         } catch {
-            model.showToast(error.localizedDescription, tone: "error")
+            navigation.showToast(error.localizedDescription, tone: "error")
         }
     }
 }
@@ -1435,7 +1449,8 @@ private struct DeviceShareSettingsView: View {
 // MARK: - Collaborator Shared Device General View (`设备设置 › 通用`)
 
 private struct SharedDeviceGeneralView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
     let deviceID: String
     let onLeftShare: () -> Void
 
@@ -1444,11 +1459,11 @@ private struct SharedDeviceGeneralView: View {
     @State private var leaving = false
 
     private var device: ListDevicesResponseDeviceRecord? {
-        model.devices.first(where: { $0.id == deviceID })
+        workspace.devices.first(where: { $0.id == deviceID })
     }
 
     private var deviceName: String {
-        model.resolveDeviceDisplayName(deviceID: deviceID)
+        workspace.resolveDeviceDisplayName(deviceID: deviceID)
     }
 
     private var ownerName: String {
@@ -1460,7 +1475,7 @@ private struct SharedDeviceGeneralView: View {
     }
 
     private var hasLocalColorOverride: Bool {
-        model.localSharedDeviceColor(for: deviceID) != nil
+        workspace.localSharedDeviceColor(for: deviceID) != nil
     }
 
     private static let swatchColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 8)
@@ -1506,7 +1521,7 @@ private struct SharedDeviceGeneralView: View {
                             let selected = swatch.id == activeSwatch.id
                             Button {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                model.setLocalSharedDeviceColor(swatch.id, for: deviceID)
+                                workspace.setLocalSharedDeviceColor(swatch.id, for: deviceID)
                             } label: {
                                 ZStack {
                                     Circle()
@@ -1532,7 +1547,7 @@ private struct SharedDeviceGeneralView: View {
                     if hasLocalColorOverride {
                         Button("恢复默认颜色") {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            model.setLocalSharedDeviceColor(nil, for: deviceID)
+                            workspace.setLocalSharedDeviceColor(nil, for: deviceID)
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
@@ -1594,11 +1609,11 @@ private struct SharedDeviceGeneralView: View {
         leaving = true
         defer { leaving = false }
         do {
-            try await model.leaveSharedDevice(deviceID: deviceID)
-            model.showToast("已退出「\(deviceName)」的共享。", tone: "success")
+            try await workspace.leaveSharedDevice(deviceID: deviceID)
+            navigation.showToast("已退出「\(deviceName)」的共享。", tone: "success")
             onLeftShare()
         } catch {
-            model.showToast(error.localizedDescription, tone: "error")
+            navigation.showToast(error.localizedDescription, tone: "error")
         }
     }
 

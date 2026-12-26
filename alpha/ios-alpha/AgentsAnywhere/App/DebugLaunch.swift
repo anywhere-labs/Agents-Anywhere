@@ -31,27 +31,33 @@ enum DebugLaunch {
     }
 
     /// Returns `true` if a debug launch flow handled authentication bootstrap.
-    static func apply(to model: AppModel) async -> Bool {
+    static func apply(to assembly: AppShellAssembly) async -> Bool {
+        let settings = assembly.settings
+        let navigation = assembly.navigation
+        let workspace = assembly.workspace
+
         if let rawAppearance = env["AA_DEBUG_APPEARANCE"],
            let parsed = AppAppearance(rawValue: rawAppearance) {
-            model.appearance = parsed
+            settings.appearance = parsed
         }
         if let rawPlacement = env["AA_DEBUG_NEW_COMPOSER"],
            let parsedPlacement = NewSessionComposerPlacement(rawValue: rawPlacement) {
-            model.newSessionComposerPlacement = parsedPlacement
+            settings.newSessionComposerPlacement = parsedPlacement
         }
         if let rawDetail = env["AA_DEBUG_CHAT_DETAIL"],
            let parsedDetail = ChatStepDetail(rawValue: rawDetail) {
-            model.chatDetail = parsedDetail
+            settings.chatDetail = parsedDetail
         }
         if let updateVersion = env["AA_DEBUG_UPDATE_VERSION"], !updateVersion.isEmpty {
-            model.applyDebugUpdatePreview(
+            settings.applyDebugUpdatePreview(
                 version: updateVersion,
                 openSheet: env["AA_DEBUG_OPEN_UPDATE_SHEET"] == "1"
-            )
+            ) {
+                navigation.showingUpdateSheet = true
+            }
         }
         if env["AA_DEBUG_SIGN_OUT"] == "1" {
-            await model.signOut()
+            await workspace.signOut()
             scheduleSampleNotificationIfRequested()
             return true
         }
@@ -60,8 +66,8 @@ enum DebugLaunch {
            let email = env["AA_DEBUG_EMAIL"], !email.isEmpty,
            let password = env["AA_DEBUG_PASSWORD"], !password.isEmpty {
             do {
-                try await model.signInLocal(serverURL: server, email: email, password: password)
-                applyPostAuthOptions(to: model)
+                try await workspace.signInLocal(serverURL: server, email: email, password: password)
+                applyPostAuthOptions(to: assembly)
                 return true
             } catch {
                 NSLog("[DebugLaunch] auto signInLocal failed: %@", error.localizedDescription)
@@ -71,53 +77,59 @@ enum DebugLaunch {
         return false
     }
 
-    static func applyPostAuthOptions(to model: AppModel) {
+    static func applyPostAuthOptions(to assembly: AppShellAssembly) {
+        let navigation = assembly.navigation
+        let workspace = assembly.workspace
+        let settings = assembly.settings
+
         if let route = env["AA_DEBUG_ROUTE"], !route.isEmpty {
             if route == "new" {
-                model.destination = .newSession()
+                navigation.destination = .newSession()
             } else if route == "first_chat" {
                 Task { @MainActor in
                     for _ in 0..<40 {
-                        if let first = model.visibleMergedSessions.first {
-                            model.destination = .conversation(deviceID: first.deviceID, sessionID: first.sessionID)
+                        if let first = workspace.visibleMergedSessions.first {
+                            navigation.destination = .conversation(deviceID: first.deviceID, sessionID: first.sessionID)
                             return
                         }
                         try? await Task.sleep(for: .milliseconds(250))
                     }
                 }
             } else if route == "drive" {
-                model.destination = .drive(path: "/")
+                navigation.destination = .drive(path: "/")
             } else if route == "orches" {
-                model.destination = .orches
+                navigation.destination = .orches
             } else if route.hasPrefix("device:") {
-                model.destination = .device(deviceID: String(route.dropFirst("device:".count)))
+                navigation.destination = .device(deviceID: String(route.dropFirst("device:".count)))
             } else if route.hasPrefix("chat:") {
                 let rest = String(route.dropFirst("chat:".count))
                 let parts = rest.split(separator: ":", maxSplits: 1).map(String.init)
                 if parts.count == 2 {
-                    model.destination = .conversation(deviceID: parts[0], sessionID: parts[1])
+                    navigation.destination = .conversation(deviceID: parts[0], sessionID: parts[1])
                 }
             }
         }
         if env["AA_DEBUG_OPEN_SETTINGS"] == "1" {
-            model.showingSettings = true
+            navigation.showingSettings = true
         }
         if let updateVersion = env["AA_DEBUG_UPDATE_VERSION"], !updateVersion.isEmpty {
-            model.applyDebugUpdatePreview(
+            settings.applyDebugUpdatePreview(
                 version: updateVersion,
                 openSheet: env["AA_DEBUG_OPEN_UPDATE_SHEET"] == "1"
-            )
+            ) {
+                navigation.showingUpdateSheet = true
+            }
         }
         if let devSettingsSpec = env["AA_DEBUG_OPEN_DEVICE_SETTINGS"], !devSettingsSpec.isEmpty {
             let parts = devSettingsSpec.split(separator: ":", maxSplits: 1).map(String.init)
             let section = parts.count > 1 ? DeviceSettingsSection(rawValue: parts[1]) : nil
-            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: parts[0], initialSection: section)
+            navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: parts[0], initialSection: section)
         }
         if let pairID = env["AA_DEBUG_OPEN_PAIRING"], !pairID.isEmpty {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(600))
-                if let dev = model.devices.first(where: { $0.id == pairID }) {
-                    model.pairingDeviceTarget = dev
+                if let dev = workspace.devices.first(where: { $0.id == pairID }) {
+                    navigation.pairingDeviceTarget = dev
                 }
             }
         }
@@ -167,21 +179,23 @@ enum DebugLaunch {
             }
         }
     }
-}
 
-@MainActor
-extension AppModel {
     /// Seeds in-memory-only (never written to Keychain/disk) sample LAN or cloud-account 1-hop relay
     /// devices for visual Simulator QA (`AA_DEBUG_LAN_PREVIEW=...`).
-    func seedDebugLanPreviewData(mode: String) {
+    static func seedDebugLanPreviewData(
+        mode: String,
+        workspace: WorkspaceStore,
+        navigation: NavigationStore
+    ) {
+        let kernel = workspace.kernel
         if mode == "cloud_relay_sidebar"
             || mode == "cloud_relay_device"
             || mode == "cloud_relay_settings"
             || mode == "cloud_relay_host_lan_settings" {
-            applyDebugLifecyclePreview(scopeLabel: "cloud:debug-preview")
+            workspace.applyDebugLifecyclePreview(scopeLabel: "cloud:debug-preview")
             kernel.workspaceSyncEngine.setDevicesLoaded(true, error: nil)
-            applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
-            let nowISO = clockService.nowISO8601()
+            workspace.applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
+            let nowISO = kernel.peripherals.clock.nowISO8601()
             let cloudHost = ListDevicesResponseDeviceRecord(
                 id: "cloud-debug-mac-studio",
                 name: "Mac Studio（办公室）",
@@ -234,10 +248,10 @@ extension AppModel {
                 ]
             )
             if mode == "cloud_relay_device" {
-                destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
+                navigation.destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
             } else if mode == "cloud_relay_settings" {
-                destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
-                deviceSettingsTarget = DeviceSettingsRequest(
+                navigation.destination = .device(deviceID: cloudRelayedPeer.peerDeviceID)
+                navigation.deviceSettingsTarget = DeviceSettingsRequest(
                     deviceID: cloudRelayedPeer.peerDeviceID,
                     initialSection: .general
                 )
@@ -245,9 +259,9 @@ extension AppModel {
             return
         }
 
-        applyDebugLifecyclePreview(scopeLabel: "lan")
+        workspace.applyDebugLifecyclePreview(scopeLabel: "lan")
         kernel.workspaceSyncEngine.setDevicesLoaded(true, error: nil)
-        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
+        workspace.applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         let directHost = LanDirectDeviceRecord(
             deviceID: "lan-debug-mac-studio",
             name: "Mac Studio（机房）",
@@ -293,9 +307,9 @@ extension AppModel {
             lanRelayedPeers: relayedMap
         )
         if mode == "device_direct" {
-            destination = .device(deviceID: directHost.deviceID)
+            navigation.destination = .device(deviceID: directHost.deviceID)
         } else if mode == "device_relay" {
-            destination = .device(deviceID: relayedPeer.peerDeviceID)
+            navigation.destination = .device(deviceID: relayedPeer.peerDeviceID)
         }
     }
 }

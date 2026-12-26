@@ -139,12 +139,14 @@ struct ReleaseNotesContentView: View {
 // MARK: - Update Detail Sheet
 
 struct AppUpdateSheet: View {
-    @Bindable var model: AppModel
+    @Environment(SettingsStore.self) private var settings
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(\.aaUpdateChecker) private var updateChecker
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
     private var release: GitHubReleaseEntry? {
-        model.updateState.latestRelease
+        settings.updateState.latestRelease
     }
 
     var body: some View {
@@ -206,7 +208,7 @@ struct AppUpdateSheet: View {
                 .padding(.vertical, 4)
 
                 LabeledContent("当前版本") {
-                    Text("v\(model.updateState.currentVersion)")
+                    Text("v\(settings.updateState.currentVersion)")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -239,16 +241,20 @@ struct AppUpdateSheet: View {
             VStack(spacing: 10) {
                 AppGlassButton("前往更新", systemImage: "arrow.up.right", style: .prominent) {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    model.openAppUpdateDestination(for: release)
+                    settings.openAppUpdateDestination(for: release)
                 }
                 .accessibilityIdentifier("updateSheet.goToUpdate")
 
                 HStack(spacing: 10) {
-                    if !model.updateState.isIgnored {
+                    if !settings.updateState.isIgnored {
                         AppGlassButton("忽略此版本", style: .regular) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             Task {
-                                await model.ignoreLatestAppUpdate()
+                                if let updateChecker {
+                                    await settings.ignoreLatestAppUpdate(updateChecker: updateChecker) {
+                                        navigation.showingUpdateSheet = false
+                                    }
+                                }
                             }
                         }
                         .accessibilityIdentifier("updateSheet.ignoreVersion")
@@ -259,7 +265,7 @@ struct AppUpdateSheet: View {
                     .accessibilityIdentifier("updateSheet.later")
                 }
 
-                Text(AppUpdateCopy.destinationHint(for: model.installChannel, appStoreURL: AppModel.configuredAppStoreURL))
+                Text(AppUpdateCopy.destinationHint(for: settings.installChannel, appStoreURL: SettingsStore.configuredAppStoreURL))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -291,11 +297,15 @@ struct AppUpdateSheet: View {
                 .foregroundStyle(.secondary)
             Text("当前已是最新版本")
                 .font(.headline)
-            Text("\(AppChannelConfig.current.displayName) v\(model.updateState.currentVersion)")
+            Text("\(AppChannelConfig.current.displayName) v\(settings.updateState.currentVersion)")
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
             AppGlassButton("检查更新", systemImage: "arrow.clockwise", style: .regular, maxWidth: 180) {
-                Task { await model.checkForAppUpdates(manual: true) }
+                Task {
+                    if let updateChecker {
+                        await settings.checkForAppUpdates(manual: true, updateChecker: updateChecker)
+                    }
+                }
             }
             .padding(.top, 6)
         }

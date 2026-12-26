@@ -1,7 +1,7 @@
 // iOS production Layer 2 driver for `AppRuntimeService`.
 //
 // Encapsulates `Network.NWPathMonitor` and SwiftUI `ScenePhase` / UIKit foreground-background
-// signals so `AppModel.swift` and Views have zero direct `import Network` or `NWPathMonitor`
+// signals so `AppShellAssembly.swift`, UI Stores, and Views have zero direct `import Network` or `NWPathMonitor`
 // coupling. Cancels `NWPathMonitor` automatically when the bound `appScope` disposes.
 
 import AAClientCore

@@ -6,7 +6,7 @@ import SwiftUI
 import UIKit
 
 struct DeviceFilePickerSheet: View {
-    let model: AppModel
+    let tunnels: DeviceTunnelPool
     let deviceID: String
     let initialPath: String
     let onPickFile: (_ path: String, _ filename: String, _ sizeBytes: Int?) -> Void
@@ -25,12 +25,12 @@ struct DeviceFilePickerSheet: View {
     @Environment(\.colorScheme) private var colorScheme
 
     init(
-        model: AppModel,
+        tunnels: DeviceTunnelPool,
         deviceID: String,
         initialPath: String,
         onPickFile: @escaping (_ path: String, _ filename: String, _ sizeBytes: Int?) -> Void
     ) {
-        self.model = model
+        self.tunnels = tunnels
         self.deviceID = deviceID
         let seed = initialPath.trimmingCharacters(in: .whitespacesAndNewlines)
         self.initialPath = seed.isEmpty ? "~" : seed
@@ -188,7 +188,7 @@ struct DeviceFilePickerSheet: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let res = try await model.tunnels.withDeviceClient(for: deviceID) { client in
+            let res = try await tunnels.withDeviceClient(for: deviceID) { client in
                 try await client.fsList(dirPath: path, showHidden: false)
             }
             currentPath = res.path
@@ -214,7 +214,7 @@ struct DeviceFilePickerSheet: View {
             defer { isSearching = false }
             do {
                 let cwd = currentPath
-                let res = try await model.tunnels.withDeviceClient(for: deviceID) { client in
+                let res = try await tunnels.withDeviceClient(for: deviceID) { client in
                     try await client.fsSearch(cwd: cwd, query: trimmed, maxResults: 50)
                 }
                 if !Task.isCancelled {

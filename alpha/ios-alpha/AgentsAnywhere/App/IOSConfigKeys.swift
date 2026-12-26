@@ -48,7 +48,7 @@ nonisolated enum IOSConfigKeys {
         )
     }
 
-    /// Complete set of keys projected into `AppModel.chromePrefsPayload()`.
+    /// Complete set of keys projected into `SettingsStore.chromePrefsPayload()`.
     /// Watched once on `appScope` to drive automatic `chrome.prefs` broadcast without manual `didSet` calls.
     static let chromePrefWatchKeys: [AnyConfigKey] =
         ClientConfigKeys.chromePrefKeys + [

@@ -37,7 +37,7 @@ public struct BoundAccountResources: Sendable {
 
 /// Pure Layer 2 driver injection container consumed by `AppKernel`.
 ///
-/// Platform shells (`AppModel` on iOS) supply real OS-backed drivers; headless tests supply
+/// Platform shells (`AppShellAssembly` on iOS) supply real OS-backed drivers; headless tests supply
 /// pure-memory fakes (`MockHttpService`, `InMemorySecretStoreService`, `FakeClockService`, etc.).
 public struct AppKernelDrivers: Sendable {
     public let http: any HttpService
@@ -215,7 +215,7 @@ public final class AppKernel: Sendable {
     /// Assembles the full Core runtime graph from `drivers`.
     ///
     /// An optional non-escaping `notificationFactory` parameter allows `@MainActor` platform shells
-    /// (such as `AppModel.init`) to construct `LiveActivityCoordinator` and `IOSNotificationService`
+    /// (such as `AppShellAssembly.init`) to construct `LiveActivityCoordinator` and `IOSNotificationService`
     /// synchronously with `auth` and `eventDedup` in scope without downcasting concrete drivers.
     public init(
         drivers: AppKernelDrivers,

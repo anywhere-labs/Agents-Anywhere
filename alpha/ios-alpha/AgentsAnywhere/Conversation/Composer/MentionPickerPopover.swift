@@ -63,7 +63,7 @@ private final class MentionPickerSectionsCache {
     private var lastSnapshot: Snapshot?
 
     func resolve(
-        appModel: AppModel,
+        workspace: WorkspaceStore,
         context: MentionContextInfo,
         trimmedQuery: String,
         category: MentionCategory,
@@ -72,13 +72,13 @@ private final class MentionPickerSectionsCache {
         fileEntries: [MentionFileEntry],
         fileEntriesRevision: UInt64
     ) -> Snapshot {
-        // Touch observed AppModel properties once so SwiftUI stays reactive to real data changes.
-        let devices = appModel.devices
-        let deviceProjects = appModel.deviceProjects
-        let deviceInfos = appModel.deviceInfos
-        let deviceAgents = appModel.deviceAgents
-        let visibleSessions = appModel.visibleMergedSessions
-        let trustRev = appModel.trustRevision
+        // Touch observed WorkspaceStore properties once so SwiftUI stays reactive to real data changes.
+        let devices = workspace.devices
+        let deviceProjects = workspace.deviceProjects
+        let deviceInfos = workspace.deviceInfos
+        let deviceAgents = workspace.deviceAgents
+        let visibleSessions = workspace.visibleMergedSessions
+        let trustRev = workspace.trustRevision
 
         let key = CacheKey(
             query: trimmedQuery,
@@ -87,12 +87,12 @@ private final class MentionPickerSectionsCache {
             selectedFileDeviceID: selectedFileDeviceID,
             fileSearchKeyLoaded: fileSearchKeyLoaded,
             fileEntriesRevision: fileEntriesRevision,
-            devicesRevision: appModel.devicesRevision,
-            sessionsRevision: appModel.sessionsRevision,
-            projectsRevision: appModel.projectsRevision,
-            scratchRootsRevision: appModel.scratchRootsRevision,
-            deviceInfosRevision: appModel.deviceInfosRevision,
-            deviceAgentsRevision: appModel.deviceAgentsRevision,
+            devicesRevision: workspace.devicesRevision,
+            sessionsRevision: workspace.sessionsRevision,
+            projectsRevision: workspace.projectsRevision,
+            scratchRootsRevision: workspace.scratchRootsRevision,
+            deviceInfosRevision: workspace.deviceInfosRevision,
+            deviceAgentsRevision: workspace.deviceAgentsRevision,
             trustRevision: trustRev
         )
         if let lastKey, lastKey == key, let lastSnapshot {
@@ -100,7 +100,7 @@ private final class MentionPickerSectionsCache {
         }
 
         let reachableDevices = devices
-            .filter { $0.presence == "online" && appModel.isDeviceAccessible($0) }
+            .filter { $0.presence == "online" && workspace.isDeviceAccessible($0) }
             .sorted { lhs, rhs in
                 if lhs.id == context.deviceID { return true }
                 if rhs.id == context.deviceID { return false }
@@ -160,7 +160,7 @@ private final class MentionPickerSectionsCache {
 
         for dev in devices {
             deviceColors[dev.id] = dev.color ?? deviceInfos[dev.id]?.settings.deviceColor
-            if dev.modeHint == "encrypted" || appModel.isDevicePaired(dev.id) {
+            if dev.modeHint == "encrypted" || workspace.isDevicePaired(dev.id) {
                 encryptedIDs.insert(dev.id)
             }
             if let agents = deviceAgents[dev.id] {
@@ -205,7 +205,7 @@ private final class MentionPickerSectionsCache {
 }
 
 struct MentionPickerPopover: View {
-    let appModel: AppModel
+    let workspace: WorkspaceStore
     let context: MentionContextInfo
     let query: String
     let onPick: (ComposerMention) -> Void
@@ -228,7 +228,7 @@ struct MentionPickerPopover: View {
     var body: some View {
         let trimmed = trimmedQuery
         let render = sectionsCache.resolve(
-            appModel: appModel,
+            workspace: workspace,
             context: context,
             trimmedQuery: trimmed,
             category: category,
@@ -278,8 +278,8 @@ struct MentionPickerPopover: View {
         .accessibilityLabel("引用资源选择器")
         .accessibilityIdentifier("chat.composer.mentionPicker")
         .task(id: render.reachableDevices.map(\.id)) {
-            for dev in render.reachableDevices where !appModel.deviceAgentMetadataLoaded.contains(dev.id) {
-                await appModel.ensureAgentUsageCapabilities(deviceID: dev.id)
+            for dev in render.reachableDevices where !workspace.deviceAgentMetadataLoaded.contains(dev.id) {
+                await workspace.ensureAgentUsageCapabilities(deviceID: dev.id)
             }
         }
         .task(id: render.fileSearchKey) {
@@ -651,7 +651,7 @@ struct MentionPickerPopover: View {
                 return
             }
             do {
-                let res = try await appModel.tunnels.withDeviceClient(for: dev.id) { client in
+                let res = try await workspace.kernel.tunnels.withDeviceClient(for: dev.id) { client in
                     try await client.fsList(dirPath: cwd, showHidden: false)
                 }
                 guard !Task.isCancelled else { return }
@@ -681,7 +681,7 @@ struct MentionPickerPopover: View {
         try? await Task.sleep(for: .milliseconds(160))
         guard !Task.isCancelled else { return }
         do {
-            let res = try await appModel.tunnels.withDeviceClient(for: dev.id) { client in
+            let res = try await workspace.kernel.tunnels.withDeviceClient(for: dev.id) { client in
                 try await client.fsSearch(cwd: cwd, query: query, maxResults: 30)
             }
             guard !Task.isCancelled else { return }

@@ -274,7 +274,7 @@ public struct NotificationEventDedup: Sendable {
 }
 
 /// Thread-safe reference wrapper around `NotificationEventDedup` shared jointly across
-/// `AppModel`, `LiveActivityCoordinator`, and `AppDelegate.willPresent`.
+/// `NotificationPolicyEngine`, `LiveActivityCoordinator`, and `AppDelegate.willPresent`.
 public final class SharedNotificationEventDedup: @unchecked Sendable {
     private let lock = NSLock()
     private let clock: any ClockService

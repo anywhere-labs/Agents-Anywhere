@@ -4,7 +4,7 @@
 //   `border-border-strong bg-transparent`) using Web v3's strict monochrome color system, 8-color semantic
 //   `DeviceStatusIconView`, and `SessionAgentIcon`.
 // - Reuses the signature animated morphing Liquid Glass `ChatComposer` (collapsed Liquid Glass pill -> focused/active
-//   2-row Liquid Glass card with inline quick-selection pills) in BOTH placements (`AppModel.newSessionComposerPlacement`):
+//   2-row Liquid Glass card with inline quick-selection pills) in BOTH placements (`SettingsStore.newSessionComposerPlacement`):
 //     1. `.centered` ("跟随内容居中" — Liquid Glass composer poised right beneath the capsules, morphing into the
 //        2-row Liquid Glass card and shifting smoothly above the keyboard on focus)
 //     2. `.bottom`   ("固定在底部" — capsules centered in the upper canvas, Liquid Glass composer docked in the
@@ -131,8 +131,8 @@ private struct NewSessionLastStartRecord: Codable {
 
 private enum NewSessionLastStartStore {
     @MainActor
-    static func load(from appModel: AppModel) -> NewSessionLastStartRecord {
-        guard let raw = appModel.loadNewSessionLastStartJSON(),
+    static func load(from settings: SettingsStore) -> NewSessionLastStartRecord {
+        guard let raw = settings.loadNewSessionLastStartJSON(),
               let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(NewSessionLastStartRecord.self, from: data)
         else {
@@ -142,18 +142,21 @@ private enum NewSessionLastStartStore {
     }
 
     @MainActor
-    static func save(_ record: NewSessionLastStartRecord, to appModel: AppModel) {
+    static func save(_ record: NewSessionLastStartRecord, to settings: SettingsStore) {
         guard let data = try? JSONEncoder().encode(record),
               let json = String(data: data, encoding: .utf8)
         else { return }
-        appModel.saveNewSessionLastStartJSON(json)
+        settings.saveNewSessionLastStartJSON(json)
     }
 }
 
 @MainActor
 @Observable
 final class NewSessionController {
-    let appModel: AppModel
+    let workspace: WorkspaceStore
+    let navigation: NavigationStore
+    let settings: SettingsStore
+    let conversation: ConversationStore
 
     var selectedDeviceID: String = ""
     var selectedAgentID: String = ""
@@ -182,10 +185,18 @@ final class NewSessionController {
     private var inspectGeneration: UInt64 = 0
     private var baselineKey: String = ""
 
-    init(appModel: AppModel) {
-        self.appModel = appModel
-        self.lastStart = NewSessionLastStartStore.load(from: appModel)
-        let savedDraft = appModel.draftStore.load(for: ComposerDraftStore.newSessionKey)
+    init(
+        workspace: WorkspaceStore,
+        navigation: NavigationStore,
+        settings: SettingsStore,
+        conversation: ConversationStore
+    ) {
+        self.workspace = workspace
+        self.navigation = navigation
+        self.settings = settings
+        self.conversation = conversation
+        self.lastStart = NewSessionLastStartStore.load(from: settings)
+        let savedDraft = workspace.kernel.draftStore.load(for: ComposerDraftStore.newSessionKey)
         if !savedDraft.isEmpty {
             self.draft.restore(fromEncoded: savedDraft)
         }
@@ -197,7 +208,7 @@ final class NewSessionController {
         draftSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
-            self.appModel.draftStore.save(encoded, for: ComposerDraftStore.newSessionKey)
+            self.workspace.kernel.draftStore.save(encoded, for: ComposerDraftStore.newSessionKey)
         }
     }
 
@@ -206,7 +217,7 @@ final class NewSessionController {
     }
 
     var selectedDevice: ListDevicesResponseDeviceRecord? {
-        appModel.devices.first { $0.id == selectedDeviceID }
+        workspace.devices.first { $0.id == selectedDeviceID }
     }
 
     var selectedAgent: AAPAgentDescriptor? {
@@ -224,12 +235,12 @@ final class NewSessionController {
     }
 
     var availableProjects: [ProjectsListResponseProjectRecord] {
-        (appModel.deviceProjects[selectedDeviceID] ?? []).filter { !$0.archived }
+        (workspace.deviceProjects[selectedDeviceID] ?? []).filter { !$0.archived }
     }
 
     var canCreate: Bool {
         guard let device = selectedDevice,
-              appModel.isDeviceAccessible(device),
+              workspace.isDeviceAccessible(device),
               !selectedAgentID.isEmpty,
               !isCreating
         else { return false }
@@ -259,14 +270,14 @@ final class NewSessionController {
         let previousAgentID = selectedAgentID
         let previousCwd = directoryChoice.rpcCwd
 
-        let devices = appModel.devices
+        let devices = workspace.devices
         if let deviceID, !deviceID.isEmpty, devices.contains(where: { $0.id == deviceID }) {
             selectedDeviceID = deviceID
         } else if selectedDeviceID.isEmpty || !devices.contains(where: { $0.id == selectedDeviceID }) {
             let rememberedOnline = lastStart.deviceID.flatMap { remID in
                 devices.first(where: { $0.id == remID && $0.presence == "online" })?.id
             }
-            let firstAccessibleOnline = devices.first(where: { appModel.isDeviceAccessible($0) })?.id
+            let firstAccessibleOnline = devices.first(where: { workspace.isDeviceAccessible($0) })?.id
             let firstOnline = devices.first(where: { $0.presence == "online" })?.id
             let rememberedAny = lastStart.deviceID.flatMap { remID in
                 devices.first(where: { $0.id == remID })?.id
@@ -314,8 +325,8 @@ final class NewSessionController {
 
     func loadInventory(deviceID: String) async {
         guard !deviceID.isEmpty, !loadingDevices.contains(deviceID) else { return }
-        guard let device = appModel.devices.first(where: { $0.id == deviceID }),
-              appModel.isDeviceAccessible(device)
+        guard let device = workspace.devices.first(where: { $0.id == deviceID }),
+              workspace.isDeviceAccessible(device)
         else { return }
 
         loadingDevices.insert(deviceID)
@@ -323,10 +334,10 @@ final class NewSessionController {
         defer { loadingDevices.remove(deviceID) }
 
         do {
-            async let agentsCall = appModel.tunnels.withAAPAgents(for: deviceID) { client in
+            async let agentsCall = workspace.kernel.tunnels.withAAPAgents(for: deviceID) { client in
                 try await client.getAgents()
             }
-            async let projectsRefresh: Void = appModel.refreshDeviceProjects(deviceID: deviceID)
+            async let projectsRefresh: Void = workspace.refreshDeviceProjects(deviceID: deviceID)
             let (agents, _) = try await (agentsCall, projectsRefresh)
             inventories[deviceID] = agents
 
@@ -358,15 +369,15 @@ final class NewSessionController {
     func watchSelectedDeviceAgents() async {
         let deviceID = selectedDeviceID
         guard !deviceID.isEmpty,
-              let device = appModel.devices.first(where: { $0.id == deviceID }),
-              appModel.isDeviceAccessible(device)
+              let device = workspace.devices.first(where: { $0.id == deviceID }),
+              workspace.isDeviceAccessible(device)
         else { return }
 
         var byID: [String: AgentsListResponseAgentInfo] = [:]
         var orderedIDs: [String] = []
         var activeTunnel: DeviceTunnelPool.PooledTunnel?
         do {
-            let (pooled, stream) = try await appModel.tunnels.openAgentsWatchStream(for: deviceID)
+            let (pooled, stream) = try await workspace.kernel.tunnels.openAgentsWatchStream(for: deviceID)
             activeTunnel = pooled
             for try await event in stream {
                 if Task.isCancelled || selectedDeviceID != deviceID { return }
@@ -390,7 +401,7 @@ final class NewSessionController {
             }
         } catch {
             if !Task.isCancelled {
-                _ = await appModel.tunnels.classifyStreamError(
+                _ = await workspace.kernel.tunnels.classifyStreamError(
                     deviceID: deviceID,
                     error: error,
                     tunnelID: activeTunnel?.id,
@@ -404,7 +415,7 @@ final class NewSessionController {
     }
 
     private func applyLiveAgentInfos(deviceID: String, agents: [AgentsListResponseAgentInfo]) async {
-        appModel.updateAgentUsageCapabilities(deviceID: deviceID, agents: agents)
+        workspace.updateAgentUsageCapabilities(deviceID: deviceID, agents: agents)
 
         let activeInfos = agents.filter { $0.installed && $0.enabled }
         let existingByID = Dictionary(
@@ -523,7 +534,7 @@ final class NewSessionController {
             lastStart.agentByDevice[selectedDeviceID] = selectedAgentID
         }
         lastStart.directoryByDevice[selectedDeviceID] = directoryChoice.serializedValue
-        NewSessionLastStartStore.save(lastStart, to: appModel)
+        NewSessionLastStartStore.save(lastStart, to: settings)
     }
 
     func refreshInspectContext() async {
@@ -532,7 +543,7 @@ final class NewSessionController {
         guard !selectedDeviceID.isEmpty,
               !selectedAgentID.isEmpty,
               let device = selectedDevice,
-              appModel.isDeviceAccessible(device)
+              workspace.isDeviceAccessible(device)
         else {
             contextSelections = []
             contextCommands = []
@@ -563,7 +574,7 @@ final class NewSessionController {
         do {
             let needsBaseline = (baselineKey != inspectKey)
             if needsBaseline {
-                if let baseResp = try? await appModel.tunnels.withAAPAgents(for: targetDeviceID, operation: { client in
+                if let baseResp = try? await workspace.kernel.tunnels.withAAPAgents(for: targetDeviceID, operation: { client in
                     try await client.inspectContext(
                         agent: targetAgentID,
                         cwd: targetCwd,
@@ -581,7 +592,7 @@ final class NewSessionController {
                 }
             }
             guard isStillCurrent() else { return }
-            let resp = try await appModel.tunnels.withAAPAgents(for: targetDeviceID) { client in
+            let resp = try await workspace.kernel.tunnels.withAAPAgents(for: targetDeviceID) { client in
                 try await client.inspectContext(
                     agent: targetAgentID,
                     cwd: targetCwd,
@@ -628,11 +639,11 @@ final class NewSessionController {
 
             if !pendingAttachments.isEmpty {
                 let uploader = AttachmentTransferService(
-                    ownerScope: appModel.accountScope,
-                    auth: appModel.auth,
-                    tunnels: appModel.tunnels,
-                    httpService: appModel.httpService,
-                    clock: appModel.clockService
+                    ownerScope: workspace.kernel.accountScope,
+                    auth: workspace.kernel.auth,
+                    tunnels: workspace.kernel.tunnels,
+                    httpService: workspace.kernel.peripherals.http,
+                    clock: workspace.kernel.peripherals.clock
                 )
                 for att in pendingAttachments {
                     switch att.source {
@@ -644,7 +655,7 @@ final class NewSessionController {
                         let uploaded = try await uploader.upload(
                             AttachmentUploadInput(filename: att.filename, mimeType: att.mimeType, data: data),
                             to: selectedDeviceID,
-                            deviceName: appModel.resolveDeviceDisplayName(deviceID: selectedDeviceID),
+                            deviceName: workspace.resolveDeviceDisplayName(deviceID: selectedDeviceID),
                             sessionID: nil,
                             cwd: targetCwd
                         )
@@ -665,7 +676,7 @@ final class NewSessionController {
             let finalParts = parts
             let clientRequestID = UUID().uuidString
             let initialClientMsgID = finalParts.isEmpty ? nil : UUID().uuidString
-            let created = try await appModel.tunnels.createSession(
+            let created = try await workspace.kernel.tunnels.createSession(
                 deviceID: selectedDeviceID,
                 clientRequestID: clientRequestID,
                 agent: agentID,
@@ -678,11 +689,11 @@ final class NewSessionController {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
             draftSaveTask?.cancel()
-            appModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+            workspace.kernel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
             let previewTitle = SessionTitles.titleFromMessage(compiledPrompt)
-            appModel.prependSession(created.session, deviceID: selectedDeviceID, previewTitle: previewTitle)
-            appModel.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
-            appModel.refreshSessionLists()
+            conversation.prependSession(created.session, deviceID: selectedDeviceID, previewTitle: previewTitle)
+            navigation.destination = .conversation(deviceID: selectedDeviceID, sessionID: created.session.id)
+            workspace.refreshSessionLists()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -710,14 +721,14 @@ struct NewSessionView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var placement: NewSessionComposerPlacement {
-        controller.appModel.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
+        controller.settings.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
     }
 
     private var agentsWatchTaskKey: String {
         let devID = controller.selectedDeviceID
         let presence = controller.selectedDevice?.presence ?? ""
-        let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
-        return "\(devID):\(presence):\(accessible):\(controller.appModel.connectivityEpoch)"
+        let accessible = controller.selectedDevice.map { controller.workspace.isDeviceAccessible($0) } ?? false
+        return "\(devID):\(presence):\(accessible):\(controller.workspace.connectivityEpoch)"
     }
 
     var body: some View {
@@ -732,7 +743,7 @@ struct NewSessionView: View {
                 let debugRoute = env["AA_DEBUG_ROUTE"] ?? "new"
                 if debugRoute == "new", env["AA_DEBUG_CLEAR_DRAFT"] == "1" {
                     controller.draft.clear()
-                    controller.appModel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
+                    controller.workspace.kernel.draftStore.clear(for: ComposerDraftStore.newSessionKey)
                 }
                 if debugRoute == "new", let sample = env["AA_DEBUG_DRAFT_TEXT"], !sample.isEmpty {
                     controller.draft.setPlainText(sample)
@@ -804,10 +815,10 @@ struct NewSessionView: View {
                 }
                 #endif
             }
-            .task(id: controller.appModel.devices.map(\.id)) {
+            .task(id: controller.workspace.devices.map(\.id)) {
                 await bootstrapSelectionIfNeeded()
             }
-            .onChange(of: controller.appModel.connectivityEpoch) { _, _ in
+            .onChange(of: controller.workspace.connectivityEpoch) { _, _ in
                 let devID = controller.selectedDeviceID
                 guard !devID.isEmpty else { return }
                 let needsReload = controller.inventoryErrors[devID] != nil
@@ -905,7 +916,7 @@ struct NewSessionView: View {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
-                await controller.appModel.refreshDevicesOnce()
+                await controller.workspace.refreshDevicesOnce()
                 if !controller.selectedDeviceID.isEmpty {
                     await controller.loadInventory(deviceID: controller.selectedDeviceID)
                 }
@@ -990,7 +1001,7 @@ struct NewSessionView: View {
         bottomPadding: CGFloat
     ) -> some View {
         let canPickDeviceFile = controller.selectedDevice.map {
-            $0.presence == "online" && controller.appModel.isDeviceAccessible($0)
+            $0.presence == "online" && controller.workspace.isDeviceAccessible($0)
         } ?? false
         return ChatComposer(
             draft: controller.draft,
@@ -1016,7 +1027,7 @@ struct NewSessionView: View {
             isLoadingSelections: controller.isInspecting,
             canReferenceDeviceFile: canPickDeviceFile,
             canCompact: false,
-            mentionAppModel: controller.appModel,
+            mentionWorkspace: controller.workspace,
             mentionContext: MentionContextInfo(
                 deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
                 cwd: controller.directoryChoice.rpcCwd,
@@ -1063,8 +1074,8 @@ struct NewSessionView: View {
     }
 
     private func bootstrapSelectionIfNeeded() async {
-        if controller.selectedDeviceID.isEmpty || !controller.appModel.devices.contains(where: { $0.id == controller.selectedDeviceID }) {
-            if !controller.appModel.devices.isEmpty {
+        if controller.selectedDeviceID.isEmpty || !controller.workspace.devices.contains(where: { $0.id == controller.selectedDeviceID }) {
+            if !controller.workspace.devices.isEmpty {
                 await controller.applyPreset(deviceID: nil, agentID: nil, cwd: nil)
             }
         } else if controller.inventories[controller.selectedDeviceID] == nil {
@@ -1076,7 +1087,7 @@ struct NewSessionView: View {
     private var directoryBrowserSheet: some View {
         if let device = controller.selectedDevice {
             DeviceDirectoryBrowserSheet(
-                model: controller.appModel,
+                tunnels: controller.workspace.kernel.tunnels,
                 device: device,
                 initialPath: controller.directoryChoice.browseSeedPath
             ) { chosenPath in
@@ -1092,7 +1103,8 @@ struct NewSessionView: View {
             deviceID: controller.selectedDeviceID.isEmpty ? nil : controller.selectedDeviceID,
             agentID: controller.selectedAgentID.isEmpty ? nil : controller.selectedAgentID,
             agentLabel: controller.selectedAgentDisplayName ?? "Agent",
-            appModel: controller.appModel,
+            workspace: controller.workspace,
+            settings: controller.settings,
             canCompact: false,
             onSelectOption: { id, val in
                 controller.setDraftSelection(id: id, value: val)
@@ -1163,7 +1175,7 @@ struct NewSessionView: View {
     }
 
     private var sortedDevices: [ListDevicesResponseDeviceRecord] {
-        controller.appModel.devices.sorted { lhs, rhs in
+        controller.workspace.devices.sorted { lhs, rhs in
             let lo = lhs.presence == "online" ? 0 : 1
             let ro = rhs.presence == "online" ? 0 : 1
             if lo != ro { return lo < ro }
@@ -1172,7 +1184,7 @@ struct NewSessionView: View {
     }
 
     private var isDevicesBootstrapping: Bool {
-        !controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty && controller.appModel.devicesError == nil
+        !controller.workspace.devicesLoaded && controller.workspace.devices.isEmpty && controller.workspace.devicesError == nil
     }
 
     private var isLoadingAgents: Bool {
@@ -1200,10 +1212,10 @@ struct NewSessionView: View {
                 } else if let device = controller.selectedDevice {
                     DeviceStatusIconView(
                         device: device,
-                        isPaired: controller.appModel.isDevicePaired(device.id),
-                        isDowngradeProblem: controller.appModel.isDeviceDowngraded(device),
-                        isLan: controller.appModel.isLanDevice(device.id),
-                        isCloudRelayed: controller.appModel.isCloudRelayedLanDevice(device.id)
+                        isPaired: controller.workspace.isDevicePaired(device.id),
+                        isDowngradeProblem: controller.workspace.isDeviceDowngraded(device),
+                        isLan: controller.workspace.isLanDevice(device.id),
+                        isCloudRelayed: controller.workspace.isCloudRelayedLanDevice(device.id)
                     )
                 } else {
                     AppSymbol("laptopcomputer", size: 15)
@@ -1252,7 +1264,7 @@ struct NewSessionView: View {
     }
 
     private var directoryCapsule: some View {
-        let noDevices = controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty
+        let noDevices = controller.workspace.devicesLoaded && controller.workspace.devices.isEmpty
         let deviceOnline = controller.selectedDevice?.presence == "online"
         let disabled = noDevices || !deviceOnline
 
@@ -1295,7 +1307,7 @@ struct NewSessionView: View {
             NewSessionDeviceSheet(
                 devices: sortedDevices,
                 selectedDeviceID: controller.selectedDeviceID,
-                appModel: controller.appModel
+                workspace: controller.workspace
             ) { deviceID in
                 Task { await controller.selectDevice(deviceID) }
             }
@@ -1308,7 +1320,7 @@ struct NewSessionView: View {
                 Task { await controller.selectAgent(agentID) }
             }
         case .directory:
-            let accessible = controller.selectedDevice.map { controller.appModel.isDeviceAccessible($0) } ?? false
+            let accessible = controller.selectedDevice.map { controller.workspace.isDeviceAccessible($0) } ?? false
             NewSessionDirectorySheet(
                 currentChoice: controller.directoryChoice,
                 recentProjects: controller.availableProjects,
@@ -1335,7 +1347,7 @@ struct NewSessionView: View {
         case .deviceFilePicker:
             if !controller.selectedDeviceID.isEmpty {
                 DeviceFilePickerSheet(
-                    model: controller.appModel,
+                    tunnels: controller.workspace.kernel.tunnels,
                     deviceID: controller.selectedDeviceID,
                     initialPath: controller.directoryChoice.browseSeedPath
                 ) { path, filename, sizeBytes in
@@ -1351,7 +1363,7 @@ struct NewSessionView: View {
             .ignoresSafeArea()
         case .mentionFilePicker(let device, let cwd):
             DeviceFilePickerSheet(
-                model: controller.appModel,
+                tunnels: controller.workspace.kernel.tunnels,
                 deviceID: device.id,
                 initialPath: cwd
             ) { path, filename, _ in
@@ -1361,8 +1373,8 @@ struct NewSessionView: View {
                     isDir: false,
                     deviceId: device.id,
                     deviceName: device.name,
-                    deviceColor: device.color ?? controller.appModel.deviceInfos[device.id]?.settings.deviceColor,
-                    deviceEncrypted: device.modeHint == "encrypted" || controller.appModel.isDevicePaired(device.id)
+                    deviceColor: device.color ?? controller.workspace.deviceInfos[device.id]?.settings.deviceColor,
+                    deviceEncrypted: device.modeHint == "encrypted" || controller.workspace.isDevicePaired(device.id)
                 )
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     controller.editor.replaceActiveTrigger(with: mention)
@@ -1407,10 +1419,10 @@ struct NewSessionView: View {
         guard let device = controller.selectedDevice else {
             return ["Agent…"]
         }
-        if controller.appModel.isDeviceDowngraded(device) {
+        if controller.workspace.isDeviceDowngraded(device) {
             return ["请确认更新信任后再连接…"]
         }
-        if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
+        if device.modeHint == "encrypted" && !controller.workspace.isDevicePaired(device.id) {
             return ["配对加密设备后即可开始…"]
         }
         if device.presence != "online" {
@@ -1423,19 +1435,19 @@ struct NewSessionView: View {
 
     @ViewBuilder
     private var statusNoticeSection: some View {
-        let noDevices = controller.appModel.devicesLoaded && controller.appModel.devices.isEmpty
+        let noDevices = controller.workspace.devicesLoaded && controller.workspace.devices.isEmpty
         if noDevices {
             VStack(spacing: 6) {
                 Text("没有已连接的设备")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(AppTheme.primaryText(colorScheme).opacity(0.88))
-                Text(controller.appModel.devicesError ?? "在电脑上打开桌面客户端或使用 CLI 登录后，即可在此发起对话。")
+                Text(controller.workspace.devicesError ?? "在电脑上打开桌面客户端或使用 CLI 登录后，即可在此发起对话。")
                     .font(.footnote)
                     .foregroundStyle(AppTheme.secondaryText(colorScheme))
                     .multilineTextAlignment(.center)
                 HStack(spacing: 14) {
                     Button("刷新设备") {
-                        Task { await controller.appModel.refreshDevicesOnce() }
+                        Task { await controller.workspace.refreshDevicesOnce() }
                     }
                     Button("打开侧边栏", action: onOpenSidebar)
                 }
@@ -1444,7 +1456,7 @@ struct NewSessionView: View {
             }
             .padding(.horizontal, 12)
         } else if let device = controller.selectedDevice {
-            if controller.appModel.isDeviceDowngraded(device) {
+            if controller.workspace.isDeviceDowngraded(device) {
                 VStack(spacing: 10) {
                     Text("「\(device.name)」目前使用标准保护，但此应用仍要求端到端加密连接。请确认是否以标准保护重新连接。")
                         .font(.footnote)
@@ -1452,7 +1464,7 @@ struct NewSessionView: View {
                         .multilineTextAlignment(.center)
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        controller.appModel.requestNormalModeFallbackPrompt(deviceID: device.id)
+                        controller.navigation.requestNormalModeFallbackPrompt(deviceID: device.id)
                     } label: {
                         HStack(spacing: 6) {
                             AppSymbol("exclamationmark.shield", size: 14)
@@ -1466,14 +1478,14 @@ struct NewSessionView: View {
                     }
                     .buttonStyle(.plain)
                 }
-            } else if device.modeHint == "encrypted" && !controller.appModel.isDevicePaired(device.id) {
+            } else if device.modeHint == "encrypted" && !controller.workspace.isDevicePaired(device.id) {
                 VStack(spacing: 10) {
                     Text("这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。")
                         .font(.footnote)
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
                         .multilineTextAlignment(.center)
                     Button {
-                        controller.appModel.pairingDeviceTarget = device
+                        controller.navigation.pairingDeviceTarget = device
                     } label: {
                         HStack(spacing: 6) {
                             AppSymbol("checkmark.shield", size: 14)
@@ -1513,7 +1525,7 @@ struct NewSessionView: View {
                         .foregroundStyle(AppTheme.secondaryText(colorScheme))
                         .multilineTextAlignment(.center)
                     Button {
-                        controller.appModel.destination = .device(deviceID: device.id)
+                        controller.navigation.destination = .device(deviceID: device.id)
                     } label: {
                         Text("前往 \(device.name) 管理 Agent")
                             .font(.footnote.weight(.medium))
@@ -1709,7 +1721,7 @@ private nonisolated struct NewSessionVerticalCenterLayout: Layout {
 // MARK: - Native Device Directory Browser (`aa.v3.Device/fs_list`)
 
 struct DeviceDirectoryBrowserSheet: View {
-    let model: AppModel
+    let tunnels: DeviceTunnelPool
     let device: ListDevicesResponseDeviceRecord
     let initialPath: String
     let onSelectDirectory: (String) -> Void
@@ -1861,7 +1873,7 @@ struct DeviceDirectoryBrowserSheet: View {
         defer { isCreatingFolder = false }
         let targetPath = joinPath(base: currentPath, child: name)
         do {
-            let created = try await model.tunnels.withDeviceClient(for: device.id, preDispatchOnly: true) { client in
+            let created = try await tunnels.withDeviceClient(for: device.id, preDispatchOnly: true) { client in
                 try await client.fsMkdir(dirPath: targetPath, recursive: false)
             }
             newFolderName = ""
@@ -1885,7 +1897,7 @@ struct DeviceDirectoryBrowserSheet: View {
         createErrorMessage = nil
         defer { isLoading = false }
         do {
-            let res = try await model.tunnels.withDeviceClient(for: device.id) { client in
+            let res = try await tunnels.withDeviceClient(for: device.id) { client in
                 try await client.fsList(dirPath: path, showHidden: false)
             }
             currentPath = res.path

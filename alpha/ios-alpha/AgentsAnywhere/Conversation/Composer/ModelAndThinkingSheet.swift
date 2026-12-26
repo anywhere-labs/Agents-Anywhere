@@ -16,7 +16,8 @@ struct ModelAndThinkingSheet: View {
     let deviceID: String?
     let agentID: String?
     var agentLabel: String = "Agent"
-    let appModel: AppModel
+    let workspace: WorkspaceStore
+    let settings: SettingsStore
     var canCompact: Bool = false
     var canEditSelections: Bool = true
     var selectionError: String? = nil
@@ -34,7 +35,8 @@ struct ModelAndThinkingSheet: View {
         deviceID: String?,
         agentID: String?,
         agentLabel: String = "Agent",
-        appModel: AppModel,
+        workspace: WorkspaceStore,
+        settings: SettingsStore,
         canCompact: Bool = false,
         canEditSelections: Bool = true,
         selectionError: String? = nil,
@@ -46,7 +48,8 @@ struct ModelAndThinkingSheet: View {
         self.deviceID = deviceID
         self.agentID = agentID
         self.agentLabel = agentLabel
-        self.appModel = appModel
+        self.workspace = workspace
+        self.settings = settings
         self.canCompact = canCompact
         self.canEditSelections = canEditSelections
         self.selectionError = selectionError
@@ -59,7 +62,7 @@ struct ModelAndThinkingSheet: View {
             }
             #endif
             if let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty {
-                return appModel.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
+                return settings.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
             }
             return false
         }()
@@ -77,14 +80,14 @@ struct ModelAndThinkingSheet: View {
         }
         #endif
         guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return .empty }
-        return appModel.subscriptionUsageStore.entry(deviceID: deviceID, agentID: agentID)
+        return workspace.subscriptionUsageStore.entry(deviceID: deviceID, agentID: agentID)
     }
 
     private var deviceOnlineAndAccessible: Bool {
         guard let deviceID,
-              let dev = appModel.devices.first(where: { $0.id == deviceID })
+              let dev = workspace.devices.first(where: { $0.id == deviceID })
         else { return false }
-        return dev.presence == "online" && appModel.isDeviceAccessible(dev)
+        return dev.presence == "online" && workspace.isDeviceAccessible(dev)
     }
 
     private var hasUsageTarget: Bool {
@@ -94,11 +97,11 @@ struct ModelAndThinkingSheet: View {
 
     private var knownUsageSupported: Bool? {
         guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return false }
-        return appModel.subscriptionUsageSupported(deviceID: deviceID, agentID: agentID)
+        return workspace.subscriptionUsageSupported(deviceID: deviceID, agentID: agentID)
     }
 
     private var isSharedDevice: Bool {
-        appModel.isSharedDevice(deviceID)
+        workspace.isSharedDevice(deviceID)
     }
 
     private var showsUsageSection: Bool {
@@ -237,11 +240,11 @@ struct ModelAndThinkingSheet: View {
             if Self.debugPreviewUsageEntry() != nil {
                 usageExpanded = true
             } else if let deviceID, let agentID, hasUsageTarget {
-                usageExpanded = appModel.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
+                usageExpanded = settings.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
             }
             #else
             if let deviceID, let agentID, hasUsageTarget {
-                usageExpanded = appModel.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
+                usageExpanded = settings.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
             }
             #endif
             triggerDetachedUsageLoadIfNeeded(force: false)
@@ -259,7 +262,7 @@ struct ModelAndThinkingSheet: View {
         .task(id: "\(deviceID ?? ""):\(agentID ?? "")") {
             guard !isSharedDevice, let deviceID, !deviceID.isEmpty, deviceOnlineAndAccessible else { return }
             if knownUsageSupported == nil {
-                await appModel.ensureAgentUsageCapabilities(deviceID: deviceID)
+                await workspace.ensureAgentUsageCapabilities(deviceID: deviceID)
                 triggerDetachedUsageLoadIfNeeded(force: false)
             }
         }
@@ -478,7 +481,7 @@ struct ModelAndThinkingSheet: View {
                         usageExpanded.toggle()
                     }
                     if let deviceID, let agentID, hasUsageTarget {
-                        appModel.setPickerUsageExpanded(deviceID: deviceID, agentID: agentID, expanded: usageExpanded)
+                        settings.setPickerUsageExpanded(deviceID: deviceID, agentID: agentID, expanded: usageExpanded)
                     }
                 } label: {
                     HStack(spacing: 12) {
@@ -760,7 +763,7 @@ struct ModelAndThinkingSheet: View {
               let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty,
               deviceOnlineAndAccessible
         else { return }
-        appModel.loadSubscriptionUsage(deviceID: deviceID, agentID: agentID, force: force)
+        workspace.loadSubscriptionUsage(deviceID: deviceID, agentID: agentID, force: force)
     }
 
     #if DEBUG

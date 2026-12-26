@@ -1575,7 +1575,8 @@ private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
 @MainActor
 @Observable
 final class PrewarmedSettingsWebHost {
-    @ObservationIgnored let model: AppModel
+    @ObservationIgnored let workspace: WorkspaceStore
+    @ObservationIgnored let navigation: NavigationStore
     @ObservationIgnored private let auxHost = NativeWebViewHost(opaqueBackground: true)
     @ObservationIgnored private var overlays: NativeOverlayCoordinator?
     @ObservationIgnored private weak var presenterVC: PrewarmedSettingsSectionViewController?
@@ -1596,10 +1597,11 @@ final class PrewarmedSettingsWebHost {
 
     static let webCanvasBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
 
-    init(model: AppModel) {
-        self.model = model
-        rebindBridgeScope(under: model.accountScope)
-        model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
+    init(workspace: WorkspaceStore, navigation: NavigationStore) {
+        self.workspace = workspace
+        self.navigation = navigation
+        rebindBridgeScope(under: workspace.kernel.accountScope)
+        workspace.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
             self?.rebindBridgeScope(under: nextAccount)
         }
         bindBridge()
@@ -1619,8 +1621,8 @@ final class PrewarmedSettingsWebHost {
         }
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
-            tunnels: model.tunnels,
-            auth: model.auth,
+            tunnels: workspace.kernel.tunnels,
+            auth: workspace.kernel.auth,
             sendToWeb: { [weak auxHost] msg in
                 auxHost?.enqueueTransportMessage(msg)
             },
@@ -1630,7 +1632,7 @@ final class PrewarmedSettingsWebHost {
             onUnarySuccess: { [weak self] deviceID, service, method, _, _ in
                 guard service == "aa.v3.Device", method == "lan_set_peer_relay" else { return }
                 Task { @MainActor [weak self] in
-                    await self?.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                    await self?.workspace.refreshCloudRelayedPeers(hostDeviceID: deviceID)
                 }
             }
         )
@@ -1704,7 +1706,7 @@ final class PrewarmedSettingsWebHost {
             bridgeDispatcher?.resetRouteScope()
         }
         presenterVC = vc
-        overlays = NativeOverlayCoordinator(presenter: vc, model: model)
+        overlays = NativeOverlayCoordinator(presenter: vc, tunnels: workspace.kernel.tunnels)
         lastRoute = route
 
         if wv.superview !== vc.view {
@@ -1802,7 +1804,7 @@ final class PrewarmedSettingsWebHost {
     }
 
     func teardown() {
-        model.removeAccountScopeObserver(owner: self)
+        workspace.removeAccountScopeObserver(owner: self)
         settingsBridgeSlot.clear()
         bridgeDispatcher = nil
         onMountCallbacks.removeAll()
@@ -1919,10 +1921,10 @@ final class PrewarmedSettingsWebHost {
                 self.overlays?.presentSafari(urlString: url)
 
             case .navPairDevice(let deviceID):
-                if let dev = self.model.devices.first(where: { $0.id == deviceID }) {
+                if let dev = self.workspace.devices.first(where: { $0.id == deviceID }) {
                     self.onDismissSheet?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        self.model.pairingDeviceTarget = dev
+                        self.navigation.pairingDeviceTarget = dev
                     }
                 }
 
@@ -1930,7 +1932,7 @@ final class PrewarmedSettingsWebHost {
                 let parsedSection = DeviceSettingsSection.fromBridgeSection(sectionRaw) ?? .general
                 self.onDismissSheet?()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.model.deviceSettingsTarget = DeviceSettingsRequest(
+                    self.navigation.deviceSettingsTarget = DeviceSettingsRequest(
                         deviceID: deviceID,
                         initialSection: parsedSection
                     )
@@ -1938,25 +1940,25 @@ final class PrewarmedSettingsWebHost {
 
             case .navOpenSession(let deviceID, let sessionID):
                 self.onDismissSheet?()
-                Task { await self.model.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
+                Task { await self.workspace.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.model.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
+                    self.navigation.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
                 }
 
             case .navOpenNewSession(let deviceID, let agentID, let cwd):
                 self.onDismissSheet?()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.model.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
+                    self.navigation.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
                 }
 
             case .navOpenDrive(let refOrPath):
-                if self.model.isLanOnlyMode {
+                if self.workspace.isLanOnlyMode {
                     self.overlays?.presentToast(message: "云盘需要登录云端账号后使用。", tone: "info")
                     return
                 }
                 self.onDismissSheet?()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.model.destination = .drive(path: refOrPath)
+                    self.navigation.destination = .drive(path: refOrPath)
                 }
 
             case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
@@ -1966,33 +1968,33 @@ final class PrewarmedSettingsWebHost {
                     if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
                         self.onDismissSheet?()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            self.model.deviceSettingsTarget = DeviceSettingsRequest(
+                            self.navigation.deviceSettingsTarget = DeviceSettingsRequest(
                                 deviceID: deviceID,
                                 initialSection: parsedSection
                             )
                         }
                         return
                     }
-                    if let validTab = AppModel.validatedDeviceTab(tab) {
-                        self.model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                    if let validTab = NavigationStore.validatedDeviceTab(tab) {
+                        self.navigation.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
                     }
                     self.onDismissSheet?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        self.model.destination = .device(deviceID: deviceID)
+                        self.navigation.destination = .device(deviceID: deviceID)
                     }
                 case "orches":
                     self.onDismissSheet?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        self.model.destination = .orches
+                        self.navigation.destination = .orches
                     }
                 case "settings":
                     self.onDismissSheet?()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        self.model.pendingSettingsSection = section
-                        self.model.showingSettings = true
+                        self.navigation.pendingSettingsSection = section
+                        self.navigation.showingSettings = true
                     }
                 case "help":
-                    let url = self.model.helpCenterURL(slug: slug)
+                    let url = self.workspace.helpCenterURL(slug: slug)
                     self.overlays?.presentSafari(urlString: url.absoluteString)
                 default:
                     break

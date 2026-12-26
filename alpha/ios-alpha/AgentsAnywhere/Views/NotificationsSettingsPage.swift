@@ -7,7 +7,9 @@ import SwiftUI
 import UIKit
 
 struct NotificationsSettingsPage: View {
-    @Bindable var model: AppModel
+    @Environment(SettingsStore.self) private var settings
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(\.aaLiveActivity) private var liveActivity
     var onRequestPushPermission: () -> Void
 
     @Environment(\.openURL) private var openURL
@@ -15,16 +17,17 @@ struct NotificationsSettingsPage: View {
     @State private var authStatus: NotificationPermissionState = .notDetermined
 
     private var anyAlertChannelEnabled: Bool {
-        model.pushEnabledByUser || model.liveActivitiesEnabled
+        settings.pushEnabledByUser || settings.liveActivitiesEnabled
     }
 
     var body: some View {
+        @Bindable var settings = settings
         WebAlignedList {
-            channelsSection
-            liveActivitySection
-            categoriesSection
-            soundSection
-            if model.isSignedIn {
+            channelsSection(settings: settings)
+            liveActivitySection(settings: settings)
+            categoriesSection(settings: settings)
+            soundSection(settings: settings)
+            if workspace.isSignedIn {
                 sharedActivitySection
             }
             previewSection
@@ -32,22 +35,23 @@ struct NotificationsSettingsPage: View {
         .settingsPage("通知")
         .task {
             await refreshAuthorizationStatus()
-            if model.isSignedIn {
-                await model.hydratePushPreferences()
+            if workspace.isSignedIn {
+                await settings.hydratePushPreferences()
             }
         }
     }
 
     // MARK: - 1. 普通通知与系统权限
 
-    private var channelsSection: some View {
-        Section {
+    private func channelsSection(settings: SettingsStore) -> some View {
+        @Bindable var settings = settings
+        return Section {
             Toggle(isOn: Binding(
-                get: { model.pushEnabledByUser },
+                get: { settings.pushEnabledByUser },
                 set: { enabled in
                     if enabled { onRequestPushPermission() }
                     Task {
-                        await model.setPushEnabled(enabled)
+                        await settings.setPushEnabled(enabled)
                         await refreshAuthorizationStatus()
                     }
                 }
@@ -79,22 +83,22 @@ struct NotificationsSettingsPage: View {
                 }
             }
 
-            Toggle(isOn: $model.notifyOnlyWhenBackground) {
+            Toggle(isOn: $settings.notifyOnlyWhenBackground) {
                 SettingsRow(title: "仅在后台提醒", symbol: "moon")
             }
             .appToggleTint()
             .disabled(!anyAlertChannelEnabled)
             .accessibilityIdentifier("settings.notifications.onlyWhenBackgroundToggle")
 
-            if model.isSignedIn {
+            if workspace.isSignedIn {
                 SettingsRow(title: "推送状态", symbol: "cloud", value: pushChannelDescription)
             }
         } header: {
             Text("通知")
         } footer: {
-            if !model.isSignedIn {
+            if !workspace.isSignedIn {
                 Text("局域网直连模式下，应用打开时会在本机发出本地通知，并直接显示对话标题与详情。")
-            } else if model.pushEnabledByUser && model.pushState.activeRoute == .disabled {
+            } else if settings.pushEnabledByUser && settings.pushState.activeRoute == .disabled {
                 Text("当前服务器未开启推送服务，切到后台后无法接收离线通知。端到端加密设备仅提醒状态，不发送对话内容。")
             } else {
                 Text("关闭普通通知后，仍可单独使用灵动岛查看运行状态。端到端加密设备仅提醒状态，不发送对话内容。")
@@ -104,18 +108,19 @@ struct NotificationsSettingsPage: View {
 
     // MARK: - 2. 灵动岛与实时活动
 
-    private var liveActivitySection: some View {
-        Section {
-            Toggle(isOn: $model.liveActivitiesEnabled) {
+    private func liveActivitySection(settings: SettingsStore) -> some View {
+        @Bindable var settings = settings
+        return Section {
+            Toggle(isOn: $settings.liveActivitiesEnabled) {
                 SettingsRow(title: "灵动岛与实时活动", symbol: "bolt")
             }
             .appToggleTint()
             .accessibilityIdentifier("settings.notifications.liveActivitiesEnabledToggle")
 
-            if model.liveActivitiesEnabled {
-                if model.isSignedIn {
-                    if model.pushState.liveActivityPushToStartEnabled {
-                        Toggle(isOn: $model.liveActivityPushToStartEnabled) {
+            if settings.liveActivitiesEnabled {
+                if workspace.isSignedIn {
+                    if settings.pushState.liveActivityPushToStartEnabled {
+                        Toggle(isOn: $settings.liveActivityPushToStartEnabled) {
                             SettingsRow(title: "跨设备自动上岛", symbol: "iphone.radiowaves.left.and.right")
                         }
                         .appToggleTint()
@@ -129,18 +134,18 @@ struct NotificationsSettingsPage: View {
                     }
                 }
 
-                Toggle(isOn: $model.liveActivityExpandOnProgress) {
+                Toggle(isOn: $settings.liveActivityExpandOnProgress) {
                     SettingsRow(title: "进度更新时静默展开", symbol: "list.clipboard")
                 }
                 .appToggleTint()
                 .accessibilityIdentifier("settings.notifications.liveActivityExpandOnProgressToggle")
 
-                if model.isSignedIn && !model.pushState.liveActivityPushEnabled {
+                if workspace.isSignedIn && !settings.pushState.liveActivityPushEnabled {
                     SettingsRow(title: "后台实时更新", symbol: "cloud", value: "暂不可用")
                 }
             }
 
-            if !model.liveActivity.isSupportedBySystem {
+            if let liveActivity, !liveActivity.isSupportedBySystem {
                 Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         openURL(url)
@@ -152,11 +157,11 @@ struct NotificationsSettingsPage: View {
         } header: {
             Text("灵动岛")
         } footer: {
-            if !model.isSignedIn {
+            if !workspace.isSignedIn {
                 Text("局域网直连模式下，应用打开时会在灵动岛跟踪当前对话进度与等待确认，直接显示真实标题，不经过云端服务器。")
-            } else if !model.pushState.liveActivityPushEnabled {
+            } else if !settings.pushState.liveActivityPushEnabled {
                 Text("当前服务器未开启实时活动推送，灵动岛仅在应用打开时同步状态，切到后台后不会自动刷新。端到端加密设备不显示对话标题。")
-            } else if model.pushState.liveActivityPushToStartEnabled {
+            } else if settings.pushState.liveActivityPushToStartEnabled {
                 Text("最多同时展示 3 个活跃对话。在其他设备启动任务时可自动在锁屏与灵动岛显示，手动滑走后 10 分钟内不会重复弹出。端到端加密设备不显示对话标题。")
             } else {
                 Text("最多同时展示 3 个活跃对话；已上岛的对话在需要确认、完成或出错时会自动展开，不再重复弹出横幅。当前服务器暂不支持其他设备自动上岛，在手机上打开应用后可继续后台刷新。")
@@ -166,30 +171,31 @@ struct NotificationsSettingsPage: View {
 
     // MARK: - 3. 统一提醒类别
 
-    private var categoriesSection: some View {
-        Section {
-            Toggle(isOn: $model.notifyOnApproval) {
+    private func categoriesSection(settings: SettingsStore) -> some View {
+        @Bindable var settings = settings
+        return Section {
+            Toggle(isOn: $settings.notifyOnApproval) {
                 SettingsRow(title: "等待审批", symbol: "hand.raised")
             }
             .appToggleTint()
             .disabled(!anyAlertChannelEnabled)
             .accessibilityIdentifier("settings.notifications.approvalToggle")
 
-            Toggle(isOn: $model.notifyOnQuestion) {
-                SettingsRow(title: "Agent 提问", symbol: "questionmark.bubble", value: model.notifyQuestionSound ? nil : "静音")
+            Toggle(isOn: $settings.notifyOnQuestion) {
+                SettingsRow(title: "Agent 提问", symbol: "questionmark.bubble", value: settings.notifyQuestionSound ? nil : "静音")
             }
             .appToggleTint()
             .disabled(!anyAlertChannelEnabled)
             .accessibilityIdentifier("settings.notifications.questionToggle")
 
-            Toggle(isOn: $model.notifyOnComplete) {
+            Toggle(isOn: $settings.notifyOnComplete) {
                 SettingsRow(title: "完成提醒", symbol: "checkmark.circle")
             }
             .appToggleTint()
             .disabled(!anyAlertChannelEnabled)
             .accessibilityIdentifier("settings.notifications.completeToggle")
 
-            Toggle(isOn: $model.notifyOnError) {
+            Toggle(isOn: $settings.notifyOnError) {
                 SettingsRow(title: "出错提醒", symbol: "exclamationmark.circle")
             }
             .appToggleTint()
@@ -204,21 +210,22 @@ struct NotificationsSettingsPage: View {
 
     // MARK: - 4. 提示音
 
-    private var soundSection: some View {
-        Section {
-            Toggle(isOn: $model.notifySound) {
+    private func soundSection(settings: SettingsStore) -> some View {
+        @Bindable var settings = settings
+        return Section {
+            Toggle(isOn: $settings.notifySound) {
                 SettingsRow(title: "提示音", symbol: "speaker.wave.2")
             }
             .appToggleTint()
             .disabled(!anyAlertChannelEnabled)
             .accessibilityIdentifier("settings.notifications.soundToggle")
 
-            if model.notifySound {
-                Toggle(isOn: $model.notifyQuestionSound) {
+            if settings.notifySound {
+                Toggle(isOn: $settings.notifyQuestionSound) {
                     SettingsRow(title: "Agent 提问播放提示音", symbol: "speaker.wave.1")
                 }
                 .appToggleTint()
-                .disabled(!anyAlertChannelEnabled || !model.notifyOnQuestion)
+                .disabled(!anyAlertChannelEnabled || !settings.notifyOnQuestion)
                 .accessibilityIdentifier("settings.notifications.questionSoundToggle")
             }
         } header: {
@@ -234,9 +241,9 @@ struct NotificationsSettingsPage: View {
         Section {
             Toggle(
                 isOn: Binding(
-                    get: { model.notifySharedActivity },
+                    get: { settings.notifySharedActivity },
                     set: { newValue in
-                        Task { await model.setNotifySharedActivity(newValue) }
+                        Task { await settings.setNotifySharedActivity(newValue) }
                     }
                 )
             ) {
@@ -249,14 +256,14 @@ struct NotificationsSettingsPage: View {
                         .font(.body)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if model.isSavingNotifySharedActivity {
+                    if settings.isSavingNotifySharedActivity {
                         WebSpinner(size: 13, color: .secondary)
                     }
                 }
                 .padding(.vertical, 2)
             }
             .appToggleTint()
-            .disabled(model.isSavingNotifySharedActivity)
+            .disabled(settings.isSavingNotifySharedActivity)
             .accessibilityIdentifier("settings.notifications.sharedActivityToggle")
         } header: {
             Text("共享与协作")
@@ -271,27 +278,28 @@ struct NotificationsSettingsPage: View {
         Section {
             Button {
                 Task {
-                    try? await LocalNotificationDispatcher.postTestNotification(from: model)
+                    try? await LocalNotificationDispatcher.postTestNotification(workspace: workspace, settings: settings)
                     await refreshAuthorizationStatus()
                 }
             } label: {
                 SettingsRow(title: "发送测试通知", symbol: "bell")
             }
-            .disabled(!model.pushEnabledByUser)
+            .disabled(!settings.pushEnabledByUser)
 
             Button {
-                if model.liveActivity.isDemoActivity {
-                    model.liveActivity.endAll()
+                guard let liveActivity else { return }
+                if liveActivity.isDemoActivity {
+                    liveActivity.endAll()
                 } else {
-                    _ = model.liveActivity.startDemoPreview(mode: "running")
+                    _ = liveActivity.startDemoPreview(mode: "running")
                 }
             } label: {
                 SettingsRow(
-                    title: model.liveActivity.isDemoActivity ? "关闭灵动岛预览" : "预览灵动岛效果",
+                    title: (liveActivity?.isDemoActivity == true) ? "关闭灵动岛预览" : "预览灵动岛效果",
                     symbol: "sparkles"
                 )
             }
-            .disabled(!model.liveActivitiesEnabled)
+            .disabled(!settings.liveActivitiesEnabled)
         } footer: {
             Text("可分别测试带 Agent 标志的本地通知横幅，以及灵动岛与锁屏实时活动卡片。")
         }
@@ -308,17 +316,17 @@ struct NotificationsSettingsPage: View {
     }
 
     private var pushChannelDescription: String {
-        guard model.pushEnabledByUser else { return "已关闭" }
-        if let err = model.pushState.lastError { return "连接失败（\(err)）" }
-        switch model.pushState.activeRoute {
+        guard settings.pushEnabledByUser else { return "已关闭" }
+        if let err = settings.pushState.lastError { return "连接失败（\(err)）" }
+        switch settings.pushState.activeRoute {
         case .disabled:
             return "仅前台可用"
         case .jpush, .apns:
-            return model.pushState.registeredToken != nil ? "已就绪" : "正在连接推送服务…"
+            return settings.pushState.registeredToken != nil ? "已就绪" : "正在连接推送服务…"
         }
     }
 
     private func refreshAuthorizationStatus() async {
-        authStatus = await model.notificationService.permissionState()
+        authStatus = await settings.kernel.peripherals.notification.permissionState()
     }
 }

@@ -9,6 +9,18 @@ import Foundation
 import SwiftUI
 import UIKit
 
+extension ListDevicesResponseDeviceRecord: @retroactive Identifiable {}
+extension ProjectsListResponseProjectRecord: @retroactive Identifiable {}
+
+extension MergedSessionItem {
+    var sessionID: String { id }
+    var compositeKey: String { "\(deviceID):\(id)" }
+}
+
+typealias DeviceConnectionKind = LanDeviceConnectionKind
+typealias SidebarProjectGroup = AAClientCore.SidebarProjectGroup
+typealias WorkspaceStore = AAClientCore.WorkspaceStore
+
 @MainActor
 extension WorkspaceStore {
     // MARK: - AppRuntime Lifecycle & Connectivity Recovery
@@ -262,5 +274,16 @@ extension WorkspaceStore {
 
     func refreshDeviceProjects(deviceID: String) async {
         await kernel.workspaceSyncEngine.refreshDeviceProjects(deviceID: deviceID)
+    }
+
+    /// Lightweight refresh triggered when the user opens the sidebar drawer on compact layouts.
+    func refreshSidebarMetadataIfStale(conversation: ConversationStore) {
+        guard hasActiveWorkspace, conversation.isAppInForeground else { return }
+        syncDeviceSessionWatchers()
+        refreshAllAccessibleDeviceProjects(force: false)
+    }
+
+    func removeDevicePairing(_ deviceID: String) async {
+        await removeLocalDeviceTrust(deviceID)
     }
 }

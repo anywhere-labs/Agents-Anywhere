@@ -2,7 +2,7 @@
 //
 // When the JPush iOS SDK (`JPush`) is linked AND `Info.plist` defines `AAJPushAppKey`,
 // this adapter initializes JPush at launch, forwards the APNs device token, and delivers
-// the JPush `registrationID` to `AppModel.handleJPushRegistrationID(_:)` so `PushCoordinator`
+// the JPush `registrationID` to `SettingsStore.handleJPushRegistrationID(_:)` so `PushCoordinator`
 // can dynamically route between direct APNs and JPush based on `GET /push/config`.
 //
 // When JPush is not linked (default open-source / direct-APNs build), this adapter compiles cleanly

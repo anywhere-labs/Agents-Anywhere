@@ -576,7 +576,7 @@ func pendingPushDestinationQueueBuffersColdStartTaps() {
         encryptedDevice: false
     )
 
-    // Cold launch: AppModel not yet attached/authenticated -> buffers tap without dropping it.
+    // Cold launch: AppShellAssembly not yet attached/authenticated -> buffers tap without dropping it.
     #expect(queue.enqueue(tap1, isWorkspaceReady: false) == nil)
     #expect(queue.pending == tap1)
     #expect(queue.consumeIfReady(isWorkspaceReady: false) == nil)

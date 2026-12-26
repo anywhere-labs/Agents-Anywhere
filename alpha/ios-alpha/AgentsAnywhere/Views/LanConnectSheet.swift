@@ -191,7 +191,8 @@ private enum LanConnectRoute: Hashable {
 }
 
 struct LanConnectSheet: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
     var initialRoute: LanConnectInitialRoute = .root
 
     enum LanConnectInitialRoute {
@@ -248,12 +249,13 @@ struct LanConnectSheet: View {
     private func startDiscovery() {
         discoveryScope?.disposeAsync()
         discoveryScope = nil
-        guard let nextScope = try? model.appScope.fork("lan-connect-sheet") else {
+        let appScope = workspace.kernel.appScope
+        guard let nextScope = try? appScope.fork("lan-connect-sheet") else {
             discoverySnapshot = .idle
             return
         }
         discoveryScope = nextScope
-        let service = (try? model.appScope.require(PeripheralKeys.lanDiscovery)) ?? model.lanDiscovery
+        let service = (try? appScope.require(PeripheralKeys.lanDiscovery)) ?? workspace.kernel.peripherals.lanDiscovery
         _ = service.startBrowse(serviceType: LanConstants.mdnsServiceType, scope: nextScope) { snapshot in
             Task { @MainActor in
                 guard !nextScope.isDisposed else { return }
@@ -268,7 +270,7 @@ struct LanConnectSheet: View {
     }
 
     private var knownFirstLevelIDs: Set<String> {
-        model.firstLevelKnownDeviceIDs()
+        workspace.firstLevelKnownDeviceIDs()
     }
 
     private var isConnectedPhase: Bool {
@@ -339,14 +341,14 @@ struct LanConnectSheet: View {
                     path = [.confirmURI(rawURI: "aa-lan://v1?id=preview", payload: previewPayload)]
                 }
             }
-            if let pendingURI = model.pendingLanPairingURI, !pendingURI.isEmpty {
-                model.pendingLanPairingURI = nil
+            if let pendingURI = navigation.pendingLanPairingURI, !pendingURI.isEmpty {
+                navigation.pendingLanPairingURI = nil
                 presentURIConfirmation(pendingURI, fromDeepLink: true)
             }
         }
-        .onChange(of: model.pendingLanPairingURI) { _, nextURI in
+        .onChange(of: navigation.pendingLanPairingURI) { _, nextURI in
             guard let nextURI, !nextURI.isEmpty, !isConnectedPhase else { return }
-            model.pendingLanPairingURI = nil
+            navigation.pendingLanPairingURI = nil
             presentURIConfirmation(nextURI, fromDeepLink: true)
         }
         .onDisappear {
@@ -1017,7 +1019,7 @@ struct LanConnectSheet: View {
             isEnteringWorkspace = true
             Task {
                 dismiss()
-                await model.enterLanWorkbench()
+                await workspace.enterLanWorkbench()
             }
         }
     }
@@ -1169,10 +1171,10 @@ struct LanConnectSheet: View {
         if path.last != .pairing {
             path.append(.pairing)
         }
-        let known = model.firstLevelKnownDeviceIDs()
+        let known = workspace.firstLevelKnownDeviceIDs()
         pairingTask = Task {
             do {
-                let outcome = try await model.lanPairing.startPairing(
+                let outcome = try await workspace.kernel.lanPairing.startPairing(
                     uri: uri,
                     manualEndpoints: manualEndpoints,
                     clientLabel: UIDevice.current.name,
@@ -1198,7 +1200,7 @@ struct LanConnectSheet: View {
         phase = .verifying(deviceName: challenge.hello.deviceName, sasCode: challenge.sasCode)
         pairingTask = Task {
             do {
-                let record = try await model.lanPairing.confirmSASAndPersist(challenge)
+                let record = try await workspace.kernel.lanPairing.confirmSASAndPersist(challenge)
                 try Task.checkCancellation()
                 await finalizePairedRecord(record, winningEndpoint: challenge.endpoint)
             } catch {
@@ -1210,15 +1212,15 @@ struct LanConnectSheet: View {
     }
 
     private func finalizePairedRecord(_ record: LanDirectDeviceRecord, winningEndpoint: LanEndpointSpec?) async {
-        await model.addOrUpdatePairedLanDevice(
+        await workspace.addOrUpdatePairedLanDevice(
             record,
             winningEndpoint: winningEndpoint,
             activateImmediately: false
         )
-        if model.lanDirectPresence[record.deviceID] == "online" {
+        if workspace.lanDirectPresence[record.deviceID] == "online" {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             phase = .connected(record)
-        } else if let err = model.lanDirectStatus[record.deviceID]?.lastError, !err.isEmpty {
+        } else if let err = workspace.lanDirectStatus[record.deviceID]?.lastError, !err.isEmpty {
             phase = .failed(LanEntryCopy.pairedButConnectFailed(err))
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.success)

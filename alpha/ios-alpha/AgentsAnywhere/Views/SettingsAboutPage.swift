@@ -4,18 +4,24 @@ import SwiftUI
 // MARK: - 关于与更新子页面 (`about` / `changelog`)
 
 struct SettingsAboutPage: View {
-    @Bindable var model: AppModel
+    @Environment(SettingsStore.self) private var settings
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(\.aaUpdateChecker) private var updateChecker
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.closeSettings) private var closeSettings
     @State private var showingFullReleaseSheet = false
 
-    private var updateState: AppUpdateState { model.updateState }
+    private var updateState: AppUpdateState { settings.updateState }
 
     private var allowPrereleaseBinding: Binding<Bool> {
         Binding(
-            get: { model.updateState.allowPrerelease },
+            get: { settings.updateState.allowPrerelease },
             set: { newValue in
-                Task { await model.setAllowPrereleaseUpdates(newValue) }
+                Task {
+                    if let updateChecker {
+                        await settings.setAllowPrereleaseUpdates(newValue, updateChecker: updateChecker)
+                    }
+                }
             }
         )
     }
@@ -45,7 +51,11 @@ struct SettingsAboutPage: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    Task { await model.checkForAppUpdates(manual: true) }
+                    Task {
+                        if let updateChecker {
+                            await settings.checkForAppUpdates(manual: true, updateChecker: updateChecker)
+                        }
+                    }
                 } label: {
                     HStack(spacing: 10) {
                         if updateState.status == .checking {
@@ -134,7 +144,7 @@ struct SettingsAboutPage: View {
         }
         .settingsPage("关于")
         .sheet(isPresented: $showingFullReleaseSheet) {
-            AppUpdateSheet(model: model)
+            AppUpdateSheet()
                 .tint(.primary)
         }
     }
@@ -207,7 +217,7 @@ struct SettingsAboutPage: View {
                             controlSize: .regular
                         ) {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            model.openAppUpdateDestination(for: release)
+                            settings.openAppUpdateDestination(for: release)
                         }
                         .accessibilityIdentifier("settings.about.goToUpdate")
 
@@ -218,13 +228,19 @@ struct SettingsAboutPage: View {
                                 controlSize: .regular
                             ) {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await model.ignoreLatestAppUpdate() }
+                                Task {
+                                    if let updateChecker {
+                                        await settings.ignoreLatestAppUpdate(updateChecker: updateChecker) {
+                                            navigation.showingUpdateSheet = false
+                                        }
+                                    }
+                                }
                             }
                             .accessibilityIdentifier("settings.about.ignoreVersion")
                         }
                     }
 
-                    Text(AppUpdateCopy.destinationHint(for: model.installChannel, appStoreURL: AppModel.configuredAppStoreURL))
+                    Text(AppUpdateCopy.destinationHint(for: settings.installChannel, appStoreURL: SettingsStore.configuredAppStoreURL))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -272,7 +288,7 @@ struct SettingsAboutPage: View {
     }
 
     static var version: String {
-        AppModel.currentAppVersion
+        SettingsStore.currentAppVersion
     }
 
     private var lucideLicense: String {

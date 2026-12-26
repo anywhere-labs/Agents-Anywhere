@@ -164,7 +164,9 @@ private enum ActiveAuthSheet: Identifiable {
 }
 
 struct SignInView: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(SettingsStore.self) private var settings
 
     @Environment(\.openURL) private var openURL
     @State private var activeSheet: ActiveAuthSheet?
@@ -196,7 +198,7 @@ struct SignInView: View {
                         systemImage: "wifi"
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        model.showingLanConnectSheet = true
+                        navigation.showingLanConnectSheet = true
                     }
                     .accessibilityIdentifier("signin.lanDirect")
                 }
@@ -207,7 +209,7 @@ struct SignInView: View {
                 HStack(spacing: 14) {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        openURL(model.helpCenterURL)
+                        openURL(workspace.helpCenterURL)
                     } label: {
                         HStack(spacing: 3) {
                             Text(HelpCenterCopy.title)
@@ -238,14 +240,14 @@ struct SignInView: View {
             Group {
                 switch item {
                 case .qrCode(let debugPayload):
-                    QRCodeLoginView(model: model, initialDebugPayloadJSON: debugPayload)
+                    QRCodeLoginView(initialDebugPayloadJSON: debugPayload)
                 case .manual(let mode):
-                    ManualLoginView(model: model, initialLaunch: mode)
+                    ManualLoginView(initialLaunch: mode)
                 case .privacy:
                     PrivacyPolicySheet()
                 }
             }
-            .preferredColorScheme(model.appearance.colorScheme)
+            .preferredColorScheme(settings.appearance.colorScheme)
             .tint(.primary)
         }
         .onAppear {
@@ -266,7 +268,7 @@ struct SignInView: View {
                 } else if raw == "privacy" {
                     activeSheet = .privacy
                 } else if raw == "lan" || raw == "lan_manual" || raw == "lan_scan" || raw == "lan_confirm" {
-                    model.showingLanConnectSheet = true
+                    navigation.showingLanConnectSheet = true
                 }
             }
             #endif
@@ -290,7 +292,7 @@ struct ManualLoginView: View {
         case selfHosted
     }
 
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
     var initialLaunch: InitialLaunch = .chooser
 
     static var cloudServer: String { AppChannelConfig.current.defaultServerURL }
@@ -315,7 +317,7 @@ struct ManualLoginView: View {
                     selfHostedAddressView
                 case .credentials(let serverURL, let config):
                     ManualCredentialsView(
-                        model: model,
+                        workspace: workspace,
                         serverURL: serverURL,
                         config: config,
                         onCancel: close,
@@ -329,7 +331,7 @@ struct ManualLoginView: View {
                     )
                 case .deviceFlowWaiting(let serverURL, let started):
                     DeviceFlowBrowserStepView(
-                        model: model,
+                        workspace: workspace,
                         serverURL: serverURL,
                         started: started,
                         onCancel: close,
@@ -352,7 +354,7 @@ struct ManualLoginView: View {
                         isEnteringWorkspace = true
                         Task {
                             dismiss()
-                            await model.enterSignedInWorkspace()
+                            await workspace.enterSignedInWorkspace()
                         }
                     }
                     .navigationBarBackButtonHidden(true)
@@ -365,8 +367,8 @@ struct ManualLoginView: View {
             collapseWhenCompact: true
         )
         .onAppear {
-            if serverInput.isEmpty && !model.serverURLText.isEmpty && model.serverURLText != Self.cloudServer {
-                serverInput = model.serverURLText
+            if serverInput.isEmpty && !workspace.serverURLText.isEmpty && workspace.serverURLText != Self.cloudServer {
+                serverInput = workspace.serverURLText
             }
             guard !didRunInitialLaunch else { return }
             didRunInitialLaunch = true
@@ -432,7 +434,7 @@ struct ManualLoginView: View {
         case .connectCloud:
             if let ready = cloudRootStarted {
                 DeviceFlowBrowserStepView(
-                    model: model,
+                    workspace: workspace,
                     serverURL: ready.serverURL,
                     started: ready.started,
                     onCancel: close,
@@ -538,11 +540,11 @@ struct ManualLoginView: View {
                 let (resolvedURL, cfg) = try await Self.resolveControlServer(
                     rawServer: trimmed,
                     tryApiControlFallback: !isCloud,
-                    httpService: model.httpService
+                    httpService: workspace.kernel.peripherals.http
                 )
                 guard !Task.isCancelled else { return }
                 if cfg.authMode == "oidc" {
-                    let client = try ControlHTTPClient(serverURLString: resolvedURL, httpService: model.httpService)
+                    let client = try ControlHTTPClient(serverURLString: resolvedURL, httpService: workspace.kernel.peripherals.http)
                     let started = try await client.startDeviceFlow(
                         accessLevel: "full",
                         clientName: UIDevice.current.name,
@@ -599,7 +601,7 @@ struct ManualLoginView: View {
 // MARK: - Local / Hybrid Server Credentials View
 
 private struct ManualCredentialsView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
     let serverURL: String
     let config: AuthConfigResponse
     let onCancel: () -> Void
@@ -761,7 +763,7 @@ private struct ManualCredentialsView: View {
         do {
             if isRegisterMode {
                 let token = setupToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                try await model.registerLocal(
+                try await workspace.registerLocal(
                     serverURL: serverURL,
                     email: trimmedEmail,
                     password: password,
@@ -771,7 +773,7 @@ private struct ManualCredentialsView: View {
                     activateImmediately: false
                 )
             } else {
-                try await model.signInLocal(
+                try await workspace.signInLocal(
                     serverURL: serverURL,
                     email: trimmedEmail,
                     password: password,
@@ -790,7 +792,7 @@ private struct ManualCredentialsView: View {
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            let client = try ControlHTTPClient(serverURLString: serverURL, httpService: model.httpService)
+            let client = try ControlHTTPClient(serverURLString: serverURL, httpService: workspace.kernel.peripherals.http)
             let redirectURI = AppChannelConfig.current.oidcRedirectURI
             let start = try await client.oauthStart(redirectURI: redirectURI)
             guard let authURL = URL(string: start.authorizeURL) else {
@@ -805,7 +807,7 @@ private struct ManualCredentialsView: View {
                 throw ControlHTTPError.serverError(status: 400, code: "missing_code", message: "授权回调缺少 code 参数")
             }
             let returnedState = items.first(where: { $0.name == "state" })?.value ?? start.state
-            try await model.completeOAuth(
+            try await workspace.completeOAuth(
                 serverURL: client.baseURL.absoluteString,
                 code: code,
                 redirectURI: redirectURI,
@@ -826,7 +828,7 @@ private struct ManualCredentialsView: View {
         errorMessage = nil
         defer { isSubmitting = false }
         do {
-            let client = try ControlHTTPClient(serverURLString: serverURL, httpService: model.httpService)
+            let client = try ControlHTTPClient(serverURLString: serverURL, httpService: workspace.kernel.peripherals.http)
             let started = try await client.startDeviceFlow(
                 accessLevel: "full",
                 clientName: UIDevice.current.name,
@@ -842,7 +844,7 @@ private struct ManualCredentialsView: View {
 // MARK: - Unified Browser Authorization Step (`POST /auth/device/start` + `SFSafariViewController`)
 
 private struct DeviceFlowBrowserStepView: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
     @Environment(\.colorScheme) private var colorScheme
 
     let serverURL: String
@@ -923,7 +925,7 @@ private struct DeviceFlowBrowserStepView: View {
         pollTask?.cancel()
         pollTask = Task {
             var waitSeconds = max(1, started.interval)
-            guard let client = try? ControlHTTPClient(serverURLString: serverURL, httpService: model.httpService) else { return }
+            guard let client = try? ControlHTTPClient(serverURLString: serverURL, httpService: workspace.kernel.peripherals.http) else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(waitSeconds))
                 guard !Task.isCancelled else { return }
@@ -939,7 +941,7 @@ private struct DeviceFlowBrowserStepView: View {
                     waitSeconds = max(1, nextInterval)
                 case .approved(let tokens):
                     do {
-                        try await model.completeTokenLogin(
+                        try await workspace.completeTokenLogin(
                             serverURL: serverURL,
                             response: tokens,
                             activateImmediately: false

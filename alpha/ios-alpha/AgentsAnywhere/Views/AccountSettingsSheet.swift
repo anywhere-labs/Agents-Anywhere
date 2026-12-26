@@ -215,7 +215,25 @@ enum SettingsSubpageRoute: Hashable {
 }
 
 struct AccountSettingsSheet: View {
-    @Bindable var model: AppModel
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(SettingsStore.self) private var settings
+    var onRequestPushPermission: () -> Void = {}
+
+    var body: some View {
+        AccountSettingsSheetContent(
+            workspace: workspace,
+            navigation: navigation,
+            settings: settings,
+            onRequestPushPermission: onRequestPushPermission
+        )
+    }
+}
+
+private struct AccountSettingsSheetContent: View {
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
+    @Bindable var settings: SettingsStore
     var onRequestPushPermission: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
@@ -228,10 +246,17 @@ struct AccountSettingsSheet: View {
     @State private var confirmsLanDisconnect = false
     @State private var webHost: PrewarmedSettingsWebHost
 
-    init(model: AppModel, onRequestPushPermission: @escaping () -> Void = {}) {
-        self.model = model
+    init(
+        workspace: WorkspaceStore,
+        navigation: NavigationStore,
+        settings: SettingsStore,
+        onRequestPushPermission: @escaping () -> Void = {}
+    ) {
+        self.workspace = workspace
+        self.navigation = navigation
+        self.settings = settings
         self.onRequestPushPermission = onRequestPushPermission
-        _webHost = State(initialValue: PrewarmedSettingsWebHost(model: model))
+        _webHost = State(initialValue: PrewarmedSettingsWebHost(workspace: workspace, navigation: navigation))
     }
 
     private func providersRoute(tab: String, path: String? = nil) -> BridgeRoute {
@@ -239,8 +264,8 @@ struct AccountSettingsSheet: View {
             kind: "providers",
             tab: tab,
             path: path,
-            userID: model.currentUser?.id,
-            devices: model.devicesJsonForBridge()
+            userID: workspace.currentUser?.id,
+            devices: workspace.devicesJsonForBridge()
         )
     }
 
@@ -248,13 +273,13 @@ struct AccountSettingsSheet: View {
         NavigationStack(path: $path) {
             WebAlignedList {
                 // Standalone iOS-Settings-style Account Hero Card (taps into `账号`)
-                if let me = model.currentUser {
+                if let me = workspace.currentUser {
                     Section {
                         NavigationLink(value: SettingsSubpageRoute.account) {
                             HStack(spacing: 14) {
                                 AccountAvatarView(
                                     displayName: me.label,
-                                    avatarURL: model.currentUserAvatarURL,
+                                    avatarURL: workspace.currentUserAvatarURL,
                                     size: 52
                                 )
                                 VStack(alignment: .leading, spacing: 2) {
@@ -299,10 +324,10 @@ struct AccountSettingsSheet: View {
                             SettingsRow(title: "同步加密（PIN）", symbol: "lock")
                         }
                     }
-                } else if let primaryHost = model.primaryLanHost {
-                    let hostRecord = model.devices.first(where: { $0.id == primaryHost.deviceID })
-                    let hostName = model.resolveDeviceDisplayName(deviceID: primaryHost.deviceID)
-                    let hostOnline = (model.lanDirectPresence[primaryHost.deviceID] == "online")
+                } else if let primaryHost = workspace.primaryLanHost {
+                    let hostRecord = workspace.devices.first(where: { $0.id == primaryHost.deviceID })
+                    let hostName = workspace.resolveDeviceDisplayName(deviceID: primaryHost.deviceID)
+                    let hostOnline = (workspace.lanDirectPresence[primaryHost.deviceID] == "online")
                     let hostSwatch = DevicePalette.resolve(
                         deviceID: primaryHost.deviceID,
                         customColorID: hostRecord?.color ?? primaryHost.color
@@ -341,7 +366,7 @@ struct AccountSettingsSheet: View {
                                     let targetID = primaryHost.deviceID
                                     dismiss()
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                        model.deviceSettingsTarget = DeviceSettingsRequest(
+                                        navigation.deviceSettingsTarget = DeviceSettingsRequest(
                                             deviceID: targetID,
                                             initialSection: nil
                                         )
@@ -377,7 +402,7 @@ struct AccountSettingsSheet: View {
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.encryption) {
-                        let pinnedCount = model.trust.allRecords().count
+                        let pinnedCount = workspace.kernel.trustStore.allRecords().count
                         SettingsRow(
                             title: "高级",
                             symbol: "wrench",
@@ -385,11 +410,11 @@ struct AccountSettingsSheet: View {
                         )
                     }
 
-                    AppTelemetryInlineRow(model: model)
+                    AppTelemetryInlineRow()
 
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        openURL(model.helpCenterURL)
+                        openURL(workspace.helpCenterURL)
                     } label: {
                         SettingsRow(
                             title: HelpCenterCopy.title,
@@ -411,8 +436,8 @@ struct AccountSettingsSheet: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
-                            if model.updateState.hasUnignoredUpdate,
-                               let latest = model.updateState.latestRelease {
+                            if settings.updateState.hasUnignoredUpdate,
+                               let latest = settings.updateState.latestRelease {
                                 HStack(spacing: 6) {
                                     Circle()
                                         .fill(AppUpdateCopy.indicatorColor)
@@ -423,7 +448,7 @@ struct AccountSettingsSheet: View {
                                         .lineLimit(1)
                                 }
                             } else {
-                                Text(AppModel.currentAppVersion)
+                                Text(SettingsStore.currentAppVersion)
                                     .font(.subheadline.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -436,7 +461,7 @@ struct AccountSettingsSheet: View {
                 } header: {
                     Text("此应用")
                 } footer: {
-                    Text("\(AppChannelConfig.current.displayName) · \(AppModel.currentAppVersion)")
+                    Text("\(AppChannelConfig.current.displayName) · \(SettingsStore.currentAppVersion)")
                         .font(.footnote)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 16)
@@ -444,7 +469,7 @@ struct AccountSettingsSheet: View {
             }
             .contentMargins(.top, 8, for: .scrollContent)
             .background {
-                if model.currentUser != nil {
+                if workspace.currentUser != nil {
                     // Pre-warm WebView for `模型网关` / `同步加密（PIN）` as soon as Settings opens.
                     SettingsWebPrewarmAnchor(
                         host: webHost,
@@ -464,7 +489,7 @@ struct AccountSettingsSheet: View {
             .navigationDestination(for: SettingsSubpageRoute.self) { route in
                 switch route {
                 case .account:
-                    AccountAndQuotaSettingsPage(model: model, onSignedOut: { dismiss() })
+                    AccountAndQuotaSettingsPage(workspace: workspace, onSignedOut: { dismiss() })
                 case .providers:
                     EmbeddedProvidersSettingsPage(
                         host: webHost,
@@ -484,12 +509,12 @@ struct AccountSettingsSheet: View {
                         fallbackTitle: title
                     )
                 case .drive:
-                    DriveStorageSettingsPage(model: model, onOpenDrive: {
-                        model.destination = .drive(path: "/")
+                    DriveStorageSettingsPage(workspace: workspace, onOpenDrive: {
+                        navigation.destination = .drive(path: "/")
                         dismiss()
                     })
                 case .apps:
-                    AuthorizedAppsSettingsPage(model: model)
+                    AuthorizedAppsSettingsPage(workspace: workspace)
                 case .syncPin:
                     EmbeddedProvidersSettingsPage(
                         host: webHost,
@@ -497,41 +522,40 @@ struct AccountSettingsSheet: View {
                         fallbackTitle: "同步加密（PIN）"
                     )
                 case .general:
-                    GeneralSettingsPage(model: model)
+                    GeneralSettingsPage(settings: settings)
                 case .appearance:
-                    AppearanceSettingsPage(model: model)
+                    AppearanceSettingsPage(settings: settings)
                 case .chatFontSize:
-                    ChatFontSizeSettingsPage(model: model)
+                    ChatFontSizeSettingsPage(settings: settings)
                 case .language:
                     SettingsLanguagePage()
                 case .chatDetail:
-                    ChatStepDetailSettingsPage(model: model, target: .chat)
+                    ChatStepDetailSettingsPage(settings: settings, target: .chat)
                 case .subagentDetail:
-                    ChatStepDetailSettingsPage(model: model, target: .subagent)
+                    ChatStepDetailSettingsPage(settings: settings, target: .subagent)
                 case .sendWhileRunning:
-                    SendWhileRunningSettingsPage(model: model)
+                    SendWhileRunningSettingsPage(settings: settings)
                 case .newSessionComposer:
-                    NewSessionComposerSettingsPage(model: model)
+                    NewSessionComposerSettingsPage(settings: settings)
                 case .notifications:
                     NotificationsSettingsPage(
-                        model: model,
                         onRequestPushPermission: onRequestPushPermission
                     )
                 case .encryption:
-                    EncryptionAndTrustSettingsPage(model: model)
+                    EncryptionAndTrustSettingsPage(workspace: workspace, navigation: navigation)
                 case .telemetry:
-                    AppTelemetrySettingsPage(model: model)
+                    AppTelemetrySettingsPage()
                 case .privacy:
                     PrivacyPolicyContent()
                         .settingsPage(PrivacyPolicyCopy.title)
                 case .about:
-                    SettingsAboutPage(model: model)
+                    SettingsAboutPage()
                 }
             }
             .refreshable {
-                guard model.isSignedIn else { return }
-                if let fresh = try? await model.auth.refreshCurrentUser(force: true) {
-                    model.currentUser = fresh
+                guard workspace.isSignedIn else { return }
+                if let fresh = try? await workspace.kernel.auth.refreshCurrentUser(force: true) {
+                    workspace.currentUser = fresh
                 }
                 await preloadDriveSummary()
             }
@@ -577,9 +601,9 @@ struct AccountSettingsSheet: View {
                         break
                     }
                 }
-                if let pendingSec = model.pendingSettingsSection {
-                    model.pendingSettingsSection = nil
-                    if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: model.isSignedIn) {
+                if let pendingSec = navigation.pendingSettingsSection {
+                    navigation.pendingSettingsSection = nil
+                    if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: workspace.isSignedIn) {
                         path = [target]
                     }
                 }
@@ -598,17 +622,17 @@ struct AccountSettingsSheet: View {
                     }
                 }
                 #endif
-                if model.isSignedIn {
+                if workspace.isSignedIn {
                     await preloadDriveSummary()
                 }
             }
         }
         .environment(\.closeSettings, { dismiss() })
         .appSheetPresentation(.expanded)
-        .onChange(of: model.pendingSettingsSection) { _, newSection in
+        .onChange(of: navigation.pendingSettingsSection) { _, newSection in
             guard let pendingSec = newSection else { return }
-            model.pendingSettingsSection = nil
-            if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: model.isSignedIn) {
+            navigation.pendingSettingsSection = nil
+            if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: workspace.isSignedIn) {
                 path = [target]
             }
         }
@@ -617,14 +641,14 @@ struct AccountSettingsSheet: View {
         }
         .alert(
             LanSettingsCopy.disconnectConfirmTitle(
-                deviceName: model.primaryLanHost.map { model.resolveDeviceDisplayName(deviceID: $0.deviceID) } ?? ""
+                deviceName: workspace.primaryLanHost.map { workspace.resolveDeviceDisplayName(deviceID: $0.deviceID) } ?? ""
             ),
             isPresented: $confirmsLanDisconnect
         ) {
             Button(LanSettingsCopy.cancel, role: .cancel) {}
             Button(LanSettingsCopy.disconnect, role: .destructive) {
                 Task {
-                    await model.disconnectLanPrimaryHost()
+                    await workspace.disconnectLanPrimaryHost()
                     dismiss()
                 }
             }
@@ -635,7 +659,7 @@ struct AccountSettingsSheet: View {
 
     private func accountHeroSubtitle(for user: UserView) -> String? {
         var parts: [String] = []
-        if let host = URL(string: model.serverURLText)?.host, !host.isEmpty {
+        if let host = URL(string: workspace.serverURLText)?.host, !host.isEmpty {
             parts.append(host)
         } else {
             parts.append(user.isAdmin == true ? "管理员" : "成员")
@@ -647,22 +671,22 @@ struct AccountSettingsSheet: View {
     }
 
     private var pushShortSummary: String {
-        if !model.pushEnabledByUser && !model.liveActivitiesEnabled {
+        if !settings.pushEnabledByUser && !settings.liveActivitiesEnabled {
             return "已关闭"
         }
-        if !model.pushEnabledByUser && model.liveActivitiesEnabled {
+        if !settings.pushEnabledByUser && settings.liveActivitiesEnabled {
             return "仅灵动岛"
         }
-        if !model.isSignedIn {
+        if !workspace.isSignedIn {
             return "本地提醒"
         }
-        if model.pushState.lastError != nil { return "需检查" }
-        if model.pushState.activeRoute == .disabled { return "仅前台" }
+        if settings.pushState.lastError != nil { return "需检查" }
+        if settings.pushState.activeRoute == .disabled { return "仅前台" }
         return "已开启"
     }
 
     private func preloadDriveSummary() async {
-        guard let quota = try? await model.auth.fetchDriveQuota(), quota.enabled else { return }
+        guard let quota = try? await workspace.kernel.auth.fetchDriveQuota(), quota.enabled else { return }
         let used = ByteCountFormatter.string(fromByteCount: quota.usedBytes, countStyle: .file)
         if quota.quotaBytes > 0 {
             let total = ByteCountFormatter.string(fromByteCount: quota.quotaBytes, countStyle: .file)
@@ -676,7 +700,7 @@ struct AccountSettingsSheet: View {
 // MARK: - 0. 通用（显示、聊天字体大小、对话与工作台偏好）
 
 private struct GeneralSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @AppStorage(SidebarPreferences.sessionListKey) private var showsSessionList = false
 
     var body: some View {
@@ -686,7 +710,7 @@ private struct GeneralSettingsPage: View {
                     SettingsRow(
                         title: "显示与亮度",
                         symbol: "circle.lefthalf.filled",
-                        value: model.appearance.title
+                        value: settings.appearance.title
                     )
                 }
 
@@ -694,7 +718,7 @@ private struct GeneralSettingsPage: View {
                     SettingsRow(
                         title: "聊天字体大小",
                         symbol: "textformat.size",
-                        value: "\(model.chatFontSize.title) · \(model.chatFontSize.percentageLabel)"
+                        value: "\(settings.chatFontSize.title) · \(settings.chatFontSize.percentageLabel)"
                     )
                 }
 
@@ -712,7 +736,7 @@ private struct GeneralSettingsPage: View {
                     SettingsRow(
                         title: "新对话输入框位置",
                         symbol: "bubble.left",
-                        value: model.newSessionComposerPlacement.title
+                        value: settings.newSessionComposerPlacement.title
                     )
                 }
 
@@ -720,7 +744,7 @@ private struct GeneralSettingsPage: View {
                     SettingsRow(
                         title: "步骤展开程度",
                         symbol: "slider.horizontal.2",
-                        value: model.chatDetail.title
+                        value: settings.chatDetail.title
                     )
                 }
 
@@ -728,7 +752,7 @@ private struct GeneralSettingsPage: View {
                     SettingsRow(
                         title: "侧栏子代理展开程度",
                         symbol: "panel.bottom",
-                        value: model.subagentDetail.title
+                        value: settings.subagentDetail.title
                     )
                 }
 
@@ -736,7 +760,7 @@ private struct GeneralSettingsPage: View {
                     SettingsRow(
                         title: "运行中发送方式",
                         symbol: "bolt",
-                        value: model.sendWhileRunning.title
+                        value: settings.sendWhileRunning.title
                     )
                 }
 
@@ -748,12 +772,12 @@ private struct GeneralSettingsPage: View {
                 }
                 .appToggleTint()
 
-                Toggle(isOn: $model.autoReorderSessionOnSend) {
+                Toggle(isOn: $settings.autoReorderSessionOnSend) {
                     SettingsRow(title: "发送后自动前移对话", symbol: "arrow.up")
                 }
                 .appToggleTint()
 
-                Toggle(isOn: $model.autoReorderProjectOnSend) {
+                Toggle(isOn: $settings.autoReorderProjectOnSend) {
                     SettingsRow(title: "发送后自动前移项目", symbol: "pin")
                 }
                 .appToggleTint()
@@ -766,16 +790,16 @@ private struct GeneralSettingsPage: View {
 // MARK: - 1. 显示与外观（Apple Settings 风格对比图与实时预览）
 
 private struct AppearanceSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isAutomatic: Bool {
-        model.appearance == .system
+        settings.appearance == .system
     }
 
     private var effectiveDark: Bool {
-        switch model.appearance {
+        switch settings.appearance {
         case .dark: true
         case .light: false
         case .system: systemScheme == .dark
@@ -793,7 +817,7 @@ private struct AppearanceSettingsPage: View {
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
-                            model.appearance = .light
+                            settings.appearance = .light
                         }
                     }
 
@@ -804,7 +828,7 @@ private struct AppearanceSettingsPage: View {
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
-                            model.appearance = .dark
+                            settings.appearance = .dark
                         }
                     }
                 }
@@ -818,9 +842,9 @@ private struct AppearanceSettingsPage: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0)) {
                             if auto {
-                                model.appearance = .system
+                                settings.appearance = .system
                             } else {
-                                model.appearance = (systemScheme == .dark) ? .dark : .light
+                                settings.appearance = (systemScheme == .dark) ? .dark : .light
                             }
                         }
                     }
@@ -972,16 +996,16 @@ private struct AppearanceDevicePreviewTile: View {
 // MARK: - 1b. 聊天字体大小（Apple Dynamic Type 滑块 + 实时对话预览）
 
 private struct ChatFontSizeSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var previewBodySize: CGFloat {
-        CGFloat(16.0 * model.chatFontSize.scaleMultiplier)
+        CGFloat(16.0 * settings.chatFontSize.scaleMultiplier)
     }
 
     private var previewCodeSize: CGFloat {
-        CGFloat(13.5 * model.chatFontSize.scaleMultiplier)
+        CGFloat(13.5 * settings.chatFontSize.scaleMultiplier)
     }
 
     var body: some View {
@@ -1027,7 +1051,7 @@ private struct ChatFontSizeSettingsPage: View {
                     }
                 }
                 .padding(.vertical, 8)
-                .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0), value: model.chatFontSize)
+                .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0), value: settings.chatFontSize)
             }
 
             // Apple Dynamic Type Style Stepped Slider + Direct Size Pills
@@ -1038,7 +1062,7 @@ private struct ChatFontSizeSettingsPage: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text("\(model.chatFontSize.title)（\(model.chatFontSize.percentageLabel)）")
+                        Text("\(settings.chatFontSize.title)（\(settings.chatFontSize.percentageLabel)）")
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)
                     }
@@ -1050,13 +1074,13 @@ private struct ChatFontSizeSettingsPage: View {
 
                         Slider(
                             value: Binding(
-                                get: { Double(model.chatFontSize.stepIndex) },
+                                get: { Double(settings.chatFontSize.stepIndex) },
                                 set: { next in
                                     let idx = Int(next.rounded())
                                     let target = ChatFontSize.from(stepIndex: idx)
-                                    if target != model.chatFontSize {
+                                    if target != settings.chatFontSize {
                                         UISelectionFeedbackGenerator().selectionChanged()
-                                        model.chatFontSize = target
+                                        settings.chatFontSize = target
                                     }
                                 }
                             ),
@@ -1072,11 +1096,11 @@ private struct ChatFontSizeSettingsPage: View {
 
                     HStack(spacing: 6) {
                         ForEach(ChatFontSize.allCases) { option in
-                            let selected = (model.chatFontSize == option)
+                            let selected = (settings.chatFontSize == option)
                             Button {
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0)) {
-                                    model.chatFontSize = option
+                                    settings.chatFontSize = option
                                 }
                             } label: {
                                 Text(option.title)
@@ -1095,11 +1119,11 @@ private struct ChatFontSizeSettingsPage: View {
                 }
                 .padding(.vertical, 6)
 
-                if model.chatFontSize != .standard {
+                if settings.chatFontSize != .standard {
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0)) {
-                            model.chatFontSize = .standard
+                            settings.chatFontSize = .standard
                         }
                     } label: {
                         Text("恢复标准大小（100%）")
@@ -1148,20 +1172,20 @@ private struct ChatStepDetailSettingsPage: View {
         case subagent
     }
 
-    @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     var target: Target = .chat
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var selectedDetail: ChatStepDetail {
-        target == .subagent ? model.subagentDetail : model.chatDetail
+        target == .subagent ? settings.subagentDetail : settings.chatDetail
     }
 
     private func setSelectedDetail(_ level: ChatStepDetail) {
         if target == .subagent {
-            model.subagentDetail = level
+            settings.subagentDetail = level
         } else {
-            model.chatDetail = level
+            settings.chatDetail = level
         }
     }
 
@@ -1446,7 +1470,7 @@ private struct ChatStepDetailSettingsPage: View {
 }
 
 private struct SendWhileRunningSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1458,11 +1482,11 @@ private struct SendWhileRunningSettingsPage: View {
                         detail: mode == .queue
                             ? "等当前轮次结束后自动发出"
                             : "立即插入当前轮次，实时调整执行方向",
-                        isSelected: model.sendWhileRunning == mode
+                        isSelected: settings.sendWhileRunning == mode
                     ) {
                         UISelectionFeedbackGenerator().selectionChanged()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
-                            model.sendWhileRunning = mode
+                            settings.sendWhileRunning = mode
                         }
                     }
                 }
@@ -1475,13 +1499,13 @@ private struct SendWhileRunningSettingsPage: View {
 }
 
 private struct NewSessionComposerSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
-        let effectivePlacement = model.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
+        let effectivePlacement = settings.newSessionComposerPlacement.resolved(for: horizontalSizeClass)
         WebAlignedList {
             Section {
                 HStack(spacing: 20) {
@@ -1492,7 +1516,7 @@ private struct NewSessionComposerSettingsPage: View {
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.1)) {
-                            model.newSessionComposerPlacement = .centered
+                            settings.newSessionComposerPlacement = .centered
                         }
                     }
 
@@ -1503,7 +1527,7 @@ private struct NewSessionComposerSettingsPage: View {
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.1)) {
-                            model.newSessionComposerPlacement = .bottom
+                            settings.newSessionComposerPlacement = .bottom
                         }
                     }
                 }
@@ -1515,11 +1539,11 @@ private struct NewSessionComposerSettingsPage: View {
                     InlineSelectionButton(
                         title: placement.title,
                         detail: placement.detail,
-                        isSelected: model.newSessionComposerPlacement == placement
+                        isSelected: settings.newSessionComposerPlacement == placement
                     ) {
                         UISelectionFeedbackGenerator().selectionChanged()
                         withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) {
-                            model.newSessionComposerPlacement = placement
+                            settings.newSessionComposerPlacement = placement
                         }
                     }
                 }
@@ -1684,7 +1708,7 @@ private struct EmbeddedProvidersSettingsPage: View {
 // MARK: - 4. 账户与配额、云盘存储、已授权应用 (`account`, `drive`, `apps`)
 
 private struct AccountAndQuotaSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
     var onSignedOut: () -> Void = {}
 
     @State private var authConfig: AuthConfigResponse?
@@ -1696,12 +1720,12 @@ private struct AccountAndQuotaSettingsPage: View {
 
     var body: some View {
         WebAlignedList {
-            if let me = model.currentUser {
+            if let me = workspace.currentUser {
                 Section {
                     HStack(spacing: 14) {
                         AccountAvatarView(
                             displayName: me.label,
-                            avatarURL: model.currentUserAvatarURL,
+                            avatarURL: workspace.currentUserAvatarURL,
                             size: 46
                         )
                         VStack(alignment: .leading, spacing: 2) {
@@ -1738,7 +1762,7 @@ private struct AccountAndQuotaSettingsPage: View {
             }
 
             Section("额度") {
-                if isLoading && driveQuota == nil && model.currentUser?.entitlements == nil {
+                if isLoading && driveQuota == nil && workspace.currentUser?.entitlements == nil {
                     HStack(spacing: 10) {
                         WebSpinner(size: 15)
                         Text("正在加载额度…")
@@ -1755,7 +1779,7 @@ private struct AccountAndQuotaSettingsPage: View {
                         .font(.footnote.weight(.medium))
                     }
                 } else {
-                    if let maxDev = model.currentUser?.entitlements?["aa.max_devices"]?.intValue {
+                    if let maxDev = workspace.currentUser?.entitlements?["aa.max_devices"]?.intValue {
                         LabeledContent("可连接的设备", value: maxDev <= 0 ? "不限" : "\(maxDev)")
                     }
                     if let quota = driveQuota, quota.enabled {
@@ -1779,14 +1803,14 @@ private struct AccountAndQuotaSettingsPage: View {
                 }
             }
 
-            if !model.serverURLText.isEmpty {
+            if !workspace.serverURLText.isEmpty {
                 Section("服务器") {
-                    LabeledContent("连接状态", value: model.devicesError == nil ? "已连接" : "重连中")
-                    Text(model.serverURLText)
+                    LabeledContent("连接状态", value: workspace.devicesError == nil ? "已连接" : "重连中")
+                    Text(workspace.serverURLText)
                         .font(.callout.monospaced())
                         .textSelection(.enabled)
                     Button {
-                        UIPasteboard.general.string = model.serverURLText
+                        UIPasteboard.general.string = workspace.serverURLText
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         copiedServer = true
                     } label: {
@@ -1800,7 +1824,7 @@ private struct AccountAndQuotaSettingsPage: View {
                 }
             }
 
-            if model.currentUser != nil {
+            if workspace.currentUser != nil {
                 Section {
                     Button {
                         confirmsSignOut = true
@@ -1830,7 +1854,7 @@ private struct AccountAndQuotaSettingsPage: View {
             Button("取消", role: .cancel) {}
             Button("退出账号", role: .destructive) {
                 Task {
-                    await model.signOut()
+                    await workspace.signOut()
                     onSignedOut()
                 }
             }
@@ -1846,12 +1870,12 @@ private struct AccountAndQuotaSettingsPage: View {
         isLoading = true
         loadError = nil
         defer { isLoading = false }
-        async let meTask = model.auth.refreshCurrentUser(force: true)
-        async let cfgTask = model.auth.fetchCurrentServerAuthConfig()
-        async let quotaTask = model.auth.fetchDriveQuota()
+        async let meTask = workspace.kernel.auth.refreshCurrentUser(force: true)
+        async let cfgTask = workspace.kernel.auth.fetchCurrentServerAuthConfig()
+        async let quotaTask = workspace.kernel.auth.fetchDriveQuota()
 
         if let freshUser = try? await meTask {
-            model.currentUser = freshUser
+            workspace.currentUser = freshUser
         }
         authConfig = try? await cfgTask
         do {
@@ -1863,7 +1887,7 @@ private struct AccountAndQuotaSettingsPage: View {
 }
 
 private struct DriveStorageSettingsPage: View {
-    let model: AppModel
+    let workspace: WorkspaceStore
     var onOpenDrive: () -> Void
 
     @State private var quota: DriveQuotaResponse?
@@ -1949,7 +1973,7 @@ private struct DriveStorageSettingsPage: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            quota = try await model.auth.fetchDriveQuota()
+            quota = try await workspace.kernel.auth.fetchDriveQuota()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1957,7 +1981,7 @@ private struct DriveStorageSettingsPage: View {
 }
 
 private struct AuthorizedAppsSettingsPage: View {
-    let model: AppModel
+    let workspace: WorkspaceStore
 
     @State private var grants: [McpGrantItem] = []
     @State private var isLoading = true
@@ -2043,7 +2067,7 @@ private struct AuthorizedAppsSettingsPage: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            grants = try await model.auth.listMcpGrants()
+            grants = try await workspace.kernel.auth.listMcpGrants()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -2053,7 +2077,7 @@ private struct AuthorizedAppsSettingsPage: View {
         isRevoking = true
         defer { isRevoking = false }
         do {
-            try await model.auth.revokeMcpGrant(id: grant.id)
+            try await workspace.kernel.auth.revokeMcpGrant(id: grant.id)
             grants.removeAll { $0.id == grant.id }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
@@ -2075,7 +2099,8 @@ private struct AuthorizedAppsSettingsPage: View {
 // MARK: - 5. 加密与信任子页面 (`encryption`)
 
 private struct EncryptionAndTrustSettingsPage: View {
-    @Bindable var model: AppModel
+    @Bindable var workspace: WorkspaceStore
+    @Bindable var navigation: NavigationStore
     @Environment(\.closeSettings) private var closeSettings
 
     @State private var clientPublicKey = ""
@@ -2129,7 +2154,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                             HStack {
                                 AppSymbol("lock", size: 15)
                                     .foregroundStyle(AppTheme.statusPositive)
-                                Text(model.resolveTrustedDeviceLabel(for: rec))
+                                Text(workspace.resolveTrustedDeviceLabel(for: rec))
                                     .font(.body.weight(.medium))
                                 Spacer()
                                 Button("取消信任", role: .destructive) {
@@ -2153,14 +2178,14 @@ private struct EncryptionAndTrustSettingsPage: View {
                 Text("如果已批准电脑的安全身份发生变化或切回标准保护，此应用会立即暂停连接并提醒你确认。")
             }
 
-            let unpairedEncrypted = model.devices.filter { $0.modeHint == "encrypted" && !model.isDevicePaired($0.id) }
+            let unpairedEncrypted = workspace.devices.filter { $0.modeHint == "encrypted" && !workspace.isDevicePaired($0.id) }
             if !unpairedEncrypted.isEmpty {
                 Section("待核对安全码的设备") {
                     ForEach(unpairedEncrypted, id: \.id) { dev in
                         Button {
                             closeSettings()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                model.pairingDeviceTarget = dev
+                                navigation.pairingDeviceTarget = dev
                             }
                         } label: {
                             HStack(spacing: 12) {
@@ -2185,7 +2210,7 @@ private struct EncryptionAndTrustSettingsPage: View {
             Section("缓存与设备信任") {
                 Button {
                     Task {
-                        await model.clearCache()
+                        await workspace.clearCache()
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         cacheClearedNotice = true
                     }
@@ -2208,7 +2233,7 @@ private struct EncryptionAndTrustSettingsPage: View {
         .settingsPage("高级")
         .onAppear(perform: reload)
         .alert(
-            "取消信任「\(unpairingTarget.map { model.resolveTrustedDeviceLabel(for: $0) } ?? "该设备")」？",
+            "取消信任「\(unpairingTarget.map { workspace.resolveTrustedDeviceLabel(for: $0) } ?? "该设备")」？",
             isPresented: Binding(
                 get: { unpairingTarget != nil },
                 set: { if !$0 { unpairingTarget = nil } }
@@ -2219,7 +2244,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 if let target = unpairingTarget {
                     unpairingTarget = nil
                     Task {
-                        await model.removeDevicePairing(target.deviceID)
+                        await workspace.removeDevicePairing(target.deviceID)
                         reload()
                     }
                 }
@@ -2231,7 +2256,7 @@ private struct EncryptionAndTrustSettingsPage: View {
             Button("取消", role: .cancel) {}
             Button("清空并重置", role: .destructive) {
                 Task {
-                    await model.resetLocalEncryptionVault()
+                    await navigation.resetLocalEncryptionVault(workspace: workspace)
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     reload()
                 }
@@ -2242,8 +2267,8 @@ private struct EncryptionAndTrustSettingsPage: View {
     }
 
     private func reload() {
-        clientPublicKey = (try? model.identity.publicKey()) ?? ""
-        records = model.trust.allRecords()
+        clientPublicKey = (try? workspace.kernel.identity.publicKey()) ?? ""
+        records = workspace.kernel.trustStore.allRecords()
     }
 
     private static func formattedFingerprint(for rawPublicKey: String) -> String {

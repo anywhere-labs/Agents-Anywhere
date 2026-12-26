@@ -16,7 +16,12 @@ import WebKit
 
 final class EmbeddedWebPageViewController: UIViewController, UISheetPresentationControllerDelegate, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
     private var pendingDriveUploadFolder: String = "/"
-    let model: AppModel
+    let navigation: NavigationStore
+    let workspace: WorkspaceStore
+    let settings: SettingsStore
+    let conversation: ConversationStore
+    let liveActivity: LiveActivityCoordinator
+    let telemetry: TelemetryReporter
     let webHost: NativeWebViewHost
     private let conversationWindowID: String
     var onMenuTapped: (() -> Void)?
@@ -33,7 +38,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private let terminalBridge = TerminalStreamBridge()
     private var deviceExtraKeysHost: UIHostingController<TerminalExtraKeysBar>?
     private var deviceCtrlLatched = false
-    private lazy var overlays = NativeOverlayCoordinator(presenter: self, model: model)
+    private lazy var overlays = NativeOverlayCoordinator(presenter: self, tunnels: workspace.kernel.tunnels)
 
     private let headerModel = NavigationHeaderModel()
     private var titleHost: UIHostingController<PageLeadingTitleView>!
@@ -74,7 +79,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     nonisolated(unsafe) private var lifecycleObservers: [any NSObjectProtocol] = []
 
     // Native main-card New Session canvas (overlays hidden persistent WKWebView)
-    private lazy var newSessionController = NewSessionController(appModel: model)
+    private lazy var newSessionController = NewSessionController(
+        workspace: workspace,
+        navigation: navigation,
+        settings: settings,
+        conversation: conversation
+    )
     private var newSessionHosting: UIHostingController<NewSessionView>?
 
     // Conversation-specific native chrome layers (siblings above WKWebView):
@@ -154,7 +164,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }()
 
     private lazy var homeAccountAvatarHost: UIHostingController<HomeAccountAvatarView> = {
-        let host = UIHostingController(rootView: HomeAccountAvatarView(model: model))
+        let host = UIHostingController(rootView: HomeAccountAvatarView(workspace: workspace))
         host.view.backgroundColor = .clear
         host.view.isUserInteractionEnabled = false
         host.view.translatesAutoresizingMaskIntoConstraints = false
@@ -182,7 +192,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 return
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            self.model.showingSettings = true
+            self.navigation.showingSettings = true
         }, for: .touchUpInside)
         let item = UIBarButtonItem(customView: button)
         item.accessibilityLabel = "账号与设置"
@@ -201,8 +211,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
                 guard case .device(let deviceID) = self.currentDestination else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                self.model.destination = .newSession(deviceID: deviceID)
-                self.configure(for: self.model.destination)
+                self.navigation.destination = .newSession(deviceID: deviceID)
+                self.configure(for: self.navigation.destination)
             }
         )
         item.accessibilityLabel = "新对话"
@@ -221,7 +231,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 }
                 guard case .device(let deviceID) = self.currentDestination else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                self.model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
+                self.navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: nil)
             }
         )
         item.accessibilityLabel = "设备设置"
@@ -289,16 +299,26 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     #endif
 
     init(
-        model: AppModel,
+        navigation: NavigationStore,
+        workspace: WorkspaceStore,
+        settings: SettingsStore,
+        conversation: ConversationStore,
+        liveActivity: LiveActivityCoordinator,
+        telemetry: TelemetryReporter,
         webHost: NativeWebViewHost,
         conversationWindowID: String = ConversationSyncService.defaultWindowID
     ) {
-        self.model = model
+        self.navigation = navigation
+        self.workspace = workspace
+        self.settings = settings
+        self.conversation = conversation
+        self.liveActivity = liveActivity
+        self.telemetry = telemetry
         self.webHost = webHost
         self.conversationWindowID = conversationWindowID
         super.init(nibName: nil, bundle: nil)
-        rebindBridgeScope(under: model.accountScope)
-        model.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
+        rebindBridgeScope(under: workspace.kernel.accountScope)
+        workspace.observeAccountScopeChanges(owner: self) { [weak self] nextAccount in
             self?.rebindBridgeScope(under: nextAccount)
         }
     }
@@ -325,8 +345,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         terminalBridge.rebind(bridgeScope: nextScope)
         let dispatcher = BridgeTransportDispatcher(
             bridgeScope: nextScope,
-            tunnels: model.tunnels,
-            auth: model.auth,
+            tunnels: workspace.kernel.tunnels,
+            auth: workspace.kernel.auth,
             sendToWeb: { [weak webHost] msg in
                 webHost?.enqueueTransportMessage(msg)
             },
@@ -344,7 +364,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                         result: result
                     )
                     if service == "aa.v3.Device" && method == "lan_set_peer_relay" {
-                        await self.model.refreshCloudRelayedPeers(hostDeviceID: deviceID)
+                        await self.workspace.refreshCloudRelayedPeers(hostDeviceID: deviceID)
                     }
                 }
             },
@@ -409,10 +429,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self?.updateDeviceTerminalExtraKeys()
         }
         terminalBridge.onTerminalAttached = { [weak self] in
-            self?.model.recordTelemetryFeature(.terminal)
+            guard let self else { return }
+            self.settings.recordTelemetryFeature(.terminal, telemetry: self.telemetry)
         }
         bindBridge()
-        observeAppModelDevices()
+        observeWorkspaceState()
 
         registerForTraitChanges([
             UITraitUserInterfaceStyle.self,
@@ -465,20 +486,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var lastConversationTrustRevision: UInt64 = 0
 
     private func encodedDevicesJSON() -> JSONValue? {
-        model.devicesJsonForBridge()
+        workspace.devicesJsonForBridge()
     }
 
     private func pairedDeviceIDsForBridge() -> [String] {
-        model.devices.filter { model.isDevicePaired($0.id) }.map(\.id)
+        workspace.devices.filter { workspace.isDevicePaired($0.id) }.map(\.id)
     }
 
-    private func observeAppModelDevices() {
+    private func observeWorkspaceState() {
         withObservationTracking {
-            _ = model.devices
-            _ = model.devicesLoaded
-            _ = model.chatFontSize
-            _ = model.trustRevision
-            _ = model.lanRevision
+            _ = workspace.devices
+            _ = workspace.devicesLoaded
+            _ = settings.chatFontSize
+            _ = workspace.trustRevision
+            _ = workspace.lanRevision
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -487,18 +508,18 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 self.updateDeviceRecoveryBanner()
                 self.updateNavigationBar()
                 self.pushThemeAndInsets()
-                self.observeAppModelDevices()
+                self.observeWorkspaceState()
             }
         }
     }
 
     private func syncActiveConversationTrustChangeIfNeeded() {
-        guard model.trustRevision != lastConversationTrustRevision else { return }
-        lastConversationTrustRevision = model.trustRevision
+        guard workspace.trustRevision != lastConversationTrustRevision else { return }
+        lastConversationTrustRevision = workspace.trustRevision
         guard case .conversation(let deviceID, _) = currentDestination,
               let conv = conversationModel,
-              let dev = model.devices.first(where: { $0.id == deviceID }),
-              model.isDeviceAccessible(dev)
+              let dev = workspace.devices.first(where: { $0.id == deviceID }),
+              workspace.isDeviceAccessible(dev)
         else { return }
         // User just confirmed standard-mode fallback or completed re-pairing while viewing a conversation:
         // immediately clear stale error and reconnect the conversation watch stream.
@@ -509,7 +530,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private func syncActiveDeviceRouteIfNeeded() {
         switch currentDestination {
         case .conversation(let deviceID, let sessionID):
-            let device = model.devices.first(where: { $0.id == deviceID })
+            let device = workspace.devices.first(where: { $0.id == deviceID })
             let routeKey = "\(deviceID):\(sessionID)"
             let isShared: Bool? = device?.isShared
             let ownerName: String? = isShared == true ? device?.ownerDisplayName : nil
@@ -526,19 +547,19 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 deviceID: deviceID,
                 sessionID: sessionID,
                 encrypted: isEncrypted,
-                paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
-                me: model.currentUser?.label,
-                userID: model.currentUser?.id,
+                paired: isEncrypted ? workspace.isDevicePaired(deviceID) : nil,
+                me: workspace.currentUser?.label,
+                userID: workspace.currentUser?.id,
                 isShared: isShared,
                 sharedOwnerName: ownerName
             )))
             return
         case .device(let deviceID):
-            let device = model.devices.first(where: { $0.id == deviceID })
+            let device = workspace.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
-            let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
-            let trustRev = model.trustRevision
-            let lanRev = model.lanRevision
+            let paired: Bool? = isEncrypted ? workspace.isDevicePaired(deviceID) : nil
+            let trustRev = workspace.trustRevision
+            let lanRev = workspace.lanRevision
             guard device != lastSyncedDeviceRouteRecord
                 || paired != lastSyncedDeviceRoutePaired
                 || trustRev != lastSyncedDeviceRouteTrustRevision
@@ -549,9 +570,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastSyncedDeviceRouteTrustRevision = trustRev
             lastSyncedDeviceRouteLanRevision = lanRev
             let requestedTab: String?
-            if let pending = model.pendingDeviceTab, pending.deviceID == deviceID {
+            if let pending = navigation.pendingDeviceTab, pending.deviceID == deviceID {
                 requestedTab = pending.tab
-                model.pendingDeviceTab = nil
+                navigation.pendingDeviceTab = nil
             } else {
                 requestedTab = nil
             }
@@ -561,13 +582,13 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 tab: requestedTab,
                 encrypted: isEncrypted,
                 paired: paired,
-                userID: model.currentUser?.id,
+                userID: workspace.currentUser?.id,
                 devices: encodedDevicesJSON()
             )))
         case .orches:
-            let devicesSnapshot = model.devices
-            let trustRev = model.trustRevision
-            let lanRev = model.lanRevision
+            let devicesSnapshot = workspace.devices
+            let trustRev = workspace.trustRevision
+            let lanRev = workspace.lanRevision
             guard devicesSnapshot != lastSyncedOrchesDevices
                 || trustRev != lastSyncedOrchesTrustRevision
                 || lanRev != lastSyncedOrchesLanRevision
@@ -577,7 +598,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastSyncedOrchesLanRevision = lanRev
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "orches",
-                userID: model.currentUser?.id,
+                userID: workspace.currentUser?.id,
                 devices: encodedDevicesJSON(),
                 pairedDeviceIDs: pairedDeviceIDsForBridge()
             )))
@@ -732,7 +753,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             if destinationChanged || conversationModel?.deviceID != deviceID || conversationModel?.sessionID != sessionID {
                 mountConversationChrome(deviceID: deviceID, sessionID: sessionID)
             }
-            let device = model.devices.first(where: { $0.id == deviceID })
+            let device = workspace.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
             let isShared: Bool? = device?.isShared
             let ownerName: String? = isShared == true ? device?.ownerDisplayName : nil
@@ -744,9 +765,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 deviceID: deviceID,
                 sessionID: sessionID,
                 encrypted: isEncrypted,
-                paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
-                me: model.currentUser?.label,
-                userID: model.currentUser?.id,
+                paired: isEncrypted ? workspace.isDevicePaired(deviceID) : nil,
+                me: workspace.currentUser?.label,
+                userID: workspace.currentUser?.id,
                 isShared: isShared,
                 sharedOwnerName: ownerName
             )))
@@ -755,16 +776,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             teardownConversationChrome()
             showNewSessionCanvas(false)
             setWebViewCoveredByNativeCanvas(false)
-            let device = model.devices.first(where: { $0.id == deviceID })
+            let device = workspace.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
-            let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+            let paired: Bool? = isEncrypted ? workspace.isDevicePaired(deviceID) : nil
             lastSyncedDeviceRouteRecord = device
             lastSyncedDeviceRoutePaired = paired
-            lastSyncedDeviceRouteTrustRevision = model.trustRevision
+            lastSyncedDeviceRouteTrustRevision = workspace.trustRevision
             let requestedTab: String?
-            if let pending = model.pendingDeviceTab, pending.deviceID == deviceID {
+            if let pending = navigation.pendingDeviceTab, pending.deviceID == deviceID {
                 requestedTab = pending.tab
-                model.pendingDeviceTab = nil
+                navigation.pendingDeviceTab = nil
             } else {
                 requestedTab = nil
             }
@@ -774,7 +795,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 tab: requestedTab,
                 encrypted: isEncrypted,
                 paired: paired,
-                userID: model.currentUser?.id,
+                userID: workspace.currentUser?.id,
                 devices: encodedDevicesJSON()
             )))
 
@@ -788,12 +809,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             teardownConversationChrome()
             showNewSessionCanvas(false)
             setWebViewCoveredByNativeCanvas(false)
-            lastSyncedOrchesDevices = model.devices
-            lastSyncedOrchesTrustRevision = model.trustRevision
-            lastSyncedOrchesLanRevision = model.lanRevision
+            lastSyncedOrchesDevices = workspace.devices
+            lastSyncedOrchesTrustRevision = workspace.trustRevision
+            lastSyncedOrchesLanRevision = workspace.lanRevision
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "orches",
-                userID: model.currentUser?.id,
+                userID: workspace.currentUser?.id,
                 devices: encodedDevicesJSON(),
                 pairedDeviceIDs: pairedDeviceIDsForBridge()
             )))
@@ -892,7 +913,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let conv = ConversationModel(
             deviceID: deviceID,
             sessionID: sessionID,
-            appModel: model,
+            workspace: workspace,
+            settings: settings,
+            conversationStore: conversation,
             webHost: webHost,
             windowID: conversationWindowID
         )
@@ -904,21 +927,22 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
         conv.onOpenContinuedSession = { [weak self] newSessionID in
             guard let self else { return }
-            self.model.destination = .conversation(deviceID: deviceID, sessionID: newSessionID)
-            self.configure(for: self.model.destination)
+            self.navigation.destination = .conversation(deviceID: deviceID, sessionID: newSessionID)
+            self.configure(for: self.navigation.destination)
         }
         conv.onLiveActivityRelevantChange = { [weak self] in
-            self?.model.syncLiveActivity()
+            self?.conversation.syncLiveActivity()
         }
         self.conversationModel = conv
-        self.model.observedConversation = conv
+        self.conversation.observedConversation = conv
 
-        let fallbackAgentID = model.mergedSessions.first {
+        let fallbackAgentID = workspace.mergedSessions.first {
             $0.deviceID == deviceID && $0.sessionID == sessionID
         }?.agent ?? ""
         let overlay = ConversationChromeOverlay(
             conversation: conv,
-            appModel: model,
+            workspace: workspace,
+            settings: settings,
             presentation: conversationPresentation,
             webHost: webHost,
             editor: editorController,
@@ -986,7 +1010,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         teardownDeviceRecoveryBanner()
         let bannerOverlay = ConversationBannerOverlay(
             conversation: conv,
-            appModel: model,
+            workspace: workspace,
+            navigation: navigation,
             onRegionsChanged: { [weak self] regions in
                 guard let self else { return }
                 if self.bannerLayer.regions != regions {
@@ -1034,7 +1059,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func observeConversationChanges(_ conv: ConversationModel) {
-        let lastEpoch = model.connectivityEpoch
+        let lastEpoch = workspace.connectivityEpoch
         withObservationTracking {
             _ = conv.session?.title
             _ = conv.session?.status
@@ -1042,12 +1067,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = conv.session?.selections
             _ = conv.interactions.count
             _ = conv.errorBanner
-            _ = model.connectivityEpoch
-            _ = model.mergedSessions
+            _ = workspace.connectivityEpoch
+            _ = workspace.mergedSessions
         } onChange: { [weak self, weak conv] in
             DispatchQueue.main.async {
                 guard let self, let conv, self.conversationModel === conv else { return }
-                if self.model.connectivityEpoch != lastEpoch {
+                if self.workspace.connectivityEpoch != lastEpoch {
                     conv.reconnectIfNeeded()
                 }
                 self.updateNavigationBar()
@@ -1072,10 +1097,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func updateDeviceRecoveryBanner() {
         guard case .device(let deviceID) = currentDestination,
-              let dev = model.devices.first(where: { $0.id == deviceID }),
-              (model.isLanDevice(dev.id)
-                || model.isDeviceDowngraded(dev)
-                || (dev.modeHint == "encrypted" && !model.isDevicePaired(dev.id)))
+              let dev = workspace.devices.first(where: { $0.id == deviceID }),
+              (workspace.isLanDevice(dev.id)
+                || workspace.isDeviceDowngraded(dev)
+                || (dev.modeHint == "encrypted" && !workspace.isDevicePaired(dev.id)))
         else {
             teardownDeviceRecoveryBanner()
             return
@@ -1087,7 +1112,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
         teardownDeviceRecoveryBanner()
         let overlay = DeviceRecoveryBannerOverlay(
-            appModel: model,
+            workspace: workspace,
+            navigation: navigation,
             deviceID: deviceID,
             onRegionsChanged: { [weak self] regions in
                 guard let self else { return }
@@ -1119,8 +1145,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func teardownConversationChrome() {
-        if model.observedConversation === conversationModel {
-            model.observedConversation = nil
+        if conversation.observedConversation === conversationModel {
+            conversation.observedConversation = nil
         }
         conversationModel?.stopWatching()
         conversationModel = nil
@@ -1266,8 +1292,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         case .conversation(let deviceID, let sessionID):
             syncTitleView(leadingTitleView, on: navigationItem)
 
-            let device = model.devices.first { $0.id == deviceID }
-            let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
+            let device = workspace.devices.first { $0.id == deviceID }
+            let summary = workspace.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
             let resolvedTitle = SessionTitles.conversationTitle(
                 live: conversationModel?.session?.title,
                 summary: summary?.title
@@ -1323,8 +1349,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             headerModel.showsIdentityMark = false
             syncTitleView(nil, on: navigationItem)
 
-            let device = model.devices.first { $0.id == deviceID }
-            let canCreateSession = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
+            let device = workspace.devices.first { $0.id == deviceID }
+            let canCreateSession = device.map { $0.presence == "online" && workspace.isDeviceAccessible($0) } ?? true
             deviceNewSessionBarItem.isEnabled = interceptForDrawer ? true : canCreateSession
 
             syncRightBarItems([deviceSettingsBarItem, deviceNewSessionBarItem], on: navigationItem)
@@ -1461,11 +1487,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         guard !payloads.isEmpty else { return }
         overlays.presentToast(message: "正在上传 \(payloads.count) 个文件…", tone: "info")
         let uploader = AttachmentTransferService(
-            ownerScope: model.accountScope,
-            auth: model.auth,
-            tunnels: model.tunnels,
-            httpService: model.httpService,
-            clock: model.clockService
+            ownerScope: workspace.kernel.accountScope,
+            auth: workspace.kernel.auth,
+            tunnels: workspace.kernel.tunnels,
+            httpService: workspace.kernel.peripherals.http,
+            clock: workspace.kernel.peripherals.clock
         )
         Task { [weak self] in
             guard let self else { return }
@@ -1523,7 +1549,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     /// Synced 1:1 with Web v3 `conversation-header.tsx` 3-section `...` menu.
     private func conversationMenuItems(deviceID: String, sessionID: String) -> [UIMenuElement] {
         let conv = conversationModel
-        let isPinned = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }?.pinned ?? false
+        let isPinned = workspace.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }?.pinned ?? false
         let isRunning = (conv?.isStreaming == true) || (conv?.isWaitingInteraction == true)
 
         let renameAction = UIAction(
@@ -1539,9 +1565,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             image: AppSymbolImage.named(isPinned ? "pin.slash" : "pin", pointSize: 18)
         ) { [weak self] _ in
             guard let self,
-                  let item = self.model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
+                  let item = self.workspace.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
             else { return }
-            Task { await self.model.toggleSessionPinned(item) }
+            Task { await self.workspace.toggleSessionPinned(item) }
         }
 
         let forkAction = UIAction(
@@ -1552,9 +1578,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             guard let self, let conv = self.conversationModel else { return }
             Task {
                 if let forked = await conv.forkSession() {
-                    self.model.prependSession(forked, deviceID: deviceID, forkedFromSessionID: sessionID)
-                    self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
-                    self.configure(for: self.model.destination)
+                    self.conversation.prependSession(forked, deviceID: deviceID, forkedFromSessionID: sessionID)
+                    self.navigation.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
+                    self.configure(for: self.navigation.destination)
                 }
             }
         }
@@ -1579,31 +1605,31 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             Task { await conv.reloadSession() }
         }
 
-        let isLivePinned = model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
+        let isLivePinned = liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
         let liveActivityAction = UIAction(
             title: isLivePinned ? "取消固定灵动岛" : "固定到灵动岛",
             image: AppSymbolImage.named(isLivePinned ? "bell.slash" : "bell", pointSize: 18),
-            attributes: model.liveActivitiesEnabled ? [] : .disabled
+            attributes: settings.liveActivitiesEnabled ? [] : .disabled
         ) { [weak self] _ in
             guard let self else { return }
-            let device = self.model.devices.first(where: { $0.id == deviceID })
-            let summary = self.model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
-            self.model.liveActivity.togglePin(
+            let device = self.workspace.devices.first(where: { $0.id == deviceID })
+            let summary = self.workspace.mergedSessions.first(where: { $0.deviceID == deviceID && $0.sessionID == sessionID })
+            self.liveActivity.togglePin(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 device: device,
                 conversation: self.conversationModel,
                 summary: summary,
-                enabled: self.model.liveActivitiesEnabled,
-                isLanDirect: self.model.isLanDirectOrLanOnly(deviceID)
+                enabled: self.settings.liveActivitiesEnabled,
+                isLanDirect: self.settings.isLanDirectOrLanOnly(deviceID)
             )
-            let nowPinned = self.model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
+            let nowPinned = self.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
             if !nowPinned
                 || self.conversationModel?.isStreaming == true
                 || self.conversationModel?.isWaitingInteraction == true
                 || summary?.hasPendingNonBlockingQuestion == true
             {
-                self.model.syncLiveActivity()
+                self.conversation.syncLiveActivity()
             }
             self.overlays.presentToast(
                 message: nowPinned ? "已固定到灵动岛" : "已取消固定灵动岛",
@@ -1654,8 +1680,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             image: AppSymbolImage.named("laptopcomputer", pointSize: 18)
         ) { [weak self] _ in
             guard let self else { return }
-            self.model.destination = .device(deviceID: deviceID)
-            self.configure(for: self.model.destination)
+            self.navigation.destination = .device(deviceID: deviceID)
+            self.configure(for: self.navigation.destination)
         }
 
         let infoGroup = UIMenu(options: .displayInline, children: [
@@ -1666,10 +1692,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             openDeviceAction,
         ])
 
-        let summary = model.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
+        let summary = workspace.mergedSessions.first { $0.deviceID == deviceID && $0.sessionID == sessionID }
         let isHidden = summary?.archived ?? conv?.session?.isArchived ?? false
-        let device = model.devices.first { $0.id == deviceID }
-        let canHide = device.map { $0.presence == "online" && model.isDeviceAccessible($0) } ?? true
+        let device = workspace.devices.first { $0.id == deviceID }
+        let canHide = device.map { $0.presence == "online" && workspace.isDeviceAccessible($0) } ?? true
         let hideAction = UIAction(
             title: isHidden ? "恢复显示" : "隐藏对话",
             image: AppSymbolImage.named(isHidden ? "eye" : "eye.slash", pointSize: 18),
@@ -1684,7 +1710,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func presentSessionDetails(deviceID: String, sessionID: String) {
         editorController.finishEditing()
-        let deviceName = model.devices.first(where: { $0.id == deviceID })?.name ?? deviceID
+        let deviceName = workspace.devices.first(where: { $0.id == deviceID })?.name ?? deviceID
         let sheet = SessionDetailsSheet(
             deviceID: deviceID,
             deviceName: deviceName,
@@ -1700,12 +1726,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentExportContextSheet(deviceID: String, sessionID: String) {
-        model.recordTelemetryFeature(.exportContext)
+        settings.recordTelemetryFeature(.exportContext, telemetry: telemetry)
         editorController.finishEditing()
         let sheet = ExportContextSheet(
             deviceID: deviceID,
             sessionID: sessionID,
-            tunnels: model.tunnels,
+            tunnels: workspace.kernel.tunnels,
             onCopyMarkdown: { [weak self] artifact in
                 UIPasteboard.general.string = artifact.content
                 self?.overlays.presentToast(message: "已复制上下文（约 \(artifact.estimatedTokens) tokens）", tone: "success")
@@ -1724,7 +1750,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     self.newSessionController.draft.text = "请先阅读附件中的上下文摘要，然后继续推进这项工作。"
                 }
                 let next = MainDestination.newSession(deviceID: deviceID, agentID: nil, cwd: cwd)
-                self.model.destination = next
+                self.navigation.destination = next
                 self.configure(for: next)
                 self.overlays.presentToast(message: "已附加 \(artifact.fileName) 到新对话", tone: "success")
             }
@@ -1785,7 +1811,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         Task { [weak self] in
             guard let self else { return }
             do {
-                let restoredParent = try await self.model.setSessionHidden(
+                let restoredParent = try await self.workspace.setSessionHidden(
                     deviceID: deviceID,
                     sessionID: sessionID,
                     hidden: nextHidden,
@@ -1793,7 +1819,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 )
                 if nextHidden {
                     let next = MainDestination.newSession(deviceID: deviceID)
-                    self.model.destination = next
+                    self.navigation.destination = next
                     self.configure(for: next)
                     self.overlays.presentToast(
                         message: "已隐藏对话，可在设备设置中找回。",
@@ -1803,15 +1829,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                         guard let self else { return }
                         Task {
                             do {
-                                _ = try await self.model.setSessionHidden(
+                                _ = try await self.workspace.setSessionHidden(
                                     deviceID: deviceID,
                                     sessionID: sessionID,
                                     hidden: false
                                 )
                                 if wasPinned {
-                                    let client = try await self.model.tunnels.deviceClient(for: deviceID)
+                                    let client = try await self.workspace.kernel.tunnels.deviceClient(for: deviceID)
                                     _ = try? await client.setSessionPinned(sessionID: sessionID, pinned: true)
-                                    await self.model.refreshDeviceSessionsDirect(deviceID: deviceID)
+                                    await self.workspace.refreshDeviceSessionsDirect(deviceID: deviceID)
                                 }
                                 self.overlays.presentToast(message: "对话已恢复显示。", tone: "success")
                             } catch {
@@ -1839,12 +1865,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentPanelSheet(_ request: PanelSheetRequest) {
-        model.recordTelemetryPanelTab(request.initialTab)
+        settings.recordTelemetryPanelTab(request.initialTab, telemetry: telemetry)
         // Create the auxiliary panel WebView on demand and tear it down immediately on dismiss so we never
         // keep a second 3-process WebKit stack (WebContent + GPU + Networking, ~92 MiB) burning RAM/wakeups
         // in the background while the user is only chatting.
         let nav = ConversationPanelViewController.makeSheetController(
-            model: model,
+            workspace: workspace,
+            settings: settings,
+            conversationStore: conversation,
+            telemetry: telemetry,
             request: request,
             warmHost: nil,
             onReturnWarmHost: nil
@@ -1864,7 +1893,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false
             } else {
                 let initialDetent: UISheetPresentationController.Detent.Identifier =
-                    model.panelSheetPrefersLargeDetent ? .large : .medium
+                    settings.panelSheetPrefersLargeDetent ? .large : .medium
                 sheet.detents = [.medium(), .large()]
                 sheet.selectedDetentIdentifier = initialDetent
                 sheet.prefersGrabberVisible = true
@@ -1880,7 +1909,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         guard traitCollection.horizontalSizeClass != .regular,
               traitCollection.verticalSizeClass != .compact
         else { return }
-        model.setPanelSheetDetent(isLarge: sheetPresentationController.selectedDetentIdentifier == .large)
+        settings.setPanelSheetDetent(isLarge: sheetPresentationController.selectedDetentIdentifier == .large)
     }
 
     private func menuButtonPressed() {
@@ -2148,7 +2177,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         var extraTop: CGFloat = 0
         if case .device(let deviceID) = currentDestination,
            deviceRecoveryBannerHosting != nil,
-           model.isLanDevice(deviceID) {
+           workspace.isLanDevice(deviceID) {
             let measured = bannerLayer.regions.map(\.maxY).max() ?? 0
             extraTop = measured > 10 ? (measured + 4) : 56
         }
@@ -2195,7 +2224,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             let scheme = self.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
             let fontMultiplier: Double = {
                 if case .conversation = self.currentDestination {
-                    return self.model.chatFontSize.scaleMultiplier
+                    return self.settings.chatFontSize.scaleMultiplier
                 }
                 return 1.0
             }()
@@ -2239,7 +2268,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         let scheme = traitCollection.userInterfaceStyle == .dark ? "dark" : "light"
         let fontMultiplier: Double = {
             if case .conversation = currentDestination {
-                return model.chatFontSize.scaleMultiplier
+                return settings.chatFontSize.scaleMultiplier
             }
             return 1.0
         }()
@@ -2267,7 +2296,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastPushedLocale = lang
             webHost.send(.chromeLocale(lang))
         }
-        let prefs = model.chromePrefsPayload()
+        let prefs = settings.chromePrefsPayload()
         if force || lastPushedPrefs != prefs {
             lastPushedPrefs = prefs
             webHost.send(.chromePrefs(prefs))
@@ -2287,7 +2316,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             return live
         }
         if case .conversation(let deviceID, let sessionID) = currentDestination,
-           let merged = model.mergedSessions.first(where: { $0.deviceID == deviceID && $0.id == sessionID }),
+           let merged = workspace.mergedSessions.first(where: { $0.deviceID == deviceID && $0.id == sessionID }),
            !merged.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return merged.cwd
         }
@@ -2296,7 +2325,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func bindBridge() {
         webHost.deviceFileLoader = NativeOverlayCoordinator.makeDeviceFileLoader(
-            tunnels: model.tunnels,
+            tunnels: workspace.kernel.tunnels,
             cwdProvider: { [weak self] in self?.activeConversationCwd() }
         )
 
@@ -2317,20 +2346,21 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         webHost.onProcessTerminated = { [weak self] in
-            self?.model.recordTelemetryClientError(module: .webview, errorCode: "webview_crash")
-            self?.conversationModel?.replaySnapshotToWebView()
+            guard let self else { return }
+            self.settings.recordTelemetryClientError(module: .webview, errorCode: "webview_crash", telemetry: self.telemetry)
+            self.conversationModel?.replaySnapshotToWebView()
         }
 
         webHost.onMessage = { [weak self] msg in
             self?.handleWebMessage(msg)
         }
 
-        model.onChromePrefsChanged = { [weak self] prefs in
+        settings.onChromePrefsChanged = { [weak self] prefs in
             self?.lastPushedPrefs = prefs
             self?.webHost.send(.chromePrefs(prefs))
         }
 
-        model.onPresentToast = { [weak self] message, tone, actionTitle, onAction in
+        navigation.onPresentToast = { [weak self] message, tone, actionTitle, onAction in
             self?.overlays.presentToast(message: message, tone: tone, actionTitle: actionTitle, onAction: onAction)
         }
     }
@@ -2423,44 +2453,44 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
 
         case .navOpenPreview(let urlString):
-            model.recordTelemetryFeature(.portPreview)
+            settings.recordTelemetryFeature(.portPreview, telemetry: telemetry)
             overlays.presentSafari(urlString: urlString)
 
         case .navOpenLink(let urlString):
             overlays.presentSafari(urlString: urlString)
 
         case .navOpenDrive(let refOrPath):
-            if model.isLanOnlyMode {
+            if workspace.isLanOnlyMode {
                 overlays.presentToast(message: "云盘需要登录云端账号后使用。", tone: "info")
                 return
             }
-            model.destination = .drive(path: refOrPath)
-            configure(for: model.destination)
+            navigation.destination = .drive(path: refOrPath)
+            configure(for: navigation.destination)
 
         case .navOpenSession(let deviceID, let sessionID):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            Task { await model.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
-            model.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
-            configure(for: model.destination)
+            Task { await workspace.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
+            navigation.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
+            configure(for: navigation.destination)
 
         case .navOpenNewSession(let deviceID, let agentID, let cwd):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            model.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
-            configure(for: model.destination)
+            navigation.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
+            configure(for: navigation.destination)
 
         case .navOpenDeviceSettings(let deviceID, let sectionRaw):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             let parsedSection = DeviceSettingsSection.fromBridgeSection(sectionRaw) ?? .general
-            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
+            navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
 
         case .navPairDevice(let deviceID):
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if let dev = model.devices.first(where: { $0.id == deviceID }) {
-                model.pairingDeviceTarget = dev
+            if let dev = workspace.devices.first(where: { $0.id == deviceID }) {
+                navigation.pairingDeviceTarget = dev
             }
 
         case .navExportContext(let deviceID, let sessionID):
-            guard case .conversation(let activeDeviceID, let activeSessionID) = model.destination,
+            guard case .conversation(let activeDeviceID, let activeSessionID) = navigation.destination,
                   activeDeviceID == deviceID,
                   activeSessionID == sessionID,
                   presentedViewController == nil
@@ -2474,22 +2504,22 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             case "device":
                 guard let deviceID, !deviceID.isEmpty else { return }
                 if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
-                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
+                    navigation.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
                     return
                 }
-                if let validTab = AppModel.validatedDeviceTab(tab) {
-                    model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                if let validTab = NavigationStore.validatedDeviceTab(tab) {
+                    navigation.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
                 }
-                model.destination = .device(deviceID: deviceID)
-                configure(for: model.destination)
+                navigation.destination = .device(deviceID: deviceID)
+                configure(for: navigation.destination)
             case "orches":
-                model.destination = .orches
-                configure(for: model.destination)
+                navigation.destination = .orches
+                configure(for: navigation.destination)
             case "settings":
-                model.pendingSettingsSection = section
-                model.showingSettings = true
+                navigation.pendingSettingsSection = section
+                navigation.showingSettings = true
             case "help":
-                let url = model.helpCenterURL(slug: slug)
+                let url = workspace.helpCenterURL(slug: slug)
                 overlays.presentSafari(urlString: url.absoluteString)
             default:
                 break
@@ -2541,7 +2571,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 type: type,
                 raw: raw,
                 defaultDeviceID: activeDeviceID(),
-                tunnels: model.tunnels,
+                tunnels: workspace.kernel.tunnels,
                 send: { [weak self] msg in self?.webHost.send(msg) }
             )
 
@@ -2560,7 +2590,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func seedWebViewSubscriptionUsageCacheIfNeeded() {
         guard let webView,
-              let seedJSON = model.subscriptionUsageStore.webLocalStorageSeedJSON()
+              let seedJSON = workspace.subscriptionUsageStore.webLocalStorageSeedJSON()
         else { return }
         webView.callAsyncJavaScript(
             "try { if (p && !window.localStorage.getItem('aa-v3.subscription-usage-cache')) { window.localStorage.setItem('aa-v3.subscription-usage-cache', p); } } catch (_) {}",
@@ -2583,230 +2613,15 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
            let agentID = payload["agent_id"]?.stringValue,
            let data = try? result.jsonData(),
            let decoded = try? JSONDecoder().decode(SubscriptionUsageResponse.self, from: data) {
-            model.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: decoded.supported)
-            model.subscriptionUsageStore.ingestExternalResponse(
+            workspace.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: decoded.supported)
+            workspace.subscriptionUsageStore.ingestExternalResponse(
                 deviceID: deviceID,
                 agentID: agentID,
                 response: decoded
             )
         } else if (method == "switch_provider" || method == "apply_agent_config" || method == "restore_agent_config" || method == "sign_out"),
                   let agentID = payload["agent_id"]?.stringValue {
-            model.subscriptionUsageStore.invalidate(deviceID: deviceID, agentID: agentID)
-        }
-    }
-}
-
-private struct DeviceRecoveryBannerOverlay: View {
-    @Bindable var appModel: AppModel
-    let deviceID: String
-    let onRegionsChanged: ([CGRect]) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var device: ListDevicesResponseDeviceRecord? {
-        appModel.devices.first(where: { $0.id == deviceID })
-    }
-
-    private var connectionKind: DeviceConnectionKind {
-        appModel.deviceConnectionKind(deviceID)
-    }
-
-    private var isDowngraded: Bool {
-        device.map { appModel.isDeviceDowngraded($0) } ?? false
-    }
-
-    private var isUnpairedEncrypted: Bool {
-        guard let dev = device, !connectionKind.isLan else { return false }
-        return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
-    }
-
-    private var deviceColor: Color {
-        DevicePalette.resolve(deviceID: deviceID, customColorID: device?.color).color(for: colorScheme)
-    }
-
-    var body: some View {
-        ZStack {
-            switch connectionKind {
-            case .lanDirect(let record, let status, let isOnline):
-                if !isOnline {
-                    HStack(spacing: 8) {
-                        Image(systemName: "wifi.slash")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(Color.secondary)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("本地直连 · 当前离线")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            if let ep = status.activeEndpoint ?? record.lastGoodEndpoint {
-                                Text("上次连接 \(ep)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        Button("重试") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            Task { await appModel.refreshLanDirectDevice(deviceID: deviceID) }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .buttonStyle(.plain)
-                        Button("断开") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            appModel.deviceSettingsTarget = DeviceSettingsRequest(
-                                deviceID: deviceID,
-                                initialSection: .general
-                            )
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .glassEffect(.regular, in: .capsule)
-                    .chromeRegion("device_recovery_banner")
-                    .padding(.top, 8)
-                    .padding(.horizontal, 16)
-                }
-
-            case .lanRelayed(let meta, let isHostOnline):
-                let peerOnline = isHostOnline && (meta.status == "online")
-                if !peerOnline {
-                    HStack(spacing: 8) {
-                        Image(systemName: meta.viaCloud ? "point.3.connected.trianglepath.dotted" : "wifi.slash")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("经由「\(meta.relayHostName)」中转连接")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(!isHostOnline ? "中转主机当前离线" : "目标设备当前离线")
-                                .font(.caption2)
-                                .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if meta.viaCloud {
-                            Button("本地直连设置") {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                appModel.deviceSettingsTarget = DeviceSettingsRequest(
-                                    deviceID: meta.relayHostDeviceID,
-                                    initialSection: .lan
-                                )
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .buttonStyle(.plain)
-                        } else {
-                            Button("链路详情") {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                appModel.deviceSettingsTarget = DeviceSettingsRequest(
-                                    deviceID: deviceID,
-                                    initialSection: .lanRelay
-                                )
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .glassEffect(.regular, in: .capsule)
-                    .chromeRegion("device_recovery_banner")
-                    .padding(.top, 8)
-                    .padding(.horizontal, 16)
-                }
-
-            case .cloud:
-                if isDowngraded {
-                    HStack(spacing: 8) {
-                        AppSymbol("exclamationmark.shield", size: 15)
-                            .foregroundStyle(.orange)
-                        Text("已切回标准保护并拦截")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Button("以标准保护重新连接") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            appModel.requestNormalModeFallbackPrompt(deviceID: deviceID)
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .glassEffect(.regular, in: .capsule)
-                    .chromeRegion("device_recovery_banner")
-                    .padding(.top, 8)
-                    .padding(.horizontal, 18)
-                } else if isUnpairedEncrypted, let dev = device {
-                    HStack(spacing: 8) {
-                        AppSymbol("lock", size: 14)
-                            .foregroundStyle(.secondary)
-                        Text("端到端加密设备未配对")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if dev.presence == "online" {
-                            Button("核对安全码并连接") {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                appModel.pairingDeviceTarget = dev
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .glassEffect(.regular, in: .capsule)
-                    .chromeRegion("device_recovery_banner")
-                    .padding(.top, 8)
-                    .padding(.horizontal, 18)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .coordinateSpace(.named(ChromeRegion.space))
-        .onPreferenceChange(ChromeRegion.Key.self) { map in
-            onRegionsChanged(Array(map.values))
-        }
-    }
-}
-
-private struct NewSessionTopWordmarkView: View {
-    var body: some View {
-        AAWordmark(fontSize: 24)
-            .foregroundStyle(.primary)
-            .padding(.leading, 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityLabel("Agents Anywhere")
-    }
-}
-
-private struct HomeAccountAvatarView: View {
-    @Bindable var model: AppModel
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        if model.isLanOnlyMode {
-            AppSymbol("gearshape", size: 17)
-                .foregroundStyle(AppTheme.primaryText(colorScheme))
-                .frame(width: 32, height: 32)
-        } else {
-            AccountAvatarView(
-                displayName: model.currentUser?.label ?? "?",
-                avatarURL: model.currentUserAvatarURL,
-                size: 32
-            )
+            workspace.subscriptionUsageStore.invalidate(deviceID: deviceID, agentID: agentID)
         }
     }
 }
