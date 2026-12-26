@@ -38,10 +38,18 @@ export const MODULE_MAP = Object.freeze({
   desktop: Object.freeze({ stable: "desktop-v3", alpha: "alpha/desktop-alpha" }),
   ios: Object.freeze({ stable: "ios-v3", alpha: "alpha/ios-alpha" }),
   android: Object.freeze({ stable: "android-v3", alpha: "alpha/android-alpha" }),
-  orches: Object.freeze({ stable: "orches-cli", alpha: "alpha/orches-cli-alpha" }),
   "codex-bridge": Object.freeze({ stable: "codex-bridge", alpha: "alpha/codex-bridge-alpha" }),
   contracts: Object.freeze({ stable: "contracts", alpha: "alpha/contracts" }),
 });
+
+/**
+ * Alpha modules intentionally retired (no longer mirrored under `alpha/`, while their Stable
+ * counterparts may still exist during transition).
+ */
+export const RETIRED_ALPHA_MODULE_MAP = Object.freeze({
+  orches: Object.freeze({ stable: "orches-cli", alpha: "alpha/orches-cli-alpha" }),
+});
+export const RETIRED_ALPHA_MODULES = Object.freeze(Object.keys(RETIRED_ALPHA_MODULE_MAP));
 
 export const MODULE_NAMES = Object.freeze(Object.keys(MODULE_MAP));
 
@@ -56,7 +64,6 @@ export const PROTECTED_IDENTITY_FILES = Object.freeze({
   desktop: Object.freeze(["src/main/channel.ts", "package.json", "config.json"]),
   ios: Object.freeze(["Config/Channel.xcconfig"]),
   android: Object.freeze(["channel.properties"]),
-  orches: Object.freeze(["internal/config/channel.go"]),
   "codex-bridge": Object.freeze([]),
   contracts: Object.freeze([]),
 });
@@ -194,7 +201,9 @@ export function isIgnoredPath(moduleName, relPath, isDirectory = false) {
   const segments = norm.split("/");
 
   if (IGNORED_ROOT_DIRS.has(segments[0])) return true;
-  if ((moduleName === "orches" || moduleName === "codex-bridge") && segments[0] === "bin") return true;
+  if ((RETIRED_ALPHA_MODULES.includes(moduleName) || moduleName === "codex-bridge") && segments[0] === "bin") {
+    return true;
+  }
 
   for (const seg of segments) {
     if (IGNORED_DIR_SEGMENTS.has(seg)) return true;
@@ -756,6 +765,11 @@ function resolveModuleList(moduleOption) {
     for (const part of String(item).split(",")) {
       const name = part.trim();
       if (!name) continue;
+      if (RETIRED_ALPHA_MODULES.includes(name)) {
+        throw new Error(
+          `Module "${name}" has been retired from alpha/ (${RETIRED_ALPHA_MODULE_MAP[name].alpha}) and is no longer synced. Active modules: ${MODULE_NAMES.join(", ")}`,
+        );
+      }
       if (!MODULE_MAP[name]) {
         throw new Error(`Unknown module "${name}". Valid modules: ${MODULE_NAMES.join(", ")}`);
       }
@@ -763,6 +777,17 @@ function resolveModuleList(moduleOption) {
     }
   }
   return out;
+}
+
+function bundleConnectorUsesBundledNode(content) {
+  return content.includes("resolveBundledNodePlan") || content.includes("node-darwin-");
+}
+
+function desktopPackageIncludesNodeDarwinX64ArchFile(pkg) {
+  const raw = pkg?.build?.mac?.x64ArchFiles;
+  if (typeof raw === "string") return raw.includes("node-darwin-");
+  if (Array.isArray(raw)) return raw.some((entry) => typeof entry === "string" && entry.includes("node-darwin-"));
+  return false;
 }
 
 function normalizeFileFilter(fileFilter, modules) {
@@ -1036,6 +1061,31 @@ function syncDirection({
             }
           }
         }
+        // If desktop/scripts/bundle-connector.mjs uses bundled standard Node while protected
+        // desktop-v3/package.json still lacks `node-darwin-*` in build.mac.x64ArchFiles, surface
+        // an explicit promote hint so maintainers remember to update the protected file manually.
+        if (direction === "promote" && modName === "desktop" && protRel === "package.json") {
+          const aBundle = path.join(repoRoot, MODULE_MAP.desktop.alpha, "scripts", "bundle-connector.mjs");
+          const sPkgPath = path.join(repoRoot, MODULE_MAP.desktop.stable, "package.json");
+          if (fs.existsSync(aBundle) && fs.existsSync(sPkgPath)) {
+            try {
+              const usesBundledNode = bundleConnectorUsesBundledNode(fs.readFileSync(aBundle, "utf8"));
+              const sPkg = JSON.parse(fs.readFileSync(sPkgPath, "utf8"));
+              if (usesBundledNode && !desktopPackageIncludesNodeDarwinX64ArchFile(sPkg)) {
+                result.skippedProtected.push({
+                  module: modName,
+                  relPath: protRel,
+                  reason: "protected-packaging-drift",
+                  message:
+                    `Protected ${MODULE_MAP.desktop.stable}/${protRel} was not overwritten, but ${MODULE_MAP.desktop.alpha}/scripts/bundle-connector.mjs stages bundled standard Node (node-darwin-*). ` +
+                    `Update ${MODULE_MAP.desktop.stable}/${protRel} build.mac.x64ArchFiles to include connector/bin/node-darwin-* when promoting Desktop bundled Node.`,
+                });
+              }
+            } catch {
+              // JSON parse failures are reported by checkIdentities.
+            }
+          }
+        }
         continue;
       }
 
@@ -1048,6 +1098,31 @@ function syncDirection({
             ? `Refused to overwrite protected ${protRel} without --allow-deps.`
             : `Refused to overwrite protected Alpha identity file: ${modName}/${protRel}.`,
         });
+        // If desktop/scripts/bundle-connector.mjs uses bundled standard Node while protected
+        // desktop-v3/package.json still lacks `node-darwin-*` in build.mac.x64ArchFiles, surface
+        // an explicit promote hint so maintainers remember to update the protected file manually.
+        if (direction === "promote" && modName === "desktop" && protRel === "package.json") {
+          const aBundle = path.join(repoRoot, MODULE_MAP.desktop.alpha, "scripts", "bundle-connector.mjs");
+          const sPkgPath = path.join(repoRoot, MODULE_MAP.desktop.stable, "package.json");
+          if (fs.existsSync(aBundle) && fs.existsSync(sPkgPath)) {
+            try {
+              const usesBundledNode = bundleConnectorUsesBundledNode(fs.readFileSync(aBundle, "utf8"));
+              const sPkg = JSON.parse(fs.readFileSync(sPkgPath, "utf8"));
+              if (usesBundledNode && !desktopPackageIncludesNodeDarwinX64ArchFile(sPkg)) {
+                result.skippedProtected.push({
+                  module: modName,
+                  relPath: protRel,
+                  reason: "protected-packaging-drift",
+                  message:
+                    `Protected ${MODULE_MAP.desktop.stable}/${protRel} was not overwritten, but ${MODULE_MAP.desktop.alpha}/scripts/bundle-connector.mjs stages bundled standard Node (node-darwin-*). ` +
+                    `Update ${MODULE_MAP.desktop.stable}/${protRel} build.mac.x64ArchFiles to include connector/bin/node-darwin-* when promoting Desktop bundled Node.`,
+                });
+              }
+            } catch {
+              // JSON parse failures are reported by checkIdentities.
+            }
+          }
+        }
         continue;
       }
 
@@ -1394,6 +1469,16 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
         errors.push(`${rel}: build.publish leaked Alpha update channel (${JSON.stringify(pub)})`);
       }
     }
+    const stableBundleScript = path.join(repoRoot, "desktop-v3", "scripts", "bundle-connector.mjs");
+    if (
+      fs.existsSync(stableBundleScript) &&
+      bundleConnectorUsesBundledNode(fs.readFileSync(stableBundleScript, "utf8")) &&
+      !desktopPackageIncludesNodeDarwinX64ArchFile(pkg)
+    ) {
+      errors.push(
+        `${rel}: build.mac.x64ArchFiles is missing connector/bin/node-darwin-* while desktop-v3/scripts/bundle-connector.mjs stages bundled standard Node (update protected desktop-v3/package.json manually after promote)`,
+      );
+    }
   });
 
   checkStableFile("desktop-v3/config.json", (_, content, rel) => {
@@ -1476,6 +1561,16 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
   const alphaMaterialized = existingAlphaModules.length > 0 || fs.existsSync(manifestFull);
 
   if (fs.existsSync(alphaRoot) && alphaMaterialized) {
+    // Retired Alpha modules must remain absent from alpha/ and from the sync manifest
+    for (const retiredName of RETIRED_ALPHA_MODULES) {
+      const retiredAlphaRel = RETIRED_ALPHA_MODULE_MAP[retiredName].alpha;
+      if (fs.existsSync(path.join(repoRoot, retiredAlphaRel))) {
+        errors.push(
+          `${retiredAlphaRel}: retired Alpha module "${retiredName}" must not exist under alpha/`,
+        );
+      }
+    }
+
     // Manifest validation
     if (!fs.existsSync(manifestFull)) {
       errors.push(`${MANIFEST_REL_PATH}: missing sync manifest while alpha/ modules exist`);
@@ -1489,6 +1584,14 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
         }
         if (!parsed?.modules || typeof parsed.modules !== "object") {
           errors.push(`${MANIFEST_REL_PATH}: missing or invalid "modules" object`);
+        } else {
+          for (const retiredName of RETIRED_ALPHA_MODULES) {
+            if (Object.prototype.hasOwnProperty.call(parsed.modules, retiredName)) {
+              errors.push(
+                `${MANIFEST_REL_PATH}: contains retired Alpha module entry "${retiredName}"`,
+              );
+            }
+          }
         }
       } catch (err) {
         errors.push(`${MANIFEST_REL_PATH}: invalid JSON (${err.message})`);
@@ -1607,6 +1710,16 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
       if (!pub0 || !String(pub0.url ?? "").includes("alpha.agents-anywhere.com") || pub0.channel !== "alpha") {
         errors.push(`${rel}: build.publish[0] must target alpha.agents-anywhere.com with channel="alpha"`);
       }
+      const alphaBundleScript = path.join(repoRoot, MODULE_MAP.desktop.alpha, "scripts", "bundle-connector.mjs");
+      if (
+        fs.existsSync(alphaBundleScript) &&
+        bundleConnectorUsesBundledNode(fs.readFileSync(alphaBundleScript, "utf8")) &&
+        !desktopPackageIncludesNodeDarwinX64ArchFile(pkg)
+      ) {
+        errors.push(
+          `${rel}: build.mac.x64ArchFiles must include connector/bin/node-darwin-* while ${MODULE_MAP.desktop.alpha}/scripts/bundle-connector.mjs stages bundled standard Node`,
+        );
+      }
     });
 
     checkAlphaFile("desktop", "config.json", (content, rel) => {
@@ -1642,13 +1755,6 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
         if (kv.get(k) !== expected) {
           errors.push(`${rel}: expected ${k}=${expected}, found ${JSON.stringify(kv.get(k))}`);
         }
-      }
-    });
-
-    checkAlphaFile("orches", "internal/config/channel.go", (content, rel) => {
-      const val = readGoConstString(content, "DefaultChannel");
-      if (val !== "alpha") {
-        errors.push(`${rel}: expected DefaultChannel = "alpha", found ${JSON.stringify(val)}`);
       }
     });
   }

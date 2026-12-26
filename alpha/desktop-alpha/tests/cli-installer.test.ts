@@ -289,3 +289,107 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
     assert.equal(readFileSync(path.join(capHome, ".zshrc"), "utf8").length, 1024 * 1024);
   }
 });
+
+test("Desktop CLI installer prefers bundled standard Node + orches-bundle.mjs without ELECTRON_RUN_AS_NODE=1", async (t) => {
+  const bundledNodePosix = renderPosixShim(
+    "orches",
+    "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
+    "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/cli-entry.mjs",
+    null,
+    "alpha",
+    {
+      bundledNodeBin: "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/bin/node-darwin-arm64",
+      orchesEntry: "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/dist/src/orches-bundle.mjs",
+    },
+  );
+  assert.doesNotMatch(bundledNodePosix, /ELECTRON_RUN_AS_NODE/);
+  assert.match(bundledNodePosix, /export AA_CHANNEL=alpha/);
+  assert.match(
+    bundledNodePosix,
+    /exec '\/Applications\/Agents Anywhere Alpha\.app\/Contents\/Resources\/connector\/bin\/node-darwin-arm64' '\/Applications\/Agents Anywhere Alpha\.app\/Contents\/Resources\/connector\/dist\/src\/orches-bundle\.mjs' --alpha "\$@"/,
+  );
+
+  const bundledConnPosix = renderPosixShim(
+    "anywhere-cli",
+    "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
+    "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/cli-entry.mjs",
+    null,
+    "alpha",
+    {
+      bundledNodeBin: "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/bin/node-darwin-arm64",
+      orchesEntry: "/Applications/Agents Anywhere Alpha.app/Contents/Resources/connector/dist/src/orches-bundle.mjs",
+    },
+  );
+  assert.doesNotMatch(bundledConnPosix, /ELECTRON_RUN_AS_NODE/);
+  assert.match(
+    bundledConnPosix,
+    /exec '\/Applications\/Agents Anywhere Alpha\.app\/Contents\/Resources\/connector\/bin\/node-darwin-arm64' '\/Applications\/Agents Anywhere Alpha\.app\/Contents\/Resources\/connector\/cli-entry\.mjs' --alpha "\$@"/,
+  );
+
+  const bundledNodeWin = renderWindowsShim(
+    "orches",
+    "C:\\Program Files\\Agents Anywhere Alpha\\Agents Anywhere Alpha.exe",
+    "C:\\Program Files\\Agents Anywhere Alpha\\resources\\connector\\cli-entry.mjs",
+    null,
+    "alpha",
+    {
+      bundledNodeBin: "C:\\Program Files\\Agents Anywhere Alpha\\resources\\connector\\bin\\node-win32-x64.exe",
+      orchesEntry: "C:\\Program Files\\Agents Anywhere Alpha\\resources\\connector\\dist\\src\\orches-bundle.mjs",
+    },
+  );
+  assert.doesNotMatch(bundledNodeWin, /ELECTRON_RUN_AS_NODE/);
+  assert.match(bundledNodeWin, /set "AA_CHANNEL=alpha"/);
+  assert.match(bundledNodeWin, /node-win32-x64\.exe" ".*orches-bundle\.mjs" --alpha %\*/);
+
+  if (process.platform === "win32") return;
+
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-cli-bundled-node-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const binDir = path.join(tmpRoot, ".local", "bin");
+  const fakeOrchesBundle = path.join(tmpRoot, "orches-bundle.mjs");
+  writeFileSync(
+    fakeOrchesBundle,
+    `if (process.env.ELECTRON_RUN_AS_NODE) {
+  process.stderr.write("ELECTRON_RUN_AS_NODE leaked\\n");
+  process.exit(9);
+}
+const args = process.argv.slice(2).filter((a) => a !== "--alpha");
+if (args[0] === "--version") {
+  process.stdout.write("3.0.2-bundled-node\\n");
+  process.exit(0);
+}
+if (args[0] === "skill" && args[1] === "status") {
+  process.stdout.write(JSON.stringify({ ok: true, data: { targets: [{ id: "agents", label: "Shared Agents", dir: "~/.agents/skills/agents-anywhere", installed: false, upToDate: false, detected: true }] } }));
+  process.exit(0);
+}
+process.stdout.write(JSON.stringify({ ok: true, data: { entries: [{ id: "agents", label: "Shared Agents", dir: "~/.agents/skills/agents-anywhere", status: "installed" }] } }));
+`,
+    "utf8",
+  );
+
+  const opts = {
+    execPath: "/Applications/FakeElectron.app/Contents/MacOS/Electron",
+    cliEntry: CONNECTOR_CLI_ENTRY,
+    bundledNodeBin: process.execPath,
+    orchesEntry: fakeOrchesBundle,
+    platform: process.platform,
+    homeDir: tmpRoot,
+    binDirOverride: binDir,
+    env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", HOME: tmpRoot },
+    skipWindowsRegistry: true,
+  };
+
+  const installed = await installDesktopCli(opts);
+  assert.equal(installed.ok, true, installed.error);
+  assert.equal(installed.status.upToDate, true);
+  assert.equal(installed.status.skillTargets.length, 1);
+
+  const orchesPath = path.join(binDir, DEFAULT_CHANNEL_PROFILE.cliCommandNames.orches);
+  const orchesShim = readFileSync(orchesPath, "utf8");
+  assert.doesNotMatch(orchesShim, /ELECTRON_RUN_AS_NODE/);
+  assert.equal(execFileSync(orchesPath, ["--version"], { encoding: "utf8" }).trim(), "3.0.2-bundled-node");
+
+  const skillRes = await installDesktopCliSkill(opts);
+  assert.equal(skillRes.ok, true, skillRes.error);
+  assert.equal(skillRes.entries[0]?.status, "installed");
+});

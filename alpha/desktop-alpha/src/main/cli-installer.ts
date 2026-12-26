@@ -46,6 +46,24 @@ import {
   type DesktopChannel,
   type DesktopChannelProfile,
 } from "./channel.js";
+import {
+  channelShimMarkers,
+  isManagedShim,
+  physicalCommandName,
+  posixSingleQuote,
+  renderPosixShim,
+  renderWindowsShim,
+  type DesktopCliCommandName,
+  type ShimRuntimeOptions,
+} from "./cli-shim.js";
+
+export {
+  isManagedShim,
+  renderPosixShim,
+  renderWindowsShim,
+  type DesktopCliCommandName,
+  type ShimRuntimeOptions,
+};
 
 const execFileAsync = promisify(execFile);
 
@@ -58,33 +76,20 @@ const MAX_SHELL_PROFILE_BYTES = 1024 * 1024;
 const CLI_EXEC_TIMEOUT_MS = 15_000;
 const WIN_REG_QUERY_TIMEOUT_MS = 3_000;
 
-function channelShimMarkers(channel: DesktopChannel = DEFAULT_DESKTOP_CHANNEL) {
-  const profile = getDesktopChannelProfile(channel);
-  const connectorMarker = profile.cliManagedMarker.replace(/\s+Desktop$/u, "");
-  return {
-    posixDesktop: `# Managed by ${profile.cliManagedMarker}`,
-    posixConnector: `# Managed by ${connectorMarker}`,
-    winDesktop: `REM Managed by ${profile.cliManagedMarker}`,
-    winConnector: `REM Managed by ${connectorMarker}`,
-    profileBlockStart: `# >>> ${profile.cliPathMarker} >>>`,
-    profileBlockEnd: `# <<< ${profile.cliPathMarker} <<<`,
-  };
-}
-
 function resolveInstallerChannel(opts: Pick<CliInstallerOptions, "channel" | "env">): DesktopChannel {
   if (opts.channel) return opts.channel;
   return resolveDesktopChannel([], opts.env ?? process.env);
-}
-
-function physicalCommandName(command: DesktopCliCommandName, profile: DesktopChannelProfile): string {
-  return command === "orches" ? profile.cliCommandNames.orches : profile.cliCommandNames.connector;
 }
 
 export interface CliInstallerOptions {
   channel?: DesktopChannel;
   execPath: string;
   cliEntry: string;
-  /** Optional bundled native Go `orches` binary; when present, `orches` skips Electron entirely. */
+  /** Optional bundled standard Node.js runtime; when present, shims skip `ELECTRON_RUN_AS_NODE=1`. */
+  bundledNodeBin?: string | null;
+  /** Optional lightweight single-file TS `orches-bundle.mjs` entry paired with `bundledNodeBin`. */
+  orchesEntry?: string | null;
+  /** Optional explicit native `orches` binary override; when present, `orches` invokes it directly. */
   orchesBin?: string | null;
   platform?: NodeJS.Platform;
   homeDir?: string;
@@ -95,111 +100,6 @@ export interface CliInstallerOptions {
   skipWindowsRegistry?: boolean;
   /** Optional Windows HKCU\\Environment\\Path check override (primarily for deterministic tests). */
   windowsUserPathChecker?: (binDir: string) => boolean | Promise<boolean>;
-}
-
-function posixSingleQuote(value: string): string {
-  return `'${value.replace(/'/gu, "'\\''")}'`;
-}
-
-function escapeWinCmdDoubleQuoted(value: string): string {
-  if (/[\r\n\0]/u.test(value)) {
-    throw new Error("Refusing to render Windows shim with control characters in path");
-  }
-  return value.replace(/%/gu, "%%").replace(/"/gu, '""');
-}
-
-export type DesktopCliCommandName = "orches" | "anywhere-cli";
-
-export function renderPosixShim(
-  command: DesktopCliCommandName,
-  execPath: string,
-  cliEntry: string,
-  orchesBin?: string | null,
-  channel: DesktopChannel = DEFAULT_DESKTOP_CHANNEL,
-): string {
-  const markers = channelShimMarkers(channel);
-  const isAlpha = channel === "alpha";
-  if (command === "orches" && orchesBin) {
-    const lines = [
-      "#!/bin/sh",
-      markers.posixDesktop,
-      "set -eu",
-    ];
-    if (isAlpha) {
-      lines.push("export AA_CHANNEL=alpha");
-      lines.push(`exec ${posixSingleQuote(orchesBin)} --alpha "$@"`);
-    } else {
-      lines.push(`exec ${posixSingleQuote(orchesBin)} "$@"`);
-    }
-    lines.push("");
-    return lines.join("\n");
-  }
-  const extraArg = isAlpha
-    ? command === "orches"
-      ? " --alpha orches"
-      : " --alpha"
-    : command === "orches"
-      ? " orches"
-      : "";
-  const lines = [
-    "#!/bin/sh",
-    markers.posixDesktop,
-    "set -eu",
-    "export ELECTRON_RUN_AS_NODE=1",
-  ];
-  if (isAlpha) {
-    lines.push("export AA_CHANNEL=alpha");
-  }
-  lines.push(`exec ${posixSingleQuote(execPath)} ${posixSingleQuote(cliEntry)}${extraArg} "$@"`);
-  lines.push("");
-  return lines.join("\n");
-}
-
-export function renderWindowsShim(
-  command: DesktopCliCommandName,
-  execPath: string,
-  cliEntry: string,
-  orchesBin?: string | null,
-  channel: DesktopChannel = DEFAULT_DESKTOP_CHANNEL,
-): string {
-  const markers = channelShimMarkers(channel);
-  const isAlpha = channel === "alpha";
-  if (command === "orches" && orchesBin) {
-    const lines = [
-      "@echo off",
-      markers.winDesktop,
-      "setlocal DisableDelayedExpansion",
-    ];
-    if (isAlpha) {
-      lines.push('set "AA_CHANNEL=alpha"');
-      lines.push(`"${escapeWinCmdDoubleQuoted(orchesBin)}" --alpha %*`);
-    } else {
-      lines.push(`"${escapeWinCmdDoubleQuoted(orchesBin)}" %*`);
-    }
-    lines.push("");
-    return lines.join("\r\n");
-  }
-  const extraArg = isAlpha
-    ? command === "orches"
-      ? " --alpha orches"
-      : " --alpha"
-    : command === "orches"
-      ? " orches"
-      : "";
-  const lines = [
-    "@echo off",
-    markers.winDesktop,
-    "setlocal DisableDelayedExpansion",
-    'set "ELECTRON_RUN_AS_NODE=1"',
-  ];
-  if (isAlpha) {
-    lines.push('set "AA_CHANNEL=alpha"');
-  }
-  lines.push(
-    `"${escapeWinCmdDoubleQuoted(execPath)}" "${escapeWinCmdDoubleQuoted(cliEntry)}"${extraArg} %*`,
-  );
-  lines.push("");
-  return lines.join("\r\n");
 }
 
 function shimFilename(commandName: string, platform: NodeJS.Platform): string {
@@ -222,28 +122,6 @@ function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean 
   } catch {
     return false;
   }
-}
-
-export function isManagedShim(
-  content: string | null,
-  platform: NodeJS.Platform,
-  channel: DesktopChannel = DEFAULT_DESKTOP_CHANNEL,
-): boolean {
-  if (!content || content.includes("\0")) return false;
-  const lines = content.replace(/\r\n/gu, "\n").split("\n");
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  if (lines.length < 3 || lines.length > 8) return false;
-  const markers = channelShimMarkers(channel);
-  if (platform === "win32") {
-    return (
-      lines[0] === "@echo off" &&
-      (lines[1] === markers.winDesktop || lines[1] === markers.winConnector)
-    );
-  }
-  return (
-    lines[0] === "#!/bin/sh" &&
-    (lines[1] === markers.posixDesktop || lines[1] === markers.posixConnector)
-  );
 }
 
 function inspectShimFile(
@@ -398,6 +276,14 @@ export function resolveInstallBinDir(opts: CliInstallerOptions): string {
   return candidates[0] ?? path.join(homeDir, ".local", "bin");
 }
 
+function shimRuntimeOptions(opts: CliInstallerOptions): ShimRuntimeOptions {
+  const bundledNodeBin =
+    opts.bundledNodeBin && existsSync(opts.bundledNodeBin) ? opts.bundledNodeBin : null;
+  const orchesEntry =
+    opts.orchesEntry && existsSync(opts.orchesEntry) ? opts.orchesEntry : null;
+  return { bundledNodeBin, orchesEntry };
+}
+
 function inspectCommand(
   command: DesktopCliCommandName,
   binDir: string,
@@ -408,10 +294,11 @@ function inspectCommand(
   const profile = getDesktopChannelProfile(channel);
   const physicalName = physicalCommandName(command, profile);
   const filePath = path.join(binDir, shimFilename(physicalName, platform));
+  const runtime = shimRuntimeOptions(opts);
   const expected =
     platform === "win32"
-      ? renderWindowsShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel)
-      : renderPosixShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel);
+      ? renderWindowsShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel, runtime)
+      : renderPosixShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel, runtime);
   const inspected = inspectShimFile(filePath, platform, channel);
 
   if (inspected.state === "absent") {
@@ -929,12 +816,14 @@ async function runBundledOrchesJson<T>(
   orchesArgs: string[],
 ): Promise<T> {
   const useNative = Boolean(opts.orchesBin && existsSync(opts.orchesBin));
+  const runtime = shimRuntimeOptions(opts);
+  const useBundledNode = !useNative && Boolean(runtime.bundledNodeBin);
   const channel = resolveInstallerChannel(opts);
   const env: NodeJS.ProcessEnv = {
     ...(opts.env ?? process.env),
     ...(channel === "alpha" ? { AA_CHANNEL: "alpha" } : {}),
   };
-  if (useNative) {
+  if (useNative || useBundledNode) {
     delete env.ELECTRON_RUN_AS_NODE;
   } else {
     env.ELECTRON_RUN_AS_NODE = "1";
@@ -944,13 +833,21 @@ async function runBundledOrchesJson<T>(
     env.USERPROFILE = opts.homeDir;
   }
   const channelArgs = channel === "alpha" ? ["--alpha"] : [];
-  const { stdout } = await execFileAsync(
-    useNative ? (opts.orchesBin as string) : opts.execPath,
-    useNative
-      ? [...channelArgs, ...orchesArgs, "--json"]
-      : [opts.cliEntry, ...channelArgs, "orches", ...orchesArgs, "--json"],
-    { env, timeout: CLI_EXEC_TIMEOUT_MS, windowsHide: true },
-  );
+  const spawnBin = useNative
+    ? (opts.orchesBin as string)
+    : useBundledNode
+      ? (runtime.bundledNodeBin as string)
+      : opts.execPath;
+  const spawnArgs = useNative
+    ? [...channelArgs, ...orchesArgs, "--json"]
+    : useBundledNode && runtime.orchesEntry
+      ? [runtime.orchesEntry, ...channelArgs, ...orchesArgs, "--json"]
+      : [opts.cliEntry, ...channelArgs, "orches", ...orchesArgs, "--json"];
+  const { stdout } = await execFileAsync(spawnBin, spawnArgs, {
+    env,
+    timeout: CLI_EXEC_TIMEOUT_MS,
+    windowsHide: true,
+  });
   const parsed = JSON.parse(stdout.trim()) as { ok?: boolean; data?: T; error?: { message?: string } };
   if (!parsed?.ok) {
     throw new Error(parsed?.error?.message || "Bundled orches CLI command failed");
@@ -1051,7 +948,12 @@ export async function getDesktopCliStatus(
   const pathExportLine = formatShellPathHint(binDir, homeDir, env, platform);
 
   let skillTargets: DesktopCliSkillTargetStatus[] = [];
-  const hasOrchesRunner = Boolean((opts.orchesBin && existsSync(opts.orchesBin)) || existsSync(opts.cliEntry));
+  const runtime = shimRuntimeOptions(opts);
+  const hasOrchesRunner = Boolean(
+    (opts.orchesBin && existsSync(opts.orchesBin)) ||
+      (runtime.bundledNodeBin && runtime.orchesEntry) ||
+      existsSync(opts.cliEntry),
+  );
   if (options.includeSkills !== false && hasOrchesRunner) {
     try {
       const data = await runBundledOrchesJson<{ targets: DesktopCliSkillTargetStatus[] }>(opts, ["skill", "status"]);
@@ -1108,6 +1010,7 @@ export async function installDesktopCli(opts: CliInstallerOptions): Promise<Desk
 
   const channel = resolveInstallerChannel(opts);
   const profile = getDesktopChannelProfile(channel);
+  const runtime = shimRuntimeOptions(opts);
   try {
     mkdirSync(binDir, { recursive: true });
     for (const command of ["orches", "anywhere-cli"] as const) {
@@ -1116,8 +1019,8 @@ export async function installDesktopCli(opts: CliInstallerOptions): Promise<Desk
       const pre = command === "orches" ? preOrches : preCli;
       const content =
         platform === "win32"
-          ? renderWindowsShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel)
-          : renderPosixShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel);
+          ? renderWindowsShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel, runtime)
+          : renderPosixShim(command, opts.execPath, opts.cliEntry, opts.orchesBin, channel, runtime);
       writeManagedShimAtomically(dest, content, platform, pre.managed, channel);
     }
   } catch (err) {

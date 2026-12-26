@@ -97,8 +97,15 @@ const BACKOFF_MAX_MS = 30_000;
 export interface ConnectorSupervisorOptions {
   /** Entry script for `connector-v3` (`desktop-entry.mjs` or `connector-v3/dist/src/cli.js`). */
   entry: string;
-  /** Node / Electron executable (`process.execPath`). */
+  /** Fallback Electron / Node executable (`process.execPath`). */
   execPath: string;
+  /**
+   * Optional bundled standard Node.js runtime (`connector/bin/node-<platform>-<arch>[.exe]`).
+   * Because `@lydell/node-pty` uses Node-API (`_napi_register_module_v1`, ABI-independent across
+   * Node >=22 and Electron) and SQLite uses built-in `node:sqlite`, managed Connector spawns
+   * directly on this standard Node binary without `ELECTRON_RUN_AS_NODE=1` whenever present.
+   */
+  bundledNodeBin?: string | null;
   /** Shared Connector data directory (`~/.agents-anywhere/connector-v3`). */
   dataDir: string;
   /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
@@ -327,9 +334,21 @@ export class ConnectorSupervisor extends EventEmitter {
     return true;
   }
 
-  #childEnv(): NodeJS.ProcessEnv {
+  #resolveSpawnRuntime(): { execPath: string; useElectronAsNode: boolean } {
+    const bundledNode = this.options.bundledNodeBin?.trim();
+    if (bundledNode && existsSync(bundledNode)) {
+      return { execPath: bundledNode, useElectronAsNode: false };
+    }
+    return { execPath: this.options.execPath, useElectronAsNode: true };
+  }
+
+  #childEnv(useElectronAsNode: boolean): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...this.options.env() };
-    env.ELECTRON_RUN_AS_NODE = "1";
+    if (useElectronAsNode) {
+      env.ELECTRON_RUN_AS_NODE = "1";
+    } else {
+      delete env.ELECTRON_RUN_AS_NODE;
+    }
     env.AA_CONNECTOR_DATA_DIR = this.dataDir;
     return env;
   }
@@ -337,12 +356,13 @@ export class ConnectorSupervisor extends EventEmitter {
   async #spawnManaged(generation: number): Promise<void> {
     let child: ChildProcess | null = null;
     let ready;
+    const runtime = this.#resolveSpawnRuntime();
     try {
       const spawned = await spawnManagedConnector({
-        execPath: this.options.execPath,
+        execPath: runtime.execPath,
         entry: this.options.entry,
         dataDir: this.dataDir,
-        env: this.#childEnv(),
+        env: this.#childEnv(runtime.useElectronAsNode),
         extraServeArgs: this.options.extraServeArgs,
         onChildSpawned: (spawnedChild) => {
           child = spawnedChild;

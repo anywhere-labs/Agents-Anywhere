@@ -72,7 +72,6 @@ jobs:
       desktop_alpha: ${{ steps.paths.outputs.desktop_alpha }}
       server_alpha: ${{ steps.paths.outputs.server_alpha }}
       android_alpha: ${{ steps.paths.outputs.android_alpha }}
-      orches_cli_alpha: ${{ steps.paths.outputs.orches_cli_alpha }}
       codex_bridge_alpha: ${{ steps.paths.outputs.codex_bridge_alpha }}
       ios_alpha: ${{ steps.paths.outputs.ios_alpha }}
     steps:
@@ -90,7 +89,6 @@ jobs:
           desktop_alpha=false
           server_alpha=false
           android_alpha=false
-          orches_cli_alpha=false
           codex_bridge_alpha=false
           ios_alpha=false
 
@@ -101,7 +99,6 @@ jobs:
             desktop_alpha=true
             server_alpha=true
             android_alpha=true
-            orches_cli_alpha=true
             codex_bridge_alpha=true
           }
 
@@ -124,7 +121,7 @@ jobs:
                 .github/workflows/alpha-ci.yml)
                   run_all_alpha "workflow file changed: $path" ;;
                 alpha/contracts/*)
-                  connector_alpha=true; web_alpha=true; desktop_alpha=true; server_alpha=true; android_alpha=true; orches_cli_alpha=true ;;
+                  connector_alpha=true; web_alpha=true; desktop_alpha=true; server_alpha=true; android_alpha=true ;;
                 alpha/connector-alpha/generated/*)
                   connector_alpha=true; web_alpha=true; desktop_alpha=true; android_alpha=true ;;
                 alpha/connector-alpha/*)
@@ -139,8 +136,6 @@ jobs:
                   server_alpha=true ;;
                 alpha/android-alpha/*)
                   android_alpha=true ;;
-                alpha/orches-cli-alpha/*)
-                  orches_cli_alpha=true ;;
                 alpha/codex-bridge-alpha/*)
                   codex_bridge_alpha=true ;;
               esac
@@ -153,11 +148,10 @@ jobs:
           [[ -d alpha/desktop-alpha ]]      || desktop_alpha=false
           [[ -d alpha/server-alpha ]]       || server_alpha=false
           [[ -d alpha/android-alpha ]]      || android_alpha=false
-          [[ -d alpha/orches-cli-alpha ]]   || orches_cli_alpha=false
           [[ -d alpha/codex-bridge-alpha ]] || codex_bridge_alpha=false
           [[ -d alpha/ios-alpha ]]          || ios_alpha=false
 
-          for scope in connector_alpha web_alpha desktop_alpha server_alpha android_alpha orches_cli_alpha codex_bridge_alpha ios_alpha; do
+          for scope in connector_alpha web_alpha desktop_alpha server_alpha android_alpha codex_bridge_alpha ios_alpha; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -342,33 +336,6 @@ jobs:
         env:
           MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
         run: ./gradlew :core:test --no-daemon
-
-  orches-cli-alpha:
-    name: Orches CLI Alpha (Go) checks
-    needs: [alpha-sync, changes]
-    if: needs.changes.outputs.orches_cli_alpha == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: alpha/orches-cli-alpha
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Vet, test, and cross-compile Orches CLI Alpha
-        run: |
-          go vet ./...
-          go test -race -v ./...
-          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/orches-alpha ./cmd/orches
-          /tmp/orches-alpha --version
-          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-darwin-arm64 ./cmd/orches
-          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-darwin-amd64 ./cmd/orches
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/orches-alpha-windows-amd64.exe ./cmd/orches
 
   codex-bridge-alpha:
     name: Codex Bridge Alpha (Go) checks
