@@ -3,12 +3,20 @@ package dev.agentsanywhere.v3.core.services
 import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
 import dev.agentsanywhere.v3.core.push.LiveUpdatePhase
 import dev.agentsanywhere.v3.core.push.LiveUpdateSessionEntry
+import dev.agentsanywhere.v3.core.push.NotificationEventDedup
 import dev.agentsanywhere.v3.core.scope.Scope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -169,5 +177,120 @@ class NotificationServiceTest {
         } finally {
             scope.disposeAsync()
         }
+    }
+
+    @Test
+    fun deliveryFailureReleasesDedupClaimForRetryWithoutClobberingCommittedClaims() = runBlocking {
+        val clock = FakeClockService(initialNowMs = 10_000L)
+        val service = FakeNotificationService(
+            initialPermission = NotificationPermissionState.AUTHORIZED,
+            deliveryFailureMessage = "transient system failure",
+            clock = clock,
+        )
+        val event = LocalNotificationEvent(
+            eventId = "evt-retry-1",
+            deviceId = "dev-1",
+            sessionId = "sess-1",
+            eventType = "activity",
+            title = "回复已完成",
+            body = "Build succeeded",
+        )
+
+        // 1. First attempt fails -> releases claim instead of poisoning dedup cache.
+        assertEquals(
+            NotificationDeliveryResult.Failed("transient system failure"),
+            service.deliverLocal(event),
+        )
+        assertEquals(0, service.deliveredEvents.size)
+
+        // 2. Retry with same eventId succeeds once transient failure clears.
+        service.deliveryFailureMessage = null
+        assertEquals(NotificationDeliveryResult.Delivered("evt-retry-1"), service.deliverLocal(event))
+        assertEquals(1, service.deliveredEvents.size)
+
+        // 3. Third call with same eventId is now properly deduplicated.
+        assertEquals(
+            NotificationDeliveryResult.Suppressed(NotificationSuppressionReason.DUPLICATE_EVENT),
+            service.deliverLocal(event),
+        )
+
+        // 4. Token-guarded release never deletes an entry overwritten by a newer claim.
+        val dedup = NotificationEventDedup(clockService = clock)
+        val tok1 = dedup.claimWithToken(eventId = "evt-tok", nowMs = 1_000L)
+        assertNotNull(tok1)
+        assertNull(dedup.claimWithToken(eventId = "evt-tok", nowMs = 1_500L))
+        // After TTL expires, a new claim writes timestamp 1_000_000L; releasing stale tok1 must NOT delete it!
+        val tok2 = dedup.claimWithToken(eventId = "evt-tok", nowMs = 1_000_000L)
+        assertNotNull(tok2)
+        dedup.release(tok1)
+        assertTrue(dedup.hasSeenEventId("evt-tok", nowMs = 1_000_500L))
+        dedup.release(tok2)
+        assertFalse(dedup.hasSeenEventId("evt-tok", nowMs = 1_000_500L))
+    }
+
+    @Test
+    fun pushTokenWatcherHubEliminatesDisposalVsCallbackToctouRaceUnderConcurrency() = runBlocking {
+        // Hammer publish() vs scope.dispose() across real threads: ZERO callbacks may execute
+        // after scope.dispose() returns, and re-entrant disposal from inside callback must not deadlock.
+        val rounds = 200
+        for (round in 0 until rounds) {
+            val hub = PushTokenWatcherHub()
+            val scope = Scope.root("hub-race-$round", dispatcher = Dispatchers.Default)
+            val disposedReturned = AtomicBoolean(false)
+            val postDisposeCallbacks = AtomicInteger(0)
+            val startGate = CountDownLatch(1)
+            val ready = CountDownLatch(2)
+
+            hub.watch(scope) { _ ->
+                if (disposedReturned.get()) {
+                    postDisposeCallbacks.incrementAndGet()
+                }
+            }
+
+            val publisher = Thread {
+                ready.countDown()
+                startGate.await()
+                for (i in 0 until 25) {
+                    hub.publish(PushTokenUpdate(PushTokenProviderKind.JPUSH, "tok-$round-$i"))
+                }
+            }
+            val disposer = Thread {
+                ready.countDown()
+                startGate.await()
+                if (round % 2 == 1) Thread.yield()
+                runBlocking { scope.dispose() }
+                disposedReturned.set(true)
+            }
+
+            publisher.start()
+            disposer.start()
+            ready.await()
+            startGate.countDown()
+            publisher.join()
+            disposer.join()
+
+            assertEquals(
+                0,
+                postDisposeCallbacks.get(),
+                "Round $round: callback ran after scope.dispose() returned",
+            )
+            assertEquals(0, hub.activeWatcherCount)
+        }
+
+        // Re-entrant disposal from inside callback must complete without deadlocking.
+        val reentrantHub = PushTokenWatcherHub()
+        val reentrantScope = Scope.root("hub-reentrant", dispatcher = Dispatchers.Default)
+        val callbackRan = AtomicInteger(0)
+        reentrantHub.watch(reentrantScope) {
+            callbackRan.incrementAndGet()
+            reentrantScope.disposeAsync()
+        }
+        reentrantHub.publish(PushTokenUpdate(PushTokenProviderKind.JPUSH, "tok-reentrant-1"))
+        withTimeout(5_000L) {
+            reentrantScope.dispose()
+        }
+        reentrantHub.publish(PushTokenUpdate(PushTokenProviderKind.JPUSH, "tok-reentrant-2"))
+        assertEquals(1, callbackRan.get())
+        assertEquals(0, reentrantHub.activeWatcherCount)
     }
 }

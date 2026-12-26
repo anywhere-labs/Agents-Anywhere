@@ -144,6 +144,166 @@ struct NotificationServiceTests {
 
         await scope.dispose()
     }
+
+    @Test("LiveActivitySyncBinding works polymorphically on FakeNotificationService without driver downcasts")
+    func liveActivitySyncBindingWorksOnFakeService() async throws {
+        let service: any NotificationService = FakeNotificationService(liveActivityResult: .updated)
+        let binder = try #require(service as? any LiveActivitySyncBinding)
+        let invoked = LockedCount()
+        binder.bindLiveActivitySyncHandler { state in
+            invoked.increment(by: state.activeSessionCount)
+        }
+
+        // Enabled + updated invokes bound handler.
+        #expect(await service.syncLiveActivity(LiveActivitySyncState(enabled: true, activeSessionCount: 3)) == .updated)
+        #expect(invoked.value == 3)
+
+        // Disabled skips handler.
+        #expect(await service.syncLiveActivity(LiveActivitySyncState(enabled: false, activeSessionCount: 2)) == .updated)
+        #expect(invoked.value == 3)
+
+        // Unsupported skips handler.
+        (service as? FakeNotificationService)?.liveActivityResult = .unsupported
+        #expect(await service.syncLiveActivity(LiveActivitySyncState(enabled: true, activeSessionCount: 4)) == .unsupported)
+        #expect(invoked.value == 3)
+    }
+
+    @Test("Delivery failure rolls back dedup claim on FakeNotificationService and NotificationDeliveryPipeline so retry succeeds")
+    func deliveryFailureRollbackAndRetrySemantics() async throws {
+        let clock = FakeClockService(initialNowMs: 100_000)
+        let event = LocalNotificationEvent(
+            eventID: "evt-ios-retry-1",
+            deviceID: "dev-1",
+            sessionID: "sess-1",
+            eventType: "activity",
+            title: "回复已完成",
+            body: "Build passed"
+        )
+
+        // 1. FakeNotificationService: Failed -> retry Delivered -> third Suppressed(duplicateEvent).
+        let fake = FakeNotificationService(
+            initialPermission: .authorized,
+            deliveryFailureMessage: "simulated UNUserNotificationCenter failure",
+            clock: clock
+        )
+        #expect(await fake.deliverLocal(event) == .failed(message: "simulated UNUserNotificationCenter failure"))
+        #expect(fake.deliveredEvents.isEmpty)
+
+        fake.deliveryFailureMessage = nil
+        #expect(await fake.deliverLocal(event) == .delivered(eventID: "evt-ios-retry-1"))
+        #expect(fake.deliveredEvents.count == 1)
+        #expect(await fake.deliverLocal(event) == .suppressed(reason: .duplicateEvent))
+
+        // 2. Shared NotificationDeliveryPipeline (exact production path executed by IOSNotificationService):
+        let dedup = SharedNotificationEventDedup(clock: clock)
+        let attempt = LockedCount()
+        struct SimulatedPostError: LocalizedError {
+            var errorDescription: String? { "postSessionAlert failed" }
+        }
+        let first = await NotificationDeliveryPipeline.deliverLocal(
+            event,
+            permissionState: { .authorized },
+            dedup: dedup
+        ) { _ in
+            attempt.increment()
+            throw SimulatedPostError()
+        }
+        #expect(first == .failed(message: "postSessionAlert failed"))
+        #expect(!dedup.hasSeen(eventID: "evt-ios-retry-1"))
+
+        let second = await NotificationDeliveryPipeline.deliverLocal(
+            event,
+            permissionState: { .authorized },
+            dedup: dedup
+        ) { _ in
+            attempt.increment()
+        }
+        #expect(second == .delivered(eventID: "evt-ios-retry-1"))
+        #expect(attempt.value == 2)
+
+        let third = await NotificationDeliveryPipeline.deliverLocal(
+            event,
+            permissionState: { .authorized },
+            dedup: dedup
+        ) { _ in
+            attempt.increment()
+        }
+        #expect(third == .suppressed(reason: .duplicateEvent))
+        #expect(attempt.value == 2)
+
+        // 3. Token-guarded release never deletes an entry overwritten by a newer claim.
+        let tok1 = try #require(dedup.claimWithToken(eventID: "evt-guard", now: Date(timeIntervalSince1970: 100)))
+        #expect(dedup.claimWithToken(eventID: "evt-guard", now: Date(timeIntervalSince1970: 101)) == nil)
+        let tok2 = try #require(dedup.claimWithToken(eventID: "evt-guard", now: Date(timeIntervalSince1970: 2_000)))
+        dedup.release(tok1)
+        #expect(dedup.hasSeen(eventID: "evt-guard", now: Date(timeIntervalSince1970: 2_010)))
+        dedup.release(tok2)
+        #expect(!dedup.hasSeen(eventID: "evt-guard", now: Date(timeIntervalSince1970: 2_010)))
+    }
+
+    @Test("PushTokenWatcherHub eliminates disposal-vs-callback TOCTOU race under concurrent publish and dispose")
+    func pushTokenWatcherHubDisposalVsCallbackConcurrency() async {
+        let rounds = 200
+        for round in 0..<rounds {
+            let hub = PushTokenWatcherHub()
+            let scope = Scope.root("ios-hub-race-\(round)")
+            let state = RaceState()
+
+            _ = hub.watch(scope: scope) { _ in
+                state.recordCallback()
+            }
+
+            let pubTask = Task.detached {
+                for i in 0..<25 {
+                    hub.publish(PushTokenUpdate(provider: .apns, token: "tok-\(round)-\(i)", environment: "sandbox"))
+                }
+            }
+
+            if round % 2 == 1 {
+                await Task.yield()
+            }
+            await scope.dispose()
+            state.markDisposeReturned()
+            await pubTask.value
+
+            #expect(state.postDisposeCallbacks == 0, "Round \(round): callback ran after scope.dispose() returned")
+            #expect(hub.activeWatcherCount == 0)
+        }
+
+        // Re-entrant disposeAsync from inside callback must never deadlock.
+        let reentrantHub = PushTokenWatcherHub()
+        let reentrantScope = Scope.root("ios-hub-reentrant")
+        let calls = LockedCount()
+        _ = reentrantHub.watch(scope: reentrantScope) { _ in
+            calls.increment()
+            reentrantScope.disposeAsync()
+        }
+        reentrantHub.publish(PushTokenUpdate(provider: .apns, token: "tok-reentrant-1", environment: "sandbox"))
+        await reentrantScope.dispose()
+        reentrantHub.publish(PushTokenUpdate(provider: .apns, token: "tok-reentrant-2", environment: "sandbox"))
+        #expect(calls.value == 1)
+        #expect(reentrantHub.activeWatcherCount == 0)
+    }
+}
+
+private final class LockedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Int = 0
+    var value: Int { lock.withLock { _value } }
+    func increment(by delta: Int = 1) { lock.withLock { _value += delta } }
+}
+
+private final class RaceState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var disposedReturned = false
+    private var _postDisposeCallbacks = 0
+    var postDisposeCallbacks: Int { lock.withLock { _postDisposeCallbacks } }
+    func markDisposeReturned() { lock.withLock { disposedReturned = true } }
+    func recordCallback() {
+        lock.withLock {
+            if disposedReturned { _postDisposeCallbacks += 1 }
+        }
+    }
 }
 
 private final class TokenCollector: @unchecked Sendable {

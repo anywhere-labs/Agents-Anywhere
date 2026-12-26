@@ -214,7 +214,7 @@ struct ClientConfigContractTests {
 
             let actual = Self.readKey(config, keyID: keyID)
             Self.expectMatches(actual, expected: expect, context: "legacy[\(name)]")
-            await config.flush()
+            try await config.flush()
 
             if expectCanonical {
                 #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: keyID) != nil)
@@ -371,7 +371,7 @@ struct ClientConfigContractTests {
                 let secondAcct = try #require(entry["second_account"] as? String)
                 let scopeA = try appScope.fork("account:a")
                 let viewA = config.bindAccountScope(accountID: firstAcct, accountScope: scopeA)
-                await config.flush()
+                try await config.flush()
 
                 #expect(viewA.schemaVersion(for: .account) == 1)
                 let expectA = try #require(entry["expect_first_account_colors"] as? [String: String])
@@ -390,7 +390,7 @@ struct ClientConfigContractTests {
                 await scopeA.dispose()
                 let scopeB = try appScope.fork("account:b")
                 let viewB = config.bindAccountScope(accountID: secondAcct, accountScope: scopeB)
-                await config.flush()
+                try await config.flush()
 
                 #expect(viewB.schemaVersion(for: .account) == 1)
                 let expectB = try #require(entry["expect_second_account_colors"] as? [String: String])
@@ -899,14 +899,14 @@ struct ClientConfigContractTests {
 
         config.hydrateSync()
         _ = config.watch(ClientConfigKeys.chatDetail, scope: appScope) { _ in watcherHits.increment() }
-        await config.flush()
+        try await config.flush()
         let writesAfterInitial = storage.writeCount
 
         for _ in 0..<5 {
             config.hydrateSync()
             await config.hydrate()
         }
-        await config.flush()
+        try await config.flush()
 
         #expect(migrationRuns.value == 1)
         #expect(config.schemaVersion(for: .device) == 1)
@@ -940,7 +940,7 @@ struct ClientConfigContractTests {
         mainConfig.set(ClientConfigKeys.notificationsSound, false)
         mainConfig.set(ClientConfigKeys.notificationsOnlyWhenBackground(platform: "ios"), true)
         acctView.set(ClientConfigKeys.notificationsSharedActivity, true)
-        await mainConfig.flush()
+        try await mainConfig.flush()
 
         // Process 2 (Detached cold extension reader without Scope.root): reads exact same SSOT.
         let coldReader = LocalConfigService(storage: sharedStorage, appScope: nil)
@@ -1069,7 +1069,7 @@ struct ClientConfigContractTests {
         config.set(ClientConfigKeys.uiAppearance, "light")
         // Storage recovers in same process -> next flush commits retried ops, newer write, AND schema_version=1.
         failFlag.set(false)
-        await config.flush()
+        try await config.flush()
 
         #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == .int64(1))
         #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == .string("compact"))
@@ -1117,7 +1117,7 @@ struct ClientConfigContractTests {
 
         // Same-process retry via hydrateSync() succeeds without process restart.
         config.hydrateSync()
-        await config.flush()
+        try await config.flush()
         #expect(config.schemaVersion(for: .device) == 1)
         #expect(config.get(ClientConfigKeys.uiAppearance) == "dark")
 
@@ -1129,7 +1129,7 @@ struct ClientConfigContractTests {
 
         // Same-process retry via forAccount() completes account migration cleanly.
         let viewA2 = config.forAccount(accountID: "acct-a", accountScope: scopeA)
-        await config.flush()
+        try await config.flush()
         #expect(viewA2.schemaVersion(for: .account) == 1)
         #expect(viewA2.get(ClientConfigKeys.notificationsSharedActivity) == true)
 
@@ -1197,7 +1197,7 @@ struct ClientConfigContractTests {
 
         let scopeAa = try appScope1.fork("acct:Aa")
         let viewAa = config1.bindAccountScope(accountID: "Aa", accountScope: scopeAa)
-        await config1.flush()
+        try await config1.flush()
         #expect(viewAa.get(collidingColorKey) == ["dev-1": "coral"])
         #expect(
             collisionStorage.rawValue(
@@ -1210,7 +1210,7 @@ struct ClientConfigContractTests {
         await scopeAa.dispose()
         let scopeBB = try appScope1.fork("acct:BB")
         let viewBB = config1.bindAccountScope(accountID: "BB", accountScope: scopeBB)
-        await config1.flush()
+        try await config1.flush()
         #expect(viewBB.get(collidingColorKey) == [:])
         await appScope1.dispose()
 
@@ -1301,27 +1301,50 @@ struct ClientConfigContractTests {
         await config.hydrate()
         config.set(ClientConfigKeys.uiAppearance, "dark")
         config.set(ClientConfigKeys.chatDetail, "compact")
-        await config.flush()
+        try await config.flush()
 
         #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.uiAppearance.id) == nil)
         #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == nil)
         #expect(errors.snapshot().contains(where: { $0.contains("storage.flush") }))
         #expect(flaky.flushAttemptCount <= 3)
 
-        // 2. Cancelled storage.flush(namespace: nil) also requeues ops while preserving newer overwrite ("light").
+        // 2. Cancelled storage.flush(namespace: nil) requeues ops AND propagates CancellationError upward (1:1 with Android).
         flaky.setMode(.throwCancellation)
         config.set(ClientConfigKeys.uiAppearance, "light")
-        await config.flush()
+        var caughtStorageCancel = false
+        do {
+            try await config.flush()
+        } catch is CancellationError {
+            caughtStorageCancel = true
+        }
+        #expect(caughtStorageCancel, "flush() must propagate CancellationError after re-queueing ops")
         #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == nil)
 
-        // 3. Subsequent healthy flush commits all requeued ops in order (data + schema_version) with newer value winning.
+        // 3. Cancelling caller Task before/during flush() also propagates CancellationError without losing ops.
+        let cancelledTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await config.flush()
+        }
+        var caughtCallerCancel = false
+        do {
+            try await cancelledTask.value
+        } catch is CancellationError {
+            caughtCallerCancel = true
+        }
+        #expect(caughtCallerCancel, "Caller-cancelled flush() must propagate CancellationError")
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == nil)
+
+        // 4. Subsequent healthy flush commits all requeued ops in order (data + schema_version) with newer value winning.
         flaky.setMode(.succeed)
-        await config.flush()
+        try await config.flush()
         #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.uiAppearance.id) == .string("light"))
         #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == .string("compact"))
         #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == .int64(1))
 
+        // 5. Pending writes made right before appScope.dispose() still flush safely inside dispose cleanup.
+        config.set(ClientConfigKeys.chatDetail, "verbose")
         await appScope.dispose()
+        #expect(durable.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == .string("verbose"))
     }
 }
 

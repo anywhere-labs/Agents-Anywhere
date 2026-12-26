@@ -3,10 +3,11 @@ package dev.agentsanywhere.v3.data
 import android.content.Context
 import dev.agentsanywhere.v3.core.services.CacheStorageKeyValidator
 import dev.agentsanywhere.v3.core.services.CacheStorageService
+import dev.agentsanywhere.v3.platform.DefaultFileReplaceOps
+import dev.agentsanywhere.v3.platform.FileReplaceOps
+import dev.agentsanywhere.v3.platform.SafeFileReplacer
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -23,10 +24,12 @@ import kotlin.concurrent.write
  * - Tolerates missing or corrupt files on read (returns `null`, never crashes callers).
  * - Strictly isolates namespaces so [clear] deletes only the target namespace directory.
  */
-class AndroidFileCacheStorageService(
+class AndroidFileCacheStorageService internal constructor(
     rootDir: File,
+    private val fileReplaceOps: FileReplaceOps,
 ) : CacheStorageService {
-    constructor(context: Context) : this(File(context.filesDir, CACHE_ROOT_DIR_NAME))
+    constructor(rootDir: File) : this(rootDir, DefaultFileReplaceOps)
+    constructor(context: Context) : this(File(context.filesDir, CACHE_ROOT_DIR_NAME), DefaultFileReplaceOps)
 
     private val rootDir: File = rootDir.absoluteFile
     private val clearLock = ReentrantReadWriteLock()
@@ -115,7 +118,7 @@ class AndroidFileCacheStorageService(
             val nsDir = namespaceDir(nsSegment)
             val files = nsDir.listFiles() ?: return@read emptyList()
             files.asSequence()
-                .filter { it.isFile && !it.name.endsWith(".tmp") }
+                .filter { it.isFile && !it.name.endsWith(".tmp") && !it.name.endsWith(".bak") }
                 .mapNotNull { CacheStorageKeyValidator.decodeFileSegment(it.name) }
                 .sorted()
                 .toList()
@@ -123,31 +126,7 @@ class AndroidFileCacheStorageService(
     }
 
     private fun moveAtomically(tmp: File, target: File) {
-        val movedAtomic = runCatching {
-            Files.move(
-                tmp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE,
-            )
-            true
-        }.getOrDefault(false)
-        if (movedAtomic) return
-
-        val movedReplace = runCatching {
-            Files.move(
-                tmp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-            true
-        }.getOrDefault(false)
-        if (movedReplace) return
-
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) {
-            throw IOException("Failed to move temp cache file into ${target.path}")
-        }
+        SafeFileReplacer.replace(source = tmp, target = target, ops = fileReplaceOps)
     }
 
     companion object {

@@ -940,13 +940,15 @@ struct ArchitectureRatchetTests {
         for (rel, url) in appFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
             if rel == "AgentsAnywhere/App/IOSNotificationService.swift" &&
-                stripped.contains("final class IOSNotificationService: NotificationService")
+                stripped.contains("final class IOSNotificationService: NotificationService") &&
+                stripped.contains("NotificationDeliveryPipeline.deliverLocal(")
             {
                 observedDriver = true
             }
             if rel == "AgentsAnywhere/App/AppModel.swift" &&
                 stripped.contains("IOSNotificationService(") &&
                 stripped.contains("notification: activeNotificationService") &&
+                stripped.contains("LiveActivitySyncBinding") &&
                 stripped.contains("watchPushToken(")
             {
                 observedAppModelMount = true
@@ -981,10 +983,8 @@ struct ArchitectureRatchetTests {
                     violations.append("\(rel): forbidden direct UNUserNotificationCenter — route via PeripheralKeys.notification")
                 }
             }
-            if rel != "AgentsAnywhere/App/AppModel.swift" &&
-                matches(forbiddenConcreteDriverCastRegex, in: stripped)
-            {
-                violations.append("\(rel): forbidden downcast to concrete IOSNotificationService — use NotificationService / PushTokenPublishing")
+            if matches(forbiddenConcreteDriverCastRegex, in: stripped) {
+                violations.append("\(rel): forbidden downcast to concrete IOSNotificationService — use NotificationService / PushTokenPublishing / LiveActivitySyncBinding")
             }
         }
 

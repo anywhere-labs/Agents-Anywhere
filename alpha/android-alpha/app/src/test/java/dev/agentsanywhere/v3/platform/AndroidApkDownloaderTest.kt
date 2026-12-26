@@ -20,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -268,6 +269,78 @@ class AndroidApkDownloaderTest {
             attempt2Scope.dispose()
             runCatching { serverSocket.close() }
             serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun failedApkReplacementRestoresPreviousApkWithoutPartialOverwrite() = runBlocking {
+        val originalApkBytes = "ORIGINAL-SIGNED-APK-V1".toByteArray(Charsets.UTF_8)
+        val incomingApkBytes = ByteArray(16 * 1024) { ((it * 31) % 251).toByte() }
+        val incomingHash = sha256Hex(incomingApkBytes)
+
+        val targetApk = File(tempDir, "AgentsAnywhere-3.0.1-android.apk")
+        targetApk.writeBytes(originalApkBytes)
+
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/new.apk") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/vnd.android.package-archive")
+            exchange.sendResponseHeaders(200, incomingApkBytes.size.toLong())
+            exchange.responseBody.use { it.write(incomingApkBytes) }
+        }
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+
+        val failingReplaceOps = object : FileReplaceOps {
+            override fun moveAtomicReplace(source: File, target: File) {
+                throw IOException("simulated atomic move failure")
+            }
+
+            override fun moveReplace(source: File, target: File) {
+                if (source.name.endsWith(".bak")) {
+                    DefaultFileReplaceOps.moveReplace(source, target)
+                    return
+                }
+                throw IOException("simulated replace move failure")
+            }
+
+            override fun rename(source: File, target: File): Boolean {
+                if (source.name.endsWith(".part")) return false
+                return DefaultFileReplaceOps.rename(source, target)
+            }
+
+            override fun exists(file: File): Boolean = DefaultFileReplaceOps.exists(file)
+            override fun delete(file: File): Boolean = DefaultFileReplaceOps.delete(file)
+        }
+
+        try {
+            val downloader = AndroidApkDownloader(
+                httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+                clock = FakeClockService(),
+                allowInsecureLocalhost = true,
+                targetFileForVersion = { targetApk },
+                fileReplaceOps = failingReplaceOps,
+            )
+            val err = runCatching {
+                downloader.downloadAndVerifyFile(
+                    downloadUrl = "$baseUrl/new.apk",
+                    expectedSha256 = incomingHash,
+                    targetFile = targetApk,
+                )
+            }.exceptionOrNull()
+            assertTrue("Expected failure when replacement fails, got $err", err != null)
+
+            // Previous APK MUST remain intact (never deleted or partially overwritten by copyTo).
+            assertTrue("Original APK must still exist", targetApk.isFile)
+            assertEquals(
+                originalApkBytes.toList(),
+                targetApk.readBytes().toList(),
+            )
+            val leftovers = tempDir.listFiles().orEmpty()
+                .filter { it.name.endsWith(".part") || it.name.endsWith(".bak") }
+            assertTrue("Expected zero leftover .part/.bak files, found $leftovers", leftovers.isEmpty())
+        } finally {
+            server.stop(0)
         }
     }
 }

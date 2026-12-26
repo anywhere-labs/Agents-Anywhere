@@ -53,7 +53,10 @@ class LocalCache(
         namespace: String,
     ) : this(
         storage
-            .forNamespace(CacheStorageKeyValidator.sanitizeNamespace(namespace))
+            .forNamespace(
+                runCatching { CacheStorageKeyValidator.validateNamespace(namespace) }
+                    .getOrElse { CacheStorageKeyValidator.accountNamespace(namespace) },
+            )
             .asCacheStore(),
     )
     fun saveDevices(devices: List<ListDevicesResponseDeviceRecord>) {

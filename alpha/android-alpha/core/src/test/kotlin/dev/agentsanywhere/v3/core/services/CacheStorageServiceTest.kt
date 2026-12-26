@@ -110,13 +110,46 @@ class CacheStorageServiceTest {
 
     @Test
     fun segmentEncodingPreservesLegacyNamesAndAvoidsCollisions() {
-        assertEquals(
-            "https___v3.agents-anywhere.com_api_control__usr_123",
-            CacheStorageKeyValidator.sanitizeNamespace("https://v3.agents-anywhere.com/api/control::usr_123"),
-        )
         assertEquals("default", CacheStorageKeyValidator.sanitizeNamespace("   "))
-        assertEquals("default", CacheStorageKeyValidator.sanitizeNamespace("."))
-        assertEquals("a_b", CacheStorageKeyValidator.sanitizeNamespace("a..b"))
+
+        // Cross-platform golden vectors: must match iOS `CacheStorageServiceTests` byte-for-byte.
+        val longPrefix = "x".repeat(250)
+        val goldenVectors = listOf(
+            "a:b" to "a-b--6783a31eabf68ccc0660f935c0826282",
+            "a_b" to "a_b--648fa9b31bc7ff7eb914e7a7180f07e0",
+            "a..b" to "a-b--f62b42414c514fa689d3e087ba397c60",
+            "ab" to "ab--fb8e20fc2e4c3f248c60c39bd652f3c1",
+            "UserA" to "UserA--da95c3bd7566ac8c92937f9a0d11cd06",
+            "usera" to "usera--43595993db0980e4b214bd521a3d324d",
+            "lan-local" to "lan-local--b01a4767a678f1822c7e811c61b423e0",
+            "https://v3.agents-anywhere.com/api/control::usr_123" to "https-v3-agents-anywhere-com-api--ad7a1a1d96bdbe5e1eab2ec19f0ccfa5",
+            "../.." to "acct--0cfd1c96cbc0c0e025888750a8b75d7d",
+            "   " to "acct--0aad7da77d2ed59c396c99a74e49f3a4",
+            "用户" to "acct--0d0e1a86b3aa787709b00329fcd32b5b",
+            "你好" to "acct--670d9743542cae3ea7ebe36af56bd536",
+            "用户A" to "A--0705b5f12cb6c9aa55aded6a16b638c3",
+            "用户B" to "B--f215a77d9326191bddf0515359976990",
+            "e\u0301" to "e--bf12767b0f2a56b2190075bae8169f65",
+            "${longPrefix}1" to "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx--559b548f548be2a445de60e704ce18f1",
+            "${longPrefix}2" to "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx--c3af5d9788003e0284fa64e174d37791",
+        )
+        val outputs = mutableSetOf<String>()
+        val lowerOutputs = mutableSetOf<String>()
+        for ((raw, expected) in goldenVectors) {
+            val actual = CacheStorageKeyValidator.accountNamespace(raw)
+            assertEquals(expected, actual, "Golden vector mismatch for $raw")
+            assertEquals(actual, CacheStorageKeyValidator.validateNamespace(actual))
+            assertTrue(outputs.add(actual), "Collision detected for $raw -> $actual")
+            assertTrue(lowerOutputs.add(actual.lowercase()), "Case-insensitive FS collision for $raw -> $actual")
+        }
+        assertEquals(
+            CacheStorageKeyValidator.accountNamespace("a..b"),
+            CacheStorageKeyValidator.sanitizeNamespace("a..b"),
+        )
+        assertEquals(
+            CacheStorageKeyValidator.accountNamespace("."),
+            CacheStorageKeyValidator.sanitizeNamespace("."),
+        )
 
         // Legacy unreserved characters pass through unchanged.
         assertEquals("devices.json", CacheStorageKeyValidator.encodeFileSegment("devices.json"))

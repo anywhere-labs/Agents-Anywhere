@@ -83,7 +83,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         self.watcherRegistry = LocalConfigWatcherRegistry(lock: lock, onError: onError)
 
         if let appScope {
-            _ = appScope.effect { [weak self] in await self?.flush() }
+            _ = appScope.effect { [weak self] in try? await self?.flush() }
         }
     }
 
@@ -187,7 +187,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             }
         }
         reportErrors(errors)
-        if needsFlush { await flush() }
+        if needsFlush { try? await flush() }
     }
 
     public func hydrateAccount(_ accountID: String) async {
@@ -214,7 +214,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             }
         }
         reportErrors(errors)
-        if needsFlush { await flush() }
+        if needsFlush { try? await flush() }
     }
 
     /// Throwing variant enforcing the sensitive-key & reserved-meta-key guards (used by tests).
@@ -253,7 +253,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         trackLiveAccountScope(accountID: trimmed, accountScope: accountScope)
         ensureAccountHydratedAndMigrated(trimmed)
         _ = try? accountScope.provide(DomainKeys.localConfig, view)
-        _ = accountScope.effect { [weak self] in await self?.flush() }
+        _ = accountScope.effect { [weak self] in try? await self?.flush() }
         return view
     }
 
@@ -359,13 +359,13 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         return watchGroupInternal(keys, scope: targetScope, viewScope: nil, boundAccountID: nil, prefix: nil, onChange: onChange)
     }
 
-    public func flush() async {
-        _ = await flushInternal()
+    public func flush() async throws {
+        _ = try await flushInternal()
     }
 
-    private func flushInternal() async -> Bool {
-        await flushSerializer.run { [self] in
-            await LocalConfigFlushHelper.executeFlush(
+    private func flushInternal() async throws -> Bool {
+        try await flushSerializer.run { [self] in
+            try await LocalConfigFlushHelper.executeFlush(
                 storage: self.storage,
                 drainBatch: { [self] in
                     self.lock.withLock {
@@ -967,7 +967,15 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             if drainTask != nil { return }
             drainTask = try? scope.launch { [weak self] in
                 guard let self else { return }
-                let hadFailures = await self.flushInternal()
+                let hadFailures: Bool
+                do {
+                    hadFailures = try await self.flushInternal()
+                } catch is CancellationError {
+                    self.lock.withLock { self.drainTask = nil }
+                    return
+                } catch {
+                    hadFailures = true
+                }
                 let hasMore: Bool = self.lock.withLock {
                     self.drainTask = nil
                     return !hadFailures && !self.pendingOps.isEmpty

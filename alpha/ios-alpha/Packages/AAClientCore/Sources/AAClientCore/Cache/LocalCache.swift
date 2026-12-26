@@ -52,21 +52,13 @@ public actor LocalCache {
     public init(storage: any CacheStorageService, namespace: String) {
         self.storage = storage
         self.namespace = (try? CacheStorageKeyValidator.validateNamespace(namespace))
-            ?? CacheStorageKeyValidator.sanitizeNamespace(namespace)
+            ?? CacheStorageKeyValidator.accountNamespace(for: namespace)
     }
 
-    /// Maps an account identifier to its canonical offline-cache namespace, preserving legacy
-    /// `Application Support/aa-v3/<safe-account>/` folder compatibility for existing installs.
+    /// Maps an account identifier to its canonical, collision-free offline-cache namespace
+    /// (`<readableSafePrefix>--<sha256_32hex>`), identical across iOS and Android.
     public static func accountNamespace(for accountID: String) -> String {
-        let safe = accountID.filter { ch in
-            guard let ascii = ch.asciiValue else { return false }
-            return (ascii >= 0x41 && ascii <= 0x5A) // A-Z
-                || (ascii >= 0x61 && ascii <= 0x7A) // a-z
-                || (ascii >= 0x30 && ascii <= 0x39) // 0-9
-                || ascii == 0x5F // '_'
-                || ascii == 0x2D // '-'
-        }
-        return safe.isEmpty ? "default" : safe
+        CacheStorageKeyValidator.accountNamespace(for: accountID)
     }
 
     private static func safeKey(_ id: String) -> String {

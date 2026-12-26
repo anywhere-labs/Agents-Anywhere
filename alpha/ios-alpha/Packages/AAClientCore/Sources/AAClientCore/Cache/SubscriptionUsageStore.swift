@@ -194,7 +194,7 @@ public final class CacheStorageSubscriptionUsagePersistence: SubscriptionUsagePe
     public init(storage: any CacheStorageService, namespace: String) {
         self.storage = storage
         self.namespace = (try? CacheStorageKeyValidator.validateNamespace(namespace))
-            ?? CacheStorageKeyValidator.sanitizeNamespace(namespace)
+            ?? CacheStorageKeyValidator.accountNamespace(for: namespace)
     }
 
     public func loadSubscriptionUsageMap() -> [String: PersistedSubscriptionUsage] {

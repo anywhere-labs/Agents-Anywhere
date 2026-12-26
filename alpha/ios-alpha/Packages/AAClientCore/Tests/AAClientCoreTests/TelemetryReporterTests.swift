@@ -185,7 +185,7 @@ struct TelemetryReporterTests {
     }
 
     @Test("Monthly UTC anon_id stays stable within a month and rotates at UTC month boundary")
-    func monthlyUtcAnonIdRotation() async {
+    func monthlyUtcAnonIdRotation() async throws {
         let (config, storage) = makeIsolatedTelemetryConfig()
 
         let store = LocalConfigTelemetryPreferencesStore(config: config)
@@ -199,13 +199,13 @@ struct TelemetryReporterTests {
         let id2 = store.getOrRotateAnonID(now: marchEnd)
         #expect(TelemetryReporter.isValidAnonID(id1))
         #expect(id1 == id2)
-        await config.flush()
+        try await config.flush()
         #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.telemetryAnonID.id) == .string(id1))
 
         let id3 = store.getOrRotateAnonID(now: aprilStart)
         #expect(TelemetryReporter.isValidAnonID(id3))
         #expect(id3 != id1)
-        await config.flush()
+        try await config.flush()
         #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.telemetryAnonID.id) == .string(id3))
 
         // Corrupted value in storage is immediately replaced with a valid 32-hex ID.

@@ -563,6 +563,83 @@ class NotificationAndLiveUpdateCoordinatorTest {
         assertEquals(1, registrar.putTokenCalls.size)
     }
 
+    @Test
+    fun androidNotificationServiceRollsBackDedupClaimOnDeliveryFailureAndHonorsPermissionRequester() = runTest {
+        val clock = dev.agentsanywhere.v3.core.services.FakeClockService(initialNowMs = 50_000L)
+        val dedup = dev.agentsanywhere.v3.core.push.NotificationEventDedup(clockService = clock)
+        var shouldThrow = true
+        var postedCount = 0
+        var requesterInvoked = 0
+
+        val driverWithoutRequester = AndroidNotificationService(
+            context = null,
+            liveUpdates = null,
+            dedup = dedup,
+            permissionRequester = null,
+            permissionStateOverride = { dev.agentsanywhere.v3.core.services.NotificationPermissionState.DENIED },
+            localPosterOverride = { _, _ -> },
+        )
+        // Without Activity permissionRequester, requestPermission() honestly reports current OS state.
+        assertEquals(
+            dev.agentsanywhere.v3.core.services.NotificationPermissionState.DENIED,
+            driverWithoutRequester.requestPermission(),
+        )
+
+        val driver = AndroidNotificationService(
+            context = null,
+            liveUpdates = null,
+            dedup = dedup,
+            permissionRequester = {
+                requesterInvoked += 1
+                dev.agentsanywhere.v3.core.services.NotificationPermissionState.AUTHORIZED
+            },
+            permissionStateOverride = { dev.agentsanywhere.v3.core.services.NotificationPermissionState.AUTHORIZED },
+            localPosterOverride = { _, _ ->
+                if (shouldThrow) throw IllegalStateException("NotificationManager post failed")
+                postedCount += 1
+            },
+        )
+        assertEquals(
+            dev.agentsanywhere.v3.core.services.NotificationPermissionState.AUTHORIZED,
+            driver.requestPermission(),
+        )
+        assertEquals(1, requesterInvoked)
+
+        val event = dev.agentsanywhere.v3.core.services.LocalNotificationEvent(
+            eventId = "evt-android-retry-1",
+            deviceId = "dev-1",
+            deviceName = "Mac",
+            sessionId = "sess-1",
+            eventType = "activity",
+            title = "回复已完成",
+            body = "Done",
+        )
+
+        // 1. First attempt throws -> returns Failed and rolls back dedup claim.
+        val first = driver.deliverLocal(event)
+        assertTrue(first is dev.agentsanywhere.v3.core.services.NotificationDeliveryResult.Failed)
+        assertEquals(0, postedCount)
+
+        // 2. Retry with same eventId succeeds now that poster works.
+        shouldThrow = false
+        val second = driver.deliverLocal(event)
+        assertEquals(
+            dev.agentsanywhere.v3.core.services.NotificationDeliveryResult.Delivered("evt-android-retry-1"),
+            second,
+        )
+        assertEquals(1, postedCount)
+
+        // 3. Third attempt with same eventId is suppressed as duplicate.
+        val third = driver.deliverLocal(event)
+        assertEquals(
+            dev.agentsanywhere.v3.core.services.NotificationDeliveryResult.Suppressed(
+                dev.agentsanywhere.v3.core.services.NotificationSuppressionReason.DUPLICATE_EVENT,
+            ),
+            third,
+        )
+        assertEquals(1, postedCount)
+    }
+
     private fun sampleDevice(id: String, ownership: String) = ListDevicesResponseDeviceRecord(
         id = id,
         name = "Host $id",

@@ -257,7 +257,7 @@ class AppState(
 
     internal fun accountCacheStoreFor(scopeKey: String): CacheStore =
         peripheralServices.cacheStorage
-            .forNamespace(CacheStorageKeyValidator.sanitizeNamespace(scopeKey))
+            .forNamespace(CacheStorageKeyValidator.accountNamespace(scopeKey))
             .asCacheStore()
 
     internal var accountCacheStore: CacheStore = accountCacheStoreFor(auth.accountScopeKey())
