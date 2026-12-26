@@ -12,7 +12,6 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.LocalConfigDomain
 import dev.agentsanywhere.v3.core.services.OkHttpService
-import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
@@ -45,10 +44,17 @@ internal class AppUpdateCoordinator(
 ) {
     private val appStartedAtMs: Long = clock.nowMs()
     private val installChannelClassification: InstallSourceClassification = AppUpdateManager.detectInstallChannel(app)
+    private val updateHttpClient = OkHttpService.defaultUpdateOkHttpClient()
     private val appUpdateClient: AppUpdateClient = AppUpdateClient(
-        httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-        clock = clock,
+        httpService = OkHttpService(client = updateHttpClient, ioDispatcher = ioDispatcher),
+        ownerScope = appScope,
         alphaOnly = AppChannelConfig.current.isAlpha,
+    )
+    private val apkDownloader: AndroidApkDownloader = AndroidApkDownloader.forApplication(
+        app = app,
+        httpClient = updateHttpClient,
+        clock = clock,
+        ioDispatcher = ioDispatcher,
     )
     private val initialAppUpdateState: AppUpdateState = AppUpdateState(
         currentVersion = BuildConfig.VERSION_NAME,
@@ -80,38 +86,7 @@ internal class AppUpdateCoordinator(
                 requireDirectApkAsset = requireDirectApkAsset,
             )
         },
-        downloadAndVerifyApk = { downloadUrl, expectedSha256, targetFile, onProgress ->
-            appUpdateClient.downloadAndVerifyApk(
-                downloadUrl = downloadUrl,
-                expectedSha256 = expectedSha256,
-                targetFile = targetFile,
-                onProgress = onProgress,
-            )
-        },
-        apkFileForVersion = { version -> AppUpdateManager.apkFileForVersion(app, version) },
-        verifyExistingCachedApk = ::verifyExistingCachedApk,
-        verifyDownloadedApkSignature = { apkFile ->
-            when (
-                val verdict = withContext(ioDispatcher) {
-                    AppUpdateManager.verifyApkPackageAndSignature(app, apkFile)
-                }
-            ) {
-                ApkVerificationResult.Valid -> ApkSignatureVerdict.Valid
-                is ApkVerificationResult.Invalid -> ApkSignatureVerdict.Invalid(verdict.message)
-            }
-        },
-        onCleanupAfterReady = { currentVersion, downloadedFile ->
-            withContext(ioDispatcher) {
-                runCatching {
-                    AppUpdateManager.cleanupStaleApks(
-                        context = app,
-                        currentVersion = currentVersion,
-                        keepFile = downloadedFile,
-                        deletePartFiles = false,
-                    )
-                }
-            }
-        },
+        downloader = apkDownloader,
         onStateChanged = { next -> appUpdateState = next },
         onPersistLastCheckedAtMs = { now -> config.set(ClientConfigKeys.updatesLastCheckedAtMs, now) },
         onPersistAllowPrerelease = { allow -> config.set(ClientConfigKeys.updatesAllowPrerelease, allow) },
@@ -176,26 +151,6 @@ internal class AppUpdateCoordinator(
         controller.checkForUpdates(manual = manual)
     }
 
-    private suspend fun verifyExistingCachedApk(version: String, expectedSha256: String): File? =
-        withContext(ioDispatcher) {
-            val candidateFile = AppUpdateManager.apkFileForVersion(app, version)
-            if (!candidateFile.isFile || candidateFile.length() <= 0L) return@withContext null
-            val hashMatches = runCatching {
-                AppUpdateClient.computeFileSha256(candidateFile).equals(expectedSha256.trim(), ignoreCase = true)
-            }.getOrDefault(false)
-            if (!hashMatches) {
-                runCatching { candidateFile.delete() }
-                return@withContext null
-            }
-            when (AppUpdateManager.verifyApkPackageAndSignature(app, candidateFile)) {
-                ApkVerificationResult.Valid -> candidateFile
-                is ApkVerificationResult.Invalid -> {
-                    runCatching { candidateFile.delete() }
-                    null
-                }
-            }
-        }
-
     fun downloadAppUpdate() {
         controller.downloadUpdate()
     }
@@ -256,7 +211,7 @@ internal class AppUpdateCoordinator(
                 }
                 if (!expectedSha.isNullOrBlank()) {
                     val hashOk = runCatching {
-                        AppUpdateClient.computeFileSha256(targetFile).equals(expectedSha.trim(), ignoreCase = true)
+                        AndroidApkDownloader.computeFileSha256(targetFile).equals(expectedSha.trim(), ignoreCase = true)
                     }.getOrDefault(false)
                     if (!hashOk) {
                         runCatching { targetFile.delete() }

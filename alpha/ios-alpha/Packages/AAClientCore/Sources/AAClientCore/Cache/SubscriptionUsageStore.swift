@@ -181,19 +181,25 @@ public protocol SubscriptionUsagePersisting: Sendable {
     func saveSubscriptionUsageMap(_ map: [String: PersistedSubscriptionUsage])
 }
 
-/// Synchronous file-backed persistence under `LocalCache.directory` (`subscription-usage.json`) so
-/// cold-start sheet presentation renders cached quota at 0ms with zero skeleton flash.
-public final class FileSubscriptionUsagePersistence: SubscriptionUsagePersisting, @unchecked Sendable {
-    private let fileURL: URL
+/// Synchronous `CacheStorageService`-backed persistence (`subscription-usage.json`) so
+/// cold-start sheet presentation renders cached quota at 0ms with zero skeleton flash and
+/// zero `FileManager` references inside `AAClientCore`.
+public final class CacheStorageSubscriptionUsagePersistence: SubscriptionUsagePersisting, @unchecked Sendable {
+    public static let storageKey = "subscription-usage.json"
+
+    private let storage: any CacheStorageService
+    private let namespace: String
     private let lock = NSLock()
 
-    public init(directory: URL) {
-        self.fileURL = directory.appendingPathComponent("subscription-usage.json")
+    public init(storage: any CacheStorageService, namespace: String) {
+        self.storage = storage
+        self.namespace = (try? CacheStorageKeyValidator.validateNamespace(namespace))
+            ?? CacheStorageKeyValidator.sanitizeNamespace(namespace)
     }
 
     public func loadSubscriptionUsageMap() -> [String: PersistedSubscriptionUsage] {
         lock.withLock {
-            guard let data = try? Data(contentsOf: fileURL),
+            guard let data = try? storage.readBytes(namespace: namespace, key: Self.storageKey),
                   let decoded = try? JSONDecoder().decode([String: PersistedSubscriptionUsage].self, from: data)
             else {
                 return [:]
@@ -206,7 +212,7 @@ public final class FileSubscriptionUsagePersistence: SubscriptionUsagePersisting
         lock.withLock {
             do {
                 if map.isEmpty {
-                    try? FileManager.default.removeItem(at: fileURL)
+                    try? storage.remove(namespace: namespace, key: Self.storageKey)
                     return
                 }
                 let trimmed: [String: PersistedSubscriptionUsage]
@@ -217,20 +223,8 @@ public final class FileSubscriptionUsagePersistence: SubscriptionUsagePersisting
                 } else {
                     trimmed = map
                 }
-                try FileManager.default.createDirectory(
-                    at: fileURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
                 let data = try JSONEncoder().encode(trimmed)
-                #if os(iOS)
-                try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                #else
-                try data.write(to: fileURL, options: [.atomic])
-                #endif
-                var dir = fileURL.deletingLastPathComponent()
-                var rv = URLResourceValues()
-                rv.isExcludedFromBackup = true
-                try? dir.setResourceValues(rv)
+                try storage.writeBytes(namespace: namespace, key: Self.storageKey, data: data)
             } catch {
                 // Non-fatal: cache write failure never disrupts live UI.
             }

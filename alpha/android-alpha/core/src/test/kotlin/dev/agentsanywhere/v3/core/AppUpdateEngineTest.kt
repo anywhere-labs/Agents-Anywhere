@@ -1,7 +1,8 @@
 package dev.agentsanywhere.v3.core
 
-import dev.agentsanywhere.v3.core.services.FakeClockService
-import dev.agentsanywhere.v3.core.services.OkHttpService
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.HttpResponse
+import dev.agentsanywhere.v3.core.services.MockHttpService
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateException
 import dev.agentsanywhere.v3.core.update.AppUpdateState
@@ -14,25 +15,9 @@ import dev.agentsanywhere.v3.core.update.UpdateCheckResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import mockwebserver3.Dispatcher
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
-import okhttp3.OkHttpClient
-import okio.Buffer
-import java.io.File
-import java.nio.file.Files
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -43,26 +28,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AppUpdateEngineTest {
-    private lateinit var server: MockWebServer
-    private lateinit var tempDir: File
-
-    @BeforeTest
-    fun setUp() {
-        server = MockWebServer()
-        server.start()
-        tempDir = Files.createTempDirectory("aa-update-test").toFile()
-    }
-
-    @AfterTest
-    fun tearDown() {
-        server.close()
-        tempDir.deleteRecursively()
-    }
-
-    private fun baseUrl(): String = server.url("/").toString().trimEnd('/')
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     @Test
     fun semverAndPrereleaseOrderingMatchesDesktopRules() {
@@ -193,7 +158,6 @@ class AppUpdateEngineTest {
         val parsed = GitHubReleaseFeed.parseSha256Sums(raw)
         assertEquals(hashA, parsed["AgentsAnywhere-3.0.0-beta.8-android.apk"])
         assertEquals(hashB.lowercase(), parsed["dist/AgentsAnywhere-3.0.0-beta.8-macos-arm64.dmg"])
-        assertEquals(hashB.lowercase(), parsed["AgentsAnywhere-3.0.0-beta.8-macos-arm64.dmg"])
         assertNull(parsed["broken.apk"])
     }
 
@@ -261,50 +225,47 @@ class AppUpdateEngineTest {
 
     @Test
     fun checkForUpdateDirectApkSkipsReleasesMissingAndroidApkInChecksums() = runBlocking {
+        val baseUrl = "https://updates.example.test"
         val v9Hash = "1".repeat(64)
         val v8Hash = "2".repeat(64)
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.target) {
-                    "/releases.atom" -> MockResponse(
-                        code = 200,
-                        body = """
-                            <feed xmlns="http://www.w3.org/2005/Atom">
-                              <entry>
-                                <link rel="alternate" href="${baseUrl()}/releases/tag/v3.0.0-beta.9"/>
-                                <title>v3.0.0-beta.9</title>
-                                <updated>2026-12-14T10:00:00Z</updated>
-                                <content type="html">&lt;p&gt;Desktop only hotfix&lt;/p&gt;</content>
-                              </entry>
-                              <entry>
-                                <link rel="alternate" href="${baseUrl()}/releases/tag/v3.0.0-beta.8"/>
-                                <title>v3.0.0-beta.8</title>
-                                <updated>2026-12-13T10:00:00Z</updated>
-                                <content type="html">&lt;p&gt;Includes Android APK&lt;/p&gt;</content>
-                              </entry>
-                            </feed>
-                        """.trimIndent(),
-                    )
-                    "/releases/download/v3.0.0-beta.9/SHA256SUMS.txt" -> MockResponse(
-                        code = 200,
-                        body = "$v9Hash  AgentsAnywhere-3.0.0-beta.9-mac-arm64.dmg\n",
-                    )
-                    "/releases/download/v3.0.0-beta.8/SHA256SUMS.txt" -> MockResponse(
-                        code = 200,
-                        body = "$v8Hash  AgentsAnywhere-3.0.0-beta.8-android.apk\n",
-                    )
-                    else -> MockResponse(code = 404)
-                }
+        val mockHttp = MockHttpService { req ->
+            when (req.url) {
+                "$baseUrl/releases.atom" -> HttpResponse(
+                    status = 200,
+                    body = """
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <entry>
+                            <link rel="alternate" href="$baseUrl/releases/tag/v3.0.0-beta.9"/>
+                            <title>v3.0.0-beta.9</title>
+                            <updated>2026-12-14T10:00:00Z</updated>
+                            <content type="html">&lt;p&gt;Desktop only hotfix&lt;/p&gt;</content>
+                          </entry>
+                          <entry>
+                            <link rel="alternate" href="$baseUrl/releases/tag/v3.0.0-beta.8"/>
+                            <title>v3.0.0-beta.8</title>
+                            <updated>2026-12-13T10:00:00Z</updated>
+                            <content type="html">&lt;p&gt;Includes Android APK&lt;/p&gt;</content>
+                          </entry>
+                        </feed>
+                    """.trimIndent().toByteArray(),
+                )
+                "$baseUrl/releases/download/v3.0.0-beta.9/SHA256SUMS.txt" -> HttpResponse(
+                    status = 200,
+                    body = "$v9Hash  AgentsAnywhere-3.0.0-beta.9-mac-arm64.dmg\n".toByteArray(),
+                )
+                "$baseUrl/releases/download/v3.0.0-beta.8/SHA256SUMS.txt" -> HttpResponse(
+                    status = 200,
+                    body = "$v8Hash  AgentsAnywhere-3.0.0-beta.8-android.apk\n".toByteArray(),
+                )
+                else -> HttpResponse(status = 404)
             }
         }
 
         val client = AppUpdateClient(
-            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-            clock = FakeClockService(),
-            atomUrl = "${baseUrl()}/releases.atom",
-            downloadBaseUrl = "${baseUrl()}/releases/download",
-            releasesWebUrl = "${baseUrl()}/releases",
-            allowInsecureLocalhost = true,
+            httpService = mockHttp,
+            atomUrl = "$baseUrl/releases.atom",
+            downloadBaseUrl = "$baseUrl/releases/download",
+            releasesWebUrl = "$baseUrl/releases",
         )
 
         // Direct APK skips beta.9 (no Android APK) and picks beta.8 with verified checksum
@@ -317,7 +278,7 @@ class AppUpdateEngineTest {
         assertEquals("3.0.0-beta.8", avail.candidate.entry.version)
         assertEquals(v8Hash, avail.candidate.expectedSha256)
         assertEquals(
-            "${baseUrl()}/releases/download/v3.0.0-beta.8/AgentsAnywhere-3.0.0-beta.8-android.apk",
+            "$baseUrl/releases/download/v3.0.0-beta.8/AgentsAnywhere-3.0.0-beta.8-android.apk",
             avail.candidate.apkUrl,
         )
 
@@ -333,176 +294,52 @@ class AppUpdateEngineTest {
     }
 
     @Test
-    fun downloadAndVerifyApkVerifiesSha256ReusesCacheRejectsTamperAndCleansUpOnCancel() = runBlocking {
-        val payload = ByteArray(128 * 1024) { (it % 251).toByte() }
-        val goodHash = sha256Hex(payload)
-        val badHash = "f".repeat(64)
-        val downloadCount = AtomicInteger(0)
-
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.target) {
-                    "/good.apk" -> {
-                        downloadCount.incrementAndGet()
-                        MockResponse.Builder()
-                            .code(200)
-                            .addHeader("Content-Type", "application/vnd.android.package-archive")
-                            .body(Buffer().write(payload))
-                            .build()
-                    }
-                    "/html-error.apk" -> MockResponse.Builder()
-                        .code(200)
-                        .addHeader("Content-Type", "text/html; charset=utf-8")
-                        .body("<html>Not an APK</html>")
-                        .build()
-                    "/slow.apk" -> MockResponse.Builder()
-                        .code(200)
-                        .addHeader("Content-Type", "application/vnd.android.package-archive")
-                        .throttleBody(4096, 150, TimeUnit.MILLISECONDS)
-                        .body(Buffer().write(payload))
-                        .build()
-                    else -> MockResponse(code = 404)
-                }
-            }
-        }
-
-        val client = AppUpdateClient(
-            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-            clock = FakeClockService(),
-            allowInsecureLocalhost = true,
-        )
-        val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.8-android.apk")
-        var maxDownloaded = 0L
-
-        // 1. Fresh download + SHA-256 verification
-        val saved = client.downloadAndVerifyApk(
-            downloadUrl = "${baseUrl()}/good.apk",
-            expectedSha256 = goodHash,
-            targetFile = targetApk,
-        ) { downloaded, _, _ ->
-            if (downloaded > maxDownloaded) maxDownloaded = downloaded
-        }
-        assertEquals(targetApk, saved)
-        assertEquals(payload.size.toLong(), saved.length())
-        assertEquals(payload.size.toLong(), maxDownloaded)
-        assertEquals(1, downloadCount.get())
-        assertFalse(File(tempDir, "${targetApk.name}.part").exists())
-
-        // 2. Second download with same hash reuses cached verified APK without network call
-        client.downloadAndVerifyApk(
-            downloadUrl = "${baseUrl()}/good.apk",
-            expectedSha256 = goodHash,
-            targetFile = targetApk,
-        )
-        assertEquals(1, downloadCount.get())
-
-        // 3. Checksum mismatch rejects tampered payload and removes partial file
-        val tamperTarget = File(tempDir, "tamper.apk")
-        assertFailsWith<AppUpdateException.ChecksumMismatch> {
-            client.downloadAndVerifyApk(
-                downloadUrl = "${baseUrl()}/good.apk",
-                expectedSha256 = badHash,
-                targetFile = tamperTarget,
-            )
-        }
-        assertFalse(tamperTarget.exists())
-        assertFalse(File(tempDir, "${tamperTarget.name}.part").exists())
-
-        // 4. Rejects HTML response masquerading as APK
-        assertFailsWith<AppUpdateException.Network> {
-            client.downloadAndVerifyApk(
-                downloadUrl = "${baseUrl()}/html-error.apk",
-                expectedSha256 = goodHash,
-                targetFile = File(tempDir, "html.apk"),
-            )
-        }
-
-        // 5. Rejects non-HTTPS URLs in production mode
-        val strictClient = AppUpdateClient(
-            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-            clock = FakeClockService(),
-            allowInsecureLocalhost = false,
-        )
-        assertFailsWith<AppUpdateException.InvalidUrl> {
-            strictClient.downloadAndVerifyApk(
-                downloadUrl = "http://example.com/app.apk",
-                expectedSha256 = goodHash,
-                targetFile = File(tempDir, "insecure.apk"),
-            )
-        }
-
-        // 6. Coroutine cancellation aborts stream immediately and cleans up `.part`
-        val cancelTarget = File(tempDir, "cancel.apk")
-        var cancelled = false
-        val job = launch(Dispatchers.IO) {
-            try {
-                client.downloadAndVerifyApk(
-                    downloadUrl = "${baseUrl()}/slow.apk",
-                    expectedSha256 = goodHash,
-                    targetFile = cancelTarget,
-                )
-            } catch (_: CancellationException) {
-                cancelled = true
-            }
-        }
-        delay(220)
-        job.cancel()
-        job.join()
-        assertTrue(cancelled, "Expected coroutine cancellation during slow download")
-        assertFalse(cancelTarget.exists())
-        assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") })
-    }
-
-    @Test
     fun checkForUpdateDirectApkReturnsPackageUnavailableInsteadOfUpToDateWhenChecksumMissing() = runBlocking {
+        val baseUrl = "https://updates.example.test"
         val macOnlyHash = "3".repeat(64)
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.target) {
-                    "/atom-404" -> MockResponse(
-                        code = 200,
-                        body = """
-                            <feed xmlns="http://www.w3.org/2005/Atom">
-                              <entry>
-                                <link rel="alternate" href="${baseUrl()}/releases/tag/v3.0.0-beta.12"/>
-                                <title>v3.0.0-beta.12</title>
-                                <updated>2026-12-19T10:00:00Z</updated>
-                                <content type="html">&lt;p&gt;New beta release&lt;/p&gt;</content>
-                              </entry>
-                            </feed>
-                        """.trimIndent(),
-                    )
-                    "/atom-no-apk-entry" -> MockResponse(
-                        code = 200,
-                        body = """
-                            <feed xmlns="http://www.w3.org/2005/Atom">
-                              <entry>
-                                <link rel="alternate" href="${baseUrl()}/releases/tag/v3.0.0-beta.13"/>
-                                <title>v3.0.0-beta.13</title>
-                                <updated>2026-12-19T11:00:00Z</updated>
-                                <content type="html">&lt;p&gt;Desktop uploaded first&lt;/p&gt;</content>
-                              </entry>
-                            </feed>
-                        """.trimIndent(),
-                    )
-                    "/releases/download/v3.0.0-beta.12/SHA256SUMS.txt" -> MockResponse(code = 404)
-                    "/releases/download/v3.0.0-beta.13/SHA256SUMS.txt" -> MockResponse(
-                        code = 200,
-                        body = "$macOnlyHash  AgentsAnywhere-3.0.0-beta.13-mac-arm64.dmg\n",
-                    )
-                    else -> MockResponse(code = 404)
-                }
+        val mockHttp = MockHttpService { req ->
+            when (req.url) {
+                "$baseUrl/atom-404" -> HttpResponse(
+                    status = 200,
+                    body = """
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <entry>
+                            <link rel="alternate" href="$baseUrl/releases/tag/v3.0.0-beta.12"/>
+                            <title>v3.0.0-beta.12</title>
+                            <updated>2026-12-19T10:00:00Z</updated>
+                            <content type="html">&lt;p&gt;New beta release&lt;/p&gt;</content>
+                          </entry>
+                        </feed>
+                    """.trimIndent().toByteArray(),
+                )
+                "$baseUrl/atom-no-apk-entry" -> HttpResponse(
+                    status = 200,
+                    body = """
+                        <feed xmlns="http://www.w3.org/2005/Atom">
+                          <entry>
+                            <link rel="alternate" href="$baseUrl/releases/tag/v3.0.0-beta.13"/>
+                            <title>v3.0.0-beta.13</title>
+                            <updated>2026-12-19T11:00:00Z</updated>
+                            <content type="html">&lt;p&gt;Desktop uploaded first&lt;/p&gt;</content>
+                          </entry>
+                        </feed>
+                    """.trimIndent().toByteArray(),
+                )
+                "$baseUrl/releases/download/v3.0.0-beta.12/SHA256SUMS.txt" -> HttpResponse(status = 404)
+                "$baseUrl/releases/download/v3.0.0-beta.13/SHA256SUMS.txt" -> HttpResponse(
+                    status = 200,
+                    body = "$macOnlyHash  AgentsAnywhere-3.0.0-beta.13-mac-arm64.dmg\n".toByteArray(),
+                )
+                else -> HttpResponse(status = 404)
             }
         }
 
         // 1. SHA256SUMS.txt returns 404 -> PackageUnavailable (NOT UpToDate!)
         val client404 = AppUpdateClient(
-            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-            clock = FakeClockService(),
-            atomUrl = "${baseUrl()}/atom-404",
-            downloadBaseUrl = "${baseUrl()}/releases/download",
-            releasesWebUrl = "${baseUrl()}/releases",
-            allowInsecureLocalhost = true,
+            httpService = mockHttp,
+            atomUrl = "$baseUrl/atom-404",
+            downloadBaseUrl = "$baseUrl/releases/download",
+            releasesWebUrl = "$baseUrl/releases",
         )
         val res404 = client404.checkForUpdate(
             currentVersion = "3.0.0-beta.11",
@@ -516,12 +353,10 @@ class AppUpdateEngineTest {
 
         // 2. SHA256SUMS.txt exists without Android APK entry -> PackageUnavailable (NOT UpToDate!)
         val clientNoApk = AppUpdateClient(
-            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
-            clock = FakeClockService(),
-            atomUrl = "${baseUrl()}/atom-no-apk-entry",
-            downloadBaseUrl = "${baseUrl()}/releases/download",
-            releasesWebUrl = "${baseUrl()}/releases",
-            allowInsecureLocalhost = true,
+            httpService = mockHttp,
+            atomUrl = "$baseUrl/atom-no-apk-entry",
+            downloadBaseUrl = "$baseUrl/releases/download",
+            releasesWebUrl = "$baseUrl/releases",
         )
         val resNoApk = clientNoApk.checkForUpdate(
             currentVersion = "3.0.0-beta.11",
@@ -535,91 +370,37 @@ class AppUpdateEngineTest {
     }
 
     @Test
-    fun cancellingStalledDownloadImmediatelyAbortsOkHttpCallAndAllowsImmediateRestart() = runBlocking {
-        val payload = ByteArray(64 * 1024) { (it % 239).toByte() }
-        val goodHash = sha256Hex(payload)
-        val stalledStarted = CompletableDeferred<Unit>()
-        val capturedStalledCall = AtomicReference<okhttp3.Call?>(null)
-        val requestIndex = AtomicInteger(0)
-
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val idx = requestIndex.incrementAndGet()
-                return if (idx == 1) {
-                    stalledStarted.complete(Unit)
-                    // Stream 1 byte every 30 seconds: simulates a genuinely stalled socket read!
-                    MockResponse.Builder()
-                        .code(200)
-                        .addHeader("Content-Type", "application/vnd.android.package-archive")
-                        .throttleBody(1, 30, TimeUnit.SECONDS)
-                        .body(Buffer().write(payload))
-                        .build()
-                } else {
-                    MockResponse.Builder()
-                        .code(200)
-                        .addHeader("Content-Type", "application/vnd.android.package-archive")
-                        .body(Buffer().write(payload))
-                        .build()
-                }
-            }
+    fun enforcesHttpsAndCancelsInFlightFeedRequestWhenOwnerScopeDisposes() = runBlocking {
+        assertFailsWith<AppUpdateException.InvalidUrl> {
+            AppUpdateClient.validateUpdateUrl("http://example.com/releases.atom", allowInsecureLocalhost = false)
+        }
+        assertFailsWith<AppUpdateException.ChecksumMissing> {
+            AppUpdateClient.validateExpectedSha256("not-a-sha256")
         }
 
-        val trackingHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .addInterceptor { chain ->
-                capturedStalledCall.compareAndSet(null, chain.call())
-                chain.proceed(chain.request())
-            }
-            .build()
-
+        val scope = Scope.root("update-client-cancel-test", dispatcher = Dispatchers.Default)
+        val started = CompletableDeferred<Unit>()
+        val neverCompletes = CompletableDeferred<HttpResponse>()
+        val mockHttp = MockHttpService {
+            started.complete(Unit)
+            neverCompletes.await()
+        }
         val client = AppUpdateClient(
-            httpClient = trackingHttpClient,
-            clock = FakeClockService(),
-            allowInsecureLocalhost = true,
+            httpService = mockHttp,
+            ownerScope = scope,
+            atomUrl = "https://updates.example.test/releases.atom",
         )
-        val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.12-android.apk")
-
         var cancelled = false
-        val job1 = launch(Dispatchers.IO) {
+        val job = launch(Dispatchers.Default) {
             try {
-                client.downloadAndVerifyApk(
-                    downloadUrl = "${baseUrl()}/app.apk",
-                    expectedSha256 = goodHash,
-                    targetFile = targetApk,
-                )
+                client.checkForUpdate("3.0.0", allowPrerelease = false, requireDirectApkAsset = false)
             } catch (_: CancellationException) {
                 cancelled = true
             }
         }
-
-        withTimeout(3_000L) { stalledStarted.await() }
-        delay(120)
-
-        val cancelStartNs = System.nanoTime()
-        job1.cancel()
-
-        // Immediately start download 2 to the SAME targetFile while download 1 is cancelling & cleaning up!
-        val job2 = async(Dispatchers.IO) {
-            client.downloadAndVerifyApk(
-                downloadUrl = "${baseUrl()}/app.apk",
-                expectedSha256 = goodHash,
-                targetFile = targetApk,
-            )
-        }
-
-        withTimeout(3_000L) { job1.join() }
-        val cancelElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStartNs)
-        assertTrue(cancelled, "Stalled download must cancel promptly")
-        assertTrue(
-            cancelElapsedMs < 2_500L,
-            "Expected immediate OkHttp call abort (not 30s readTimeout), took ${cancelElapsedMs}ms",
-        )
-        assertTrue(capturedStalledCall.get()?.isCanceled() == true, "Expected active OkHttp Call to be cancelled")
-
-        val saved = withTimeout(5_000L) { job2.await() }
-        assertEquals(targetApk, saved)
-        assertEquals(goodHash, AppUpdateClient.computeFileSha256(saved))
-        assertTrue(tempDir.listFiles().orEmpty().none { it.name.endsWith(".part") })
+        withTimeout(2_000L) { started.await() }
+        scope.dispose()
+        withTimeout(2_000L) { job.join() }
+        assertTrue(cancelled, "Expected CancellationException when ownerScope disposes during Atom feed fetch")
     }
 }

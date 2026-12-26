@@ -10,6 +10,7 @@ public enum PeripheralKeys {
     public static let kvStorage = ServiceKey<any KvStorageService>("service:kvStorage")
     public static let appRuntime = ServiceKey<any AppRuntimeService>("service:appRuntime")
     public static let lanDiscovery = ServiceKey<any LanDiscoveryService>("service:lanDiscovery")
+    public static let cacheStorage = ServiceKey<any CacheStorageService>("service:cacheStorage")
 }
 
 public struct MountedPeripheralServices: Sendable {
@@ -19,6 +20,7 @@ public struct MountedPeripheralServices: Sendable {
     public let kvStorage: any KvStorageService
     public let appRuntime: any AppRuntimeService
     public let lanDiscovery: any LanDiscoveryService
+    public let cacheStorage: any CacheStorageService
 
     public init(
         http: any HttpService,
@@ -26,7 +28,8 @@ public struct MountedPeripheralServices: Sendable {
         clock: any ClockService,
         kvStorage: any KvStorageService = InMemoryKvStorage(),
         appRuntime: any AppRuntimeService = FakeAppRuntimeService(),
-        lanDiscovery: any LanDiscoveryService = FakeLanDiscoveryService()
+        lanDiscovery: any LanDiscoveryService = FakeLanDiscoveryService(),
+        cacheStorage: any CacheStorageService = InMemoryCacheStorage()
     ) {
         self.http = http
         self.secretStore = secretStore
@@ -34,12 +37,13 @@ public struct MountedPeripheralServices: Sendable {
         self.kvStorage = kvStorage
         self.appRuntime = appRuntime
         self.lanDiscovery = lanDiscovery
+        self.cacheStorage = cacheStorage
     }
 }
 
 /// Provides all Layer 2 peripheral services (`http`, `secretStore`, `clock`, `kvStorage`,
-/// `appRuntime`, and `lanDiscovery`) on `scope` (typically `appScope`, or overridden on a child
-/// scope for testing/isolation).
+/// `appRuntime`, `lanDiscovery`, and `cacheStorage`) on `scope` (typically `appScope`, or
+/// overridden on a child scope for testing/isolation).
 @discardableResult
 public func mountPeripheralServices(
     _ scope: Scope,
@@ -48,7 +52,8 @@ public func mountPeripheralServices(
     clock: any ClockService,
     kvStorage: any KvStorageService = InMemoryKvStorage(),
     appRuntime: any AppRuntimeService = FakeAppRuntimeService(),
-    lanDiscovery: any LanDiscoveryService = FakeLanDiscoveryService()
+    lanDiscovery: any LanDiscoveryService = FakeLanDiscoveryService(),
+    cacheStorage: any CacheStorageService = InMemoryCacheStorage()
 ) throws -> MountedPeripheralServices {
     try scope.provide(PeripheralKeys.http, http)
     try scope.provide(PeripheralKeys.secretStore, secretStore)
@@ -56,12 +61,14 @@ public func mountPeripheralServices(
     try scope.provide(PeripheralKeys.kvStorage, kvStorage)
     try scope.provide(PeripheralKeys.appRuntime, appRuntime)
     try scope.provide(PeripheralKeys.lanDiscovery, lanDiscovery)
+    try scope.provide(PeripheralKeys.cacheStorage, cacheStorage)
     return MountedPeripheralServices(
         http: http,
         secretStore: secretStore,
         clock: clock,
         kvStorage: kvStorage,
         appRuntime: appRuntime,
-        lanDiscovery: lanDiscovery
+        lanDiscovery: lanDiscovery,
+        cacheStorage: cacheStorage
     )
 }

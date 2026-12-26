@@ -5,6 +5,8 @@ import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
 import dev.agentsanywhere.v3.core.security.Base64Url
+import dev.agentsanywhere.v3.core.services.CacheStorageKeyValidator
+import dev.agentsanywhere.v3.core.services.CacheStorageService
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentHashMap
@@ -46,6 +48,14 @@ class InMemoryCacheStore : CacheStore {
 class LocalCache(
     private val store: CacheStore,
 ) {
+    constructor(
+        storage: CacheStorageService,
+        namespace: String,
+    ) : this(
+        storage
+            .forNamespace(CacheStorageKeyValidator.sanitizeNamespace(namespace))
+            .asCacheStore(),
+    )
     fun saveDevices(devices: List<ListDevicesResponseDeviceRecord>) {
         runCatching {
             val encoded = AAJsonWithDefaults.encodeToString(
@@ -93,9 +103,9 @@ class LocalCache(
                 AAJson.decodeFromString(ListSerializer(String.serializer()), raw)
             }.getOrDefault(emptyList())
             for (k in keys) {
-                store.delete(k)
+                runCatching { store.delete(k) }
             }
-            store.delete(LEGACY_SNAPSHOT_INDEX_KEY)
+            runCatching { store.delete(LEGACY_SNAPSHOT_INDEX_KEY) }
         }
     }
 

@@ -267,6 +267,7 @@ final class AppModel {
     private var lastSidebarProjectsRefreshAt: Date = .distantPast
     @ObservationIgnored let appRuntime: any AppRuntimeService
     @ObservationIgnored let lanDiscovery: any LanDiscoveryService
+    @ObservationIgnored let cacheStorage: any CacheStorageService
     @ObservationIgnored var interruptTracker: SessionInterruptTracker
     @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
     @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
@@ -626,7 +627,8 @@ final class AppModel {
         secrets: any SecretStore = KeychainStore(),
         kvStorage: (any KvStorageService)? = nil,
         appRuntime: (any AppRuntimeService)? = nil,
-        lanDiscovery: (any LanDiscoveryService)? = nil
+        lanDiscovery: (any LanDiscoveryService)? = nil,
+        cacheStorage: (any CacheStorageService)? = nil
     ) {
         self.secrets = secrets
         let appScope = Scope.root("app")
@@ -645,6 +647,7 @@ final class AppModel {
             return driver
         }()
         let activeLanDiscovery: any LanDiscoveryService = lanDiscovery ?? IOSLanDiscoveryService()
+        let activeCacheStorage: any CacheStorageService = cacheStorage ?? FileCacheStorageService()
         _ = try? mountPeripheralServices(
             appScope,
             http: httpService,
@@ -652,7 +655,8 @@ final class AppModel {
             clock: clock,
             kvStorage: activeKvStorage,
             appRuntime: activeAppRuntime,
-            lanDiscovery: activeLanDiscovery
+            lanDiscovery: activeLanDiscovery,
+            cacheStorage: activeCacheStorage
         )
         let localConfigService = try! LocalConfigService(
             storage: activeKvStorage,
@@ -712,6 +716,7 @@ final class AppModel {
         self.clockService = clock
         self.appRuntime = activeAppRuntime
         self.lanDiscovery = activeLanDiscovery
+        self.cacheStorage = activeCacheStorage
         self.isAppInForeground = activeAppRuntime.snapshot.isForeground
         self.interruptTracker = SessionInterruptTracker(clock: clock)
         self.subscriptionUsageStore = SubscriptionUsageStore(ownerScope: appScope, clock: clock)

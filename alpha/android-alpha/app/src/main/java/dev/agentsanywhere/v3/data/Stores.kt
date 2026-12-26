@@ -7,12 +7,8 @@ import android.util.Base64
 import android.util.Log
 import dev.agentsanywhere.v3.core.cache.CacheStore
 import dev.agentsanywhere.v3.core.security.SecureStore
-import java.io.File
+import dev.agentsanywhere.v3.core.services.CacheStorageKeyValidator
 import java.security.KeyStore
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -94,53 +90,18 @@ class KeystoreSecureStore(context: Context) : SecureStore {
 }
 
 /**
- * Atomic file-backed offline cache in app-private storage (`files/cache-v3/<key>.json`).
- * Excluded from system backups via `android:allowBackup="false"`. Stores non-secret read-only snapshots only.
+ * Legacy [CacheStore] adapter backed by [AndroidFileCacheStorageService] (`files/cache-v3/<scope>/<key>.json`).
+ * Retained for compatibility; production paths mount [AndroidFileCacheStorageService] directly via
+ * `PeripheralKeys.cacheStorage`.
  */
-class FileCacheStore(context: Context, accountScope: String = "default") : CacheStore {
-    private val safeScope = accountScope.replace(SANITIZE_REGEX, "_").ifBlank { "default" }
-    private val dir = File(File(context.filesDir, "cache-v3"), safeScope)
-    private val clearLock = ReentrantReadWriteLock()
-    private val keyLocks = ConcurrentHashMap<String, Any>()
-
-    private fun lockFor(key: String): Any = keyLocks.computeIfAbsent(key) { Any() }
-
-    private fun fileFor(key: String): File =
-        File(dir, key.replace(SANITIZE_REGEX, "_") + ".json")
-
-    override fun read(key: String): String? = clearLock.read {
-        synchronized(lockFor(key)) {
-            fileFor(key).takeIf { it.exists() }?.runCatching { readText(Charsets.UTF_8) }?.getOrNull()
-        }
-    }
-
-    override fun write(key: String, value: String) = clearLock.read {
-        synchronized(lockFor(key)) {
-            if (!dir.exists()) dir.mkdirs()
-            val target = fileFor(key)
-            val tmp = File(dir, "${target.name}.tmp")
-            tmp.writeText(value, Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(value, Charsets.UTF_8)
-                tmp.delete()
-            }
-        }
-    }
-
-    override fun delete(key: String) {
-        clearLock.read {
-            synchronized(lockFor(key)) {
-                fileFor(key).delete()
-            }
-        }
-    }
-
-    override fun clear() = clearLock.write {
-        dir.listFiles()?.forEach { it.delete() }
-        keyLocks.clear()
-    }
-
-    private companion object {
-        val SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
-    }
+class FileCacheStore(
+    storage: AndroidFileCacheStorageService,
+    accountScope: String = "default",
+) : CacheStore by storage
+    .forNamespace(CacheStorageKeyValidator.sanitizeNamespace(accountScope))
+    .asCacheStore() {
+    constructor(context: Context, accountScope: String = "default") : this(
+        storage = AndroidFileCacheStorageService(context),
+        accountScope = accountScope,
+    )
 }
