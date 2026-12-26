@@ -13,7 +13,7 @@ struct ArchitectureRatchetTests {
 
     private static let legacyCeilings: [String: Int] = [
         "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2820,
-        "AgentsAnywhere/App/AppModel.swift": 1810,
+        "AgentsAnywhere/App/AppModel.swift": 1780,
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": 2300,
         "Packages/AAClientCore/Sources/AAClientCore/Push/LiveActivityModels.swift": 2280,
         "AgentsAnywhere/Web/WebViewPool.swift": 2250,
@@ -131,7 +131,7 @@ struct ArchitectureRatchetTests {
             ? root.standardizedFileURL.path
             : root.standardizedFileURL.path + "/"
         let allowedScopeRootFiles: Set<String> = [
-            "AgentsAnywhere/App/AppModel.swift",
+            "Packages/AAClientCore/Sources/AAClientCore/Kernel/AppKernel.swift",
             "Packages/AAClientCore/Sources/AAClientCore/Scope/ScopedRegistry.swift",
         ]
         let allowedSyncStateMachineOwners: Set<String> = [
@@ -151,7 +151,7 @@ struct ArchitectureRatchetTests {
                 : fileURL.lastPathComponent
             let content = try String(contentsOf: fileURL, encoding: .utf8)
             if content.contains("Scope.root(") {
-                if rel == "AgentsAnywhere/App/AppModel.swift" { observedProcessRoot = true }
+                if rel == "Packages/AAClientCore/Sources/AAClientCore/Kernel/AppKernel.swift" { observedProcessRoot = true }
                 if !allowedScopeRootFiles.contains(rel) {
                     violations.append("\(rel): forbidden production Scope.root(...) — fork under a parent Scope instead")
                 }
@@ -170,7 +170,7 @@ struct ArchitectureRatchetTests {
                 }
             }
         }
-        #expect(observedProcessRoot, "Guard must observe process root Scope.root in AppModel.swift (non-vacuous check)")
+        #expect(observedProcessRoot, "Guard must observe process root Scope.root in AppKernel.swift (non-vacuous check)")
         #expect(
             observedDeviceScopeOwner,
             "Guard must observe authoritative device:<id> Scope creation in DeviceTopologyService.swift (non-vacuous check)"
@@ -853,27 +853,27 @@ struct ArchitectureRatchetTests {
                 observedAppModelMount = true
             }
             if rel == "AgentsAnywhere/App/AppModel+ScopedSync.swift" &&
-                stripped.contains("PeripheralKeys.cacheStorage")
+                stripped.contains("kernel.bindAccountResources(")
             {
                 observedScopedSyncResolve = true
             }
             if rel == "AgentsAnywhere/App/AppModel+LAN.swift" &&
-                stripped.contains("PeripheralKeys.cacheStorage")
+                stripped.contains("kernel.bindAccountResources(")
             {
                 observedLanResolve = true
             }
             let ns = stripped as NSString
             if forbiddenLegacyCacheRegex.firstMatch(in: stripped, range: NSRange(location: 0, length: ns.length)) != nil {
                 violations.append(
-                    "\(rel): forbidden legacy LocalCache.forAccount/FileSubscriptionUsagePersistence — resolve PeripheralKeys.cacheStorage"
+                    "\(rel): forbidden legacy LocalCache.forAccount/FileSubscriptionUsagePersistence — resolve via AppKernel / PeripheralKeys.cacheStorage"
                 )
             }
         }
 
         #expect(observedFileCacheDriver, "Guard must observe AgentsAnywhere/Data/FileCacheStorageService.swift")
         #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting FileCacheStorageService")
-        #expect(observedScopedSyncResolve, "Guard must observe AppModel+ScopedSync.swift resolving PeripheralKeys.cacheStorage")
-        #expect(observedLanResolve, "Guard must observe AppModel+LAN.swift resolving PeripheralKeys.cacheStorage")
+        #expect(observedScopedSyncResolve, "Guard must observe AppModel+ScopedSync.swift routing cache via kernel.bindAccountResources(...)")
+        #expect(observedLanResolve, "Guard must observe AppModel+LAN.swift routing cache via kernel.bindAccountResources(...)")
         #expect(
             violations.isEmpty,
             "iOS Wave B-1 CacheStorageService boundary violated:\n\(violations.joined(separator: "\n"))"
@@ -947,7 +947,7 @@ struct ArchitectureRatchetTests {
             }
             if rel == "AgentsAnywhere/App/AppModel.swift" &&
                 stripped.contains("IOSNotificationService(") &&
-                stripped.contains("notification: activeNotificationService") &&
+                stripped.contains("AppKernel(drivers:") &&
                 stripped.contains("LiveActivitySyncBinding") &&
                 stripped.contains("watchPushToken(")
             {
@@ -997,6 +997,151 @@ struct ArchitectureRatchetTests {
         #expect(
             violations.isEmpty,
             "iOS Wave B-2 NotificationService boundary violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    /// Gate 5 (AppKernel Assembly & Shell Line-Count Ratchet Gate):
+    /// - `Packages/AAClientCore/Sources/AAClientCore/Kernel/AppKernel.swift` MUST exist in
+    ///   `AAClientCore` and be the SOLE production owner calling `mountPeripheralServices(...)`
+    ///   and `mountCoreDomainServices(...)`.
+    /// - `AgentsAnywhere/**` app shell files (including `AppModel*.swift`) MUST NEVER directly
+    ///   call `mountPeripheralServices(`, `mountCoreDomainServices(`, `AccountSessionService(`,
+    ///   `DeviceTopologyService(`, `WorkspaceSyncService(`, or `ConversationSyncService(`.
+    /// - `AppModel.swift` line count MUST stay at or below the monotonically ratcheted ceiling
+    ///   (1,780 in Wave C-1, strictly below pre-Wave-C baseline 1,803; target ≤ 400 by Wave C-4).
+    @Test("Gate 5: iOS AppKernel assembly boundary and shell line-count ratchet hold")
+    func appKernelAssemblyBoundaryHolds() throws {
+        let root = Self.iosProjectRoot()
+        let fm = FileManager.default
+        let kernelRel = "Packages/AAClientCore/Sources/AAClientCore/Kernel/AppKernel.swift"
+        let appModelRel = "AgentsAnywhere/App/AppModel.swift"
+        let kernelURL = root.appendingPathComponent(kernelRel)
+        let appModelURL = root.appendingPathComponent(appModelRel)
+        #expect(fm.fileExists(atPath: kernelURL.path), "Gate 5 requires pure Core AppKernel at \(kernelRel)")
+        #expect(fm.fileExists(atPath: appModelURL.path), "Expected AppModel.swift at \(appModelRel)")
+
+        let scanRoots = [
+            "AgentsAnywhere",
+            "Packages/AAClientCore/Sources",
+            "LiveActivityExtension",
+            "NotificationServiceExtension",
+        ].map { root.appendingPathComponent($0) }
+
+        let rootPrefix = root.standardizedFileURL.path.hasSuffix("/")
+            ? root.standardizedFileURL.path
+            : root.standardizedFileURL.path + "/"
+
+        var allProdFiles: [(rel: String, url: URL)] = []
+        for dir in scanRoots where fm.fileExists(atPath: dir.path) {
+            guard let enumerator = fm.enumerator(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for case let fileURL as URL in enumerator {
+                let path = fileURL.path
+                if path.contains("/Generated/") || path.contains("/Vendor/")
+                    || path.contains("/.build/") || path.contains("/DerivedData/") {
+                    continue
+                }
+                guard fileURL.pathExtension == "swift" else { continue }
+                let fullPath = fileURL.standardizedFileURL.path
+                let rel = fullPath.hasPrefix(rootPrefix)
+                    ? String(fullPath.dropFirst(rootPrefix.count))
+                    : fileURL.lastPathComponent
+                allProdFiles.append((rel, fileURL))
+            }
+        }
+        allProdFiles.sort { $0.rel < $1.rel }
+        #expect(allProdFiles.count > 50, "Expected > 50 Swift production files, found \(allProdFiles.count)")
+
+        let mountCallRegex = try NSRegularExpression(
+            pattern: #"\b(?:mountPeripheralServices|mountCoreDomainServices)\s*\("#
+        )
+        let mountDeclRegex = try NSRegularExpression(
+            pattern: #"\bfunc\s+(?:mountPeripheralServices|mountCoreDomainServices)\s*\("#
+        )
+        let forbiddenShellDomainInstantiationRegex = try NSRegularExpression(
+            pattern: #"\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|WorkspaceSyncService|ConversationSyncService)\s*\("#
+        )
+
+        func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+            let ns = text as NSString
+            return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+        }
+
+        var violations: [String] = []
+        var observedKernelPeripheralsMount = false
+        var observedKernelDomainsMount = false
+        var observedAppModelKernelConstruction = false
+        var observedScopedSyncBindAccountResources = false
+        var observedLanBindAccountResources = false
+
+        for (rel, url) in allProdFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if rel == kernelRel {
+                if stripped.contains("mountPeripheralServices(") { observedKernelPeripheralsMount = true }
+                if stripped.contains("mountCoreDomainServices(") { observedKernelDomainsMount = true }
+                continue
+            }
+            if rel == appModelRel && stripped.contains("AppKernel(drivers:") {
+                observedAppModelKernelConstruction = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel+ScopedSync.swift" &&
+                stripped.contains("kernel.bindAccountResources(")
+            {
+                observedScopedSyncBindAccountResources = true
+            }
+            if rel == "AgentsAnywhere/App/AppModel+LAN.swift" &&
+                stripped.contains("kernel.bindAccountResources(")
+            {
+                observedLanBindAccountResources = true
+            }
+
+            let nsStripped = stripped as NSString
+            let withoutMountDecls = mountDeclRegex.stringByReplacingMatches(
+                in: stripped,
+                range: NSRange(location: 0, length: nsStripped.length),
+                withTemplate: ""
+            )
+            if matches(mountCallRegex, in: withoutMountDecls) {
+                violations.append(
+                    "\(rel): forbidden direct mountPeripheralServices/mountCoreDomainServices call — AppKernel.swift is the sole production assembly root"
+                )
+            }
+            if rel.hasPrefix("AgentsAnywhere/") && matches(forbiddenShellDomainInstantiationRegex, in: stripped) {
+                violations.append(
+                    "\(rel): forbidden direct Core domain/service assembly inside iOS app shell — delegate to AppKernel"
+                )
+            }
+        }
+
+        let appModelCeiling = try #require(Self.legacyCeilings[appModelRel])
+        #expect(
+            appModelCeiling < 1803,
+            "Gate 5 requires AppModel.swift ceiling (\(appModelCeiling)) strictly below pre-Wave-C baseline 1803"
+        )
+        let appModelContent = try String(contentsOf: appModelURL, encoding: .utf8)
+        let appModelLines = appModelContent.split(separator: "\n", omittingEmptySubsequences: false).count
+        if appModelLines > appModelCeiling {
+            violations.append("\(appModelRel): \(appModelLines) lines exceeds Gate 5 ceiling of \(appModelCeiling)")
+        }
+
+        #expect(
+            observedKernelPeripheralsMount && observedKernelDomainsMount,
+            "Gate 5 must observe AppKernel.swift calling mountPeripheralServices(...) and mountCoreDomainServices(...) (non-vacuous check)"
+        )
+        #expect(
+            observedAppModelKernelConstruction,
+            "Gate 5 must observe AppModel.swift constructing AppKernel(drivers:) (non-vacuous check)"
+        )
+        #expect(
+            observedScopedSyncBindAccountResources && observedLanBindAccountResources,
+            "Gate 5 must observe AppModel+ScopedSync and AppModel+LAN calling kernel.bindAccountResources(...) (non-vacuous check)"
+        )
+        #expect(
+            violations.isEmpty,
+            "iOS Gate 5 (AppKernel Assembly & Shell Ratchet Gate) violated:\n\(violations.joined(separator: "\n"))"
         )
     }
 }

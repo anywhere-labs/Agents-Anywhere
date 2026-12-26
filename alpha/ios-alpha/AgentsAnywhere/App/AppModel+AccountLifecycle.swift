@@ -66,7 +66,7 @@ extension AppModel {
            !boundScope.isDisposed
         {
             if localConfigService.currentAccountID != accountKey || boundScope.get(DomainKeys.localConfig) == nil {
-                let accountConfig = localConfigService.bindAccountScope(accountID: accountKey, accountScope: boundScope)
+                let accountConfig = kernel.bindAccountConfig(accountID: accountKey, accountScope: boundScope)
                 localSharedDeviceColors = accountConfig.get(ClientConfigKeys.workspaceSharedDeviceColors)
                 isHydratingPushPreferences = true
                 notifySharedActivity = accountConfig.get(ClientConfigKeys.notificationsSharedActivity)
@@ -74,7 +74,7 @@ extension AppModel {
             }
         } else {
             if localConfigService.currentAccountID != nil {
-                localConfigService.unbindAccountScope()
+                kernel.unbindAccountConfig()
             }
             if !localSharedDeviceColors.isEmpty {
                 localSharedDeviceColors = [:]

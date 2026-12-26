@@ -205,22 +205,6 @@ internal class SettingsPreferencesCoordinator(
             )
         }
 
-    fun createSubscriptionUsageStore(
-        ownerScope: Scope,
-        store: CacheStore,
-    ): SubscriptionUsageStore =
-        SubscriptionUsageStore(
-            ownerScope = ownerScope,
-            cacheStore = store,
-            clockService = state.peripheralServices.clock,
-            fetcher = { deviceId, agentId, refresh ->
-                val boundAccount = state.accountScope
-                val res = fetchSubscriptionUsage(deviceId, agentId, refresh)
-                launchOn(boundAccount) { recordAgentUsageSupport(deviceId, agentId, res.supported) }
-                res
-            },
-        )
-
     fun observeSubscriptionUsageStore() {
         subscriptionUsageObserverJob?.cancel()
         val store = state.subscriptionUsageStore

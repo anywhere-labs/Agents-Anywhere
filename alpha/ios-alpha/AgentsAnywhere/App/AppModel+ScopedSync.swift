@@ -137,13 +137,14 @@ extension AppModel {
             }
         }
         if let uid = currentUser?.id {
-            let activeCacheStorage = (try? appScope.require(PeripheralKeys.cacheStorage)) ?? cacheStorage
-            let cacheNamespace = LocalCache.accountNamespace(for: uid)
-            let localCache = LocalCache(storage: activeCacheStorage, namespace: cacheNamespace)
-            self.cache = localCache
-            self.subscriptionUsageStore.attachPersistence(
-                CacheStorageSubscriptionUsagePersistence(storage: activeCacheStorage, namespace: cacheNamespace)
+            let resources = kernel.bindAccountResources(
+                accountID: uid,
+                accountScopeKey: uid,
+                accountScope: activeAccount
             )
+            let localCache = resources.cache
+            self.cache = localCache
+            self.subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
             Task(priority: .utility) {
                 await localCache.clearConversationSnapshots()
             }

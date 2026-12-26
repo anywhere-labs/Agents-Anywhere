@@ -19,7 +19,7 @@ class ArchitectureRatchetTest {
         private const val NEW_FILE_MAX_LINES = 1000
 
         private val LEGACY_CEILINGS: Map<String, Int> = mapOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1810,
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1790,
             "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt" to 2320,
             "app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt" to 2280,
             "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt" to 2120,
@@ -104,7 +104,7 @@ class ArchitectureRatchetTest {
         assertTrue(ktFiles.size > 50, "Expected > 50 Kotlin source files, found ${ktFiles.size}")
 
         val allowedScopeRootFiles = setOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt",
+            "core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt",
             "core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/ScopedRegistry.kt",
         )
         val allowedSyncStateMachineOwners = setOf(
@@ -123,7 +123,7 @@ class ArchitectureRatchetTest {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val content = file.readText()
             if (content.contains("Scope.root(")) {
-                if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt") observedProcessRoot = true
+                if (rel == "core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt") observedProcessRoot = true
                 if (rel !in allowedScopeRootFiles) {
                     violations += "$rel: forbidden production Scope.root(...) — fork under a parent Scope instead"
                 }
@@ -147,7 +147,7 @@ class ArchitectureRatchetTest {
                 violations += "$rel: forbidden local deviceScopes map — DeviceTopologyService is the sole owner of device:<id> scopes"
             }
         }
-        assertTrue(observedProcessRoot, "Guard must observe process root Scope.root in AppState.kt (non-vacuous check)")
+        assertTrue(observedProcessRoot, "Guard must observe process root Scope.root in AppKernel.kt (non-vacuous check)")
         assertTrue(
             observedDeviceScopeOwner,
             "Guard must observe authoritative device:<id> Scope creation in DeviceTopologyService.kt (non-vacuous check)",
@@ -668,27 +668,27 @@ class ArchitectureRatchetTest {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val stripped = stripKotlinComments(file.readText())
             if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt") {
-                if (stripped.contains("AndroidFileCacheStorageService") && stripped.contains("peripheralServices.cacheStorage")) {
+                if (stripped.contains("AndroidFileCacheStorageService") && stripped.contains("kernel.accountCacheStore(")) {
                     observedCacheDriverMount = true
                 }
             }
             if (rel == "app/src/main/java/dev/agentsanywhere/v3/auth/AppStateAccountLifecycleHost.kt" &&
-                stripped.contains("accountCacheStoreFor(")
+                stripped.contains("kernel.bindAccountResources(")
             ) {
                 observedAccountCacheAdapter = true
             }
             if (directFileCacheStoreRegex.containsMatchIn(stripped) && rel !in allowedFileCacheStoreDecl) {
-                violations += "$rel: forbidden direct FileCacheStore(...) instantiation — route via peripheralServices.cacheStorage"
+                violations += "$rel: forbidden direct FileCacheStore(...) instantiation — route via AppKernel / peripheralServices.cacheStorage"
             }
         }
 
         assertTrue(
             observedCacheDriverMount,
-            "Guard must observe AppState.kt mounting AndroidFileCacheStorageService via peripheralServices.cacheStorage",
+            "Guard must observe AppState.kt injecting AndroidFileCacheStorageService into AppKernel and calling kernel.accountCacheStore(...)",
         )
         assertTrue(
             observedAccountCacheAdapter,
-            "Guard must observe AppStateAccountLifecycleHost.kt routing account cache through accountCacheStoreFor(...)",
+            "Guard must observe AppStateAccountLifecycleHost.kt routing account cache through kernel.bindAccountResources(...)",
         )
         assertTrue(
             violations.isEmpty(),
@@ -742,7 +742,7 @@ class ArchitectureRatchetTest {
 
             if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" &&
                 stripped.contains("AndroidNotificationService(") &&
-                stripped.contains("peripheralServices.notification")
+                stripped.contains("kernel.peripherals.notification")
             ) {
                 observedDriverMount = true
             }
@@ -777,7 +777,7 @@ class ArchitectureRatchetTest {
         )
         assertTrue(
             observedDriverMount,
-            "Guard must observe AppState.kt mounting AndroidNotificationService via peripheralServices.notification",
+            "Guard must observe AppState.kt injecting AndroidNotificationService into AppKernel and exposing kernel.peripherals.notification",
         )
         assertTrue(
             observedHostResolution,
@@ -790,6 +790,104 @@ class ArchitectureRatchetTest {
         assertTrue(
             violations.isEmpty(),
             "Android Wave B-2 NotificationService boundary violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    /**
+     * Gate 5 (AppKernel Assembly & Shell Line-Count Ratchet Gate):
+     * - `core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt` MUST exist in `:core`
+     *   and be the SOLE production owner calling `mountPeripheralServices(...)` and
+     *   `mountCoreDomainServices(...)`.
+     * - `:app` shell files (including `AppState.kt`) MUST NEVER directly invoke
+     *   `mountPeripheralServices(`, `mountCoreDomainServices(`, `AccountSessionService(`,
+     *   `DeviceTopologyService(`, `WorkspaceSyncService(`, or `ConversationSyncService(`.
+     * - `AppState.kt` line count MUST stay at or below the monotonically ratcheted ceiling
+     *   (1,790 in Wave C-1, strictly below pre-Wave-C baseline 1,798; target ≤ 400 by Wave C-4).
+     */
+    @Test
+    fun appKernelAssemblyBoundaryHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val kernelRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt"
+        val appStateRel = "app/src/main/java/dev/agentsanywhere/v3/AppState.kt"
+        val kernelFile = File(androidRoot, kernelRel)
+        val appStateFile = File(androidRoot, appStateRel)
+        assertTrue(kernelFile.isFile, "Gate 5 requires pure Core AppKernel at $kernelRel")
+        assertTrue(appStateFile.isFile, "Expected AppState.kt at $appStateRel")
+
+        val sourceRoots = listOf("app/src/main", "core/src/main", "ui-kit/src/main")
+            .map { File(androidRoot, it) }
+            .filter { it.isDirectory }
+        val allProdFiles = sourceRoots.flatMap { root ->
+            root.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+                .toList()
+        }.sortedBy { it.invariantSeparatorsPath }
+        assertTrue(allProdFiles.size > 50, "Expected > 50 Kotlin production files, found ${allProdFiles.size}")
+
+        val mountCallRegex = Regex("""\b(?:mountPeripheralServices|mountCoreDomainServices)\s*\(""")
+        val mountDeclRegex = Regex("""\bfun\s+(?:mountPeripheralServices|mountCoreDomainServices)\s*\(""")
+        val forbiddenShellDomainInstantiationRegex = Regex(
+            """\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|WorkspaceSyncService|ConversationSyncService)\s*\(""",
+        )
+
+        val violations = mutableListOf<String>()
+        var observedKernelPeripheralsMount = false
+        var observedKernelDomainsMount = false
+        var observedAppStateKernelConstruction = false
+        var observedHostBindAccountResources = false
+
+        for (file in allProdFiles) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val stripped = stripKotlinComments(file.readText())
+            if (rel == kernelRel) {
+                if (stripped.contains("mountPeripheralServices(")) observedKernelPeripheralsMount = true
+                if (stripped.contains("mountCoreDomainServices(")) observedKernelDomainsMount = true
+                continue
+            }
+            if (rel == appStateRel && stripped.contains("AppKernel(")) {
+                observedAppStateKernelConstruction = true
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/auth/AppStateAccountLifecycleHost.kt" &&
+                stripped.contains("kernel.bindAccountResources(")
+            ) {
+                observedHostBindAccountResources = true
+            }
+
+            // Remove function declarations so helper files defining `fun mountPeripheralServices(` don't false-positive.
+            val withoutMountDecls = stripped.replace(mountDeclRegex, "")
+            if (mountCallRegex.containsMatchIn(withoutMountDecls)) {
+                violations += "$rel: forbidden direct mountPeripheralServices/mountCoreDomainServices call — AppKernel.kt is the sole production assembly root"
+            }
+            if (rel.startsWith("app/src/main/") && forbiddenShellDomainInstantiationRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden direct Core domain/service assembly inside :app shell — delegate to AppKernel"
+            }
+        }
+
+        val appStateCeiling = LEGACY_CEILINGS.getValue(appStateRel)
+        assertTrue(
+            appStateCeiling < 1798,
+            "Gate 5 requires AppState.kt ceiling ($appStateCeiling) strictly below pre-Wave-C baseline 1798",
+        )
+        val appStateLines = appStateFile.useLines { it.count() }
+        if (appStateLines > appStateCeiling) {
+            violations += "$appStateRel: $appStateLines lines exceeds Gate 5 ceiling of $appStateCeiling"
+        }
+
+        assertTrue(
+            observedKernelPeripheralsMount && observedKernelDomainsMount,
+            "Gate 5 must observe AppKernel.kt calling mountPeripheralServices(...) and mountCoreDomainServices(...) (non-vacuous check)",
+        )
+        assertTrue(
+            observedAppStateKernelConstruction,
+            "Gate 5 must observe AppState.kt constructing AppKernel(...) (non-vacuous check)",
+        )
+        assertTrue(
+            observedHostBindAccountResources,
+            "Gate 5 must observe AppStateAccountLifecycleHost.kt calling kernel.bindAccountResources(...) (non-vacuous check)",
+        )
+        assertTrue(
+            violations.isEmpty(),
+            "Android Gate 5 (AppKernel Assembly & Shell Ratchet Gate) violated:\n${violations.joinToString("\n")}",
         )
     }
 
